@@ -13,13 +13,13 @@ describe('RecordsQuery', () => {
       const alice = await TestDataGenerator.generatePersona();
 
       const currentTime = getCurrentTimeInHighPrecision();
-      const recordsDelete = await RecordsQuery.create({
-        filter         : { schema: 'anything' },
-        dateCreated    : currentTime,
-        signatureInput : TestDataGenerator.createSignatureInputFromPersona(alice),
+      const recordsQuery = await RecordsQuery.create({
+        filter                      : { schema: 'anything' },
+        dateCreated                 : currentTime,
+        authorizationSignatureInput : TestDataGenerator.createSignatureInputFromPersona(alice),
       });
 
-      expect(recordsDelete.message.descriptor.dateCreated).to.equal(currentTime);
+      expect(recordsQuery.message.descriptor.dateCreated).to.equal(currentTime);
     });
   });
 });
