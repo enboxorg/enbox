@@ -19,7 +19,7 @@ export function chatDirectory(inputs) {
     if (targets.length === 0 && workflow === undefined) {
       throw new Error(`Module ${id} must name its application workflow when it has no generic capture paths.`);
     }
-    if (Object.keys(hints).some(key => !['keywords', 'sensitive', 'sensitiveFields', 'identityFields'].includes(key))) {
+    if (Object.keys(hints).some(key => !['keywords', 'sensitive', 'sensitiveFields', 'identityFields', 'publicLookupFields'].includes(key))) {
       throw new Error(`Unrecognized chat capture hint for ${id}`);
     }
     const seen = new Set();
@@ -43,6 +43,15 @@ export function chatDirectory(inputs) {
           fields.some(field => !Object.hasOwn(schemas[record.type].properties, field))) {
         throw new Error(`Invalid capture identity fields: ${id}/${path}`);
       }
+    }
+    // Fields that are public identifiers (a ticker symbol): an app may send them to a public
+    // lookup service, such as a quote API, without asking the owner each time.
+    if (hints.publicLookupFields !== undefined && (!Array.isArray(hints.publicLookupFields) || !hints.publicLookupFields.length ||
+        hints.publicLookupFields.some(field => typeof field !== 'string' || !targets.some(({ path }) => {
+          const record = catalog.records.find(record => record.path === path);
+          return Object.hasOwn(schemas[record.type].properties ?? {}, field);
+        })))) {
+      throw new Error(`Invalid public lookup fields: ${id}`);
     }
     const byUri = Object.fromEntries(Object.values(schemas).map(schema => [schema.$id, schema]));
     const module = definition.module;
