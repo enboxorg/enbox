@@ -30,10 +30,12 @@ export async function createPortfolio(
     data            : { instrument: { symbol: 'NVDA', exchange: 'XNAS', assetClass: 'stock' }, quantity: '10.5', asOf },
   });
   const watchlist = await enbox.using(StockWatchlistsModule).records.create('watchlist', { data: { name: 'Research' } });
-  const interest = await enbox.using(StockWatchlistsModule).records.create('watchlist/instrument', {
+  const interest = await enbox.using(StockWatchlistsModule).records.create('watchlist/stock', {
     parentContextId : watchlist.contextId,
     data            : {
-      instrument : { symbol: 'NVDA', exchange: 'XNAS', assetClass: 'stock' },
+      symbol     : 'NVDA',
+      exchange   : 'XNAS',
+      assetClass : 'stock',
       state      : 'watching',
       reason     : 'Follow company announcements',
     },

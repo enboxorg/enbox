@@ -413,7 +413,7 @@ export {
 } from './stock-watchlists.js';
 export type {
   WatchlistData as StockWatchlistsWatchlistData,
-  InstrumentData as StockWatchlistsInstrumentData,
+  StockData as StockWatchlistsStockData,
   NoteData as StockWatchlistsNoteData,
   EditorData as StockWatchlistsEditorData,
   ViewerData as StockWatchlistsViewerData,

@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://enbox.id/modules/stock-watchlists/v1/schemas/note",
+  "$id": "https://enbox.id/modules/stock-watchlists/v2/schemas/note",
   "title": "NoteData",
   "description": "Stock Watchlists: note record.",
   "type": "object",

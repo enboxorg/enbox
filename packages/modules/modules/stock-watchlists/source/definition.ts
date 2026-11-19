@@ -3,31 +3,31 @@ import type { ModuleDefinition } from '@enbox/dwn-sdk-js';
 import { roleDefinition } from '../../../src/authoring/roles.js';
 
 export const definition = {
-  module    : 'https://enbox.id/modules/stock-watchlists/v1',
+  module    : 'https://enbox.id/modules/stock-watchlists/v2',
   published : true,
   types     : {
     watchlist: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,
-      schema             : 'https://enbox.id/modules/stock-watchlists/v1/schemas/watchlist',
+      schema             : 'https://enbox.id/modules/stock-watchlists/v2/schemas/watchlist',
     },
-    instrument: {
+    stock: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,
-      schema             : 'https://enbox.id/modules/stock-watchlists/v1/schemas/instrument',
+      schema             : 'https://enbox.id/modules/stock-watchlists/v2/schemas/stock',
     },
     note: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,
-      schema             : 'https://enbox.id/modules/stock-watchlists/v1/schemas/note',
+      schema             : 'https://enbox.id/modules/stock-watchlists/v2/schemas/note',
     },
     editor: {
-      schema             : 'https://enbox.id/modules/stock-watchlists/v1/schemas/editor',
+      schema             : 'https://enbox.id/modules/stock-watchlists/v2/schemas/editor',
       dataFormats        : ['application/json'],
       encryptionRequired : false,
     },
     viewer: {
-      schema             : 'https://enbox.id/modules/stock-watchlists/v1/schemas/viewer',
+      schema             : 'https://enbox.id/modules/stock-watchlists/v2/schemas/viewer',
       dataFormats        : ['application/json'],
       encryptionRequired : false,
     },
@@ -47,7 +47,7 @@ export const definition = {
           can  : ['read'],
         },
       ],
-      instrument: {
+      stock: {
         $size: {
           max: 1048576,
         },

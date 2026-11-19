@@ -37628,10 +37628,10 @@
   {
     "id": "stock-watchlists",
     "label": "Stock Watchlists",
-    "description": "User-directed research interest in named securities or ticker symbols.",
+    "description": "Watchlists of stocks to follow, one record per ticker, with reasons and target prices.",
     "source": "catalog",
     "definition": {
-      "module": "https://enbox.id/modules/stock-watchlists/v1",
+      "module": "https://enbox.id/modules/stock-watchlists/v2",
       "published": true,
       "types": {
         "watchlist": {
@@ -37639,31 +37639,31 @@
             "application/json"
           ],
           "encryptionRequired": true,
-          "schema": "https://enbox.id/modules/stock-watchlists/v1/schemas/watchlist"
+          "schema": "https://enbox.id/modules/stock-watchlists/v2/schemas/watchlist"
         },
-        "instrument": {
+        "stock": {
           "dataFormats": [
             "application/json"
           ],
           "encryptionRequired": true,
-          "schema": "https://enbox.id/modules/stock-watchlists/v1/schemas/instrument"
+          "schema": "https://enbox.id/modules/stock-watchlists/v2/schemas/stock"
         },
         "note": {
           "dataFormats": [
             "application/json"
           ],
           "encryptionRequired": true,
-          "schema": "https://enbox.id/modules/stock-watchlists/v1/schemas/note"
+          "schema": "https://enbox.id/modules/stock-watchlists/v2/schemas/note"
         },
         "editor": {
-          "schema": "https://enbox.id/modules/stock-watchlists/v1/schemas/editor",
+          "schema": "https://enbox.id/modules/stock-watchlists/v2/schemas/editor",
           "dataFormats": [
             "application/json"
           ],
           "encryptionRequired": false
         },
         "viewer": {
-          "schema": "https://enbox.id/modules/stock-watchlists/v1/schemas/viewer",
+          "schema": "https://enbox.id/modules/stock-watchlists/v2/schemas/viewer",
           "dataFormats": [
             "application/json"
           ],
@@ -37690,7 +37690,7 @@
               ]
             }
           ],
-          "instrument": {
+          "stock": {
             "$size": {
               "max": 1048576
             },
@@ -37781,11 +37781,11 @@
       }
     },
     "schemas": {
-      "https://enbox.id/modules/stock-watchlists/v1/schemas/watchlist": {
+      "https://enbox.id/modules/stock-watchlists/v2/schemas/watchlist": {
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "$id": "https://enbox.id/modules/stock-watchlists/v1/schemas/watchlist",
+        "$id": "https://enbox.id/modules/stock-watchlists/v2/schemas/watchlist",
         "title": "WatchlistData",
-        "description": "Stock Watchlists: watchlist record.",
+        "description": "A named list of stocks the user follows. Stocks are saved inside it, one per ticker; never create a watchlist per stock.",
         "type": "object",
         "additionalProperties": false,
         "properties": {
@@ -37949,24 +37949,63 @@
           }
         }
       },
-      "https://enbox.id/modules/stock-watchlists/v1/schemas/instrument": {
+      "https://enbox.id/modules/stock-watchlists/v2/schemas/stock": {
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "$id": "https://enbox.id/modules/stock-watchlists/v1/schemas/instrument",
-        "title": "InstrumentData",
-        "description": "Stock Watchlists: instrument record.",
+        "$id": "https://enbox.id/modules/stock-watchlists/v2/schemas/stock",
+        "title": "StockData",
+        "description": "A stock (or fund, ETF or coin) on a watchlist: one record per ticker, saved inside its watchlist.",
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "instrument": {
-            "$ref": "#/definitions/instrumentInstrument"
+          "symbol": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Ticker symbol, for example NVDA or BRK.B."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Company or fund name."
+          },
+          "exchange": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "assetClass": {
+            "type": "string",
+            "enum": [
+              "stock",
+              "etf",
+              "fund",
+              "bond",
+              "crypto",
+              "other"
+            ]
+          },
+          "currency": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 3,
+            "pattern": "^[A-Z]{3}$"
+          },
+          "isin": {
+            "type": "string",
+            "minLength": 12,
+            "maxLength": 12,
+            "pattern": "^[A-Z]{2}[A-Z0-9]{9}[0-9]$"
           },
           "reason": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 8192
+            "maxLength": 8192,
+            "description": "Why it is on the watchlist."
           },
           "targetPrice": {
-            "$ref": "#/definitions/instrumentMoney"
+            "$ref": "#/definitions/stockMoney",
+            "description": "A price to watch for."
           },
           "state": {
             "type": "string",
@@ -37984,98 +38023,35 @@
           "research": {
             "type": "array",
             "items": {
-              "$ref": "#/definitions/instrumentRecordReference"
+              "$ref": "#/definitions/stockRecordReference"
             },
             "minItems": 0,
             "maxItems": 100
           },
           "notes": {
-            "$ref": "#/definitions/instrumentNoteText"
+            "$ref": "#/definitions/stockNoteText"
           },
           "source": {
-            "$ref": "#/definitions/instrumentSource"
+            "$ref": "#/definitions/stockSource"
           },
           "labels": {
-            "$ref": "#/definitions/instrumentLabels"
+            "$ref": "#/definitions/stockLabels"
           }
         },
         "required": [
-          "instrument",
+          "symbol",
           "state"
         ],
         "examples": [
           {
-            "instrument": {
-              "symbol": "NVDA",
-              "assetClass": "stock"
-            },
+            "symbol": "NVDA",
+            "name": "NVIDIA",
+            "assetClass": "stock",
             "state": "watching"
           }
         ],
         "definitions": {
-          "instrumentInstrument": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "symbol": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 64
-              },
-              "name": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 256
-              },
-              "isin": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 12,
-                "pattern": "^[A-Z]{2}[A-Z0-9]{9}[0-9]$"
-              },
-              "exchange": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 64
-              },
-              "currency": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 3,
-                "pattern": "^[A-Z]{3}$"
-              },
-              "assetClass": {
-                "type": "string",
-                "enum": [
-                  "stock",
-                  "etf",
-                  "fund",
-                  "bond",
-                  "crypto",
-                  "other"
-                ]
-              }
-            },
-            "required": [],
-            "anyOf": [
-              {
-                "required": [
-                  "symbol"
-                ]
-              },
-              {
-                "required": [
-                  "isin"
-                ]
-              },
-              {
-                "required": [
-                  "name"
-                ]
-              }
-            ]
-          },
-          "instrumentMoney": {
+          "stockMoney": {
             "type": "object",
             "additionalProperties": false,
             "properties": {
@@ -38098,7 +38074,7 @@
             ],
             "description": "Non-negative decimal amount in an explicitly named currency; no floating-point currency conversion."
           },
-          "instrumentRecordReference": {
+          "stockRecordReference": {
             "type": "object",
             "additionalProperties": false,
             "properties": {
@@ -38140,7 +38116,7 @@
             ],
             "description": "A DWN record link. An omitted tenantDid means the DID owning the referring record. A link grants no access."
           },
-          "instrumentSource": {
+          "stockSource": {
             "type": "object",
             "additionalProperties": false,
             "properties": {
@@ -38161,7 +38137,7 @@
                 "format": "uri"
               },
               "record": {
-                "$ref": "#/definitions/instrumentRecordReference"
+                "$ref": "#/definitions/stockRecordReference"
               },
               "conversationId": {
                 "type": "string",
@@ -38212,12 +38188,12 @@
               "kind"
             ]
           },
-          "instrumentNoteText": {
+          "stockNoteText": {
             "type": "string",
             "minLength": 0,
             "maxLength": 32768
           },
-          "instrumentLabels": {
+          "stockLabels": {
             "type": "array",
             "items": {
               "type": "string",
@@ -38229,9 +38205,9 @@
           }
         }
       },
-      "https://enbox.id/modules/stock-watchlists/v1/schemas/note": {
+      "https://enbox.id/modules/stock-watchlists/v2/schemas/note": {
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "$id": "https://enbox.id/modules/stock-watchlists/v1/schemas/note",
+        "$id": "https://enbox.id/modules/stock-watchlists/v2/schemas/note",
         "title": "NoteData",
         "description": "Stock Watchlists: note record.",
         "type": "object",
@@ -38416,24 +38392,24 @@
           }
         }
       },
-      "https://enbox.id/modules/stock-watchlists/v1/schemas/editor": {
+      "https://enbox.id/modules/stock-watchlists/v2/schemas/editor": {
         "type": "object",
         "additionalProperties": false,
         "properties": {},
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "$id": "https://enbox.id/modules/stock-watchlists/v1/schemas/editor",
+        "$id": "https://enbox.id/modules/stock-watchlists/v2/schemas/editor",
         "title": "EditorData",
         "description": "Empty role payload. Membership identity is the signed record recipient.",
         "examples": [
           {}
         ]
       },
-      "https://enbox.id/modules/stock-watchlists/v1/schemas/viewer": {
+      "https://enbox.id/modules/stock-watchlists/v2/schemas/viewer": {
         "type": "object",
         "additionalProperties": false,
         "properties": {},
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "$id": "https://enbox.id/modules/stock-watchlists/v1/schemas/viewer",
+        "$id": "https://enbox.id/modules/stock-watchlists/v2/schemas/viewer",
         "title": "ViewerData",
         "description": "Empty role payload. Membership identity is the signed record recipient.",
         "examples": [
@@ -38456,7 +38432,7 @@
       ]
     },
     "capturePaths": [
-      "watchlist/instrument",
+      "watchlist/stock",
       "watchlist"
     ]
   },

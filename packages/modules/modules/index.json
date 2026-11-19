@@ -584,7 +584,7 @@
       "id": "stock-watchlists",
       "name": "Stock Watchlists",
       "category": "Money",
-      "moduleUri": "https://enbox.id/modules/stock-watchlists/v1",
+      "moduleUri": "https://enbox.id/modules/stock-watchlists/v2",
       "definition": "stock-watchlists/definition.json",
       "catalog": "stock-watchlists/catalog.json",
       "chat": "stock-watchlists/chat.json",

@@ -1,0 +1,113 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://enbox.id/modules/stock-watchlists/v2/schemas/stock",
+  "title": "StockData",
+  "description": "A stock (or fund, ETF or coin) on a watchlist: one record per ticker, saved inside its watchlist.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "symbol": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Ticker symbol, for example NVDA or BRK.B."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Company or fund name."
+    },
+    "exchange": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "assetClass": {
+      "type": "string",
+      "enum": [
+        "stock",
+        "etf",
+        "fund",
+        "bond",
+        "crypto",
+        "other"
+      ]
+    },
+    "currency": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 3,
+      "pattern": "^[A-Z]{3}$"
+    },
+    "isin": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 12,
+      "pattern": "^[A-Z]{2}[A-Z0-9]{9}[0-9]$"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192,
+      "description": "Why it is on the watchlist."
+    },
+    "targetPrice": {
+      "$ref": "#/definitions/stockMoney",
+      "description": "A price to watch for."
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "watching",
+        "archived"
+      ]
+    },
+    "addedAt": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "format": "date-time"
+    },
+    "research": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/stockRecordReference"
+      },
+      "minItems": 0,
+      "maxItems": 100
+    },
+    "notes": {
+      "$ref": "https://enbox.id/schemas/common/note-text/v1"
+    },
+    "source": {
+      "$ref": "#/definitions/stockSource"
+    },
+    "labels": {
+      "$ref": "https://enbox.id/schemas/common/labels/v1"
+    }
+  },
+  "required": [
+    "symbol",
+    "state"
+  ],
+  "examples": [
+    {
+      "symbol": "NVDA",
+      "name": "NVIDIA",
+      "assetClass": "stock",
+      "state": "watching"
+    }
+  ],
+  "definitions": {
+    "stockMoney": {
+      "$ref": "https://enbox.id/schemas/common/money/v1"
+    },
+    "stockRecordReference": {
+      "$ref": "https://enbox.id/schemas/common/record-reference/v1"
+    },
+    "stockSource": {
+      "$ref": "https://enbox.id/schemas/common/provenance/v1"
+    }
+  }
+}
