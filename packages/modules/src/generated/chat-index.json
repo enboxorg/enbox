@@ -1963,10 +1963,10 @@
     },
     {
       "id": "stock-watchlists",
-      "module": "https://enbox.id/modules/stock-watchlists/v1",
+      "module": "https://enbox.id/modules/stock-watchlists/v2",
       "label": "Stock Watchlists",
       "category": "Money",
-      "summary": "User-directed research interest in named securities or ticker symbols.",
+      "summary": "Watchlists of stocks to follow, one record per ticker, with reasons and target prices.",
       "keywords": [
         "watchlist",
         "track these stocks",
@@ -1974,26 +1974,26 @@
         "follow this stock"
       ],
       "sensitive": false,
-      "identity": "Match the selected watchlist and qualified instrument identifiers; names alone can be ambiguous.",
+      "identity": "Match the selected watchlist and the ticker symbol (with exchange when given); company names alone can be ambiguous.",
       "exclude": [
         "Interpreting interest or a target price as owned shares."
       ],
       "paths": [
         {
-          "path": "watchlist/instrument",
-          "schemaUri": "https://enbox.id/modules/stock-watchlists/v1/schemas/instrument",
+          "path": "watchlist/stock",
+          "schemaUri": "https://enbox.id/modules/stock-watchlists/v2/schemas/stock",
           "utterance": "Keep track of XYZ, GOOG, KDP, TGT, NFLX and NVDA for me.",
-          "distinguish": "Use one entry per instrument in the selected watchlist. Never infer shares or cost basis.",
+          "distinguish": "One stock record per ticker, saved inside the chosen watchlist (create one named watchlist first if the user has none). Never create a watchlist named after a ticker, and never infer shares or cost basis.",
           "parent": {
-            "module": "https://enbox.id/modules/stock-watchlists/v1",
+            "module": "https://enbox.id/modules/stock-watchlists/v2",
             "path": "watchlist"
           }
         },
         {
           "path": "watchlist",
-          "schemaUri": "https://enbox.id/modules/stock-watchlists/v1/schemas/watchlist",
+          "schemaUri": "https://enbox.id/modules/stock-watchlists/v2/schemas/watchlist",
           "utterance": "Create a watchlist named Dividend research.",
-          "distinguish": "A new list needs a user-selected identity. A market briefing is generated output."
+          "distinguish": "Only for a list the user names or asks for. Tickers go inside a watchlist as stocks."
         }
       ]
     },

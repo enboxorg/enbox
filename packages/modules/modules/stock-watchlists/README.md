@@ -1,8 +1,8 @@
 # Stock Watchlists
 
-Instruments being watched, reasons, user-stated targets, and research references.
+Stocks the user follows, grouped into watchlists, with their reasons, target prices and research.
 
-Module URI: `https://enbox.id/modules/stock-watchlists/v1`
+Module URI: `https://enbox.id/modules/stock-watchlists/v2`
 
 Import `StockWatchlistsModule`, `StockWatchlistsDefinition`, `StockWatchlistsCodecs`, and `StockWatchlistsSchemas` from `@enbox/modules/stock-watchlists`. `StockWatchlistsCatalog` includes the actual writable paths, bundled schemas, and examples.
 
@@ -16,8 +16,8 @@ Import `StockWatchlistsModule`, `StockWatchlistsDefinition`, `StockWatchlistsCod
 | Path | Representation | Data policy | Record policy |
 | --- | --- | --- | --- |
 | `watchlist` | [JSON Schema](schemas/watchlist.json) | Encrypted | Mutable |
-| `watchlist/instrument` | [JSON Schema](schemas/instrument.json) | Encrypted | Mutable |
-| `watchlist/instrument/note` | [JSON Schema](schemas/note.json) | Encrypted | Mutable |
+| `watchlist/stock` | [JSON Schema](schemas/stock.json) | Encrypted | Mutable |
+| `watchlist/stock/note` | [JSON Schema](schemas/note.json) | Encrypted | Mutable |
 | `watchlist/editor` | [JSON Schema](schemas/editor.json) | Plaintext | Membership |
 | `watchlist/viewer` | [JSON Schema](schemas/viewer.json) | Plaintext | Membership |
 
@@ -34,8 +34,8 @@ The owner retains tenant authority. These rules describe additional authority. `
 | Path | Additional authority |
 | --- | --- |
 | `watchlist` | role watchlist/editor: read, co-update<br>role watchlist/viewer: read |
-| `watchlist/instrument` | role watchlist/editor: create, read, co-update<br>role watchlist/viewer: read |
-| `watchlist/instrument/note` | role watchlist/editor: create, read, update, delete<br>role watchlist/viewer: read |
+| `watchlist/stock` | role watchlist/editor: create, read, co-update<br>role watchlist/viewer: read |
+| `watchlist/stock/note` | role watchlist/editor: create, read, update, delete<br>role watchlist/viewer: read |
 | `watchlist/editor` | recipient of watchlist/editor: read<br>recipient of this record: co-delete |
 | `watchlist/viewer` | recipient of watchlist/viewer: read<br>recipient of this record: co-delete |
 
@@ -43,7 +43,7 @@ Immutable records reject updates. A singleton uses `$recordLimit` projection sem
 
 ## Capture contract
 
-**Identity:** Match the selected watchlist and qualified instrument identifiers; names alone can be ambiguous.
+**Identity:** Match the selected watchlist and the ticker symbol (with exchange when given); company names alone can be ambiguous.
 
 **Workflow:** Maintain research intent and authored observations; link positions only when ownership is separately established.
 

@@ -2,14 +2,15 @@
   "id": "stock-watchlists",
   "name": "Stock Watchlists",
   "category": "Money",
-  "description": "Instruments being watched, reasons, user-stated targets, and research references.",
-  "moduleUri": "https://enbox.id/modules/stock-watchlists/v1",
+  "description": "Stocks the user follows, grouped into watchlists, with their reasons, target prices and research.",
+  "moduleUri": "https://enbox.id/modules/stock-watchlists/v2",
   "exportName": "StockWatchlistsModule",
   "status": "experimental",
   "definitionFile": "definition.json",
   "examplesFile": "examples.json",
   "captureExamples": [
-    "Add NVDA to my watchlist."
+    "Add NVDA to my watchlist.",
+    "Track these stocks for me: AAPL, MSFT and TSLA."
   ],
   "dependencies": {},
   "records": [
@@ -20,33 +21,33 @@
         "application/json"
       ],
       "encryptionRequired": true,
-      "schema": "https://enbox.id/modules/stock-watchlists/v1/schemas/watchlist",
+      "schema": "https://enbox.id/modules/stock-watchlists/v2/schemas/watchlist",
       "schemaFile": "schemas/watchlist.json",
       "role": false,
       "immutable": false,
       "singleton": false
     },
     {
-      "path": "watchlist/instrument",
-      "type": "instrument",
+      "path": "watchlist/stock",
+      "type": "stock",
       "dataFormats": [
         "application/json"
       ],
       "encryptionRequired": true,
-      "schema": "https://enbox.id/modules/stock-watchlists/v1/schemas/instrument",
-      "schemaFile": "schemas/instrument.json",
+      "schema": "https://enbox.id/modules/stock-watchlists/v2/schemas/stock",
+      "schemaFile": "schemas/stock.json",
       "role": false,
       "immutable": false,
       "singleton": false
     },
     {
-      "path": "watchlist/instrument/note",
+      "path": "watchlist/stock/note",
       "type": "note",
       "dataFormats": [
         "application/json"
       ],
       "encryptionRequired": true,
-      "schema": "https://enbox.id/modules/stock-watchlists/v1/schemas/note",
+      "schema": "https://enbox.id/modules/stock-watchlists/v2/schemas/note",
       "schemaFile": "schemas/note.json",
       "role": false,
       "immutable": false,
@@ -59,7 +60,7 @@
         "application/json"
       ],
       "encryptionRequired": false,
-      "schema": "https://enbox.id/modules/stock-watchlists/v1/schemas/editor",
+      "schema": "https://enbox.id/modules/stock-watchlists/v2/schemas/editor",
       "schemaFile": "schemas/editor.json",
       "role": true,
       "immutable": true,
@@ -72,7 +73,7 @@
         "application/json"
       ],
       "encryptionRequired": false,
-      "schema": "https://enbox.id/modules/stock-watchlists/v1/schemas/viewer",
+      "schema": "https://enbox.id/modules/stock-watchlists/v2/schemas/viewer",
       "schemaFile": "schemas/viewer.json",
       "role": true,
       "immutable": true,
@@ -80,7 +81,7 @@
     }
   ],
   "capture": {
-    "identity": "Match the selected watchlist and qualified instrument identifiers; names alone can be ambiguous.",
+    "identity": "Match the selected watchlist and the ticker symbol (with exchange when given); company names alone can be ambiguous.",
     "exclude": [
       "Interpreting interest or a target price as owned shares."
     ],

@@ -5,10 +5,10 @@
   "targets": [
    {
     "id": "stock-watchlists",
-    "path": "watchlist/instrument"
+    "path": "watchlist/stock"
    }
   ],
-  "because": "Select a watchlist. Prepare one entry per supplied ticker. Ask if the market or instrument is ambiguous."
+  "because": "Select a watchlist. Prepare one stock record per supplied ticker inside it. Ask if the market or listing is ambiguous."
  },
  {
   "text": "As of 2026-11-16T12:00:00Z I own 10 NVDA shares in my brokerage account.",

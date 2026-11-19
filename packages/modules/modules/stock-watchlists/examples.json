@@ -7,18 +7,17 @@
     }
   },
   {
-    "path": "watchlist/instrument",
+    "path": "watchlist/stock",
     "encoding": "json",
     "data": {
-      "instrument": {
-        "symbol": "NVDA",
-        "assetClass": "stock"
-      },
+      "symbol": "NVDA",
+      "name": "NVIDIA",
+      "assetClass": "stock",
       "state": "watching"
     }
   },
   {
-    "path": "watchlist/instrument/note",
+    "path": "watchlist/stock/note",
     "encoding": "json",
     "data": {
       "headline": "Research question",
