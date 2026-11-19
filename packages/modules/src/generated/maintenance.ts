@@ -1203,7 +1203,7 @@ export const MaintenanceCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'maintenance',
     name            : 'Maintenance',
-    category        : 'Home and belongings',
+    category        : 'Home',
     description     : 'Service plans, repairs, inspections, replaced parts, costs, and history linked to belongings or vehicles.',
     uri             : 'https://enbox.id/modules/maintenance/v1',
     exportName      : 'MaintenanceModule',

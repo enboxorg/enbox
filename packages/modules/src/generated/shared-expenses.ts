@@ -1021,7 +1021,7 @@ export const SharedExpensesCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'shared-expenses',
     name            : 'Shared Expenses',
-    category        : 'Money and investing',
+    category        : 'Money',
     description     : 'Participants, shared costs, allocation shares, and settlements.',
     uri             : 'https://enbox.id/modules/shared-expenses/v1',
     exportName      : 'SharedExpensesModule',

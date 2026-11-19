@@ -3,7 +3,7 @@
     {
       "id": "belongings",
       "name": "Belongings",
-      "category": "Home and belongings",
+      "category": "Home",
       "moduleUri": "https://enbox.id/modules/belongings/v1",
       "definition": "belongings/definition.json",
       "catalog": "belongings/catalog.json",
@@ -13,7 +13,7 @@
     {
       "id": "bills",
       "name": "Bills",
-      "category": "Money and investing",
+      "category": "Money",
       "moduleUri": "https://enbox.id/modules/bills/v1",
       "definition": "bills/definition.json",
       "catalog": "bills/catalog.json",
@@ -23,7 +23,7 @@
     {
       "id": "bookmarks",
       "name": "Bookmarks",
-      "category": "General personal records",
+      "category": "Notes and media",
       "moduleUri": "https://enbox.id/modules/bookmarks/v1",
       "definition": "bookmarks/definition.json",
       "catalog": "bookmarks/catalog.json",
@@ -33,7 +33,7 @@
     {
       "id": "budgets",
       "name": "Budgets",
-      "category": "Money and investing",
+      "category": "Money",
       "moduleUri": "https://enbox.id/modules/budgets/v1",
       "definition": "budgets/definition.json",
       "catalog": "budgets/catalog.json",
@@ -43,7 +43,7 @@
     {
       "id": "cards-passes",
       "name": "Cards and Passes",
-      "category": "Travel and outdoors",
+      "category": "Travel",
       "moduleUri": "https://enbox.id/modules/cards-passes/v1",
       "definition": "cards-passes/definition.json",
       "catalog": "cards-passes/catalog.json",
@@ -63,7 +63,7 @@
     {
       "id": "collaboration",
       "name": "Collaboration",
-      "category": "General personal records",
+      "category": "Platform",
       "moduleUri": "https://enbox.id/modules/collaboration/v1",
       "definition": "collaboration/definition.json",
       "catalog": "collaboration/catalog.json",
@@ -73,7 +73,7 @@
     {
       "id": "connect",
       "name": "Connect",
-      "category": "Identity and digital life",
+      "category": "Platform",
       "moduleUri": "https://identity.foundation/modules/connect",
       "definition": "connect/definition.json",
       "catalog": "connect/catalog.json",
@@ -83,7 +83,7 @@
     {
       "id": "contacts",
       "name": "Contacts",
-      "category": "People and personal life",
+      "category": "People and identity",
       "moduleUri": "https://enbox.id/modules/contacts/v1",
       "definition": "contacts/definition.json",
       "catalog": "contacts/catalog.json",
@@ -93,7 +93,7 @@
     {
       "id": "conversations",
       "name": "Conversations",
-      "category": "People and personal life",
+      "category": "Platform",
       "moduleUri": "https://enbox.id/modules/conversations/v1",
       "definition": "conversations/definition.json",
       "catalog": "conversations/catalog.json",
@@ -103,7 +103,7 @@
     {
       "id": "credentials",
       "name": "Credentials",
-      "category": "Identity and digital life",
+      "category": "Platform",
       "moduleUri": "https://enbox.id/modules/credentials/v1",
       "definition": "credentials/definition.json",
       "catalog": "credentials/catalog.json",
@@ -113,7 +113,7 @@
     {
       "id": "cycle-tracking",
       "name": "Cycle Tracking",
-      "category": "Health and fitness",
+      "category": "Health",
       "moduleUri": "https://enbox.id/modules/cycle-tracking/v1",
       "definition": "cycle-tracking/definition.json",
       "catalog": "cycle-tracking/catalog.json",
@@ -123,7 +123,7 @@
     {
       "id": "debts-loans",
       "name": "Debts and Loans",
-      "category": "Money and investing",
+      "category": "Money",
       "moduleUri": "https://enbox.id/modules/debts-loans/v1",
       "definition": "debts-loans/definition.json",
       "catalog": "debts-loans/catalog.json",
@@ -133,7 +133,7 @@
     {
       "id": "devices",
       "name": "Devices",
-      "category": "Identity and digital life",
+      "category": "Home",
       "moduleUri": "https://enbox.id/modules/devices/v1",
       "definition": "devices/definition.json",
       "catalog": "devices/catalog.json",
@@ -143,7 +143,7 @@
     {
       "id": "events",
       "name": "Events",
-      "category": "People and personal life",
+      "category": "Plans and tasks",
       "moduleUri": "https://enbox.id/modules/events/v1",
       "definition": "events/definition.json",
       "catalog": "events/catalog.json",
@@ -151,9 +151,19 @@
       "examples": "events/examples.json"
     },
     {
+      "id": "expenses",
+      "name": "Expenses",
+      "category": "Money",
+      "moduleUri": "https://enbox.id/modules/expenses/v1",
+      "definition": "expenses/definition.json",
+      "catalog": "expenses/catalog.json",
+      "chat": "expenses/chat.json",
+      "examples": "expenses/examples.json"
+    },
+    {
       "id": "files",
       "name": "Files",
-      "category": "General personal records",
+      "category": "Platform",
       "moduleUri": "https://enbox.id/modules/files/v1",
       "definition": "files/definition.json",
       "catalog": "files/catalog.json",
@@ -163,7 +173,7 @@
     {
       "id": "financial-accounts",
       "name": "Financial Accounts",
-      "category": "Money and investing",
+      "category": "Money",
       "moduleUri": "https://enbox.id/modules/financial-accounts/v1",
       "definition": "financial-accounts/definition.json",
       "catalog": "financial-accounts/catalog.json",
@@ -173,7 +183,7 @@
     {
       "id": "flashcards",
       "name": "Flashcards",
-      "category": "Media and learning",
+      "category": "Work and learning",
       "moduleUri": "https://enbox.id/modules/flashcards/v1",
       "definition": "flashcards/definition.json",
       "catalog": "flashcards/catalog.json",
@@ -203,7 +213,7 @@
     {
       "id": "goals",
       "name": "Goals",
-      "category": "People and personal life",
+      "category": "Plans and tasks",
       "moduleUri": "https://enbox.id/modules/goals/v1",
       "definition": "goals/definition.json",
       "catalog": "goals/catalog.json",
@@ -223,7 +233,7 @@
     {
       "id": "habits",
       "name": "Habits",
-      "category": "People and personal life",
+      "category": "Plans and tasks",
       "moduleUri": "https://enbox.id/modules/habits/v1",
       "definition": "habits/definition.json",
       "catalog": "habits/catalog.json",
@@ -233,7 +243,7 @@
     {
       "id": "health-profile",
       "name": "Health Profile",
-      "category": "Health and fitness",
+      "category": "Health",
       "moduleUri": "https://enbox.id/modules/health-profile/v1",
       "definition": "health-profile/definition.json",
       "catalog": "health-profile/catalog.json",
@@ -243,7 +253,7 @@
     {
       "id": "housing",
       "name": "Housing",
-      "category": "Home and belongings",
+      "category": "Home",
       "moduleUri": "https://enbox.id/modules/housing/v1",
       "definition": "housing/definition.json",
       "catalog": "housing/catalog.json",
@@ -253,7 +263,7 @@
     {
       "id": "identity-documents",
       "name": "Identity Documents",
-      "category": "Identity and digital life",
+      "category": "People and identity",
       "moduleUri": "https://enbox.id/modules/identity-documents/v1",
       "definition": "identity-documents/definition.json",
       "catalog": "identity-documents/catalog.json",
@@ -263,7 +273,7 @@
     {
       "id": "insurance",
       "name": "Insurance",
-      "category": "Identity and digital life",
+      "category": "Money",
       "moduleUri": "https://enbox.id/modules/insurance/v1",
       "definition": "insurance/definition.json",
       "catalog": "insurance/catalog.json",
@@ -273,7 +283,7 @@
     {
       "id": "investment-holdings",
       "name": "Investment Holdings",
-      "category": "Money and investing",
+      "category": "Money",
       "moduleUri": "https://enbox.id/modules/investment-holdings/v1",
       "definition": "investment-holdings/definition.json",
       "catalog": "investment-holdings/catalog.json",
@@ -281,9 +291,19 @@
       "examples": "investment-holdings/examples.json"
     },
     {
+      "id": "journal",
+      "name": "Journal",
+      "category": "Notes and media",
+      "moduleUri": "https://enbox.id/modules/journal/v1",
+      "definition": "journal/definition.json",
+      "catalog": "journal/catalog.json",
+      "chat": "journal/chat.json",
+      "examples": "journal/examples.json"
+    },
+    {
       "id": "learning-plans",
       "name": "Learning Plans",
-      "category": "Media and learning",
+      "category": "Work and learning",
       "moduleUri": "https://enbox.id/modules/learning-plans/v1",
       "definition": "learning-plans/definition.json",
       "catalog": "learning-plans/catalog.json",
@@ -293,7 +313,7 @@
     {
       "id": "maintenance",
       "name": "Maintenance",
-      "category": "Home and belongings",
+      "category": "Home",
       "moduleUri": "https://enbox.id/modules/maintenance/v1",
       "definition": "maintenance/definition.json",
       "catalog": "maintenance/catalog.json",
@@ -313,7 +333,7 @@
     {
       "id": "measurements",
       "name": "Measurements",
-      "category": "Health and fitness",
+      "category": "Health",
       "moduleUri": "https://enbox.id/modules/measurements/v1",
       "definition": "measurements/definition.json",
       "catalog": "measurements/catalog.json",
@@ -323,7 +343,7 @@
     {
       "id": "media-library",
       "name": "Media Library",
-      "category": "Media and learning",
+      "category": "Notes and media",
       "moduleUri": "https://enbox.id/modules/media-library/v1",
       "definition": "media-library/definition.json",
       "catalog": "media-library/catalog.json",
@@ -333,7 +353,7 @@
     {
       "id": "medical-records",
       "name": "Medical Records",
-      "category": "Health and fitness",
+      "category": "Health",
       "moduleUri": "https://enbox.id/modules/medical-records/v1",
       "definition": "medical-records/definition.json",
       "catalog": "medical-records/catalog.json",
@@ -343,7 +363,7 @@
     {
       "id": "medications",
       "name": "Medications",
-      "category": "Health and fitness",
+      "category": "Health",
       "moduleUri": "https://enbox.id/modules/medications/v1",
       "definition": "medications/definition.json",
       "catalog": "medications/catalog.json",
@@ -353,7 +373,7 @@
     {
       "id": "mood",
       "name": "Mood",
-      "category": "Health and fitness",
+      "category": "Health",
       "moduleUri": "https://enbox.id/modules/mood/v1",
       "definition": "mood/definition.json",
       "catalog": "mood/catalog.json",
@@ -363,7 +383,7 @@
     {
       "id": "notebook",
       "name": "Notebook",
-      "category": "General personal records",
+      "category": "Notes and media",
       "moduleUri": "https://enbox.id/modules/notebook/v1",
       "definition": "notebook/definition.json",
       "catalog": "notebook/catalog.json",
@@ -373,7 +393,7 @@
     {
       "id": "notebook-realtime",
       "name": "Notebook Realtime",
-      "category": "General personal records",
+      "category": "Platform",
       "moduleUri": "https://enbox.id/modules/notebook-realtime/v1",
       "definition": "notebook-realtime/definition.json",
       "catalog": "notebook-realtime/catalog.json",
@@ -383,7 +403,7 @@
     {
       "id": "online-accounts",
       "name": "Online Accounts",
-      "category": "Identity and digital life",
+      "category": "People and identity",
       "moduleUri": "https://enbox.id/modules/online-accounts/v1",
       "definition": "online-accounts/definition.json",
       "catalog": "online-accounts/catalog.json",
@@ -393,7 +413,7 @@
     {
       "id": "packing",
       "name": "Packing",
-      "category": "Travel and outdoors",
+      "category": "Travel",
       "moduleUri": "https://enbox.id/modules/packing/v1",
       "definition": "packing/definition.json",
       "catalog": "packing/catalog.json",
@@ -413,7 +433,7 @@
     {
       "id": "personal-projects",
       "name": "Personal Projects",
-      "category": "People and personal life",
+      "category": "Plans and tasks",
       "moduleUri": "https://enbox.id/modules/personal-projects/v1",
       "definition": "personal-projects/definition.json",
       "catalog": "personal-projects/catalog.json",
@@ -423,7 +443,7 @@
     {
       "id": "pet-care",
       "name": "Pet Care",
-      "category": "Home and belongings",
+      "category": "Home",
       "moduleUri": "https://enbox.id/modules/pet-care/v1",
       "definition": "pet-care/definition.json",
       "catalog": "pet-care/catalog.json",
@@ -433,7 +453,7 @@
     {
       "id": "places",
       "name": "Places",
-      "category": "Travel and outdoors",
+      "category": "Travel",
       "moduleUri": "https://enbox.id/modules/places/v1",
       "definition": "places/definition.json",
       "catalog": "places/catalog.json",
@@ -443,7 +463,7 @@
     {
       "id": "plants",
       "name": "Plants",
-      "category": "Home and belongings",
+      "category": "Home",
       "moduleUri": "https://enbox.id/modules/plants/v1",
       "definition": "plants/definition.json",
       "catalog": "plants/catalog.json",
@@ -453,7 +473,7 @@
     {
       "id": "preferences",
       "name": "Preferences",
-      "category": "Identity and digital life",
+      "category": "People and identity",
       "moduleUri": "https://identity.foundation/modules/preferences",
       "definition": "preferences/definition.json",
       "catalog": "preferences/catalog.json",
@@ -463,7 +483,7 @@
     {
       "id": "profile",
       "name": "Profiles",
-      "category": "Identity and digital life",
+      "category": "People and identity",
       "moduleUri": "https://identity.foundation/modules/profile",
       "definition": "profile/definition.json",
       "catalog": "profile/catalog.json",
@@ -483,7 +503,7 @@
     {
       "id": "receipts",
       "name": "Receipts",
-      "category": "Money and investing",
+      "category": "Money",
       "moduleUri": "https://enbox.id/modules/receipts/v1",
       "definition": "receipts/definition.json",
       "catalog": "receipts/catalog.json",
@@ -503,7 +523,7 @@
     {
       "id": "relationships",
       "name": "Relationships",
-      "category": "People and personal life",
+      "category": "Platform",
       "moduleUri": "https://enbox.id/modules/relationships/v1",
       "definition": "relationships/definition.json",
       "catalog": "relationships/catalog.json",
@@ -513,7 +533,7 @@
     {
       "id": "reservations",
       "name": "Reservations",
-      "category": "Travel and outdoors",
+      "category": "Travel",
       "moduleUri": "https://enbox.id/modules/reservations/v1",
       "definition": "reservations/definition.json",
       "catalog": "reservations/catalog.json",
@@ -523,7 +543,7 @@
     {
       "id": "routes",
       "name": "Routes",
-      "category": "Travel and outdoors",
+      "category": "Travel",
       "moduleUri": "https://enbox.id/modules/routes/v1",
       "definition": "routes/definition.json",
       "catalog": "routes/catalog.json",
@@ -533,7 +553,7 @@
     {
       "id": "shared-expenses",
       "name": "Shared Expenses",
-      "category": "Money and investing",
+      "category": "Money",
       "moduleUri": "https://enbox.id/modules/shared-expenses/v1",
       "definition": "shared-expenses/definition.json",
       "catalog": "shared-expenses/catalog.json",
@@ -553,7 +573,7 @@
     {
       "id": "sleep",
       "name": "Sleep",
-      "category": "Health and fitness",
+      "category": "Health",
       "moduleUri": "https://enbox.id/modules/sleep/v1",
       "definition": "sleep/definition.json",
       "catalog": "sleep/catalog.json",
@@ -563,7 +583,7 @@
     {
       "id": "stock-watchlists",
       "name": "Stock Watchlists",
-      "category": "Money and investing",
+      "category": "Money",
       "moduleUri": "https://enbox.id/modules/stock-watchlists/v1",
       "definition": "stock-watchlists/definition.json",
       "catalog": "stock-watchlists/catalog.json",
@@ -573,7 +593,7 @@
     {
       "id": "subscriptions",
       "name": "Subscriptions",
-      "category": "Money and investing",
+      "category": "Money",
       "moduleUri": "https://enbox.id/modules/subscriptions/v1",
       "definition": "subscriptions/definition.json",
       "catalog": "subscriptions/catalog.json",
@@ -583,7 +603,7 @@
     {
       "id": "symptoms",
       "name": "Symptoms",
-      "category": "Health and fitness",
+      "category": "Health",
       "moduleUri": "https://enbox.id/modules/symptoms/v1",
       "definition": "symptoms/definition.json",
       "catalog": "symptoms/catalog.json",
@@ -593,7 +613,7 @@
     {
       "id": "tasks",
       "name": "Tasks",
-      "category": "General personal records",
+      "category": "Plans and tasks",
       "moduleUri": "https://enbox.id/modules/tasks/v1",
       "definition": "tasks/definition.json",
       "catalog": "tasks/catalog.json",
@@ -603,7 +623,7 @@
     {
       "id": "time-entries",
       "name": "Time Entries",
-      "category": "General personal records",
+      "category": "Work and learning",
       "moduleUri": "https://enbox.id/modules/time-entries/v1",
       "definition": "time-entries/definition.json",
       "catalog": "time-entries/catalog.json",
@@ -613,7 +633,7 @@
     {
       "id": "transactions",
       "name": "Transactions",
-      "category": "Money and investing",
+      "category": "Money",
       "moduleUri": "https://enbox.id/modules/transactions/v1",
       "definition": "transactions/definition.json",
       "catalog": "transactions/catalog.json",
@@ -623,7 +643,7 @@
     {
       "id": "trips",
       "name": "Trips",
-      "category": "Travel and outdoors",
+      "category": "Travel",
       "moduleUri": "https://enbox.id/modules/trips/v1",
       "definition": "trips/definition.json",
       "catalog": "trips/catalog.json",
@@ -633,7 +653,7 @@
     {
       "id": "utilities",
       "name": "Utilities",
-      "category": "Home and belongings",
+      "category": "Home",
       "moduleUri": "https://enbox.id/modules/utilities/v1",
       "definition": "utilities/definition.json",
       "catalog": "utilities/catalog.json",
@@ -643,7 +663,7 @@
     {
       "id": "vehicles",
       "name": "Vehicles",
-      "category": "Home and belongings",
+      "category": "Home",
       "moduleUri": "https://enbox.id/modules/vehicles/v1",
       "definition": "vehicles/definition.json",
       "catalog": "vehicles/catalog.json",
@@ -653,7 +673,7 @@
     {
       "id": "warranties",
       "name": "Warranties",
-      "category": "Home and belongings",
+      "category": "Home",
       "moduleUri": "https://enbox.id/modules/warranties/v1",
       "definition": "warranties/definition.json",
       "catalog": "warranties/catalog.json",
@@ -663,7 +683,7 @@
     {
       "id": "workouts",
       "name": "Workouts",
-      "category": "Health and fitness",
+      "category": "Health",
       "moduleUri": "https://enbox.id/modules/workouts/v1",
       "definition": "workouts/definition.json",
       "catalog": "workouts/catalog.json",

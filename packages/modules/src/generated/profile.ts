@@ -94,7 +94,7 @@ export const ProfileCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'profile',
     name            : 'Profiles',
-    category        : 'Identity and digital life',
+    category        : 'People and identity',
     description     : 'The user\'s self-authored display identity, biography, images, and links.',
     uri             : 'https://identity.foundation/modules/profile',
     exportName      : 'ProfileModule',

@@ -9,25 +9,42 @@
     "name": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 256
+      "maxLength": 256,
+      "description": "What the budget covers, for example \"Household\" or \"January\"."
     },
     "startsOn": {
       "type": "string",
       "minLength": 1,
       "maxLength": 10,
-      "format": "date"
+      "format": "date",
+      "description": "The first day of a budget for a fixed period."
     },
     "endsOn": {
       "type": "string",
       "minLength": 1,
       "maxLength": 10,
-      "format": "date"
+      "format": "date",
+      "description": "The last day of a budget for a fixed period."
+    },
+    "repeats": {
+      "type": "string",
+      "enum": [
+        "weekly",
+        "monthly",
+        "quarterly",
+        "yearly"
+      ],
+      "description": "How often the budget starts over. A repeating budget needs no end date."
     },
     "currency": {
       "type": "string",
       "minLength": 1,
       "maxLength": 3,
-      "pattern": "^[A-Z]{3}$"
+      "pattern": "^[A-Z]{3}$",
+      "description": "The ISO currency code every limit in this budget uses."
+    },
+    "limit": {
+      "$ref": "#/definitions/budgetMoney"
     },
     "incomeTarget": {
       "$ref": "#/definitions/budgetMoney"
@@ -52,11 +69,18 @@
   },
   "required": [
     "name",
-    "startsOn",
-    "endsOn",
     "currency"
   ],
   "examples": [
+    {
+      "name": "Food",
+      "repeats": "monthly",
+      "currency": "USD",
+      "limit": {
+        "amount": "1200",
+        "currency": "USD"
+      }
+    },
     {
       "name": "January",
       "startsOn": "2026-01-01",

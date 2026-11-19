@@ -1,15 +1,15 @@
 {
   "id": "budgets",
   "name": "Budgets",
-  "category": "Money and investing",
-  "description": "Period-based spending plans, category allocations, and planned limits.",
+  "category": "Money",
+  "description": "Spending plans with category limits, repeating monthly or covering a fixed period.",
   "moduleUri": "https://enbox.id/modules/budgets/v1",
   "exportName": "BudgetsModule",
   "status": "experimental",
   "definitionFile": "definition.json",
   "examplesFile": "examples.json",
   "captureExamples": [
-    "Keep my dining-out budget at \u00a3150 this month."
+    "Keep my food budget at $1,200 a month."
   ],
   "dependencies": {},
   "records": [

@@ -906,7 +906,7 @@ export const HousingCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'housing',
     name            : 'Housing',
-    category        : 'Home and belongings',
+    category        : 'Home',
     description     : 'Homes, address history, occupancy, leases, rent/deposit details, and document references.',
     uri             : 'https://enbox.id/modules/housing/v1',
     exportName      : 'HousingModule',

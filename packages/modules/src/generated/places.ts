@@ -546,7 +546,7 @@ export const PlacesCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'places',
     name            : 'Places',
-    category        : 'Travel and outdoors',
+    category        : 'Travel',
     description     : 'Saved locations, addresses, coordinates, and personal annotations.',
     uri             : 'https://enbox.id/modules/places/v1',
     exportName      : 'PlacesModule',

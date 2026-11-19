@@ -1514,7 +1514,7 @@ export const PreferencesCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'preferences',
     name            : 'Preferences',
-    category        : 'Identity and digital life',
+    category        : 'People and identity',
     description     : 'Explicit locale, accessibility, appearance, communication, and selected domain preferences.',
     uri             : 'https://identity.foundation/modules/preferences',
     exportName      : 'PreferencesModule',

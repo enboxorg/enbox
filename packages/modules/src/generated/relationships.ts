@@ -809,7 +809,7 @@ export const RelationshipsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'relationships',
     name            : 'Relationships',
-    category        : 'People and personal life',
+    category        : 'Platform',
     description     : 'Explicit social connections, follows, requests/acceptances, blocks, and mutes.',
     uri             : 'https://enbox.id/modules/relationships/v1',
     exportName      : 'RelationshipsModule',

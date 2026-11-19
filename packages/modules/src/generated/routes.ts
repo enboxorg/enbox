@@ -1035,7 +1035,7 @@ export const RoutesCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'routes',
     name            : 'Routes',
-    category        : 'Travel and outdoors',
+    category        : 'Travel',
     description     : 'Planned routes or recorded tracks, waypoints, travel mode, and relevant geometry.',
     uri             : 'https://enbox.id/modules/routes/v1',
     exportName      : 'RoutesModule',

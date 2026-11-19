@@ -954,7 +954,7 @@ export const StockWatchlistsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'stock-watchlists',
     name            : 'Stock Watchlists',
-    category        : 'Money and investing',
+    category        : 'Money',
     description     : 'Instruments being watched, reasons, user-stated targets, and research references.',
     uri             : 'https://enbox.id/modules/stock-watchlists/v1',
     exportName      : 'StockWatchlistsModule',

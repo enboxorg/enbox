@@ -910,7 +910,7 @@ export const BookmarksCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'bookmarks',
     name            : 'Bookmarks',
-    category        : 'General personal records',
+    category        : 'Notes and media',
     description     : 'Saved web/DID-relative references, annotations, folders, and ordered entries.',
     uri             : 'https://enbox.id/modules/bookmarks/v1',
     exportName      : 'BookmarksModule',

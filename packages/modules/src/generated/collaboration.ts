@@ -207,7 +207,7 @@ export const CollaborationCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'collaboration',
     name            : 'Collaboration',
-    category        : 'General personal records',
+    category        : 'Platform',
     description     : 'An optional shared context and membership roster for independently installed feature modules.',
     uri             : 'https://enbox.id/modules/collaboration/v1',
     exportName      : 'CollaborationModule',

@@ -781,7 +781,7 @@ export const LearningPlansCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'learning-plans',
     name            : 'Learning Plans',
-    category        : 'Media and learning',
+    category        : 'Work and learning',
     description     : 'Learning objectives, resources/courses, planned study, and progress evidence.',
     uri             : 'https://enbox.id/modules/learning-plans/v1',
     exportName      : 'LearningPlansModule',

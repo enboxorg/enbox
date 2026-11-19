@@ -295,7 +295,7 @@ export const FinancialAccountsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'financial-accounts',
     name            : 'Financial Accounts',
-    category        : 'Money and investing',
+    category        : 'Money',
     description     : 'Financial account identity shared by ledger and portfolio applications.',
     uri             : 'https://enbox.id/modules/financial-accounts/v1',
     exportName      : 'FinancialAccountsModule',

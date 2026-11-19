@@ -425,7 +425,7 @@ export const FilesCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'files',
     name            : 'Files',
-    category        : 'General personal records',
+    category        : 'Platform',
     description     : 'File identity, metadata, content, and independently managed attachments.',
     uri             : 'https://enbox.id/modules/files/v1',
     exportName      : 'FilesModule',

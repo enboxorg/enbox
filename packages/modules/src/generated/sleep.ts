@@ -328,7 +328,7 @@ export const SleepCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'sleep',
     name            : 'Sleep',
-    category        : 'Health and fitness',
+    category        : 'Health',
     description     : 'Sleep sessions, bedtime/wake times, interruptions, and reported quality.',
     uri             : 'https://enbox.id/modules/sleep/v1',
     exportName      : 'SleepModule',

@@ -1,7 +1,7 @@
 {
   "id": "maintenance",
   "name": "Maintenance",
-  "category": "Home and belongings",
+  "category": "Home",
   "description": "Service plans, repairs, inspections, replaced parts, costs, and history linked to belongings or vehicles.",
   "moduleUri": "https://enbox.id/modules/maintenance/v1",
   "exportName": "MaintenanceModule",

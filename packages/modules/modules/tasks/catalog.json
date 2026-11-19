@@ -1,7 +1,7 @@
 {
   "id": "tasks",
   "name": "Tasks",
-  "category": "General personal records",
+  "category": "Plans and tasks",
   "description": "Actions, deadlines, completion state, and native alert/checklist data.",
   "moduleUri": "https://enbox.id/modules/tasks/v1",
   "exportName": "TasksModule",

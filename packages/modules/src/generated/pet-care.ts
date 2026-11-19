@@ -1022,7 +1022,7 @@ export const PetCareCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'pet-care',
     name            : 'Pet Care',
-    category        : 'Home and belongings',
+    category        : 'Home',
     description     : 'Pets, care routines, vet visits, and health-document references.',
     uri             : 'https://enbox.id/modules/pet-care/v1',
     exportName      : 'PetCareModule',

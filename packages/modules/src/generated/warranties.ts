@@ -831,7 +831,7 @@ export const WarrantiesCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'warranties',
     name            : 'Warranties',
-    category        : 'Home and belongings',
+    category        : 'Home',
     description     : 'Coverage terms, covered items, dates, providers, claim references, and evidence.',
     uri             : 'https://enbox.id/modules/warranties/v1',
     exportName      : 'WarrantiesModule',

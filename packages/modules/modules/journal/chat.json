@@ -1,0 +1,20 @@
+{
+  "summary": "Dated journal entries the user asks to keep, in their own words.",
+  "targets": [
+    {
+      "path": "entry",
+      "utterance": "Add to my journal: today I finally finished the garden fence.",
+      "distinguish": "Keep the user's wording. A mood or energy rating goes to Mood, a durable fact about the user is a memory, and an action to take is a Task."
+    }
+  ],
+  "hints": {
+    "keywords": [
+      "journal",
+      "diary",
+      "dear diary",
+      "reflection",
+      "today I"
+    ],
+    "sensitive": true
+  }
+}

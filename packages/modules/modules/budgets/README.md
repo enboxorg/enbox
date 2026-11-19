@@ -1,6 +1,6 @@
 # Budgets
 
-Period-based spending plans, category allocations, and planned limits.
+Spending plans with category limits, repeating monthly or covering a fixed period.
 
 Module URI: `https://enbox.id/modules/budgets/v1`
 

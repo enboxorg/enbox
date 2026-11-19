@@ -1104,7 +1104,7 @@ export const BillsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'bills',
     name            : 'Bills',
-    category        : 'Money and investing',
+    category        : 'Money',
     description     : 'Amounts owed, payees, due dates, recurrence, and payment state.',
     uri             : 'https://enbox.id/modules/bills/v1',
     exportName      : 'BillsModule',

@@ -59,7 +59,7 @@ Immutable records reject updates. A singleton uses `$recordLimit` projection sem
 
 **Workflow:** Update owner-managed page metadata and append @enbox/crdt frames; use the notesd attachment envelope for page-owned files.
 
-**Exclude:** A second flat note format or raw Markdown in the delta path.
+**Exclude:** A second flat note format or raw Markdown in the delta path. Structured items such as amounts, dates, contacts or tasks; save them to their own collections.
 
 ## Use
 

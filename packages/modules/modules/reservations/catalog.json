@@ -1,7 +1,7 @@
 {
   "id": "reservations",
   "name": "Reservations",
-  "category": "Travel and outdoors",
+  "category": "Travel",
   "description": "Personal flight, rail, lodging, rental, and activity confirmations and changes.",
   "moduleUri": "https://enbox.id/modules/reservations/v1",
   "exportName": "ReservationsModule",

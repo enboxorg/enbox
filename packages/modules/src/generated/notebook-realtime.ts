@@ -183,7 +183,7 @@ export const NotebookRealtimeCatalog: ModuleCatalogEntry = {
   ...{
     id       : 'notebook-realtime',
     name     : 'Notebook Realtime',
-    category : 'General personal records',
+    category : 'Platform',
     description:
       'Optional live collaboration attached to an existing notebook page. Owner-managed encrypted rendezvous metadata and writer-authored session records reuse notebook page roles.',
     uri             : 'https://enbox.id/modules/notebook-realtime/v1',

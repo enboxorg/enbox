@@ -1,7 +1,7 @@
 {
   "id": "profile",
   "name": "Profiles",
-  "category": "Identity and digital life",
+  "category": "People and identity",
   "description": "The user's self-authored display identity, biography, images, and links.",
   "moduleUri": "https://identity.foundation/modules/profile",
   "exportName": "ProfileModule",

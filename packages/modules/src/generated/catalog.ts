@@ -31,6 +31,8 @@ import { DevicesCatalog } from './devices.js';
 import { DevicesModule } from './devices.js';
 import { EventsCatalog } from './events.js';
 import { EventsModule } from './events.js';
+import { ExpensesCatalog } from './expenses.js';
+import { ExpensesModule } from './expenses.js';
 import { FilesCatalog } from './files.js';
 import { FilesModule } from './files.js';
 import { FinancialAccountsCatalog } from './financial-accounts.js';
@@ -57,6 +59,8 @@ import { InsuranceCatalog } from './insurance.js';
 import { InsuranceModule } from './insurance.js';
 import { InvestmentHoldingsCatalog } from './investment-holdings.js';
 import { InvestmentHoldingsModule } from './investment-holdings.js';
+import { JournalCatalog } from './journal.js';
+import { JournalModule } from './journal.js';
 import { LearningPlansCatalog } from './learning-plans.js';
 import { LearningPlansModule } from './learning-plans.js';
 import { MaintenanceCatalog } from './maintenance.js';
@@ -152,6 +156,7 @@ export const moduleCatalog: readonly ModuleCatalogEntry[] = Object.freeze([
   DebtsLoansCatalog,
   DevicesCatalog,
   EventsCatalog,
+  ExpensesCatalog,
   FilesCatalog,
   FinancialAccountsCatalog,
   FlashcardsCatalog,
@@ -165,6 +170,7 @@ export const moduleCatalog: readonly ModuleCatalogEntry[] = Object.freeze([
   IdentityDocumentsCatalog,
   InsuranceCatalog,
   InvestmentHoldingsCatalog,
+  JournalCatalog,
   LearningPlansCatalog,
   MaintenanceCatalog,
   MealPlansCatalog,
@@ -221,6 +227,7 @@ export const standardModules: readonly TypedModule[] = Object.freeze([
   DebtsLoansModule,
   DevicesModule,
   EventsModule,
+  ExpensesModule,
   FilesModule,
   FinancialAccountsModule,
   FlashcardsModule,
@@ -234,6 +241,7 @@ export const standardModules: readonly TypedModule[] = Object.freeze([
   IdentityDocumentsModule,
   InsuranceModule,
   InvestmentHoldingsModule,
+  JournalModule,
   LearningPlansModule,
   MaintenanceModule,
   MealPlansModule,

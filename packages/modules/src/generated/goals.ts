@@ -631,7 +631,7 @@ export const GoalsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'goals',
     name            : 'Goals',
-    category        : 'People and personal life',
+    category        : 'Plans and tasks',
     description     : 'Explicit personal targets, measures, deadlines, and progress observations.',
     uri             : 'https://enbox.id/modules/goals/v1',
     exportName      : 'GoalsModule',

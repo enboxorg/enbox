@@ -691,7 +691,7 @@ export const PersonalProjectsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'personal-projects',
     name            : 'Personal Projects',
-    category        : 'People and personal life',
+    category        : 'Plans and tasks',
     description     : 'A project\'s purpose, outcomes, milestones, and links to tasks/resources.',
     uri             : 'https://enbox.id/modules/personal-projects/v1',
     exportName      : 'PersonalProjectsModule',

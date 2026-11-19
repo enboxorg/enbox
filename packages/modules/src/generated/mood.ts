@@ -333,7 +333,7 @@ export const MoodCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'mood',
     name            : 'Mood',
-    category        : 'Health and fitness',
+    category        : 'Health',
     description     : 'Explicitly reported mood, energy, stress, and contextual observations.',
     uri             : 'https://enbox.id/modules/mood/v1',
     exportName      : 'MoodModule',

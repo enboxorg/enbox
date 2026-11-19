@@ -303,7 +303,7 @@ export const TimeEntriesCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'time-entries',
     name            : 'Time Entries',
-    category        : 'General personal records',
+    category        : 'Work and learning',
     description     : 'Actual time spent on activities, with durations and project/task references.',
     uri             : 'https://enbox.id/modules/time-entries/v1',
     exportName      : 'TimeEntriesModule',

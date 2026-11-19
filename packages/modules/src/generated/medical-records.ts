@@ -1053,7 +1053,7 @@ export const MedicalRecordsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'medical-records',
     name            : 'Medical Records',
-    category        : 'Health and fitness',
+    category        : 'Health',
     description     : 'Visit documents, test reports, immunizations, clinician details, and source evidence.',
     uri             : 'https://enbox.id/modules/medical-records/v1',
     exportName      : 'MedicalRecordsModule',

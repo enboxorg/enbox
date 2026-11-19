@@ -91,19 +91,7 @@ guide for payload representations, exact roles and actions.
 | [Recipes](modules/recipes/README.md) | `@enbox/modules/recipes` | `recipe`, `recipe/variation` | `recipe/editor`, `recipe/viewer` |
 | [Shopping Wishlists](modules/shopping-wishlists/README.md) | `@enbox/modules/shopping-wishlists` | `list`, `list/item` | `list/editor`, `list/viewer` |
 
-### General personal records
-
-| Module | Import subpath | Records | Roles |
-| --- | --- | --- | --- |
-| [Bookmarks](modules/bookmarks/README.md) | `@enbox/modules/bookmarks` | `bookmark`, `folder`, `folder/entry` | `bookmark/editor`, `bookmark/viewer`, `folder/editor`, `folder/viewer` |
-| [Collaboration](modules/collaboration/README.md) | `@enbox/modules/collaboration` | `space` | `space/admin`, `space/editor`, `space/viewer` |
-| [Files](modules/files/README.md) | `@enbox/modules/files` | `file`, `file/content` | `file/editor`, `file/viewer` |
-| [Notebook](modules/notebook/README.md) | `@enbox/modules/notebook` | `notebook`, `notebook/page`, `notebook/page/delta`, `notebook/page/attachment` | `notebook/page/admin`, `notebook/page/editor`, `notebook/page/viewer` |
-| [Notebook Realtime](modules/notebook-realtime/README.md) | `@enbox/modules/notebook-realtime` | `page/live`, `page/live/session` |  |
-| [Tasks](modules/tasks/README.md) | `@enbox/modules/tasks` | `task`, `task/checklistItem`, `state`, `space/task`, `space/task/checklistItem` | `task/editor`, `task/viewer` |
-| [Time Entries](modules/time-entries/README.md) | `@enbox/modules/time-entries` | `entry` |  |
-
-### Health and fitness
+### Health
 
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
@@ -117,11 +105,12 @@ guide for payload representations, exact roles and actions.
 | [Symptoms](modules/symptoms/README.md) | `@enbox/modules/symptoms` | `episode` |  |
 | [Workouts](modules/workouts/README.md) | `@enbox/modules/workouts` | `routine`, `workout`, `workout/exercise` |  |
 
-### Home and belongings
+### Home
 
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
 | [Belongings](modules/belongings/README.md) | `@enbox/modules/belongings` | `item` | `item/editor`, `item/viewer` |
+| [Devices](modules/devices/README.md) | `@enbox/modules/devices` | `item/device`, `item/device/configuration` |  |
 | [Housing](modules/housing/README.md) | `@enbox/modules/housing` | `residence`, `residence/occupancy`, `residence/lease` |  |
 | [Maintenance](modules/maintenance/README.md) | `@enbox/modules/maintenance` | `item/plan`, `item/service` |  |
 | [Pet Care](modules/pet-care/README.md) | `@enbox/modules/pet-care` | `pet`, `pet/care`, `pet/vetRecord` | `pet/editor`, `pet/viewer` |
@@ -130,35 +119,16 @@ guide for payload representations, exact roles and actions.
 | [Vehicles](modules/vehicles/README.md) | `@enbox/modules/vehicles` | `item/vehicle`, `item/vehicle/registration`, `item/vehicle/odometer`, `item/vehicle/energy` |  |
 | [Warranties](modules/warranties/README.md) | `@enbox/modules/warranties` | `item/warranty`, `item/warranty/claim` |  |
 
-### Identity and digital life
-
-| Module | Import subpath | Records | Roles |
-| --- | --- | --- | --- |
-| [Connect](modules/connect/README.md) | `@enbox/modules/connect` | `wallet` |  |
-| [Credentials](modules/credentials/README.md) | `@enbox/modules/credentials` | `credential`, `credential/artifact`, `credential/verification`, `presentation` |  |
-| [Devices](modules/devices/README.md) | `@enbox/modules/devices` | `item/device`, `item/device/configuration` |  |
-| [Identity Documents](modules/identity-documents/README.md) | `@enbox/modules/identity-documents` | `document`, `document/extraction`, `document/review` |  |
-| [Insurance](modules/insurance/README.md) | `@enbox/modules/insurance` | `policy`, `policy/subject`, `policy/claim` |  |
-| [Online Accounts](modules/online-accounts/README.md) | `@enbox/modules/online-accounts` | `account`, `account/identityLink` |  |
-| [Preferences](modules/preferences/README.md) | `@enbox/modules/preferences` | `theme`, `locale`, `privacy`, `notification`, `accessibility`, `food`, `travel`, `communication` |  |
-| [Profiles](modules/profile/README.md) | `@enbox/modules/profile` | `profile`, `profile/link`, `profile/avatar`, `profile/hero` |  |
-
-### Media and learning
-
-| Module | Import subpath | Records | Roles |
-| --- | --- | --- | --- |
-| [Flashcards](modules/flashcards/README.md) | `@enbox/modules/flashcards` | `card`, `deck`, `deck/entry`, `studySet`, `studySet/cardState`, `studySet/cardState/review` | `card/editor`, `card/viewer`, `deck/editor`, `deck/viewer` |
-| [Learning Plans](modules/learning-plans/README.md) | `@enbox/modules/learning-plans` | `goal/plan`, `goal/plan/activity`, `goal/plan/activity/progress` |  |
-| [Media Library](modules/media-library/README.md) | `@enbox/modules/media-library` | `work`, `work/activity`, `work/annotation`, `series`, `series/episode`, `series/episode/activity`, `series/episode/annotation`, `series/annotation` |  |
-
-### Money and investing
+### Money
 
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
 | [Bills](modules/bills/README.md) | `@enbox/modules/bills` | `bill`, `bill/payment` |  |
 | [Budgets](modules/budgets/README.md) | `@enbox/modules/budgets` | `budget`, `budget/allocation` | `budget/editor`, `budget/viewer` |
 | [Debts and Loans](modules/debts-loans/README.md) | `@enbox/modules/debts-loans` | `loan`, `loan/repayment` |  |
+| [Expenses](modules/expenses/README.md) | `@enbox/modules/expenses` | `expense` |  |
 | [Financial Accounts](modules/financial-accounts/README.md) | `@enbox/modules/financial-accounts` | `account` |  |
+| [Insurance](modules/insurance/README.md) | `@enbox/modules/insurance` | `policy`, `policy/subject`, `policy/claim` |  |
 | [Investment Holdings](modules/investment-holdings/README.md) | `@enbox/modules/investment-holdings` | `account/position`, `account/position/lot`, `account/position/trade` |  |
 | [Receipts](modules/receipts/README.md) | `@enbox/modules/receipts` | `receipt`, `receipt/item`, `receipt/extraction` |  |
 | [Shared Expenses](modules/shared-expenses/README.md) | `@enbox/modules/shared-expenses` | `group`, `group/expense`, `group/settlement` | `group/editor`, `group/viewer` |
@@ -166,19 +136,48 @@ guide for payload representations, exact roles and actions.
 | [Subscriptions](modules/subscriptions/README.md) | `@enbox/modules/subscriptions` | `subscription`, `subscription/change` |  |
 | [Transactions](modules/transactions/README.md) | `@enbox/modules/transactions` | `account/transaction` |  |
 
-### People and personal life
+### Notes and media
+
+| Module | Import subpath | Records | Roles |
+| --- | --- | --- | --- |
+| [Bookmarks](modules/bookmarks/README.md) | `@enbox/modules/bookmarks` | `bookmark`, `folder`, `folder/entry` | `bookmark/editor`, `bookmark/viewer`, `folder/editor`, `folder/viewer` |
+| [Journal](modules/journal/README.md) | `@enbox/modules/journal` | `entry` |  |
+| [Media Library](modules/media-library/README.md) | `@enbox/modules/media-library` | `work`, `work/activity`, `work/annotation`, `series`, `series/episode`, `series/episode/activity`, `series/episode/annotation`, `series/annotation` |  |
+| [Notebook](modules/notebook/README.md) | `@enbox/modules/notebook` | `notebook`, `notebook/page`, `notebook/page/delta`, `notebook/page/attachment` | `notebook/page/admin`, `notebook/page/editor`, `notebook/page/viewer` |
+
+### People and identity
 
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
 | [Contacts](modules/contacts/README.md) | `@enbox/modules/contacts` | `contact`, `contact/endpoint`, `contact/interaction`, `group`, `group/entry` |  |
-| [Conversations](modules/conversations/README.md) | `@enbox/modules/conversations` | `conversation`, `conversation/message`, `conversation/message/reaction`, `state` | `conversation/editor`, `conversation/viewer` |
+| [Identity Documents](modules/identity-documents/README.md) | `@enbox/modules/identity-documents` | `document`, `document/extraction`, `document/review` |  |
+| [Online Accounts](modules/online-accounts/README.md) | `@enbox/modules/online-accounts` | `account`, `account/identityLink` |  |
+| [Preferences](modules/preferences/README.md) | `@enbox/modules/preferences` | `theme`, `locale`, `privacy`, `notification`, `accessibility`, `food`, `travel`, `communication` |  |
+| [Profiles](modules/profile/README.md) | `@enbox/modules/profile` | `profile`, `profile/link`, `profile/avatar`, `profile/hero` |  |
+
+### Plans and tasks
+
+| Module | Import subpath | Records | Roles |
+| --- | --- | --- | --- |
 | [Events](modules/events/README.md) | `@enbox/modules/events` | `event`, `event/exception`, `event/response`, `state` | `event/editor`, `event/viewer`, `event/attendee` |
 | [Goals](modules/goals/README.md) | `@enbox/modules/goals` | `goal`, `goal/progress` |  |
 | [Habits](modules/habits/README.md) | `@enbox/modules/habits` | `habit`, `habit/checkIn` |  |
 | [Personal Projects](modules/personal-projects/README.md) | `@enbox/modules/personal-projects` | `project`, `project/milestone` | `project/editor`, `project/viewer` |
+| [Tasks](modules/tasks/README.md) | `@enbox/modules/tasks` | `task`, `task/checklistItem`, `state`, `space/task`, `space/task/checklistItem` | `task/editor`, `task/viewer` |
+
+### Platform
+
+| Module | Import subpath | Records | Roles |
+| --- | --- | --- | --- |
+| [Collaboration](modules/collaboration/README.md) | `@enbox/modules/collaboration` | `space` | `space/admin`, `space/editor`, `space/viewer` |
+| [Connect](modules/connect/README.md) | `@enbox/modules/connect` | `wallet` |  |
+| [Conversations](modules/conversations/README.md) | `@enbox/modules/conversations` | `conversation`, `conversation/message`, `conversation/message/reaction`, `state` | `conversation/editor`, `conversation/viewer` |
+| [Credentials](modules/credentials/README.md) | `@enbox/modules/credentials` | `credential`, `credential/artifact`, `credential/verification`, `presentation` |  |
+| [Files](modules/files/README.md) | `@enbox/modules/files` | `file`, `file/content` | `file/editor`, `file/viewer` |
+| [Notebook Realtime](modules/notebook-realtime/README.md) | `@enbox/modules/notebook-realtime` | `page/live`, `page/live/session` |  |
 | [Relationships](modules/relationships/README.md) | `@enbox/modules/relationships` | `follow`, `connection`, `restriction` |  |
 
-### Travel and outdoors
+### Travel
 
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
@@ -194,6 +193,9 @@ guide for payload representations, exact roles and actions.
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
 | [Career History](modules/career-history/README.md) | `@enbox/modules/career-history` | `work`, `education` |  |
+| [Flashcards](modules/flashcards/README.md) | `@enbox/modules/flashcards` | `card`, `deck`, `deck/entry`, `studySet`, `studySet/cardState`, `studySet/cardState/review` | `card/editor`, `card/viewer`, `deck/editor`, `deck/viewer` |
+| [Learning Plans](modules/learning-plans/README.md) | `@enbox/modules/learning-plans` | `goal/plan`, `goal/plan/activity`, `goal/plan/activity/progress` |  |
+| [Time Entries](modules/time-entries/README.md) | `@enbox/modules/time-entries` | `entry` |  |
 
 <!-- module-library:end -->
 

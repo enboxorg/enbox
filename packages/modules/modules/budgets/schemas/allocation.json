@@ -9,7 +9,8 @@
     "category": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 128
+      "maxLength": 128,
+      "description": "The spending category this limit applies to. Expenses with the same category count against it."
     },
     "limit": {
       "$ref": "#/definitions/allocationMoney"

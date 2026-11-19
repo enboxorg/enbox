@@ -1474,7 +1474,7 @@ export const TasksCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'tasks',
     name            : 'Tasks',
-    category        : 'General personal records',
+    category        : 'Plans and tasks',
     description     : 'Actions, deadlines, completion state, and native alert/checklist data.',
     uri             : 'https://enbox.id/modules/tasks/v1',
     exportName      : 'TasksModule',

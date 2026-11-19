@@ -1132,7 +1132,7 @@ export const VehiclesCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'vehicles',
     name            : 'Vehicles',
-    category        : 'Home and belongings',
+    category        : 'Home',
     description     : 'Vehicle details, registrations, odometer readings, fuel and charging logs for an owned item.',
     uri             : 'https://enbox.id/modules/vehicles/v1',
     exportName      : 'VehiclesModule',

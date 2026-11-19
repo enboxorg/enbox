@@ -1116,7 +1116,7 @@ export const ReceiptsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'receipts',
     name            : 'Receipts',
-    category        : 'Money and investing',
+    category        : 'Money',
     description     : 'Structured purchase evidence: merchant, date, line items, totals, and source-file references.',
     uri             : 'https://enbox.id/modules/receipts/v1',
     exportName      : 'ReceiptsModule',

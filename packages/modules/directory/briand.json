@@ -1016,7 +1016,11 @@
         "bill due",
         "electricity bill",
         "invoice due",
-        "payee"
+        "payee",
+        "rent",
+        "monthly bill",
+        "recurring payment",
+        "utility bill"
       ],
       "sensitive": true
     },
@@ -1849,7 +1853,7 @@
   {
     "id": "budgets",
     "label": "Budgets",
-    "description": "Planned spending limits for a period and category. Actual charges belong to the financial account ledger.",
+    "description": "Planned spending limits per category, repeating monthly or for a fixed period. Actual spending goes to Expenses.",
     "source": "catalog",
     "definition": {
       "module": "https://enbox.id/modules/budgets/v1",
@@ -1985,25 +1989,42 @@
           "name": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 256,
+            "description": "What the budget covers, for example \"Household\" or \"January\"."
           },
           "startsOn": {
             "type": "string",
             "minLength": 1,
             "maxLength": 10,
-            "format": "date"
+            "format": "date",
+            "description": "The first day of a budget for a fixed period."
           },
           "endsOn": {
             "type": "string",
             "minLength": 1,
             "maxLength": 10,
-            "format": "date"
+            "format": "date",
+            "description": "The last day of a budget for a fixed period."
+          },
+          "repeats": {
+            "type": "string",
+            "enum": [
+              "weekly",
+              "monthly",
+              "quarterly",
+              "yearly"
+            ],
+            "description": "How often the budget starts over. A repeating budget needs no end date."
           },
           "currency": {
             "type": "string",
             "minLength": 1,
             "maxLength": 3,
-            "pattern": "^[A-Z]{3}$"
+            "pattern": "^[A-Z]{3}$",
+            "description": "The ISO currency code every limit in this budget uses."
+          },
+          "limit": {
+            "$ref": "#/definitions/budgetMoney"
           },
           "incomeTarget": {
             "$ref": "#/definitions/budgetMoney"
@@ -2028,11 +2049,18 @@
         },
         "required": [
           "name",
-          "startsOn",
-          "endsOn",
           "currency"
         ],
         "examples": [
+          {
+            "name": "Food",
+            "repeats": "monthly",
+            "currency": "USD",
+            "limit": {
+              "amount": "1200",
+              "currency": "USD"
+            }
+          },
           {
             "name": "January",
             "startsOn": "2026-01-01",
@@ -2206,7 +2234,8 @@
           "category": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "description": "The spending category this limit applies to. Expenses with the same category count against it."
           },
           "limit": {
             "$ref": "#/definitions/allocationMoney"
@@ -2426,7 +2455,10 @@
       "keywords": [
         "budget",
         "spending limit",
-        "allocate"
+        "allocate",
+        "expenses",
+        "monthly spending",
+        "spending plan"
       ],
       "sensitive": true
     },
@@ -8963,6 +8995,286 @@
     "capturePaths": [
       "event",
       "state"
+    ]
+  },
+  {
+    "id": "expenses",
+    "label": "Expenses",
+    "description": "Money the user says they spent: amount, day, category and merchant.",
+    "source": "catalog",
+    "definition": {
+      "module": "https://enbox.id/modules/expenses/v1",
+      "published": true,
+      "types": {
+        "expense": {
+          "dataFormats": [
+            "application/json"
+          ],
+          "encryptionRequired": true,
+          "schema": "https://enbox.id/modules/expenses/v1/schemas/expense"
+        }
+      },
+      "structure": {
+        "expense": {
+          "$size": {
+            "max": 1048576
+          }
+        }
+      }
+    },
+    "schemas": {
+      "https://enbox.id/modules/expenses/v1/schemas/expense": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$id": "https://enbox.id/modules/expenses/v1/schemas/expense",
+        "title": "ExpenseData",
+        "description": "Money the user spent, as they reported it.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "What the money was spent on, in the user's words."
+          },
+          "amount": {
+            "$ref": "#/definitions/expenseMoney"
+          },
+          "spentOn": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 10,
+            "format": "date",
+            "description": "The day the money was spent."
+          },
+          "category": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "A spending category such as groceries or transport. Reuse budget allocation names so spending can be compared with a budget."
+          },
+          "merchant": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "The shop, service or person that was paid."
+          },
+          "paymentMethod": {
+            "type": "string",
+            "enum": [
+              "cash",
+              "card",
+              "bank-transfer",
+              "mobile-payment",
+              "other"
+            ],
+            "description": "How it was paid."
+          },
+          "account": {
+            "$ref": "#/definitions/expenseRecordReference"
+          },
+          "receipt": {
+            "$ref": "#/definitions/expenseRecordReference"
+          },
+          "transaction": {
+            "$ref": "#/definitions/expenseRecordReference"
+          },
+          "notes": {
+            "$ref": "#/definitions/expenseNoteText"
+          },
+          "source": {
+            "$ref": "#/definitions/expenseSource"
+          },
+          "labels": {
+            "$ref": "#/definitions/expenseLabels"
+          }
+        },
+        "required": [
+          "description",
+          "amount",
+          "spentOn"
+        ],
+        "examples": [
+          {
+            "description": "Dinner with Sam",
+            "amount": {
+              "amount": "42.50",
+              "currency": "USD"
+            },
+            "spentOn": "2026-01-15",
+            "category": "Dining out",
+            "merchant": "Corner Bistro"
+          }
+        ],
+        "definitions": {
+          "expenseMoney": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "amount": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80,
+                "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
+              },
+              "currency": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 3,
+                "pattern": "^[A-Z]{3}$"
+              }
+            },
+            "required": [
+              "amount",
+              "currency"
+            ],
+            "description": "Non-negative decimal amount in an explicitly named currency; no floating-point currency conversion."
+          },
+          "expenseRecordReference": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "recordId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "tenantDid": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "^did:[a-z0-9]+:[^\\s]+$"
+              },
+              "moduleUri": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192,
+                "format": "uri"
+              },
+              "modulePath": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "contextId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "messageCid": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              }
+            },
+            "required": [
+              "recordId"
+            ],
+            "description": "A DWN record link. An omitted tenantDid means the DID owning the referring record. A link grants no access."
+          },
+          "expenseSource": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "user-statement",
+                  "document-extraction",
+                  "import",
+                  "measurement",
+                  "derived"
+                ]
+              },
+              "uri": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192,
+                "format": "uri"
+              },
+              "record": {
+                "$ref": "#/definitions/expenseRecordReference"
+              },
+              "conversationId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "messageId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "observedAt": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "format": "date-time"
+              },
+              "actorDid": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "^did:[a-z0-9]+:[^\\s]+$"
+              },
+              "extractor": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "extractorVersion": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "reviewedAt": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "format": "date-time"
+              },
+              "reviewerDid": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "^did:[a-z0-9]+:[^\\s]+$"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "expenseNoteText": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 32768
+          },
+          "expenseLabels": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "uniqueItems": true,
+            "maxItems": 64
+          }
+        }
+      }
+    },
+    "capture": {
+      "keywords": [
+        "spent",
+        "expense",
+        "expenses",
+        "paid for",
+        "cost me",
+        "spending"
+      ],
+      "sensitive": false
+    },
+    "capturePaths": [
+      "expense"
     ]
   },
   {
@@ -18240,6 +18552,228 @@
     "capturePaths": [
       "account/position",
       "account/position/trade"
+    ]
+  },
+  {
+    "id": "journal",
+    "label": "Journal",
+    "description": "Dated journal entries the user asks to keep, in their own words.",
+    "source": "catalog",
+    "definition": {
+      "module": "https://enbox.id/modules/journal/v1",
+      "published": true,
+      "types": {
+        "entry": {
+          "dataFormats": [
+            "application/json"
+          ],
+          "encryptionRequired": true,
+          "schema": "https://enbox.id/modules/journal/v1/schemas/entry"
+        }
+      },
+      "structure": {
+        "entry": {
+          "$size": {
+            "max": 1048576
+          }
+        }
+      }
+    },
+    "schemas": {
+      "https://enbox.id/modules/journal/v1/schemas/entry": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$id": "https://enbox.id/modules/journal/v1/schemas/entry",
+        "title": "EntryData",
+        "description": "A dated journal entry written by the user.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "writtenOn": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 10,
+            "format": "date",
+            "description": "The day the entry is about."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "A short title for the entry."
+          },
+          "body": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 65536,
+            "description": "The entry, in the user's own words."
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "The reflection question the entry answers, if any."
+          },
+          "moodCheckIn": {
+            "$ref": "#/definitions/entryRecordReference"
+          },
+          "source": {
+            "$ref": "#/definitions/entrySource"
+          },
+          "labels": {
+            "$ref": "#/definitions/entryLabels"
+          }
+        },
+        "required": [
+          "writtenOn",
+          "body"
+        ],
+        "examples": [
+          {
+            "writtenOn": "2026-01-15",
+            "title": "First week at the new job",
+            "body": "Met most of the team today. Nervous, but it went better than I expected."
+          }
+        ],
+        "definitions": {
+          "entryRecordReference": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "recordId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "tenantDid": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "^did:[a-z0-9]+:[^\\s]+$"
+              },
+              "moduleUri": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192,
+                "format": "uri"
+              },
+              "modulePath": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "contextId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "messageCid": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              }
+            },
+            "required": [
+              "recordId"
+            ],
+            "description": "A DWN record link. An omitted tenantDid means the DID owning the referring record. A link grants no access."
+          },
+          "entrySource": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "user-statement",
+                  "document-extraction",
+                  "import",
+                  "measurement",
+                  "derived"
+                ]
+              },
+              "uri": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192,
+                "format": "uri"
+              },
+              "record": {
+                "$ref": "#/definitions/entryRecordReference"
+              },
+              "conversationId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "messageId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "observedAt": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "format": "date-time"
+              },
+              "actorDid": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "^did:[a-z0-9]+:[^\\s]+$"
+              },
+              "extractor": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "extractorVersion": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "reviewedAt": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "format": "date-time"
+              },
+              "reviewerDid": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "^did:[a-z0-9]+:[^\\s]+$"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "entryLabels": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "uniqueItems": true,
+            "maxItems": 64
+          }
+        }
+      }
+    },
+    "capture": {
+      "keywords": [
+        "journal",
+        "diary",
+        "dear diary",
+        "reflection",
+        "today I"
+      ],
+      "sensitive": true
+    },
+    "capturePaths": [
+      "entry"
     ]
   },
   {

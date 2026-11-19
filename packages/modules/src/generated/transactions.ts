@@ -354,7 +354,7 @@ export const TransactionsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'transactions',
     name            : 'Transactions',
-    category        : 'Money and investing',
+    category        : 'Money',
     description     : 'Personal income, expenses, transfers, amounts, currencies, dates, and counterparties.',
     uri             : 'https://enbox.id/modules/transactions/v1',
     exportName      : 'TransactionsModule',

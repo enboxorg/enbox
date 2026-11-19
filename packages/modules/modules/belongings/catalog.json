@@ -1,7 +1,7 @@
 {
   "id": "belongings",
   "name": "Belongings",
-  "category": "Home and belongings",
+  "category": "Home",
   "description": "Owned physical items, serial/model details, locations, acquisition records, and manuals.",
   "moduleUri": "https://enbox.id/modules/belongings/v1",
   "exportName": "BelongingsModule",

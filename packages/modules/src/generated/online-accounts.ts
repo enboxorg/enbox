@@ -548,7 +548,7 @@ export const OnlineAccountsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'online-accounts',
     name            : 'Online Accounts',
-    category        : 'Identity and digital life',
+    category        : 'People and identity',
     description     : 'Service accounts, usernames, linked identities, plan/status metadata, and recovery references.',
     uri             : 'https://enbox.id/modules/online-accounts/v1',
     exportName      : 'OnlineAccountsModule',

@@ -571,7 +571,7 @@ export const CycleTrackingCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'cycle-tracking',
     name            : 'Cycle Tracking',
-    category        : 'Health and fitness',
+    category        : 'Health',
     description     : 'User-reported menstrual cycles, dates, symptoms, and related observations.',
     uri             : 'https://enbox.id/modules/cycle-tracking/v1',
     exportName      : 'CycleTrackingModule',

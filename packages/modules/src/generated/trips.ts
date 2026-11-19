@@ -717,7 +717,7 @@ export const TripsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'trips',
     name            : 'Trips',
-    category        : 'Travel and outdoors',
+    category        : 'Travel',
     description     : 'Destinations, travellers, dates, itinerary items, and links to reservations and resources.',
     uri             : 'https://enbox.id/modules/trips/v1',
     exportName      : 'TripsModule',

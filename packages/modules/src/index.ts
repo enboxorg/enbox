@@ -98,6 +98,8 @@ export type {
   ViewerData as EventsViewerData,
   AttendeeData as EventsAttendeeData,
 } from './events.js';
+export { ExpensesModule, ExpensesDefinition, ExpensesCodecs, ExpensesSchemas, ExpensesCatalog } from './expenses.js';
+export type { ExpenseData as ExpensesExpenseData } from './expenses.js';
 export { FilesModule, FilesDefinition, FilesCodecs, FilesSchemas, FilesCatalog } from './files.js';
 export type {
   FileData as FilesFileData,
@@ -187,6 +189,8 @@ export type {
   LotData as InvestmentHoldingsLotData,
   TradeData as InvestmentHoldingsTradeData,
 } from './investment-holdings.js';
+export { JournalModule, JournalDefinition, JournalCodecs, JournalSchemas, JournalCatalog } from './journal.js';
+export type { EntryData as JournalEntryData } from './journal.js';
 export {
   LearningPlansModule,
   LearningPlansDefinition,

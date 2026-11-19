@@ -1100,7 +1100,7 @@ export const SubscriptionsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'subscriptions',
     name            : 'Subscriptions',
-    category        : 'Money and investing',
+    category        : 'Money',
     description     : 'Services, plans, recurring charges, trials, renewal dates, and cancellation state.',
     uri             : 'https://enbox.id/modules/subscriptions/v1',
     exportName      : 'SubscriptionsModule',

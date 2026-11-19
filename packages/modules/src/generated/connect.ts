@@ -112,7 +112,7 @@ export const ConnectCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'connect',
     name            : 'Connect',
-    category        : 'Identity and digital life',
+    category        : 'Platform',
     description     : 'Wallet discovery information.',
     uri             : 'https://identity.foundation/modules/connect',
     exportName      : 'ConnectModule',

@@ -325,7 +325,7 @@ export const SymptomsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'symptoms',
     name            : 'Symptoms',
-    category        : 'Health and fitness',
+    category        : 'Health',
     description     : 'User-reported symptom episodes, onset, duration, severity, and context.',
     uri             : 'https://enbox.id/modules/symptoms/v1',
     exportName      : 'SymptomsModule',
