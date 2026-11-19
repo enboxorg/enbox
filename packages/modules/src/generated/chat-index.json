@@ -5,7 +5,7 @@
       "id": "belongings",
       "module": "https://enbox.id/modules/belongings/v1",
       "label": "Belongings",
-      "category": "Home and belongings",
+      "category": "Home",
       "summary": "A particular physical item owned by the user, with serial, manufacturer and ownership details.",
       "keywords": [
         "serial number",
@@ -31,13 +31,17 @@
       "id": "bills",
       "module": "https://enbox.id/modules/bills/v1",
       "label": "Bills",
-      "category": "Money and investing",
+      "category": "Money",
       "summary": "A payable obligation with a payee, amount or due date.",
       "keywords": [
         "bill due",
         "electricity bill",
         "invoice due",
-        "payee"
+        "payee",
+        "rent",
+        "monthly bill",
+        "recurring payment",
+        "utility bill"
       ],
       "sensitive": true,
       "identity": "Match the issuer and bill instance or selected record ID.",
@@ -49,7 +53,7 @@
           "path": "bill",
           "schemaUri": "https://enbox.id/modules/bills/v1/schemas/bill",
           "utterance": "My electricity bill is due on December 12.",
-          "distinguish": "A due bill does not confirm payment. A scheduled subscription renewal describes contract terms."
+          "distinguish": "An amount owed to a payee, such as rent, a utility or a loan payment, is a bill; give recurring ones a recurrence. Money already spent goes to Expenses, a planned limit for a category is a Budget allocation, and a cancellable service plan is a Subscription."
         }
       ]
     },
@@ -57,7 +61,7 @@
       "id": "bookmarks",
       "module": "https://enbox.id/modules/bookmarks/v1",
       "label": "Bookmarks",
-      "category": "General personal records",
+      "category": "Notes and media",
       "summary": "A URL or DWN record the user wants to revisit.",
       "keywords": [
         "bookmark",
@@ -83,12 +87,15 @@
       "id": "budgets",
       "module": "https://enbox.id/modules/budgets/v1",
       "label": "Budgets",
-      "category": "Money and investing",
-      "summary": "Planned spending limits for a period and category. Actual charges belong to the financial account ledger.",
+      "category": "Money",
+      "summary": "Planned spending limits per category, repeating monthly or for a fixed period. Actual spending goes to Expenses.",
       "keywords": [
         "budget",
         "spending limit",
-        "allocate"
+        "allocate",
+        "expenses",
+        "monthly spending",
+        "spending plan"
       ],
       "sensitive": true,
       "identity": "Match the selected budget period and currency.",
@@ -99,14 +106,14 @@
         {
           "path": "budget",
           "schemaUri": "https://enbox.id/modules/budgets/v1/schemas/budget",
-          "utterance": "Set a EUR budget for our January expenses.",
-          "distinguish": "Ask for the period and currency before creating a budget. A bill names a separate obligation."
+          "utterance": "Keep my food spending to $1,200 a month.",
+          "distinguish": "Default to a monthly repeating budget in the user’s currency rather than asking. A single limit is the budget’s own limit; several category limits are allocations. A bill names a separate obligation, and spending already done goes to Expenses."
         },
         {
           "path": "budget/allocation",
           "schemaUri": "https://enbox.id/modules/budgets/v1/schemas/allocation",
           "utterance": "Cap January dining out at 150 euros.",
-          "distinguish": "Select the existing budget. A limit alone supplies no payment or purchase.",
+          "distinguish": "Select the existing budget, or create a monthly one first. A limit alone records no payment; actual spending goes to Expenses.",
           "parent": {
             "module": "https://enbox.id/modules/budgets/v1",
             "path": "budget"
@@ -118,7 +125,7 @@
       "id": "cards-passes",
       "module": "https://enbox.id/modules/cards-passes/v1",
       "label": "Cards and Passes",
-      "category": "Travel and outdoors",
+      "category": "Travel",
       "summary": "Membership, loyalty, transit and admission passes, including validity and issuer.",
       "keywords": [
         "library card",
@@ -183,7 +190,7 @@
       "id": "collaboration",
       "module": "https://enbox.id/modules/collaboration/v1",
       "label": "Collaboration",
-      "category": "General personal records",
+      "category": "Platform",
       "summary": "User-selected shared contexts with a single membership roster.",
       "keywords": [
         "share space",
@@ -202,7 +209,7 @@
       "id": "connect",
       "module": "https://identity.foundation/modules/connect",
       "label": "Connect",
-      "category": "Identity and digital life",
+      "category": "Platform",
       "summary": "Wallet discovery information published by a wallet owner.",
       "keywords": [
         "wallet discovery",
@@ -220,7 +227,7 @@
       "id": "contacts",
       "module": "https://enbox.id/modules/contacts/v1",
       "label": "Contacts",
-      "category": "People and personal life",
+      "category": "People and identity",
       "summary": "People and their contact details, saved at the user’s request.",
       "keywords": [
         "address book",
@@ -261,7 +268,7 @@
       "id": "conversations",
       "module": "https://enbox.id/modules/conversations/v1",
       "label": "Conversations",
-      "category": "People and personal life",
+      "category": "Platform",
       "summary": "Explicitly saved message threads, their original authors and reactions.",
       "keywords": [
         "archive conversation",
@@ -280,7 +287,7 @@
       "id": "credentials",
       "module": "https://enbox.id/modules/credentials/v1",
       "label": "Credentials",
-      "category": "Identity and digital life",
+      "category": "Platform",
       "summary": "Issuer-secured credential artifacts, verification history and holder-authorized presentations.",
       "keywords": [
         "verifiable credential",
@@ -299,7 +306,7 @@
       "id": "cycle-tracking",
       "module": "https://enbox.id/modules/cycle-tracking/v1",
       "label": "Cycle Tracking",
-      "category": "Health and fitness",
+      "category": "Health",
       "summary": "Private cycle dates and observations recorded within an identified cycle.",
       "keywords": [
         "cycle dates",
@@ -334,7 +341,7 @@
       "id": "debts-loans",
       "module": "https://enbox.id/modules/debts-loans/v1",
       "label": "Debts and Loans",
-      "category": "Money and investing",
+      "category": "Money",
       "summary": "Individual borrowing and lending agreements, repayment terms and actual repayments.",
       "keywords": [
         "loan agreement",
@@ -370,7 +377,7 @@
       "id": "devices",
       "module": "https://enbox.id/modules/devices/v1",
       "label": "Devices",
-      "category": "Identity and digital life",
+      "category": "Home",
       "summary": "Operational properties and dated configurations of an identified device.",
       "keywords": [
         "operating system",
@@ -409,7 +416,7 @@
       "id": "events",
       "module": "https://enbox.id/modules/events/v1",
       "label": "Events",
-      "category": "People and personal life",
+      "category": "Plans and tasks",
       "summary": "A scheduled occurrence with a time or date, including appointments.",
       "keywords": [
         "appointment",
@@ -444,10 +451,38 @@
       }
     },
     {
+      "id": "expenses",
+      "module": "https://enbox.id/modules/expenses/v1",
+      "label": "Expenses",
+      "category": "Money",
+      "summary": "Money the user says they spent: amount, day, category and merchant.",
+      "keywords": [
+        "spent",
+        "expense",
+        "expenses",
+        "paid for",
+        "cost me",
+        "spending"
+      ],
+      "sensitive": false,
+      "identity": "Match the amount, day and description; a repeated statement of the same spend is not a second expense.",
+      "exclude": [
+        "A bill that is still owed, a planned budget limit, or a statement row imported for a specific account."
+      ],
+      "paths": [
+        {
+          "path": "expense",
+          "schemaUri": "https://enbox.id/modules/expenses/v1/schemas/expense",
+          "utterance": "I spent $42 on dinner with Sam last night.",
+          "distinguish": "Use Expenses for spending the user reports. An amount still owed is a Bill, a planned limit is a Budget allocation, and rows from a bank or card statement belong to Transactions under that account. Default the day to today."
+        }
+      ]
+    },
+    {
       "id": "files",
       "module": "https://enbox.id/modules/files/v1",
       "label": "Files",
-      "category": "General personal records",
+      "category": "Platform",
       "summary": "Private file identity and encrypted content revisions.",
       "keywords": [
         "save file",
@@ -466,7 +501,7 @@
       "id": "financial-accounts",
       "module": "https://enbox.id/modules/financial-accounts/v1",
       "label": "Financial Accounts",
-      "category": "Money and investing",
+      "category": "Money",
       "summary": "A user-selected financial account that anchors statements, activity and positions.",
       "keywords": [
         "brokerage account",
@@ -491,7 +526,7 @@
       "id": "flashcards",
       "module": "https://enbox.id/modules/flashcards/v1",
       "label": "Flashcards",
-      "category": "Media and learning",
+      "category": "Work and learning",
       "summary": "Study prompts, answer cards, deck membership and observed review history.",
       "keywords": [
         "flashcard",
@@ -593,7 +628,7 @@
       "id": "goals",
       "module": "https://enbox.id/modules/goals/v1",
       "label": "Goals",
-      "category": "People and personal life",
+      "category": "Plans and tasks",
       "summary": "A desired measurable outcome with a horizon or progress measure.",
       "keywords": [
         "my goal",
@@ -674,7 +709,7 @@
       "id": "habits",
       "module": "https://enbox.id/modules/habits/v1",
       "label": "Habits",
-      "category": "People and personal life",
+      "category": "Plans and tasks",
       "summary": "An explicitly tracked repeating practice and its actual check-ins.",
       "keywords": [
         "habit",
@@ -710,7 +745,7 @@
       "id": "health-profile",
       "module": "https://enbox.id/modules/health-profile/v1",
       "label": "Health Profile",
-      "category": "Health and fitness",
+      "category": "Health",
       "summary": "Health assertions the user explicitly reports, including allergies.",
       "keywords": [
         "allergic",
@@ -750,7 +785,7 @@
       "id": "housing",
       "module": "https://enbox.id/modules/housing/v1",
       "label": "Housing",
-      "category": "Home and belongings",
+      "category": "Home",
       "summary": "Residence, tenancy and occupancy periods, plus lease terms and source documents.",
       "keywords": [
         "lease term",
@@ -796,7 +831,7 @@
       "id": "identity-documents",
       "module": "https://enbox.id/modules/identity-documents/v1",
       "label": "Identity Documents",
-      "category": "Identity and digital life",
+      "category": "People and identity",
       "summary": "Personal government IDs, including driving licences, passports and national or state ID cards. Store one issuance, its reported fields, and the evidence behind them.",
       "keywords": [
         "government id",
@@ -829,7 +864,7 @@
       "id": "insurance",
       "module": "https://enbox.id/modules/insurance/v1",
       "label": "Insurance",
-      "category": "Identity and digital life",
+      "category": "Money",
       "summary": "Policies, covered subjects, renewal dates and claims filed under a policy.",
       "keywords": [
         "insurance policy",
@@ -864,7 +899,7 @@
       "id": "investment-holdings",
       "module": "https://enbox.id/modules/investment-holdings/v1",
       "label": "Investment Holdings",
-      "category": "Money and investing",
+      "category": "Money",
       "summary": "Stated positions and executed trades for the selected investment account.",
       "keywords": [
         "i own shares",
@@ -902,10 +937,37 @@
       ]
     },
     {
+      "id": "journal",
+      "module": "https://enbox.id/modules/journal/v1",
+      "label": "Journal",
+      "category": "Notes and media",
+      "summary": "Dated journal entries the user asks to keep, in their own words.",
+      "keywords": [
+        "journal",
+        "diary",
+        "dear diary",
+        "reflection",
+        "today I"
+      ],
+      "sensitive": true,
+      "identity": "Match the day and the entry text.",
+      "exclude": [
+        "A mood rating, a task, or a fact to remember about the user."
+      ],
+      "paths": [
+        {
+          "path": "entry",
+          "schemaUri": "https://enbox.id/modules/journal/v1/schemas/entry",
+          "utterance": "Add to my journal: today I finally finished the garden fence.",
+          "distinguish": "Keep the user's wording. A mood or energy rating goes to Mood, a durable fact about the user is a memory, and an action to take is a Task."
+        }
+      ]
+    },
+    {
       "id": "learning-plans",
       "module": "https://enbox.id/modules/learning-plans/v1",
       "label": "Learning Plans",
-      "category": "Media and learning",
+      "category": "Work and learning",
       "summary": "Study plans, learning activities and their progress attached to a selected outcome.",
       "keywords": [
         "learning plan",
@@ -944,7 +1006,7 @@
       "id": "maintenance",
       "module": "https://enbox.id/modules/maintenance/v1",
       "label": "Maintenance",
-      "category": "Home and belongings",
+      "category": "Home",
       "summary": "Planned maintenance and performed service on an existing belonging.",
       "keywords": [
         "maintenance",
@@ -1033,7 +1095,7 @@
       "id": "measurements",
       "module": "https://enbox.id/modules/measurements/v1",
       "label": "Measurements",
-      "category": "Health and fitness",
+      "category": "Health",
       "summary": "A measured value with a stated kind, unit, time and source.",
       "keywords": [
         "blood pressure",
@@ -1059,7 +1121,7 @@
       "id": "media-library",
       "module": "https://enbox.id/modules/media-library/v1",
       "label": "Media Library",
-      "category": "Media and learning",
+      "category": "Notes and media",
       "summary": "Personal books, film, TV, podcasts, music and games; library intent, reading or playback progress, highlights and reviews on the selected edition or episode.",
       "keywords": [
         "reading list",
@@ -1162,7 +1224,7 @@
       "id": "medical-records",
       "module": "https://enbox.id/modules/medical-records/v1",
       "label": "Medical Records",
-      "category": "Health and fitness",
+      "category": "Health",
       "summary": "Documented encounters, clinical records and immunizations supplied by the user.",
       "keywords": [
         "visited the clinic",
@@ -1194,7 +1256,7 @@
       "id": "medications",
       "module": "https://enbox.id/modules/medications/v1",
       "label": "Medications",
-      "category": "Health and fitness",
+      "category": "Health",
       "summary": "Medication names, supplied regimens and doses actually taken.",
       "keywords": [
         "my medication",
@@ -1230,7 +1292,7 @@
       "id": "mood",
       "module": "https://enbox.id/modules/mood/v1",
       "label": "Mood",
-      "category": "Health and fitness",
+      "category": "Health",
       "summary": "Dated check-ins about feelings, mood and energy as reported by the user.",
       "keywords": [
         "mood check-in",
@@ -1255,7 +1317,7 @@
       "id": "notebook",
       "module": "https://enbox.id/modules/notebook/v1",
       "label": "Notebook",
-      "category": "General personal records",
+      "category": "Notes and media",
       "summary": "Editable pages, collaborative text updates and attachments compatible with notesd.",
       "keywords": [
         "save a note",
@@ -1266,7 +1328,8 @@
       "sensitive": true,
       "identity": "Match the existing notebook and stable page record ID.",
       "exclude": [
-        "A second flat note format or raw Markdown in the delta path."
+        "A second flat note format or raw Markdown in the delta path.",
+        "Structured items such as amounts, dates, contacts or tasks; save them to their own collections."
       ],
       "paths": [],
       "workflow": "Open or create the selected notebook page and encode its body as a CRDT update. Use the page attachment envelope for page-owned files."
@@ -1275,7 +1338,7 @@
       "id": "notebook-realtime",
       "module": "https://enbox.id/modules/notebook-realtime/v1",
       "label": "Notebook Realtime",
-      "category": "General personal records",
+      "category": "Platform",
       "summary": "Live editing sessions attached to an existing notebook page.",
       "keywords": [
         "collaborate live",
@@ -1293,7 +1356,7 @@
       "id": "online-accounts",
       "module": "https://enbox.id/modules/online-accounts/v1",
       "label": "Online Accounts",
-      "category": "Identity and digital life",
+      "category": "People and identity",
       "summary": "Non-secret account and identity-link details for websites and services.",
       "keywords": [
         "service account",
@@ -1328,7 +1391,7 @@
       "id": "packing",
       "module": "https://enbox.id/modules/packing/v1",
       "label": "Packing",
-      "category": "Travel and outdoors",
+      "category": "Travel",
       "summary": "Trip packing checklists with bags, travellers and packed state.",
       "keywords": [
         "packing list",
@@ -1403,7 +1466,7 @@
       "id": "personal-projects",
       "module": "https://enbox.id/modules/personal-projects/v1",
       "label": "Personal Projects",
-      "category": "People and personal life",
+      "category": "Plans and tasks",
       "summary": "A named personal undertaking with a stated outcome and milestones.",
       "keywords": [
         "project brief",
@@ -1439,7 +1502,7 @@
       "id": "pet-care",
       "module": "https://enbox.id/modules/pet-care/v1",
       "label": "Pet Care",
-      "category": "Home and belongings",
+      "category": "Home",
       "summary": "An individual animal, its care observations and reported veterinary visits.",
       "keywords": [
         "my dog",
@@ -1485,7 +1548,7 @@
       "id": "places",
       "module": "https://enbox.id/modules/places/v1",
       "label": "Places",
-      "category": "Travel and outdoors",
+      "category": "Travel",
       "summary": "A physical place the user wants to remember by name, address or coordinates.",
       "keywords": [
         "saved place",
@@ -1516,7 +1579,7 @@
       "id": "plants",
       "module": "https://enbox.id/modules/plants/v1",
       "label": "Plants",
-      "category": "Home and belongings",
+      "category": "Home",
       "summary": "An individual plant and its observed care history.",
       "keywords": [
         "houseplant",
@@ -1551,7 +1614,7 @@
       "id": "preferences",
       "module": "https://identity.foundation/modules/preferences",
       "label": "Preferences",
-      "category": "Identity and digital life",
+      "category": "People and identity",
       "summary": "Explicit food, travel, communication and accessibility preferences.",
       "keywords": [
         "i prefer",
@@ -1596,7 +1659,7 @@
       "id": "profile",
       "module": "https://identity.foundation/modules/profile",
       "label": "Profiles",
-      "category": "Identity and digital life",
+      "category": "People and identity",
       "summary": "Self-published identity profile, images and external links.",
       "keywords": [
         "publish profile",
@@ -1642,7 +1705,7 @@
       "id": "receipts",
       "module": "https://enbox.id/modules/receipts/v1",
       "label": "Receipts",
-      "category": "Money and investing",
+      "category": "Money",
       "summary": "Merchant receipts and their line items as evidence of a sale.",
       "keywords": [
         "receipt",
@@ -1710,7 +1773,7 @@
       "id": "relationships",
       "module": "https://enbox.id/modules/relationships/v1",
       "label": "Relationships",
-      "category": "People and personal life",
+      "category": "Platform",
       "summary": "Explicit follow, connection and restriction decisions for a specific peer or resource.",
       "keywords": [
         "follow DID",
@@ -1729,7 +1792,7 @@
       "id": "reservations",
       "module": "https://enbox.id/modules/reservations/v1",
       "label": "Reservations",
-      "category": "Travel and outdoors",
+      "category": "Travel",
       "summary": "Booking status, confirmation and cancellation details from a travel or restaurant provider.",
       "keywords": [
         "booking confirmation",
@@ -1755,7 +1818,7 @@
       "id": "routes",
       "module": "https://enbox.id/modules/routes/v1",
       "label": "Routes",
-      "category": "Travel and outdoors",
+      "category": "Travel",
       "summary": "Planned paths and waypoints, and separate recorded tracks.",
       "keywords": [
         "route waypoint",
@@ -1800,7 +1863,7 @@
       "id": "shared-expenses",
       "module": "https://enbox.id/modules/shared-expenses/v1",
       "label": "Shared Expenses",
-      "category": "Money and investing",
+      "category": "Money",
       "summary": "Participant shares, payer claims and settlements for a particular group.",
       "keywords": [
         "split dinner",
@@ -1876,7 +1939,7 @@
       "id": "sleep",
       "module": "https://enbox.id/modules/sleep/v1",
       "label": "Sleep",
-      "category": "Health and fitness",
+      "category": "Health",
       "summary": "Reported or measured sleep intervals, duration and quality.",
       "keywords": [
         "sleep log",
@@ -1902,7 +1965,7 @@
       "id": "stock-watchlists",
       "module": "https://enbox.id/modules/stock-watchlists/v1",
       "label": "Stock Watchlists",
-      "category": "Money and investing",
+      "category": "Money",
       "summary": "User-directed research interest in named securities or ticker symbols.",
       "keywords": [
         "watchlist",
@@ -1938,7 +2001,7 @@
       "id": "subscriptions",
       "module": "https://enbox.id/modules/subscriptions/v1",
       "label": "Subscriptions",
-      "category": "Money and investing",
+      "category": "Money",
       "summary": "Recurring service terms, trial periods, prices and renewal dates.",
       "keywords": [
         "subscription",
@@ -1956,7 +2019,7 @@
           "path": "subscription",
           "schemaUri": "https://enbox.id/modules/subscriptions/v1/schemas/subscription",
           "utterance": "My music subscription renews on January 3 for 10 USD.",
-          "distinguish": "A recurring service contract does not establish a posted charge."
+          "distinguish": "A subscription records the service plan, price and renewal; do not also create a bill for its regular charge. It does not establish a posted charge."
         }
       ]
     },
@@ -1964,7 +2027,7 @@
       "id": "symptoms",
       "module": "https://enbox.id/modules/symptoms/v1",
       "label": "Symptoms",
-      "category": "Health and fitness",
+      "category": "Health",
       "summary": "User-reported symptom episodes with onset, severity and context.",
       "keywords": [
         "symptom log",
@@ -1989,7 +2052,7 @@
       "id": "tasks",
       "module": "https://enbox.id/modules/tasks/v1",
       "label": "Tasks",
-      "category": "General personal records",
+      "category": "Plans and tasks",
       "summary": "An action the user intends to complete, including a deadline or reminder.",
       "keywords": [
         "remind me",
@@ -2032,7 +2095,7 @@
       "id": "time-entries",
       "module": "https://enbox.id/modules/time-entries/v1",
       "label": "Time Entries",
-      "category": "General personal records",
+      "category": "Work and learning",
       "summary": "Time actually spent on an activity, optionally linked to an existing project or task.",
       "keywords": [
         "time log",
@@ -2057,7 +2120,7 @@
       "id": "transactions",
       "module": "https://enbox.id/modules/transactions/v1",
       "label": "Transactions",
-      "category": "Money and investing",
+      "category": "Money",
       "summary": "Actual ledger movements on a specified financial account.",
       "keywords": [
         "posted debit",
@@ -2075,7 +2138,7 @@
           "path": "account/transaction",
           "schemaUri": "https://enbox.id/modules/transactions/v1/schemas/transaction",
           "utterance": "My checking account shows a 42 USD debit from the bike shop.",
-          "distinguish": "Use the selected account and original transaction evidence. A spending target or quote is not a posted charge.",
+          "distinguish": "Use the selected account and original statement evidence. Spending the user simply reports goes to Expenses; a spending target or quote is not a posted charge.",
           "parent": {
             "module": "https://enbox.id/modules/financial-accounts/v1",
             "path": "account"
@@ -2087,7 +2150,7 @@
       "id": "trips",
       "module": "https://enbox.id/modules/trips/v1",
       "label": "Trips",
-      "category": "Travel and outdoors",
+      "category": "Travel",
       "summary": "A trip the user is planning and its itinerary.",
       "keywords": [
         "itinerary",
@@ -2122,7 +2185,7 @@
       "id": "utilities",
       "module": "https://enbox.id/modules/utilities/v1",
       "label": "Utilities",
-      "category": "Home and belongings",
+      "category": "Home",
       "summary": "Household service accounts, physical meters and actual meter readings.",
       "keywords": [
         "meter reading",
@@ -2158,7 +2221,7 @@
       "id": "vehicles",
       "module": "https://enbox.id/modules/vehicles/v1",
       "label": "Vehicles",
-      "category": "Home and belongings",
+      "category": "Home",
       "summary": "Vehicle-specific identifiers, registration issuances and actual mileage on an existing asset.",
       "keywords": [
         "vehicle registration",
@@ -2209,7 +2272,7 @@
       "id": "warranties",
       "module": "https://enbox.id/modules/warranties/v1",
       "label": "Warranties",
-      "category": "Home and belongings",
+      "category": "Home",
       "summary": "Coverage from a manufacturer or retailer and claims for a selected owned item.",
       "keywords": [
         "manufacturer warranty",
@@ -2248,7 +2311,7 @@
       "id": "workouts",
       "module": "https://enbox.id/modules/workouts/v1",
       "label": "Workouts",
-      "category": "Health and fitness",
+      "category": "Health",
       "summary": "Exercise actually performed and explicitly created training routines.",
       "keywords": [
         "i ran",

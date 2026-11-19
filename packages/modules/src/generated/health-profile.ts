@@ -1034,7 +1034,7 @@ export const HealthProfileCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'health-profile',
     name            : 'Health Profile',
-    category        : 'Health and fitness',
+    category        : 'Health',
     description     : 'Explicitly supplied conditions, allergies, relevant history, and emergency information with provenance.',
     uri             : 'https://enbox.id/modules/health-profile/v1',
     exportName      : 'HealthProfileModule',

@@ -4,7 +4,7 @@
     {
       "path": "bill",
       "utterance": "My electricity bill is due on December 12.",
-      "distinguish": "A due bill does not confirm payment. A scheduled subscription renewal describes contract terms."
+      "distinguish": "An amount owed to a payee, such as rent, a utility or a loan payment, is a bill; give recurring ones a recurrence. Money already spent goes to Expenses, a planned limit for a category is a Budget allocation, and a cancellable service plan is a Subscription."
     }
   ],
   "hints": {
@@ -12,7 +12,11 @@
       "bill due",
       "electricity bill",
       "invoice due",
-      "payee"
+      "payee",
+      "rent",
+      "monthly bill",
+      "recurring payment",
+      "utility bill"
     ],
     "sensitive": true
   }

@@ -1456,7 +1456,7 @@ export const MeasurementsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'measurements',
     name            : 'Measurements',
-    category        : 'Health and fitness',
+    category        : 'Health',
     description     : 'Personal measurements with values, units, timestamps, and measurement sources.',
     uri             : 'https://enbox.id/modules/measurements/v1',
     exportName      : 'MeasurementsModule',

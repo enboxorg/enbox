@@ -1037,7 +1037,7 @@ export const CredentialsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'credentials',
     name            : 'Credentials',
-    category        : 'Identity and digital life',
+    category        : 'Platform',
     description     : 'Issuer-secured credential artifacts, local verification observations, and approved presentation history.',
     uri             : 'https://enbox.id/modules/credentials/v1',
     exportName      : 'CredentialsModule',

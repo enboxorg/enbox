@@ -1,7 +1,7 @@
 {
   "id": "identity-documents",
   "name": "Identity Documents",
-  "category": "Identity and digital life",
+  "category": "People and identity",
   "description": "Identity documents issued to a person, including driving licences, passports, national IDs and state IDs. One record per issuance holds normalized fields and links to scans, extraction attempts and reviews.",
   "moduleUri": "https://enbox.id/modules/identity-documents/v1",
   "exportName": "IdentityDocumentsModule",

@@ -1348,7 +1348,7 @@ export const PlantsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'plants',
     name            : 'Plants',
-    category        : 'Home and belongings',
+    category        : 'Home',
     description     : 'Plants, locations, care needs, watering/repotting history, and observations.',
     uri             : 'https://enbox.id/modules/plants/v1',
     exportName      : 'PlantsModule',

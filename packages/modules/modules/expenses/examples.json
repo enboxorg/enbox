@@ -1,0 +1,16 @@
+[
+  {
+    "path": "expense",
+    "encoding": "json",
+    "data": {
+      "description": "Dinner with Sam",
+      "amount": {
+        "amount": "42.50",
+        "currency": "USD"
+      },
+      "spentOn": "2026-01-15",
+      "category": "Dining out",
+      "merchant": "Corner Bistro"
+    }
+  }
+]

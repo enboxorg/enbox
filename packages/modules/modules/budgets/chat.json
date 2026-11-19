@@ -1,22 +1,25 @@
 {
-  "summary": "Planned spending limits for a period and category. Actual charges belong to the financial account ledger.",
+  "summary": "Planned spending limits per category, repeating monthly or for a fixed period. Actual spending goes to Expenses.",
   "targets": [
     {
       "path": "budget",
-      "utterance": "Set a EUR budget for our January expenses.",
-      "distinguish": "Ask for the period and currency before creating a budget. A bill names a separate obligation."
+      "utterance": "Keep my food spending to $1,200 a month.",
+      "distinguish": "Default to a monthly repeating budget in the user’s currency rather than asking. A single limit is the budget’s own limit; several category limits are allocations. A bill names a separate obligation, and spending already done goes to Expenses."
     },
     {
       "path": "budget/allocation",
       "utterance": "Cap January dining out at 150 euros.",
-      "distinguish": "Select the existing budget. A limit alone supplies no payment or purchase."
+      "distinguish": "Select the existing budget, or create a monthly one first. A limit alone records no payment; actual spending goes to Expenses."
     }
   ],
   "hints": {
     "keywords": [
       "budget",
       "spending limit",
-      "allocate"
+      "allocate",
+      "expenses",
+      "monthly spending",
+      "spending plan"
     ],
     "sensitive": true
   }

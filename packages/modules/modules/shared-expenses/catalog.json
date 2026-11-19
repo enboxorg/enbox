@@ -1,7 +1,7 @@
 {
   "id": "shared-expenses",
   "name": "Shared Expenses",
-  "category": "Money and investing",
+  "category": "Money",
   "description": "Participants, shared costs, allocation shares, and settlements.",
   "moduleUri": "https://enbox.id/modules/shared-expenses/v1",
   "exportName": "SharedExpensesModule",
@@ -9,7 +9,7 @@
   "definitionFile": "definition.json",
   "examplesFile": "examples.json",
   "captureExamples": [
-    "Split the \u00a360 dinner equally between the three of us."
+    "Split the £60 dinner equally between the three of us."
   ],
   "dependencies": {},
   "records": [

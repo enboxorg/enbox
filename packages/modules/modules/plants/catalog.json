@@ -1,7 +1,7 @@
 {
   "id": "plants",
   "name": "Plants",
-  "category": "Home and belongings",
+  "category": "Home",
   "description": "Plants, locations, care needs, watering/repotting history, and observations.",
   "moduleUri": "https://enbox.id/modules/plants/v1",
   "exportName": "PlantsModule",

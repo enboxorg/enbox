@@ -602,7 +602,7 @@ export const DebtsLoansCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'debts-loans',
     name            : 'Debts and Loans',
-    category        : 'Money and investing',
+    category        : 'Money',
     description     : 'Money borrowed or lent, counterparties, agreed terms, balances, and repayments.',
     uri             : 'https://enbox.id/modules/debts-loans/v1',
     exportName      : 'DebtsLoansModule',

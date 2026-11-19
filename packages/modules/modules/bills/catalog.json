@@ -1,7 +1,7 @@
 {
   "id": "bills",
   "name": "Bills",
-  "category": "Money and investing",
+  "category": "Money",
   "description": "Amounts owed, payees, due dates, recurrence, and payment state.",
   "moduleUri": "https://enbox.id/modules/bills/v1",
   "exportName": "BillsModule",

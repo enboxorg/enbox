@@ -571,7 +571,7 @@ export const CardsPassesCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'cards-passes',
     name            : 'Cards and Passes',
-    category        : 'Travel and outdoors',
+    category        : 'Travel',
     description     : 'Membership/loyalty cards and personal access/transit passes, identifiers, validity, and issuer references.',
     uri             : 'https://enbox.id/modules/cards-passes/v1',
     exportName      : 'CardsPassesModule',

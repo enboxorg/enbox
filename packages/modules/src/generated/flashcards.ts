@@ -1797,7 +1797,7 @@ export const FlashcardsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'flashcards',
     name            : 'Flashcards',
-    category        : 'Media and learning',
+    category        : 'Work and learning',
     description     : 'Study cards, decks or grouping references, and private review state/history.',
     uri             : 'https://enbox.id/modules/flashcards/v1',
     exportName      : 'FlashcardsModule',

@@ -1112,7 +1112,7 @@ export const HabitsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'habits',
     name            : 'Habits',
-    category        : 'People and personal life',
+    category        : 'Plans and tasks',
     description     : 'Repeated routines, schedules/targets, and actual check-ins.',
     uri             : 'https://enbox.id/modules/habits/v1',
     exportName      : 'HabitsModule',

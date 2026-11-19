@@ -1370,7 +1370,7 @@ export const InsuranceCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'insurance',
     name            : 'Insurance',
-    category        : 'Identity and digital life',
+    category        : 'Money',
     description     : 'Personal policies, providers, covered subjects, supplied coverage details, dates, and claim/document references.',
     uri             : 'https://enbox.id/modules/insurance/v1',
     exportName      : 'InsuranceModule',

@@ -575,7 +575,7 @@ export const DevicesCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'devices',
     name            : 'Devices',
-    category        : 'Identity and digital life',
+    category        : 'Home',
     description     : 'Personal device identity, configuration metadata, service history, and ownership/account references.',
     uri             : 'https://enbox.id/modules/devices/v1',
     exportName      : 'DevicesModule',

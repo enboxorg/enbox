@@ -934,7 +934,7 @@ export const WorkoutsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'workouts',
     name            : 'Workouts',
-    category        : 'Health and fitness',
+    category        : 'Health',
     description     : 'Exercise sessions, routines, sets/reps, distance, duration, and performance.',
     uri             : 'https://enbox.id/modules/workouts/v1',
     exportName      : 'WorkoutsModule',

@@ -767,7 +767,7 @@ export const UtilitiesCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'utilities',
     name            : 'Utilities',
-    category        : 'Home and belongings',
+    category        : 'Home',
     description     : 'Household service accounts, meters, readings, usage, and bill references.',
     uri             : 'https://enbox.id/modules/utilities/v1',
     exportName      : 'UtilitiesModule',

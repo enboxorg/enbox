@@ -1,7 +1,7 @@
 {
   "id": "transactions",
   "name": "Transactions",
-  "category": "Money and investing",
+  "category": "Money",
   "description": "Personal income, expenses, transfers, amounts, currencies, dates, and counterparties.",
   "moduleUri": "https://enbox.id/modules/transactions/v1",
   "exportName": "TransactionsModule",
@@ -9,7 +9,7 @@
   "definitionFile": "definition.json",
   "examplesFile": "examples.json",
   "captureExamples": [
-    "I spent \u00a342 on groceries today."
+    "I spent £42 on groceries today."
   ],
   "dependencies": {
     "accounts": "https://enbox.id/modules/financial-accounts/v1"

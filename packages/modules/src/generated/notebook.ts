@@ -353,7 +353,7 @@ export const NotebookCatalog: ModuleCatalogEntry = {
   ...{
     id       : 'notebook',
     name     : 'Notebook',
-    category : 'General personal records',
+    category : 'Notes and media',
     description:
       'Notes, drafts, and research using the notesd notebook/page hierarchy, immutable CRDT updates, encrypted attachment envelopes, and page-scoped roles.',
     uri             : 'https://enbox.id/modules/notebook/v1',
@@ -362,7 +362,10 @@ export const NotebookCatalog: ModuleCatalogEntry = {
     captureExamples : ['Save this thought in my notebook.', 'Add this PDF to my research page.'],
     capture         : {
       identity : 'Match the existing notebook and stable page record ID.',
-      exclude  : ['A second flat note format or raw Markdown in the delta path.'],
+      exclude  : [
+        'A second flat note format or raw Markdown in the delta path.',
+        'Structured items such as amounts, dates, contacts or tasks; save them to their own collections.',
+      ],
       workflow:
         'Update owner-managed page metadata and append @enbox/crdt frames; use the notesd attachment envelope for page-owned files.',
     },

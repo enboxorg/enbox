@@ -1167,7 +1167,7 @@ export const ReservationsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'reservations',
     name            : 'Reservations',
-    category        : 'Travel and outdoors',
+    category        : 'Travel',
     description     : 'Personal flight, rail, lodging, rental, and activity confirmations and changes.',
     uri             : 'https://enbox.id/modules/reservations/v1',
     exportName      : 'ReservationsModule',

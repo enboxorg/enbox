@@ -923,7 +923,7 @@ export const InvestmentHoldingsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'investment-holdings',
     name            : 'Investment Holdings',
-    category        : 'Money and investing',
+    category        : 'Money',
     description     : 'Accounts, owned positions, lots, quantities, acquisition costs, and investment transactions.',
     uri             : 'https://enbox.id/modules/investment-holdings/v1',
     exportName      : 'InvestmentHoldingsModule',

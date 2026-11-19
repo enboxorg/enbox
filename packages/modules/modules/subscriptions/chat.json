@@ -4,7 +4,7 @@
     {
       "path": "subscription",
       "utterance": "My music subscription renews on January 3 for 10 USD.",
-      "distinguish": "A recurring service contract does not establish a posted charge."
+      "distinguish": "A subscription records the service plan, price and renewal; do not also create a bill for its regular charge. It does not establish a posted charge."
     }
   ],
   "hints": {

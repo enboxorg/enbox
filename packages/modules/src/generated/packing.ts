@@ -906,7 +906,7 @@ export const PackingCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'packing',
     name            : 'Packing',
-    category        : 'Travel and outdoors',
+    category        : 'Travel',
     description     : 'Packing lists with items, quantities, travellers, bags, and packed state.',
     uri             : 'https://enbox.id/modules/packing/v1',
     exportName      : 'PackingModule',

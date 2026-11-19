@@ -1,7 +1,7 @@
 {
   "id": "housing",
   "name": "Housing",
-  "category": "Home and belongings",
+  "category": "Home",
   "description": "Homes, address history, occupancy, leases, rent/deposit details, and document references.",
   "moduleUri": "https://enbox.id/modules/housing/v1",
   "exportName": "HousingModule",

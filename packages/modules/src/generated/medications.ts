@@ -927,7 +927,7 @@ export const MedicationsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'medications',
     name            : 'Medications',
-    category        : 'Health and fitness',
+    category        : 'Health',
     description     : 'Medication and prescription details, supplied regimens, dose logs, and changes.',
     uri             : 'https://enbox.id/modules/medications/v1',
     exportName      : 'MedicationsModule',

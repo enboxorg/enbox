@@ -1,7 +1,7 @@
 {
   "id": "preferences",
   "name": "Preferences",
-  "category": "Identity and digital life",
+  "category": "People and identity",
   "description": "Explicit locale, accessibility, appearance, communication, and selected domain preferences.",
   "moduleUri": "https://identity.foundation/modules/preferences",
   "exportName": "PreferencesModule",

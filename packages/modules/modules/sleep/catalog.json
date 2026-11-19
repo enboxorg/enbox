@@ -1,7 +1,7 @@
 {
   "id": "sleep",
   "name": "Sleep",
-  "category": "Health and fitness",
+  "category": "Health",
   "description": "Sleep sessions, bedtime/wake times, interruptions, and reported quality.",
   "moduleUri": "https://enbox.id/modules/sleep/v1",
   "exportName": "SleepModule",

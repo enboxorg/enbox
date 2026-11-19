@@ -2130,7 +2130,7 @@ export const MediaLibraryCatalog: ModuleCatalogEntry = {
   ...{
     id       : 'media-library',
     name     : 'Media Library',
-    category : 'Media and learning',
+    category : 'Notes and media',
     description:
       'A private library of books, films, series, podcast episodes, music and games with per-edition intent, observed activity and annotations.',
     uri             : 'https://enbox.id/modules/media-library/v1',

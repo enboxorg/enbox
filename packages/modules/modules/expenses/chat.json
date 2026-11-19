@@ -1,0 +1,21 @@
+{
+  "summary": "Money the user says they spent: amount, day, category and merchant.",
+  "targets": [
+    {
+      "path": "expense",
+      "utterance": "I spent $42 on dinner with Sam last night.",
+      "distinguish": "Use Expenses for spending the user reports. An amount still owed is a Bill, a planned limit is a Budget allocation, and rows from a bank or card statement belong to Transactions under that account. Default the day to today."
+    }
+  ],
+  "hints": {
+    "keywords": [
+      "spent",
+      "expense",
+      "expenses",
+      "paid for",
+      "cost me",
+      "spending"
+    ],
+    "sensitive": false
+  }
+}

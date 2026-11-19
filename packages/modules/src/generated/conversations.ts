@@ -1108,7 +1108,7 @@ export const ConversationsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'conversations',
     name            : 'Conversations',
-    category        : 'People and personal life',
+    category        : 'Platform',
     description     : 'Human/AI conversation records, messages, participants, and source references.',
     uri             : 'https://enbox.id/modules/conversations/v1',
     exportName      : 'ConversationsModule',

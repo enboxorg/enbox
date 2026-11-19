@@ -1612,7 +1612,7 @@ export const ContactsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'contacts',
     name            : 'Contacts',
-    category        : 'People and personal life',
+    category        : 'People and identity',
     description     : 'Address-book entries, communication details, and private information supplied about contacts.',
     uri             : 'https://enbox.id/modules/contacts/v1',
     exportName      : 'ContactsModule',

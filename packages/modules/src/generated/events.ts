@@ -1831,7 +1831,7 @@ export const EventsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'events',
     name            : 'Events',
-    category        : 'People and personal life',
+    category        : 'Plans and tasks',
     description     : 'Scheduled activities, recurrence, participants, location links, and native alert preferences.',
     uri             : 'https://enbox.id/modules/events/v1',
     exportName      : 'EventsModule',

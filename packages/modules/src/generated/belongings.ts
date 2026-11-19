@@ -464,7 +464,7 @@ export const BelongingsCatalog: ModuleCatalogEntry = {
   ...{
     id              : 'belongings',
     name            : 'Belongings',
-    category        : 'Home and belongings',
+    category        : 'Home',
     description     : 'Owned physical items, serial/model details, locations, acquisition records, and manuals.',
     uri             : 'https://enbox.id/modules/belongings/v1',
     exportName      : 'BelongingsModule',

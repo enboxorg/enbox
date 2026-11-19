@@ -1,7 +1,7 @@
 {
   "id": "connect",
   "name": "Connect",
-  "category": "Identity and digital life",
+  "category": "Platform",
   "description": "Wallet discovery information.",
   "moduleUri": "https://identity.foundation/modules/connect",
   "exportName": "ConnectModule",
