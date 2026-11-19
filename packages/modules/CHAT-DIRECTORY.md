@@ -44,7 +44,7 @@ const targets = chatTargetsFor(entry.module, {
 // The bundle's schemas are keyed by each target.schemaUri.
 ```
 
-The index and bundle array are versioned npm package exports. A publishing service can serve the same JSON. Person-specific values belong in authorized records. The directory contains public definitions, examples and capture hints. `sensitive` and `sensitiveFields` signal review. Authorize installation, access, and automatic saving separately.
+The index and bundle array are versioned npm package exports. A publishing service can serve the same JSON. Person-specific values belong in authorized records. The directory contains public definitions, examples and capture hints. `sensitive` and `sensitiveFields` signal review. `publicLookupFields` names public identifiers, such as a ticker symbol, that an app may send to a public lookup service without asking each time. Authorize installation, access, and automatic saving separately.
 
 ## Replacing the proof-of-concept catalogue
 
