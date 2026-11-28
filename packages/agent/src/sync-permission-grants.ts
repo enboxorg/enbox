@@ -95,15 +95,16 @@ export async function resolveMessagesScopes({
     return [{ scope: requestedScope, permissionGrants: [] }];
   }
 
-  const now = Time.getCurrentTimestamp();
-  const permissionGrants = (await permissionsApi.fetchGrants({
+  const fetchedGrants = await permissionsApi.fetchGrants({
     author       : delegateDid,
     target       : delegateDid,
     grantor      : did,
     grantee      : delegateDid,
     checkRevoked : true,
     activeOnly   : true,
-  })).filter(entry => isActiveMessagesGrant(entry, did, delegateDid, now));
+  });
+  const now = Time.getCurrentTimestamp();
+  const permissionGrants = fetchedGrants.filter(entry => isActiveMessagesGrant(entry, did, delegateDid, now));
 
   if (requestedScope.kind === 'full') {
     return [resolveFullScope(permissionGrants, requestedScope, messageType)];
