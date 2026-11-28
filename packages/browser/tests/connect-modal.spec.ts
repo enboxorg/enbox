@@ -510,7 +510,10 @@ describe('runConnectModal', () => {
       deps               : deps({
         runRelay : relay.runRelay,
         isMobile : (): boolean => true,
-        runPopup : (): Promise<ConnectResult | undefined> => { popupCalls += 1; return Promise.resolve(RESULT); },
+        runPopup : (): Promise<ConnectResult | undefined> => {
+          popupCalls += 1;
+          return new Promise<ConnectResult | undefined>(() => { /* pending */ });
+        },
       }),
     });
     promise.catch((): undefined => undefined);
@@ -521,8 +524,9 @@ describe('runConnectModal', () => {
 
     shadowRoot().querySelector<HTMLButtonElement>('.stage-btn')?.click();
     expect(popupCalls).toBe(1);
-    await sleep(1_300);
-    await expect(promise).resolves.toBe(RESULT);
+
+    shadowRoot().querySelector<HTMLButtonElement>('.close-btn')?.click();
+    await expect(promise).rejects.toThrow(/cancelled/i);
   });
 
   it('defaults mobile browsers to same-tab redirect when redirectUri is configured', async () => {
@@ -555,6 +559,79 @@ describe('runConnectModal', () => {
 
     shadowRoot().querySelector<HTMLButtonElement>('.close-btn')?.click();
     await expect(promise).rejects.toThrow(/cancelled/i);
+  });
+
+  it('threads saved redirect refresh routes through startRedirect and degrades when redirect is unavailable', async () => {
+    const relay = createFakeRelay();
+    const redirectCalls: Parameters<ConnectModalDeps['startRedirect']>[0][] = [];
+    const storage = createFakeStorage({
+      'enbox:connect:sessionChoices': JSON.stringify([
+        {
+          delegateDid : DELEGATE_PORTABLE_DID.uri,
+          providerDid : RESULT.connectedDid,
+          method      : 'redirect',
+          walletUrl   : WALLETS[1].url,
+        },
+      ]),
+    });
+
+    // 1. Saved redirect refresh prompts "Reconnect with Prism" and forwards refresh params.
+    const refreshPromise = runConnectModal({
+      wallets             : WALLETS,
+      permissionRequests  : PERMISSIONS,
+      redirectUri         : 'https://app.example/connect/callback',
+      mode                : 'refresh',
+      delegatePortableDid : DELEGATE_PORTABLE_DID,
+      expectedProviderDid : RESULT.connectedDid,
+      deps                : deps({
+        runRelay      : relay.runRelay,
+        isMobile      : (): boolean => true,
+        storage,
+        startRedirect : async (opts): ReturnType<ConnectModalDeps['startRedirect']> => {
+          redirectCalls.push(opts);
+          return {} as Awaited<ReturnType<ConnectModalDeps['startRedirect']>>;
+        },
+      }),
+    });
+    refreshPromise.catch((): undefined => undefined);
+
+    await flush();
+    expect(stageText()).toContain('Reconnect with Prism');
+    shadowRoot().querySelector<HTMLButtonElement>('.stage-btn')?.click();
+    await flush();
+    expect(redirectCalls).toHaveLength(1);
+    expect(redirectCalls[0]).toMatchObject({
+      walletUrl           : WALLETS[1].url,
+      redirectUri         : 'https://app.example/connect/callback',
+      requestType         : 'refresh',
+      delegateDid         : DELEGATE_PORTABLE_DID.uri,
+      expectedProviderDid : RESULT.connectedDid,
+    });
+    shadowRoot().querySelector<HTMLButtonElement>('.close-btn')?.click();
+    await expect(refreshPromise).rejects.toThrow(/cancelled/i);
+
+    // 2. When redirect is unavailable (e.g. sessionStorage disabled), saved redirect refresh degrades cleanly.
+    const degradedPromise = runConnectModal({
+      wallets             : WALLETS,
+      permissionRequests  : PERMISSIONS,
+      redirectUri         : 'https://app.example/connect/callback',
+      mode                : 'refresh',
+      delegatePortableDid : DELEGATE_PORTABLE_DID,
+      expectedProviderDid : RESULT.connectedDid,
+      deps                : deps({
+        runRelay          : relay.runRelay,
+        isMobile          : (): boolean => true,
+        hasSessionStorage : (): boolean => false,
+        storage,
+      }),
+    });
+    degradedPromise.catch((): undefined => undefined);
+
+    await flush();
+    expect(stageText()).toContain('Open Prism tab');
+    expect(stageText()).not.toContain('Continue in Prism');
+    shadowRoot().querySelector<HTMLButtonElement>('.close-btn')?.click();
+    await expect(degradedPromise).rejects.toThrow(/cancelled/i);
   });
 
   it('handles redirect startup errors and switching between redirect and phone methods', async () => {
@@ -590,9 +667,9 @@ describe('runConnectModal', () => {
     await expect(promise).rejects.toThrow(/cancelled/i);
   });
 
-  it('aborts in-flight redirect on cancel, resets on bfcache pageshow, and degrades when sessionStorage is unavailable', async () => {
+  it('resets on bfcache pageshow, aborts in-flight redirect on cancel, and degrades without sessionStorage or relay', async () => {
     const relay = createFakeRelay();
-    let capturedSignal: AbortSignal | undefined;
+    const capturedSignals: (AbortSignal | undefined)[] = [];
     const promise = runConnectModal({
       wallets            : WALLETS,
       permissionRequests : PERMISSIONS,
@@ -601,7 +678,7 @@ describe('runConnectModal', () => {
         runRelay      : relay.runRelay,
         isMobile      : (): boolean => true,
         startRedirect : async (opts): ReturnType<ConnectModalDeps['startRedirect']> => {
-          capturedSignal = opts.signal;
+          capturedSignals.push(opts.signal);
           return new Promise(() => { /* stays pending until cancelled or bfcache return */ });
         },
       }),
@@ -612,16 +689,21 @@ describe('runConnectModal', () => {
     shadowRoot().querySelector<HTMLButtonElement>('.stage-btn')?.click();
     await flush();
     expect(stageText()).toContain('Opening Enbox…');
-    expect(capturedSignal?.aborted).toBe(false);
+    expect(capturedSignals[0]?.aborted).toBe(false);
 
     // Simulating bfcache Back navigation restores the redirect prompt and aborts the stale attempt.
     const pageShow = new Event('pageshow') as PageTransitionEvent;
     Object.defineProperty(pageShow, 'persisted', { value: true });
     window.dispatchEvent(pageShow);
-    expect(capturedSignal?.aborted).toBe(true);
+    expect(capturedSignals[0]?.aborted).toBe(true);
     expect(stageText()).toContain('Continue in Enbox');
 
+    // Starting redirect again and cancelling the modal aborts the second in-flight attempt.
+    shadowRoot().querySelector<HTMLButtonElement>('.stage-btn')?.click();
+    await flush();
+    expect(capturedSignals[1]?.aborted).toBe(false);
     shadowRoot().querySelector<HTMLButtonElement>('.close-btn')?.click();
+    expect(capturedSignals[1]?.aborted).toBe(true);
     await expect(promise).rejects.toThrow(/cancelled/i);
 
     // Restricted WebView without writable sessionStorage degrades to browser popup on mobile.
@@ -1394,5 +1476,59 @@ describe('runConnectModal', () => {
     expect(relay.calls).toHaveLength(2);
     expect(rowNames()).toEqual(['Enbox', 'Prism']);
     expect(shadowRoot().querySelector('.row-tile.selected .row-tile-name')?.textContent).toBe('Prism');
+  });
+
+  it('aborts pending relay discovery and in-flight popups on close, and guards redirect eligibility', async () => {
+    expect(() => runConnectModal({
+      wallets            : WALLETS,
+      permissionRequests : PERMISSIONS,
+      redirectUri        : 'http://evil.example/callback',
+    })).toThrow();
+
+    // Closing while connectServerUrl discovery is pending must not spawn a zombie relay session.
+    const relay = createFakeRelay();
+    let resolveDiscovery!: (url: string | undefined) => void;
+    const discoveryGate = new Promise<string | undefined>((resolve): void => { resolveDiscovery = resolve; });
+    const closingDuringDiscovery = runConnectModal({
+      wallets            : WALLETS,
+      permissionRequests : PERMISSIONS,
+      deps               : deps({
+        runRelay                 : relay.runRelay,
+        discoverConnectServerUrl : (): Promise<string | undefined> => discoveryGate,
+      }),
+    });
+    closingDuringDiscovery.catch((): undefined => undefined);
+    await flush();
+    shadowRoot().querySelector<HTMLButtonElement>('.close-btn')?.click();
+    resolveDiscovery('https://relay.example/connect');
+    await flush();
+    expect(relay.calls).toHaveLength(0);
+    await expect(closingDuringDiscovery).rejects.toThrow(/cancelled/i);
+
+    // Pre-supplied delegatePortableDid on a new connect degrades mobile default to popup,
+    // and closing the modal aborts the in-flight popup signal.
+    let popupSignal: AbortSignal | undefined;
+    const popupModal = runConnectModal({
+      wallets             : WALLETS,
+      permissionRequests  : PERMISSIONS,
+      redirectUri         : 'https://app.example/connect/callback',
+      delegatePortableDid : RESULT.delegatePortableDid,
+      deps                : deps({
+        isMobile : (): boolean => true,
+        runPopup : async (popupOpts): Promise<undefined> => {
+          popupSignal = popupOpts.signal;
+          return await new Promise<undefined>(() => {});
+        },
+      }),
+    });
+    popupModal.catch((): undefined => undefined);
+    await flush();
+    expect(stageText()).toContain('Open wallet');
+    shadowRoot().querySelector<HTMLButtonElement>('.stage-btn')?.click();
+    await flush();
+    expect(popupSignal?.aborted).toBe(false);
+    shadowRoot().querySelector<HTMLButtonElement>('.close-btn')?.click();
+    expect(popupSignal?.aborted).toBe(true);
+    await expect(popupModal).rejects.toThrow(/cancelled/i);
   });
 });

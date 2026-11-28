@@ -678,11 +678,15 @@ describe('DWeb Connect popup flow (kernel loopback)', () => {
       }
     });
 
-    it('should discover the dapp origin via hello handshake when document.referrer is empty (no-referrer)', async () => {
-      const referrerSpy = spyOn(document, 'referrer', 'get').mockReturnValue('');
+    it.each([
+      ['empty (no-referrer)', ''],
+      ['opaque (about:blank)', 'about:blank'],
+      ['same-origin wallet unlock redirect', `${WALLET_ORIGIN}/unlock`],
+    ])('should discover the dapp origin via hello handshake when document.referrer is %s', async (_label, referrer) => {
+      const referrerSpy = spyOn(document, 'referrer', 'get').mockReturnValue(referrer);
 
       try {
-        const { flow } = await startDappFlow({ appName: 'No-Referrer Dapp' });
+        const { flow } = await startDappFlow({ appName: 'Hello Handshake Dapp' });
         const transport = await WalletPostMessageTransport.create({
           dappWindow     : fakeOpener,
           helloTimeoutMs : 2_000,
@@ -713,6 +717,59 @@ describe('DWeb Connect popup flow (kernel loopback)', () => {
       expect(walletToDapp.filter((m) => m.data.type === DWEB_CONNECT_LOADED_MESSAGE_TYPE)).toHaveLength(2);
     });
 
+    it('should ignore hello events from a spoofed source or opaque origin and still complete with the real opener', async () => {
+      const referrerSpy = spyOn(document, 'referrer', 'get').mockReturnValue('');
+
+      try {
+        const transportPromise = WalletPostMessageTransport.create({
+          dappWindow     : fakeOpener,
+          helloTimeoutMs : 2_000,
+        });
+
+        // Spoofed source (not fakeOpener) and opaque 'null' origin must both be ignored.
+        const attackerWindow = createFakeWindow((): void => {});
+        window.dispatchEvent(new MessageEvent('message', {
+          data   : { type: DWEB_CONNECT_HELLO_MESSAGE_TYPE },
+          origin : 'https://evil.example',
+          source : attackerWindow,
+        }));
+        window.dispatchEvent(new MessageEvent('message', {
+          data   : { type: DWEB_CONNECT_HELLO_MESSAGE_TYPE },
+          origin : 'null',
+          source : fakeOpener,
+        }));
+
+        // Genuine opener hello resolves the transport to DAPP_ORIGIN.
+        window.dispatchEvent(new MessageEvent('message', {
+          data   : { type: DWEB_CONNECT_HELLO_MESSAGE_TYPE },
+          origin : DAPP_ORIGIN,
+          source : fakeOpener,
+        }));
+
+        const transport = await transportPromise;
+        walletTransports.push(transport);
+        expect(transport.dappOrigin).toBe(DAPP_ORIGIN);
+        expect(walletToDapp.every((m) => m.targetOrigin === DAPP_ORIGIN)).toBe(true);
+      } finally {
+        referrerSpy.mockRestore();
+      }
+    });
+
+    it('should fall back to the same-origin referrer when no hello handshake arrives before timeout', async () => {
+      const referrerSpy = spyOn(document, 'referrer', 'get').mockReturnValue(`${WALLET_ORIGIN}/unlock`);
+
+      try {
+        const transport = await WalletPostMessageTransport.create({
+          dappWindow     : fakeOpener,
+          helloTimeoutMs : 50,
+        });
+        walletTransports.push(transport);
+        expect(transport.dappOrigin).toBe(WALLET_ORIGIN);
+      } finally {
+        referrerSpy.mockRestore();
+      }
+    });
+
     it('should throw when no dapp origin, referrer, or hello handshake arrives in time', async () => {
       const referrerSpy = spyOn(document, 'referrer', 'get').mockReturnValue('');
 
@@ -721,35 +778,6 @@ describe('DWeb Connect popup flow (kernel loopback)', () => {
           .rejects.toThrow('Unable to determine the dapp origin');
       } finally {
         referrerSpy.mockRestore();
-      }
-    });
-
-    it('should ignore opaque/malformed document.referrer and discover cross-origin dapp via hello even after same-origin wallet redirect', async () => {
-      // 1. Opaque referrer ('about:blank') falls through to hello ping.
-      const opaqueSpy = spyOn(document, 'referrer', 'get').mockReturnValue('about:blank');
-      try {
-        const { flow } = await startDappFlow({ appName: 'Opaque Referrer Dapp' });
-        const transport = await WalletPostMessageTransport.create({ dappWindow: fakeOpener, helloTimeoutMs: 2_000 });
-        walletTransports.push(transport);
-        expect(transport.dappOrigin).toBe(DAPP_ORIGIN);
-        const { delegateDidUri } = await approveRequest(transport);
-        expect((await flow)?.delegatePortableDid.uri).toBe(delegateDidUri);
-      } finally {
-        opaqueSpy.mockRestore();
-      }
-
-      // 2. Same-origin referrer (e.g. wallet redirected /dweb-connect → /unlock → /dweb-connect)
-      // still gives the cross-origin dapp a chance to announce its true origin via hello.
-      const sameOriginSpy = spyOn(document, 'referrer', 'get').mockReturnValue(`${WALLET_ORIGIN}/unlock`);
-      try {
-        const { flow } = await startDappFlow({ appName: 'Post-Unlock Dapp' });
-        const transport = await WalletPostMessageTransport.create({ dappWindow: fakeOpener, helloTimeoutMs: 2_000 });
-        walletTransports.push(transport);
-        expect(transport.dappOrigin).toBe(DAPP_ORIGIN);
-        const { delegateDidUri } = await approveRequest(transport);
-        expect((await flow)?.delegatePortableDid.uri).toBe(delegateDidUri);
-      } finally {
-        sameOriginSpy.mockRestore();
       }
     });
   });

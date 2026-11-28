@@ -23,7 +23,12 @@ import {
   sealResponse,
 } from '../src/envelope.js';
 import { CompactJwe, CryptoUtils, X25519 } from '@enbox/crypto';
-import { connectAuthenticationRequestDigest, createOwnerAuthenticationProof, verifyOwnerAuthenticationProof } from '../src/owner-authentication.js';
+import {
+  ConnectAuthenticationError,
+  connectAuthenticationRequestDigest,
+  createOwnerAuthenticationProof,
+  verifyOwnerAuthenticationProof,
+} from '../src/owner-authentication.js';
 import { describe, expect, it, spyOn } from 'bun:test';
 
 const WALLET_ORIGIN = 'https://wallet.example';
@@ -462,6 +467,51 @@ describe('connect envelope', () => {
         jwe,
         decryption: { mode: 'ecdh-es', recipientPrivateKey: otherKey, walletOrigin: WALLET_ORIGIN },
       })).rejects.toThrow();
+    });
+
+    it('should throw ConnectAuthenticationError(invalid-request) for invalid authenticated redirect requests', async () => {
+      const { request: base } = await createTestRequest();
+      const baseAuth = {
+        version   : 1 as const,
+        audience  : 'https://app.example',
+        challenge : 'challenge-value-with-enough-entropy-123456',
+      };
+
+      // Confirm the baseline authenticated redirect request itself is valid so
+      // each negative case below actually exercises the redirect reply checks.
+      expect(() => assertConnectRequest({
+        ...base,
+        authentication : baseAuth,
+        reply          : { mode: 'redirect', callbackUrl: 'https://relay.example/cb', redirectUri: 'https://app.example/cb' },
+      } as unknown as Record<string, unknown>)).not.toThrow();
+
+      const invalidCases: Partial<ConnectRequest>[] = [
+        {
+          authentication : baseAuth,
+          reply          : { mode: 'redirect', callbackUrl: 'http://evil.example/cb', redirectUri: 'https://app.example/cb' },
+        },
+        {
+          authentication : baseAuth,
+          reply          : { mode: 'redirect', callbackUrl: 'https://relay.example/cb', redirectUri: 'https://app.example/cb?foo=1' },
+        },
+        {
+          authentication : baseAuth,
+          delegateDid    : 'did:jwk:eyJrdHkiOiJPS1AifQ',
+          reply          : { mode: 'redirect', callbackUrl: 'https://relay.example/cb', redirectUri: 'https://app.example/cb' },
+        },
+      ];
+
+      for (const overrides of invalidCases) {
+        const candidate = { ...base, ...overrides } as unknown as Record<string, unknown>;
+        let caught: unknown;
+        try {
+          assertConnectRequest(candidate);
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught).toBeInstanceOf(ConnectAuthenticationError);
+        expect((caught as ConnectAuthenticationError).code).toBe('invalid-request');
+      }
     });
   });
 

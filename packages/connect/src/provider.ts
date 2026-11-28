@@ -71,8 +71,9 @@ export class ConnectProvider {
    * Seals the output of an approved connect ceremony into a response
    * envelope: stamps `aud`/`nonce`/`state` echoes and the `iat`/`exp` window,
    * signs the payload with the wallet's response signer, and encrypts it to
-   * the request's `responseKey` (binding `handshakeKey` into `apv` on relay
-   * channels).
+   * the request's `responseKey` (binding `handshakeKey` into `apv` on
+   * `direct_post` relay channels, or mixing `responseSecret` into ECDH-ES CEK
+   * derivation on `redirect` channels).
    *
    * @param params - The sealing parameters.
    * @param params.request - The opened request being approved.
@@ -81,7 +82,8 @@ export class ConnectProvider {
    * @param params.signer - The wallet's response signing `did:jwk` (the minted
    *   delegate for wallet-minted sessions, or a fresh DID when the request
    *   pre-supplied its own delegate).
-   * @param params.handshakeKey - Optional wallet ephemeral X25519 handshake public key on relay channels.
+   * @param params.handshakeKey - Optional wallet ephemeral X25519 handshake public key (`direct_post`).
+   * @param params.responseSecret - Optional 32-byte return-fragment secret (`redirect`).
    * @returns A promise resolving to the sealed response as a Compact JWE string.
    */
   public static async sealApprovedResponse({ request, providerDid, approval, signer, handshakeKey, responseSecret }: {
@@ -172,30 +174,17 @@ function assertChannelBinding(
   handshakeKey: Jwk | undefined,
   responseSecret: Uint8Array | undefined,
 ): void {
-  if (request.reply.mode === 'direct_post') {
-    if (handshakeKey === undefined) {
-      throw new Error('Connect: `handshakeKey` is required when sealing a `direct_post` relay response.');
-    }
-    if (responseSecret !== undefined) {
-      throw new Error('Connect: `responseSecret` must not be supplied for `direct_post` responses.');
-    }
-    return;
+  const mode = request.reply.mode;
+  if (mode === 'direct_post' && handshakeKey === undefined) {
+    throw new Error('Connect: `handshakeKey` is required when sealing a `direct_post` relay response.');
   }
-
-  if (request.reply.mode === 'redirect') {
-    if (responseSecret === undefined) {
-      throw new Error('Connect: redirect responses require a 32-byte `responseSecret`.');
-    }
-    if (handshakeKey !== undefined) {
-      throw new Error('Connect: `handshakeKey` must not be supplied for `redirect` responses.');
-    }
-    return;
+  if (mode !== 'direct_post' && handshakeKey !== undefined) {
+    throw new Error(`Connect: \`handshakeKey\` must not be supplied for \`${mode}\` responses.`);
   }
-
-  if (handshakeKey !== undefined) {
-    throw new Error('Connect: `handshakeKey` must not be supplied for `post_message` responses.');
+  if (mode === 'redirect' && responseSecret === undefined) {
+    throw new Error('Connect: redirect responses require a 32-byte `responseSecret`.');
   }
-  if (responseSecret !== undefined) {
-    throw new Error('Connect: `responseSecret` must not be supplied for `post_message` responses.');
+  if (mode !== 'redirect' && responseSecret !== undefined) {
+    throw new Error(`Connect: \`responseSecret\` must not be supplied for \`${mode}\` responses.`);
   }
 }

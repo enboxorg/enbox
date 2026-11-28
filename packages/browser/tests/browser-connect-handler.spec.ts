@@ -5,20 +5,16 @@ import type { ConnectPermissionRequest, ConnectResult } from '@enbox/connect';
 import { vi } from 'vitest';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 
-import { DidJwk } from '@enbox/dids';
-import {
-  buildRedirectReturnUri,
-  ConnectProvider,
-  generateRedirectResponseSecret,
-  parseWalletConnectUri,
-} from '@enbox/connect';
-
 import { BrowserConnectHandler } from '../src/browser-connect-handler.js';
 import { runConnectModal } from '../src/ui/connect-modal.js';
+import {
+  completeRedirectConnectFromWindowWithMeta,
+  getPendingRedirectConnectType,
+} from '../src/redirect-connect.js';
 import { DwnInterfaceName, DwnMethodName } from '@enbox/dwn-sdk-js';
-import { PENDING_REDIRECT_STORAGE_KEY, startRedirectConnect } from '../src/redirect-connect.js';
 
 vi.mock('../src/ui/connect-modal.js', { spy: true });
+vi.mock('../src/redirect-connect.js', { spy: true });
 
 describe('BrowserConnectHandler', () => {
   beforeEach((): void => {
@@ -107,80 +103,79 @@ describe('BrowserConnectHandler', () => {
   });
 
   it('automatically completes a pending redirect return without mounting the modal and remembers the chosen wallet', async (): Promise<void> => {
-    const connectServerUrl = 'https://relay.example/connect';
-    const walletBaseUrl = 'https://wallet-one.example.com';
-    const redirectUri = `${window.location.origin}${window.location.pathname}`;
-    let storedRequestJwe = '';
-    let storedResponseJwe = '';
-    let navigatedTo = '';
-
-    const originalFetch = globalThis.fetch;
-    const originalUrl = window.location.href;
-    globalThis.fetch = (async (input: string | URL, init?: RequestInit): Promise<Response> => {
-      const url = String(input);
-      if (url === `${connectServerUrl}/par`) {
-        storedRequestJwe = (JSON.parse(init!.body as string) as { request: string }).request;
-        return new Response(JSON.stringify({ request_uri: `${connectServerUrl}/authorize/r1.jwt`, expires_in: 600 }), { status: 201 });
-      }
-      if (url.startsWith(`${connectServerUrl}/token/`)) {
-        return new Response(storedResponseJwe, { status: 200 });
-      }
-      return new Response(JSON.stringify({ ok: true }), { status: 201 });
-    }) as typeof fetch;
+    const walletUrl = 'https://wallet-one.example.com';
+    const expectedResult: ConnectResult = {
+      connectedDid        : 'did:example:owner',
+      delegatePortableDid : { uri: 'did:example:delegate', document: { id: 'did:example:delegate' }, metadata: {} },
+      delegateGrants      : [],
+      sessionRevocations  : [],
+    };
+    vi.mocked(getPendingRedirectConnectType).mockReturnValue('connect');
+    vi.mocked(completeRedirectConnectFromWindowWithMeta).mockResolvedValue({ result: expectedResult, walletUrl });
 
     try {
-      sessionStorage.removeItem(PENDING_REDIRECT_STORAGE_KEY);
       localStorage.removeItem('enbox:connect:lastChoice');
       localStorage.removeItem('enbox:connect:sessionChoices');
 
-      await startRedirectConnect({
-        connectServerUrl,
-        walletUrl          : walletBaseUrl,
-        walletUri          : `${walletBaseUrl}/connect/app`,
-        redirectUri,
-        appName            : 'Handler Redirect App',
-        permissionRequests : [],
-        navigate           : (url): void => { navigatedTo = url; },
-      });
-
-      const parsedUri = parseWalletConnectUri(navigatedTo)!;
-      const request = await ConnectProvider.openRequest({
-        jwe        : storedRequestJwe,
-        decryption : { mode: 'dir', requestKey: parsedUri.encryptionKey },
-      });
-      const owner = await DidJwk.create();
-      const delegate = await DidJwk.create();
-      const responseSecret = generateRedirectResponseSecret();
-      storedResponseJwe = await ConnectProvider.sealApprovedResponse({
-        request,
-        providerDid : owner.uri,
-        signer      : delegate,
-        responseSecret,
-        approval    : {
-          delegateDid         : delegate.uri,
-          delegatePortableDid : await delegate.export(),
-          delegateGrants      : [],
-          sessionRevocations  : [],
-        },
-      });
-      const returnUrl = buildRedirectReturnUri({ redirectUri, state: request.state, responseSecret });
-      window.history.replaceState(window.history.state, '', `${window.location.pathname}${new URL(returnUrl).hash}`);
-
-      const handler = BrowserConnectHandler({ redirectUri });
-      const result = await handler.requestAccess({ permissionRequests: [] });
+      const handler = BrowserConnectHandler({ redirectUri: 'https://app.example/callback', timeout: 45_000 });
+      const result = await handler.requestAccess({ permissionRequests: [], expectedProviderDid: 'did:example:owner' });
 
       expect(runConnectModal).not.toHaveBeenCalled();
-      expect(result?.connectedDid).toBe(owner.uri);
-      expect(result?.delegatePortableDid.uri).toBe(delegate.uri);
-      expect(window.location.hash).toBe('');
+      expect(completeRedirectConnectFromWindowWithMeta).toHaveBeenCalledWith({
+        localDelegatePortableDid : undefined,
+        expectedProviderDid      : 'did:example:owner',
+        timeoutMs                : 45_000,
+      });
+      expect(result).toBe(expectedResult);
       expect(JSON.parse(localStorage.getItem('enbox:connect:lastChoice') ?? 'null')).toEqual({
-        method    : 'redirect',
-        walletUrl : walletBaseUrl,
+        method: 'redirect',
+        walletUrl,
       });
     } finally {
-      globalThis.fetch = originalFetch;
-      window.history.replaceState(window.history.state, '', originalUrl);
-      sessionStorage.removeItem(PENDING_REDIRECT_STORAGE_KEY);
+      localStorage.removeItem('enbox:connect:lastChoice');
+      localStorage.removeItem('enbox:connect:sessionChoices');
+    }
+  });
+
+  it('handles denied redirect returns, mismatched flow types, and rememberChoice=false cleanly', async (): Promise<void> => {
+    const walletUrl = 'https://wallet-one.example.com';
+    const expectedResult: ConnectResult = {
+      connectedDid        : 'did:example:owner',
+      delegatePortableDid : { uri: 'did:example:delegate', document: { id: 'did:example:delegate' }, metadata: {} },
+      delegateGrants      : [],
+      sessionRevocations  : [],
+    };
+
+    try {
+      localStorage.removeItem('enbox:connect:lastChoice');
+      localStorage.removeItem('enbox:connect:sessionChoices');
+
+      // 1. Denied redirect return returns undefined without reopening the modal or persisting choice.
+      vi.mocked(getPendingRedirectConnectType).mockReturnValue('connect');
+      vi.mocked(completeRedirectConnectFromWindowWithMeta).mockResolvedValue({ result: undefined, walletUrl });
+      const handler = BrowserConnectHandler({ redirectUri: 'https://app.example/callback' });
+      await expect(handler.requestAccess({ permissionRequests: [] })).resolves.toBeUndefined();
+      expect(runConnectModal).not.toHaveBeenCalled();
+      expect(localStorage.getItem('enbox:connect:lastChoice')).toBeNull();
+
+      // 2. Mismatched pending flow type ('refresh' pending while calling 'connect') falls through to the modal.
+      vi.mocked(completeRedirectConnectFromWindowWithMeta).mockClear();
+      vi.mocked(getPendingRedirectConnectType).mockReturnValue('refresh');
+      vi.mocked(runConnectModal).mockResolvedValueOnce(undefined);
+      await expect(handler.requestAccess({ permissionRequests: [] })).resolves.toBeUndefined();
+      expect(completeRedirectConnectFromWindowWithMeta).not.toHaveBeenCalled();
+      expect(runConnectModal).toHaveBeenCalledOnce();
+
+      // 3. rememberChoice: false skips persisting lastChoice / sessionChoices on redirect completion.
+      vi.mocked(runConnectModal).mockClear();
+      vi.mocked(getPendingRedirectConnectType).mockReturnValue('connect');
+      vi.mocked(completeRedirectConnectFromWindowWithMeta).mockResolvedValue({ result: expectedResult, walletUrl });
+      const nonRemembering = BrowserConnectHandler({ redirectUri: 'https://app.example/callback', rememberChoice: false });
+      await expect(nonRemembering.requestAccess({ permissionRequests: [] })).resolves.toBe(expectedResult);
+      expect(runConnectModal).not.toHaveBeenCalled();
+      expect(localStorage.getItem('enbox:connect:lastChoice')).toBeNull();
+      expect(localStorage.getItem('enbox:connect:sessionChoices')).toBeNull();
+    } finally {
       localStorage.removeItem('enbox:connect:lastChoice');
       localStorage.removeItem('enbox:connect:sessionChoices');
     }

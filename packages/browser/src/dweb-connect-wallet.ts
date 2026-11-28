@@ -373,8 +373,10 @@ export class WalletPostMessageTransport {
  * Grace window to listen for a browser-verified `hello` ping when
  * `document.referrer` shares the wallet's own origin (which can happen after
  * an internal wallet navigation such as `/dweb-connect` → `/unlock` → `/dweb-connect`).
+ * Must comfortably exceed the 1,000 ms background-tab timer clamp applied to
+ * the opener's `hello` interval across Chrome, Safari, and Firefox.
  */
-const SAME_ORIGIN_REFERRER_HELLO_GRACE_MS = 500;
+const SAME_ORIGIN_REFERRER_HELLO_GRACE_MS = 2_500;
 
 /** Parses `document.referrer` into a non-opaque origin string, or `undefined`. */
 function parseReferrerOrigin(referrer: string): string | undefined {

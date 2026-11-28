@@ -3,9 +3,10 @@
  *
  * One Shadow-DOM dialog whose stage morphs in place through the session:
  * QR / deep-link handoff (phone path) → pre-approval SAS symbol verification →
- * connected, with the in-browser popup path and the wallet catalog folded in
- * as in-place alternates. The modal never chains into a second modal and stays
- * mounted until the session resolves (connected / denied / cancelled).
+ * connected, with the same-tab mobile redirect path, in-browser popup path,
+ * and wallet catalog folded in as in-place alternates. The modal never chains
+ * into a second modal and stays mounted until the session resolves (connected /
+ * denied / cancelled) or navigates away for a same-tab redirect.
  *
  * Layout: three zones —
  *
@@ -47,7 +48,7 @@ import type {
   WalletUriHandoff,
 } from '@enbox/connect';
 
-import { ConnectClient } from '@enbox/connect';
+import { assertValidRedirectUri, ConnectClient } from '@enbox/connect';
 
 import { buildWalletIcon } from './wallet-icon.js';
 import {
@@ -286,6 +287,7 @@ async function runPopupConnect(options: {
   delegatePortableDid?: PortableDid;
   requestType?: Exclude<ConnectRequestType, 'authenticate'>;
   expectedProviderDid?: string;
+  signal?: AbortSignal;
 }): Promise<ConnectResult | undefined> {
   // The transport constructor calls `window.open` synchronously — callers
   // must invoke this inside the user-gesture call stack.
@@ -293,6 +295,11 @@ async function runPopupConnect(options: {
     walletUrl : options.walletUrl,
     timeoutMs : options.timeoutMs,
   });
+  const onAbort = (): void => { transport.abort(); };
+  options.signal?.addEventListener('abort', onAbort, { once: true });
+  if (options.signal?.aborted) {
+    transport.abort();
+  }
   const client = new ConnectClient({ transport });
 
   try {
@@ -309,6 +316,8 @@ async function runPopupConnect(options: {
   } catch (error) {
     transport.abort();
     throw error;
+  } finally {
+    options.signal?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -541,21 +550,12 @@ export function recordConnectChoice(
   storage: ConnectModalDeps['storage'],
   choice: SessionChoice,
 ): void {
-  const target = storage ?? (typeof localStorage === 'undefined' ? undefined : localStorage);
+  const target = storage ?? defaultLocalStorage();
   writeLastChoice(target, { method: choice.method, walletUrl: choice.walletUrl });
   writeSessionChoice(target, choice);
 }
 
-/** Resolves the default connect method for the current device and capabilities. */
-function resolveDefaultMethod(isMobile: boolean, iosStandalone: boolean, canRedirect: boolean): ConnectMethod {
-  if (!isMobile || iosStandalone) {
-    return 'phone';
-  }
-  return canRedirect ? 'redirect' : 'browser';
-}
-
-/** Computes initial wallet, saved route, and method selection for {@link runConnectModal}. */
-function resolveInitialModalConfig(options: ConnectModalOptions, deps: ConnectModalDeps): {
+interface InitialModalConfig {
   wallets: WalletOption[];
   rememberChoice: boolean;
   appName: string;
@@ -569,23 +569,25 @@ function resolveInitialModalConfig(options: ConnectModalOptions, deps: ConnectMo
   savedRouteEscapeLabel: string;
   walletUrl: string | undefined;
   method: ConnectMethod;
-} {
+}
+
+/** Computes initial wallet, saved route, and method selection for {@link runConnectModal}. */
+function resolveInitialModalConfig(options: ConnectModalOptions, deps: ConnectModalDeps): InitialModalConfig {
   const wallets = dedupeWalletsByUrl(options.wallets ?? []);
   const rememberChoice = options.rememberChoice ?? true;
   const appName = options.appName ?? window.location.host;
   const applicationId = options.applicationId ?? window.location.origin;
   const isMobile = deps.isMobile();
   const iosStandalone = deps.isIosStandalonePwa();
-  const canRedirect = options.redirectUri !== undefined && !iosStandalone && deps.hasSessionStorage();
   const refreshing = options.mode === 'refresh';
+  const canRedirect = options.redirectUri !== undefined
+    && !iosStandalone
+    && deps.hasSessionStorage()
+    && (refreshing || options.delegatePortableDid === undefined);
 
   const lastChoice = rememberChoice ? readLastChoice(deps.storage) : undefined;
   const savedRoute = rememberChoice && refreshing
-    ? readSessionChoice(
-      deps.storage,
-      options.delegatePortableDid?.uri,
-      options.expectedProviderDid,
-    )
+    ? readSessionChoice(deps.storage, options.delegatePortableDid?.uri, options.expectedProviderDid)
     : undefined;
   const expectedProviderDid = options.expectedProviderDid ?? savedRoute?.providerDid;
   const relayWalletPath = options.relayWalletPath ?? '/connect/app';
@@ -593,22 +595,17 @@ function resolveInitialModalConfig(options: ConnectModalOptions, deps: ConnectMo
     ? 'Choose another wallet or method'
     : 'Choose another method';
 
-  const canReuseLastWallet = lastChoice !== undefined
-    && (refreshing || walletInCatalog(wallets, lastChoice.walletUrl));
-  const rememberedWalletUrl = canReuseLastWallet ? lastChoice.walletUrl : undefined;
-  const walletUrl = savedRoute?.walletUrl
-    ?? options.walletUrl
-    ?? rememberedWalletUrl
-    ?? wallets[0]?.url;
+  const rememberedWalletUrl = lastChoice !== undefined && (refreshing || walletInCatalog(wallets, lastChoice.walletUrl))
+    ? lastChoice.walletUrl
+    : undefined;
+  const walletUrl = savedRoute?.walletUrl ?? options.walletUrl ?? rememberedWalletUrl ?? wallets[0]?.url;
 
-  const defaultMethod = resolveDefaultMethod(isMobile, iosStandalone, canRedirect);
-  const requestedMethod: ConnectMethod = savedRoute?.method
-    ?? options.preferredMethod
-    ?? lastChoice?.method
-    ?? defaultMethod;
-  const method: ConnectMethod = requestedMethod === 'redirect' && !canRedirect
-    ? defaultMethod
-    : requestedMethod;
+  let defaultMethod: ConnectMethod = 'phone';
+  if (isMobile && !iosStandalone) {
+    defaultMethod = canRedirect ? 'redirect' : 'browser';
+  }
+  const requestedMethod = savedRoute?.method ?? options.preferredMethod ?? lastChoice?.method ?? defaultMethod;
+  const method = requestedMethod === 'redirect' && !canRedirect ? defaultMethod : requestedMethod;
 
   return {
     wallets,
@@ -628,19 +625,13 @@ function resolveInitialModalConfig(options: ConnectModalOptions, deps: ConnectMo
 }
 
 /** Builds the alternate-method link shown in the modal footer when unlocked. */
-function buildMethodSwitchLink({
-  method,
-  canRedirect,
-  isMobile,
-  onSwitchMethod,
-  onStartPopup,
-}: {
-  method: ConnectMethod;
-  canRedirect: boolean;
-  isMobile: boolean;
-  onSwitchMethod: (next: ConnectMethod) => void;
-  onStartPopup: () => void;
-}): HTMLButtonElement {
+function buildMethodSwitchLink(
+  method: ConnectMethod,
+  canRedirect: boolean,
+  isMobile: boolean,
+  onSwitchMethod: (next: ConnectMethod) => void,
+  onStartPopup: () => void,
+): HTMLButtonElement {
   const alt = document.createElement('button');
   alt.className = 'footer-link method-link';
 
@@ -681,6 +672,9 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
   }
   if (options.mode === 'refresh' && options.delegatePortableDid === undefined) {
     throw new Error('Connect: refresh requests require an existing `delegatePortableDid`.');
+  }
+  if (options.redirectUri !== undefined) {
+    assertValidRedirectUri(options.redirectUri, 'invalid ConnectModalOptions');
   }
 
   const deps: ConnectModalDeps = { ...defaultDeps(), ...options.deps };
@@ -767,17 +761,29 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
     let celebrationTimer: ReturnType<typeof setTimeout> | undefined;
     let relaySession: RelaySession | undefined;
     let redirectAbortController: AbortController | undefined;
-    let redirectGeneration = 0;
+    let popupAbortController: AbortController | undefined;
     let remintTimer: ReturnType<typeof setTimeout> | undefined;
     let remintAt: number | undefined;
-    let popupBusy = false;
     let verificationActive = false;
     const discoveryCache = new Map<string, Promise<string | undefined>>();
 
     const cancelRedirect = (): void => {
-      redirectGeneration += 1;
       redirectAbortController?.abort();
       redirectAbortController = undefined;
+    };
+
+    const cancelPopup = (): void => {
+      popupAbortController?.abort();
+      popupAbortController = undefined;
+    };
+
+    const resetActiveSession = (): void => {
+      relaySession?.cancel();
+      relaySession = undefined;
+      cancelRedirect();
+      cancelPopup();
+      clearRemint();
+      verificationActive = false;
     };
 
     // Collapsed identity row: the selected wallet plus the next catalog
@@ -811,9 +817,7 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
     };
 
     const cleanup = (): void => {
-      relaySession?.cancel();
-      cancelRedirect();
-      clearRemint();
+      resetActiveSession();
       clearTimeout(celebrationTimer);
       document.removeEventListener('keydown', onKeydown);
       document.removeEventListener('visibilitychange', onVisibilityReturn);
@@ -1038,10 +1042,7 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
         return;
       }
 
-      relaySession?.cancel();
-      relaySession = undefined;
-      cancelRedirect();
-      clearRemint();
+      resetActiveSession();
       removeSessionChoice(deps.storage, savedRoute.delegateDid, savedRoute.providerDid);
       savedRoute = undefined;
       if (options.walletUrl !== undefined) {
@@ -1181,10 +1182,7 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
 
     const startPhone = async (): Promise<void> => {
       if (settled || succeededResult !== undefined) { return; }
-      relaySession?.cancel();
-      cancelRedirect();
-      clearRemint();
-      verificationActive = false;
+      resetActiveSession();
 
       if (walletUrl === undefined) {
         renderError('No wallet is configured.');
@@ -1273,21 +1271,19 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
     const startPopup = async (): Promise<void> => {
       if (settled || succeededResult !== undefined) { return; }
       // Synchronous popup open inside the click's call stack.
-      relaySession?.cancel();
-      cancelRedirect();
-      clearRemint();
-      verificationActive = false;
+      if (popupAbortController !== undefined) { return; }
+      resetActiveSession();
 
       if (walletUrl === undefined) {
         renderError('No wallet is configured.');
         return;
       }
-      if (popupBusy) { return; }
 
       method = 'browser';
       renderFooter();
 
-      popupBusy = true;
+      const controller = new AbortController();
+      popupAbortController = controller;
       renderPopupWaiting();
 
       // `runPopup(...)` is invoked synchronously (its `window.open` runs before the
@@ -1305,17 +1301,21 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
           delegatePortableDid : options.delegatePortableDid,
           requestType         : options.mode,
           expectedProviderDid,
+          signal              : controller.signal,
         });
-        if (settled || succeededResult !== undefined) { return; }
+        if (settled || succeededResult !== undefined || controller.signal.aborted) { return; }
         if (result === undefined) {
           renderDenied();
         } else {
           succeed(result);
         }
       } catch (error) {
+        if (settled || controller.signal.aborted) { return; }
         renderPopupFailure(error);
       } finally {
-        popupBusy = false;
+        if (popupAbortController === controller) {
+          popupAbortController = undefined;
+        }
       }
     };
 
@@ -1334,9 +1334,8 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
     };
 
     const startRedirect = async (): Promise<void> => {
-      relaySession?.cancel();
-      cancelRedirect();
-      clearRemint();
+      if (settled || succeededResult !== undefined) { return; }
+      resetActiveSession();
 
       if (walletUrl === undefined) {
         renderError('No wallet is configured.');
@@ -1353,19 +1352,18 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
       const walletName = walletByUrl(targetWalletUrl).name;
       renderBusy(`Opening ${walletName}…`);
 
-      const generation = redirectGeneration;
       const controller = new AbortController();
       redirectAbortController = controller;
 
-      const origin = new URL(targetWalletUrl).origin;
-      const connectServerUrl = await resolveConnectServerUrl(origin);
-      if (settled || generation !== redirectGeneration || controller.signal.aborted) { return; }
-      if (connectServerUrl === undefined) {
-        renderRelayUnavailable(true);
-        return;
-      }
-
       try {
+        const origin = new URL(targetWalletUrl).origin;
+        const connectServerUrl = await resolveConnectServerUrl(origin);
+        if (settled || succeededResult !== undefined || controller.signal.aborted) { return; }
+        if (connectServerUrl === undefined) {
+          renderRelayUnavailable(true);
+          return;
+        }
+
         await deps.startRedirect({
           connectServerUrl,
           walletUrl          : targetWalletUrl,
@@ -1382,29 +1380,29 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
           signal             : controller.signal,
         });
       } catch (error) {
-        if (settled || generation !== redirectGeneration || controller.signal.aborted) { return; }
+        if (settled || succeededResult !== undefined || controller.signal.aborted) { return; }
         const failure = error instanceof Error ? error : new Error(String(error));
         renderError('Something went wrong while opening the wallet.', failure);
+      } finally {
+        if (redirectAbortController === controller) {
+          redirectAbortController = undefined;
+        }
       }
     };
 
     const startMethod = async (): Promise<void> => {
       if (settled || succeededResult !== undefined) { return; }
-      if (method === 'browser') {
-        // window.open must stay inside a user gesture — prompt for the click.
-        relaySession?.cancel();
-        cancelRedirect();
-        clearRemint();
-        renderFooter();
-        renderPopupPrompt();
-      } else if (method === 'redirect') {
-        relaySession?.cancel();
-        cancelRedirect();
-        clearRemint();
-        renderFooter();
-        renderRedirectPrompt();
-      } else {
+      if (method === 'phone') {
         await startPhone();
+        return;
+      }
+      // Both popup (`window.open`) and same-tab redirect prompt for an explicit click.
+      resetActiveSession();
+      renderFooter();
+      if (method === 'browser') {
+        renderPopupPrompt();
+      } else {
+        renderRedirectPrompt();
       }
     };
 
@@ -1434,13 +1432,13 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
 
       const row = document.createElement('div');
       row.className = 'footer-row';
-      row.appendChild(buildMethodSwitchLink({
+      row.appendChild(buildMethodSwitchLink(
         method,
         canRedirect,
         isMobile,
-        onSwitchMethod : (next): void => { void switchMethod(next); },
-        onStartPopup   : (): void => { void startPopup(); },
-      }));
+        (next): void => { void switchMethod(next); },
+        (): void => { void startPopup(); },
+      ));
       footer.appendChild(row);
     };
 
