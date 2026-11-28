@@ -104,4 +104,39 @@ describe('SqlTtlCache', () => {
       await cache.delete(key);
     });
   });
+
+  describe('insertIfAbsent()', () => {
+    it('inserts once, returns existing value on duplicate, and replaces expired rows', async () => {
+      const key = 'test-key-insert-if-absent';
+      const first = await cache.insertIfAbsent(key, { v: 1 }, 60);
+      expect(first).toEqual({ inserted: true });
+
+      const duplicate = await cache.insertIfAbsent(key, { v: 2 }, 60);
+      expect(duplicate).toEqual({ inserted: false, existing: { v: 1 } });
+
+      // Replace an already-expired key cleanly.
+      await cache.delete(key);
+      await cache.insert(key, { v: 'stale' }, 0);
+      await new Promise((resolve): ReturnType<typeof setTimeout> => setTimeout(resolve, 10));
+
+      const replaced = await cache.insertIfAbsent(key, { v: 'fresh' }, 60);
+      expect(replaced).toEqual({ inserted: true });
+      expect(await cache.get(key)).toEqual({ v: 'fresh' });
+
+      await cache.delete(key);
+    });
+
+    it('handles concurrent insertIfAbsent calls cleanly without throwing', async () => {
+      const key = 'test-key-insert-if-absent-race';
+      const results = await Promise.all([
+        cache.insertIfAbsent(key, { winner: 'a' }, 60),
+        cache.insertIfAbsent(key, { winner: 'b' }, 60),
+        cache.insertIfAbsent(key, { winner: 'c' }, 60),
+      ]);
+
+      expect(results.filter((r) => r.inserted)).toHaveLength(1);
+      expect(results.filter((r) => !r.inserted && r.existing !== undefined)).toHaveLength(2);
+      await cache.delete(key);
+    });
+  });
 });

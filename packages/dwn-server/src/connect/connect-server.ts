@@ -120,21 +120,18 @@ export class ConnectServer {
     state: string,
     walletEpk: Record<string, unknown>,
   ): Promise<'created' | 'unchanged' | 'conflict'> {
-    const key = `handshake:${state}`;
-    const inserted = await this.cache.insertIfAbsent(key, walletEpk, ConnectServer.ttlInSeconds);
-    if (inserted) {
+    if (await this.isConnectComplete(state)) {
+      return 'conflict';
+    }
+    const result = await this.cache.insertIfAbsent(`handshake:${state}`, walletEpk, ConnectServer.ttlInSeconds);
+    if (result.inserted) {
+      if (await this.isConnectComplete(state)) {
+        await this.cache.delete(`handshake:${state}`);
+        return 'conflict';
+      }
       return 'created';
     }
-    const existing = await this.cache.get(key) as Record<string, unknown> | undefined;
-    if (existing === undefined) {
-      const retried = await this.cache.insertIfAbsent(key, walletEpk, ConnectServer.ttlInSeconds);
-      if (retried) {
-        return 'created';
-      }
-      const winner = await this.cache.get(key) as Record<string, unknown> | undefined;
-      return winner?.x === walletEpk.x ? 'unchanged' : 'conflict';
-    }
-    return existing.x === walletEpk.x ? 'unchanged' : 'conflict';
+    return (result.existing as Record<string, unknown>).x === walletEpk.x ? 'unchanged' : 'conflict';
   }
 
   /**
@@ -163,7 +160,7 @@ export class ConnectServer {
    * flip its pairing screen to a confirmed "connected" state.
    */
   public async setConnectComplete(state: string): Promise<void> {
-    await this.cache.insert(`complete:${state}`, { completedAt: Date.now() }, ConnectServer.ttlInSeconds);
+    await this.cache.insertIfAbsent(`complete:${state}`, { completedAt: Date.now() }, ConnectServer.ttlInSeconds);
     await this.cache.delete(`handshake:${state}`);
   }
 

@@ -279,35 +279,18 @@ export class ConnectClient {
       await this._onWalletUriReady(handoff);
     }
 
-    let verifiedWalletEpk: Jwk | undefined;
-    const responseCiphertext = await this._transport.awaitResponse({
-      onHandshake: async (walletEpk: Jwk): Promise<void> => {
-        assertX25519PublicJwk(walletEpk);
-        const candidate: Jwk = { kty: 'OKP', crv: 'X25519', x: walletEpk.x };
-        if (verifiedWalletEpk !== undefined) {
-          if (verifiedWalletEpk.x !== candidate.x) {
-            throw new Error('Connect: conflicting wallet handshake key received.');
-          }
-          return;
-        }
-        const symbols = await deriveConnectVerificationSymbols({
-          privateKey    : responsePrivateKey,
-          peerPublicKey : candidate,
-          requestJwe,
-          state,
-          nonce,
-          responseKey   : responsePublicKey,
-          walletEpk     : candidate,
-        });
-        await this._onVerificationReady?.(symbols);
-        verifiedWalletEpk = candidate;
-      },
-    });
+    const handshake = this._transport.requiresHandshake === true
+      ? this._createHandshakeVerifier({ responsePrivateKey, responsePublicKey, requestJwe, state, nonce })
+      : undefined;
+    const responseCiphertext = await this._transport.awaitResponse(
+      handshake === undefined ? undefined : { onHandshake: handshake.onHandshake },
+    );
     if (responseCiphertext === CONNECT_DENIED_TOKEN) {
       return undefined;
     }
 
-    if (this._transport.requiresHandshake === true && verifiedWalletEpk === undefined) {
+    const verifiedWalletEpk = handshake?.getVerifiedWalletEpk();
+    if (handshake !== undefined && verifiedWalletEpk === undefined) {
       throw new Error('Connect: relay response arrived without a verified wallet handshake.');
     }
 
@@ -323,6 +306,16 @@ export class ConnectClient {
       },
     });
 
+    return this._verifyExchangeAuthentication(request, response);
+  }
+
+  private async _verifyExchangeAuthentication(
+    request: ConnectRequest,
+    response: ConnectResponse | ConnectAuthenticationResponse,
+  ): Promise<{
+    response: ConnectResponse | ConnectAuthenticationResponse;
+    authentication?: VerifiedConnectAuthentication;
+  }> {
     if (request.authentication === undefined) {
       if (response.authenticationProof !== undefined) { throw new ConnectAuthenticationError('context-mismatch'); }
       return { response };
@@ -333,6 +326,53 @@ export class ConnectClient {
       expected    : { audience: request.authentication.audience, challenge: request.authentication.challenge },
     });
     return { response, authentication };
+  }
+
+  private _createHandshakeVerifier({
+    responsePrivateKey,
+    responsePublicKey,
+    requestJwe,
+    state,
+    nonce,
+  }: {
+    responsePrivateKey: Jwk;
+    responsePublicKey: Jwk;
+    requestJwe: string;
+    state: string;
+    nonce: string;
+  }): {
+    onHandshake: (walletEpk: Jwk) => Promise<void>;
+    getVerifiedWalletEpk: () => Jwk | undefined;
+  } {
+    let pinnedWalletEpkX: string | undefined;
+    let verifiedWalletEpk: Jwk | undefined;
+
+    const onHandshake = async (walletEpk: Jwk): Promise<void> => {
+      assertX25519PublicJwk(walletEpk);
+      const candidate: Jwk = { kty: 'OKP', crv: 'X25519', x: walletEpk.x };
+      if (pinnedWalletEpkX !== undefined) {
+        if (pinnedWalletEpkX !== candidate.x) {
+          throw new Error('Connect: conflicting wallet handshake key received.');
+        }
+        return;
+      }
+      pinnedWalletEpkX = candidate.x as string;
+      const symbols = await deriveConnectVerificationSymbols({
+        privateKey  : responsePrivateKey,
+        requestJwe,
+        state,
+        nonce,
+        responseKey : responsePublicKey,
+        walletEpk   : candidate,
+      });
+      await this._onVerificationReady?.(symbols);
+      verifiedWalletEpk = candidate;
+    };
+
+    return {
+      onHandshake,
+      getVerifiedWalletEpk: (): Jwk | undefined => verifiedWalletEpk,
+    };
   }
 }
 

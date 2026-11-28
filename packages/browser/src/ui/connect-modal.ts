@@ -279,16 +279,21 @@ async function runPopupConnect(options: {
   });
   const client = new ConnectClient({ transport });
 
-  return await client.connect({
-    appName             : options.appName,
-    appIcon             : options.appIcon,
-    applicationId       : options.applicationId,
-    clientMetadata      : collectBrowserClientMetadata(),
-    permissionRequests  : options.permissionRequests,
-    delegatePortableDid : options.delegatePortableDid,
-    requestType         : options.requestType,
-    expectedProviderDid : options.expectedProviderDid,
-  });
+  try {
+    return await client.connect({
+      appName             : options.appName,
+      appIcon             : options.appIcon,
+      applicationId       : options.applicationId,
+      clientMetadata      : collectBrowserClientMetadata(),
+      permissionRequests  : options.permissionRequests,
+      delegatePortableDid : options.delegatePortableDid,
+      requestType         : options.requestType,
+      expectedProviderDid : options.expectedProviderDid,
+    });
+  } catch (error) {
+    transport.abort();
+    throw error;
+  }
 }
 
 function defaultIsMobile(): boolean {
@@ -299,6 +304,58 @@ function defaultIsMobile(): boolean {
   return coarse && Math.min(window.innerWidth, window.innerHeight) < 900;
 }
 
+function defaultLocalStorage(): ConnectModalDeps['storage'] {
+  try {
+    return typeof localStorage === 'undefined' ? undefined : localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseCustomWalletOrigin(value: string): string | undefined {
+  try {
+    const parsed = new URL(value.includes('://') ? value : `https://${value}`);
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.origin === 'null') {
+      return undefined;
+    }
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+function discoverAndCacheConnectServerUrl(
+  cache: Map<string, Promise<string | undefined>>,
+  origin: string,
+  discover: (walletOrigin: string) => Promise<string | undefined>,
+): Promise<string | undefined> {
+  const existing = cache.get(origin);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const evict = (entry: Promise<string | undefined>): void => {
+    if (cache.get(origin) === entry) {
+      cache.delete(origin);
+    }
+  };
+  const pending = Promise.resolve()
+    .then(() => discover(origin))
+    .then(
+      (url): string | undefined => {
+        if (url === undefined) {
+          evict(pending);
+        }
+        return url;
+      },
+      (error: unknown): never => {
+        evict(pending);
+        throw error;
+      },
+    );
+  cache.set(origin, pending);
+  return pending;
+}
+
 function defaultDeps(): ConnectModalDeps {
   return {
     runRelay                 : runRelayConnect,
@@ -306,7 +363,7 @@ function defaultDeps(): ConnectModalDeps {
     discoverConnectServerUrl : discoverWalletConnectServerUrl,
     validateWalletUrl        : probeWalletWellKnown,
     isMobile                 : defaultIsMobile,
-    storage                  : typeof localStorage === 'undefined' ? undefined : localStorage,
+    storage                  : defaultLocalStorage(),
   };
 }
 
@@ -564,7 +621,10 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
     }
 
     // ── Session state ──────────────────────────────────────────
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     let settled = false;
+    let succeededResult: ConnectResult | undefined;
+    let celebrationTimer: ReturnType<typeof setTimeout> | undefined;
     let relaySession: RelaySession | undefined;
     let remintTimer: ReturnType<typeof setTimeout> | undefined;
     let remintAt: number | undefined;
@@ -596,6 +656,7 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
     };
 
     const selectWallet = (url: string): void => {
+      if (settled || succeededResult !== undefined) { return; }
       walletUrl = url;
       renderFooter();
       void startMethod();
@@ -604,10 +665,12 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
     const cleanup = (): void => {
       relaySession?.cancel();
       clearRemint();
+      clearTimeout(celebrationTimer);
       document.removeEventListener('keydown', onKeydown);
       document.removeEventListener('visibilitychange', onVisibilityReturn);
       systemDark?.removeEventListener?.('change', onSchemeChange);
       try { host.remove(); } catch { /* best effort */ }
+      try { previouslyFocused?.focus(); } catch { /* best effort */ }
     };
 
     const settle = (settler: () => void): void => {
@@ -618,6 +681,9 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
     };
 
     const succeed = (result: ConnectResult): void => {
+      if (settled || succeededResult !== undefined) { return; }
+      succeededResult = result;
+      clearRemint();
       if (rememberChoice && walletUrl !== undefined) {
         writeLastChoice(deps.storage, { method, walletUrl });
         writeSessionChoice(deps.storage, {
@@ -628,10 +694,17 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
         });
       }
       renderConnected();
-      setTimeout(settleWith(settle, () => resolve(result)), 1_200);
+      celebrationTimer = setTimeout(settleWith(settle, () => resolve(result)), 1_200);
     };
 
-    const cancelModal = (): void => settle(() => reject(new Error('[@enbox/browser] Connect cancelled.')));
+    const cancelModal = (): void => {
+      if (succeededResult !== undefined) {
+        const result = succeededResult;
+        settle(() => resolve(result));
+        return;
+      }
+      settle(() => reject(new Error('[@enbox/browser] Connect cancelled.')));
+    };
 
     // ── Zones ──────────────────────────────────────────────────
     modal.appendChild(buildHeader(title, options.appIcon, cancelModal));
@@ -812,7 +885,7 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
     };
 
     const escapeSavedRoute = (): void => {
-      if (savedRoute === undefined) {
+      if (savedRoute === undefined || settled || succeededResult !== undefined) {
         return;
       }
 
@@ -928,12 +1001,7 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
       if (options.connectServerUrl !== undefined) {
         return options.connectServerUrl;
       }
-      let cached = discoveryCache.get(origin);
-      if (cached === undefined) {
-        cached = deps.discoverConnectServerUrl(origin);
-        discoveryCache.set(origin, cached);
-      }
-      return cached;
+      return await discoverAndCacheConnectServerUrl(discoveryCache, origin, deps.discoverConnectServerUrl);
     };
 
     const clearRemint = (): void => {
@@ -942,8 +1010,9 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
     };
 
     const remintNow = (): void => {
-      // Never re-mint once the wallet has published its verification handshake.
-      if (!settled && !verificationActive && method === 'phone') {
+      // Never re-mint once the wallet has published its verification handshake
+      // or once the session has already succeeded.
+      if (!settled && succeededResult === undefined && !verificationActive && method === 'phone') {
         void startPhone();
       }
     };
@@ -959,6 +1028,7 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
     };
 
     const startPhone = async (): Promise<void> => {
+      if (settled || succeededResult !== undefined) { return; }
       relaySession?.cancel();
       clearRemint();
       verificationActive = false;
@@ -972,17 +1042,20 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
       renderFooter();
       renderBusy('Getting things ready…');
 
-      const origin = new URL(walletUrl).origin;
-      const connectServerUrl = await resolveConnectServerUrl(origin);
-      if (connectServerUrl === undefined) {
-        renderPhoneUnavailable();
-        return;
-      }
-
       const session = createRelaySession();
       relaySession = session;
 
       try {
+        const origin = new URL(walletUrl).origin;
+        const connectServerUrl = await resolveConnectServerUrl(origin);
+        if (!session.active || settled || succeededResult !== undefined) {
+          return;
+        }
+        if (connectServerUrl === undefined) {
+          renderPhoneUnavailable();
+          return;
+        }
+
         const result = await deps.runRelay({
           connectServerUrl,
           walletUri           : new URL(relayWalletPath, origin).toString(),
@@ -997,13 +1070,13 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
           timeoutMs           : options.timeout,
           cancelled           : session.cancelled,
           onWalletUriReady    : (handoff): void => {
-            if (session.active && !settled) {
+            if (session.active && !settled && succeededResult === undefined) {
               renderQr(handoff);
               scheduleRemint(handoff.expiresIn);
             }
           },
           onClaimed: (): void => {
-            if (session.active && !settled && !verificationActive) {
+            if (session.active && !settled && succeededResult === undefined && !verificationActive) {
               // The wallet has the request — stop re-minting (a new pointer
               // would orphan the approval in progress) and show progress.
               clearRemint();
@@ -1011,7 +1084,7 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
             }
           },
           onVerificationReady: (symbols): void => {
-            if (session.active && !settled) {
+            if (session.active && !settled && succeededResult === undefined) {
               verificationActive = true;
               clearRemint();
               renderVerificationSymbols(symbols);
@@ -1019,7 +1092,7 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
           },
         });
 
-        if (!session.active || settled) { return; }
+        if (!session.active || settled || succeededResult !== undefined) { return; }
 
         if (result === undefined) {
           renderDenied();
@@ -1027,7 +1100,7 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
           succeed(result);
         }
       } catch (error) {
-        if (!session.active || settled || error instanceof RelayConnectCancelledError) {
+        if (!session.active || settled || succeededResult !== undefined || error instanceof RelayConnectCancelledError) {
           return;
         }
         const failure = error instanceof Error ? error : new Error(String(error));
@@ -1037,10 +1110,15 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
             : 'Something went wrong while connecting.',
           failure,
         );
+      } finally {
+        if (relaySession === session) {
+          clearRemint();
+        }
       }
     };
 
     const startPopup = async (): Promise<void> => {
+      if (settled || succeededResult !== undefined) { return; }
       // Synchronous popup open inside the click's call stack.
       relaySession?.cancel();
       clearRemint();
@@ -1074,7 +1152,7 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
           requestType         : options.mode,
           expectedProviderDid,
         });
-        if (settled) { return; }
+        if (settled || succeededResult !== undefined) { return; }
         if (result === undefined) {
           renderDenied();
         } else {
@@ -1088,6 +1166,7 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
     };
 
     const startMethod = async (): Promise<void> => {
+      if (settled || succeededResult !== undefined) { return; }
       if (method === 'browser') {
         // window.open must stay inside a user gesture — prompt for the click.
         relaySession?.cancel();
@@ -1100,6 +1179,7 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
     };
 
     const switchMethod = async (next: ConnectMethod): Promise<void> => {
+      if (settled || succeededResult !== undefined) { return; }
       method = next;
       await startMethod();
     };
@@ -1282,12 +1362,11 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
       let allowUnverified = false;
 
       const submitCustom = async (): Promise<void> => {
+        if (go.disabled || settled || succeededResult !== undefined) { return; }
         const value = input.value.trim();
         if (value === '') { return; }
-        let origin: string;
-        try {
-          origin = new URL(value.includes('://') ? value : `https://${value}`).origin;
-        } catch {
+        const origin = parseCustomWalletOrigin(value);
+        if (origin === undefined) {
           input.classList.add('invalid');
           return;
         }
@@ -1298,8 +1377,17 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
         go.disabled = true;
         go.textContent = 'Checking…';
         urlError.hidden = true;
-        const valid = await deps.validateWalletUrl(origin);
-        go.disabled = false;
+        let valid = false;
+        try {
+          valid = await deps.validateWalletUrl(origin);
+        } catch {
+          valid = false;
+        } finally {
+          go.disabled = false;
+        }
+        if (settled || succeededResult !== undefined || !footer.contains(input) || input.value.trim() !== value) {
+          return;
+        }
         if (valid) {
           go.textContent = 'Use';
           selectWallet(origin);
@@ -1365,6 +1453,7 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
     overlay.appendChild(modal);
     shadow.appendChild(overlay);
     document.body.appendChild(host);
+    modal.querySelector<HTMLElement>('.close-btn')?.focus();
 
     renderFooter();
     void startMethod();
@@ -1481,7 +1570,7 @@ function trapFocus(shadow: ShadowRoot, event: KeyboardEvent): void {
   if (event.shiftKey && (active === first || active === null)) {
     event.preventDefault();
     last.focus();
-  } else if (!event.shiftKey && active === last) {
+  } else if (!event.shiftKey && (active === last || active === null)) {
     event.preventDefault();
     first.focus();
   }
@@ -1543,11 +1632,6 @@ const MODAL_STYLES = `
     @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
     @keyframes slideUp { from { transform: translateY(20px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
     @keyframes stageIn { from { opacity: 0; } to { opacity: 1; } }
-    @keyframes shake {
-      0%, 100% { transform: translateX(0); }
-      20%, 60% { transform: translateX(-6px); }
-      40%, 80% { transform: translateX(6px); }
-    }
     @keyframes spin { to { transform: rotate(360deg); } }
     @keyframes claimedPulse {
       0%, 100% { transform: scale(0.85); opacity: 0.7; }
@@ -1675,7 +1759,6 @@ const MODAL_STYLES = `
 
     .stage-caption { font-size: 15px; font-weight: 600; }
     .stage-subline { font-size: 13px; color: var(--ec-muted); max-width: 300px; line-height: 1.45; }
-    .stage-error { font-size: 13px; color: var(--ec-danger); }
 
     .deep-link {
       display: flex;

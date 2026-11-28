@@ -132,7 +132,9 @@ function deps(overrides: Partial<ConnectModalDeps>): Partial<ConnectModalDeps> {
 
 describe('runConnectModal', () => {
   afterEach(() => {
-    document.querySelector('#enbox-connect-modal')?.remove();
+    const host = document.querySelector('#enbox-connect-modal');
+    host?.shadowRoot?.querySelector<HTMLButtonElement>('.close-btn')?.click();
+    host?.remove();
   });
 
   it('renders the QR stage for the phone path by default', async () => {
@@ -1088,5 +1090,144 @@ describe('runConnectModal', () => {
     relay.calls[0].resolve(RESULT);
     await flush();
     expect(stageText()).toContain('You’re connected');
+  });
+
+  it('resolves with the approved result when dismissed during the connected celebration screen', async () => {
+    const relay = createFakeRelay();
+    const promise = runConnectModal({
+      wallets            : WALLETS,
+      permissionRequests : PERMISSIONS,
+      deps               : deps({ runRelay: relay.runRelay }),
+    });
+    await flush();
+
+    relay.calls[0].resolve(RESULT);
+    await flush();
+    expect(stageText()).toContain('You’re connected');
+
+    // Dismissing during the 1.2s celebration beat resolves immediately rather
+    // than rejecting the already-approved session as cancelled.
+    shadowRoot().querySelector<HTMLButtonElement>('.close-btn')?.click();
+    await expect(promise).resolves.toBe(RESULT);
+    expect(document.querySelector('#enbox-connect-modal')).toBeNull();
+  });
+
+  it('evicts failed discovery results so Try again re-queries wallet discovery', async () => {
+    const relay = createFakeRelay();
+    let discoveryAttempts = 0;
+    const storage = createFakeStorage({
+      'enbox:connect:sessionChoices': JSON.stringify([{
+        delegateDid : 'did:jwk:delegate-retry',
+        providerDid : 'did:dht:owner-retry',
+        method      : 'phone',
+        walletUrl   : WALLETS[0].url,
+      }]),
+    });
+    const promise = runConnectModal({
+      wallets             : WALLETS,
+      permissionRequests  : PERMISSIONS,
+      mode                : 'refresh',
+      delegatePortableDid : { uri: 'did:jwk:delegate-retry', document: { id: 'did:jwk:delegate-retry' }, metadata: {} },
+      expectedProviderDid : 'did:dht:owner-retry',
+      deps                : deps({
+        runRelay                 : relay.runRelay,
+        storage,
+        discoverConnectServerUrl : async (): Promise<string | undefined> => {
+          discoveryAttempts += 1;
+          return discoveryAttempts === 1 ? undefined : 'https://relay.example.com/connect';
+        },
+      }),
+    });
+    promise.catch((): undefined => undefined);
+
+    await flush();
+    expect(discoveryAttempts).toBe(1);
+    expect(stageText()).toContain('unavailable right now');
+
+    shadowRoot().querySelector<HTMLButtonElement>('.stage-btn')?.click();
+    await flush();
+    expect(discoveryAttempts).toBe(2);
+    expect(relay.calls).toHaveLength(1);
+  });
+
+  it('rejects non-HTTP(S) custom wallet URLs without probing or starting a relay', async () => {
+    const relay = createFakeRelay();
+    let probed = 0;
+    const promise = runConnectModal({
+      wallets            : WALLETS,
+      permissionRequests : PERMISSIONS,
+      deps               : deps({
+        runRelay          : relay.runRelay,
+        validateWalletUrl : async (): Promise<boolean> => { probed += 1; return true; },
+      }),
+    });
+    promise.catch((): undefined => undefined);
+    await flush();
+
+    shadowRoot().querySelector<HTMLButtonElement>('.more-tile')?.click();
+    const input = shadowRoot().querySelector<HTMLInputElement>('.url-input');
+    if (input == null) { throw new Error('expected the custom URL input'); }
+    input.value = 'javascript://evil.example/%0aalert(1)';
+    shadowRoot().querySelector<HTMLButtonElement>('.url-go')?.click();
+    await flush();
+
+    expect(probed).toBe(0);
+    expect(relay.calls).toHaveLength(1);
+    expect(input.classList.contains('invalid')).toBe(true);
+  });
+
+  it('traps forward Tab into the modal when activeElement is outside the shadow root', async () => {
+    const relay = createFakeRelay();
+    const promise = runConnectModal({
+      wallets            : WALLETS,
+      permissionRequests : PERMISSIONS,
+      deps               : deps({ runRelay: relay.runRelay }),
+    });
+    promise.catch((): undefined => undefined);
+    await flush();
+
+    // Simulate losing shadow focus after a stage re-render.
+    (shadowRoot().activeElement as HTMLElement | null)?.blur();
+    const tabEvent = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    document.dispatchEvent(tabEvent);
+
+    expect(tabEvent.defaultPrevented).toBe(true);
+    expect(shadowRoot().activeElement).toBe(shadowRoot().querySelector('.close-btn'));
+  });
+
+  it('ignores a stale custom wallet probe that resolves after switching wallets', async () => {
+    const relay = createFakeRelay();
+    let resolveProbe!: (valid: boolean) => void;
+    const promise = runConnectModal({
+      wallets            : WALLETS,
+      permissionRequests : PERMISSIONS,
+      deps               : deps({
+        runRelay          : relay.runRelay,
+        validateWalletUrl : (): Promise<boolean> => new Promise((resolve) => { resolveProbe = resolve; }),
+      }),
+    });
+    promise.catch((): undefined => undefined);
+    await flush();
+
+    // Start probing a slow custom wallet URL, then switch to Prism before it resolves.
+    shadowRoot().querySelector<HTMLButtonElement>('.more-tile')?.click();
+    const input = shadowRoot().querySelector<HTMLInputElement>('.url-input');
+    if (input == null) { throw new Error('expected the custom URL input'); }
+    input.value = 'https://slow-wallet.example';
+    shadowRoot().querySelector<HTMLButtonElement>('.url-go')?.click();
+    await flush();
+
+    rowTiles()[1].click();
+    await flush();
+    expect(relay.calls).toHaveLength(2);
+    expect(relay.calls[1].walletUri).toBe('https://wallet-two.example.com/connect/app');
+
+    // Resolving the abandoned probe must NOT hijack the active Prism session.
+    resolveProbe(true);
+    await flush();
+    await flush();
+    expect(relay.calls).toHaveLength(2);
+    expect(rowNames()).toEqual(['Enbox', 'Prism']);
+    expect(shadowRoot().querySelector('.row-tile.selected .row-tile-name')?.textContent).toBe('Prism');
   });
 });
