@@ -993,6 +993,84 @@ export function testRecordsWriteHandler(): void {
           dataStream: DataStream.fromBytes(acceptedDelivery.dataBytes),
         });
         expect(acceptedDeliveryReply.status.code).toBe(202);
+
+        // When both authorDelegatedGrant and ownerDelegatedGrant are present, both must cover the role path.
+        const bobDelegate = await TestDataGenerator.generateDidKeyPersona();
+        const unrelatedAuthorGrant = await TestDataGenerator.generateGrantCreate({
+          author    : bob,
+          grantedTo : bobDelegate,
+          delegated : true,
+          scope     : {
+            interface  : DwnInterfaceName.Records,
+            method     : DwnMethodName.Write,
+            module     : moduleDefinition.module,
+            modulePath : 'other',
+          },
+        });
+        const coveringAuthorGrant = await TestDataGenerator.generateGrantCreate({
+          author    : bob,
+          grantedTo : bobDelegate,
+          delegated : true,
+          scope     : {
+            interface  : DwnInterfaceName.Records,
+            method     : DwnMethodName.Write,
+            module     : moduleDefinition.module,
+            modulePath : 'member',
+          },
+        });
+
+        const narrowAuthorCoveringOwner = await createAudienceControlWrite({
+          author         : bob,
+          delegatedGrant : unrelatedAuthorGrant.dataEncodedMessage,
+          module         : moduleDefinition.module,
+          rolePath       : 'member',
+          roleRuleSet    : memberRuleSet,
+          signer         : bobDelegate,
+        });
+        await narrowAuthorCoveringOwner.recordsWrite.signAsOwnerDelegate(
+          Jws.createSigner(ownerDelegate),
+          coveringOwnerGrant.dataEncodedMessage,
+        );
+        const narrowAuthorReply = await dwn.processMessage(alice.did, narrowAuthorCoveringOwner.recordsWrite.message, {
+          dataStream: DataStream.fromBytes(narrowAuthorCoveringOwner.dataBytes),
+        });
+        expect(narrowAuthorReply.status.code).toBe(401);
+        expect(narrowAuthorReply.status.detail).toContain(DwnErrorCode.EncryptionControlValidateAudienceWriterUnauthorized);
+
+        const coveringAuthorNarrowOwner = await createAudienceControlWrite({
+          author         : bob,
+          delegatedGrant : coveringAuthorGrant.dataEncodedMessage,
+          module         : moduleDefinition.module,
+          rolePath       : 'member',
+          roleRuleSet    : memberRuleSet,
+          signer         : bobDelegate,
+        });
+        await coveringAuthorNarrowOwner.recordsWrite.signAsOwnerDelegate(
+          Jws.createSigner(ownerDelegate),
+          unrelatedOwnerGrant.dataEncodedMessage,
+        );
+        const narrowOwnerReply = await dwn.processMessage(alice.did, coveringAuthorNarrowOwner.recordsWrite.message, {
+          dataStream: DataStream.fromBytes(coveringAuthorNarrowOwner.dataBytes),
+        });
+        expect(narrowOwnerReply.status.code).toBe(401);
+        expect(narrowOwnerReply.status.detail).toContain(DwnErrorCode.EncryptionControlValidateAudienceWriterUnauthorized);
+
+        const bothCovering = await createAudienceControlWrite({
+          author         : bob,
+          delegatedGrant : coveringAuthorGrant.dataEncodedMessage,
+          module         : moduleDefinition.module,
+          rolePath       : 'member',
+          roleRuleSet    : memberRuleSet,
+          signer         : bobDelegate,
+        });
+        await bothCovering.recordsWrite.signAsOwnerDelegate(
+          Jws.createSigner(ownerDelegate),
+          coveringOwnerGrant.dataEncodedMessage,
+        );
+        const bothCoveringReply = await dwn.processMessage(alice.did, bothCovering.recordsWrite.message, {
+          dataStream: DataStream.fromBytes(bothCovering.dataBytes),
+        });
+        expect(bothCoveringReply.status.code).toBe(202);
       });
 
       it('should enforce publication conditions on delegated audience control writes', async () => {

@@ -588,6 +588,52 @@ export function testRecordsReadHandler(): void {
         const delegatedBobReply = await dwn.processMessage(alice.did, delegatedBobRead.message);
         expect(delegatedBobReply.status.code).toBe(200);
         expect(delegatedBobReply.entry?.recordsWrite?.recordId).toBe(delivery.recordsWrite.message.recordId);
+
+        // A tenant grant invoked alongside the recipient's delegated grant must also cover the delivered role.
+        const unrelatedBobTenantGrant = await TestDataGenerator.generateGrantCreate({
+          author    : alice,
+          grantedTo : bob,
+          scope     : {
+            interface : DwnInterfaceName.Records,
+            method    : DwnMethodName.Read,
+            module    : 'http://other-delivery-module.xyz',
+          },
+        });
+        expect((await dwn.processMessage(
+          alice.did, unrelatedBobTenantGrant.message, { dataStream: unrelatedBobTenantGrant.dataStream }
+        )).status.code).toBe(202);
+
+        const delegatedBobWithUnrelatedTenantGrant = await RecordsRead.create({
+          delegatedGrant    : bobDelegateGrant.dataEncodedMessage,
+          filter            : { recordId: delivery.recordsWrite.message.recordId },
+          permissionGrantId : unrelatedBobTenantGrant.message.recordId,
+          signer            : Jws.createSigner(bobDelegate),
+        });
+        expect((await dwn.processMessage(alice.did, delegatedBobWithUnrelatedTenantGrant.message)).status.code).toBe(401);
+
+        const coveringBobTenantGrant = await TestDataGenerator.generateGrantCreate({
+          author    : alice,
+          grantedTo : bob,
+          scope     : {
+            interface  : DwnInterfaceName.Records,
+            method     : DwnMethodName.Read,
+            module     : moduleDefinition.module,
+            modulePath : 'message',
+          },
+        });
+        expect((await dwn.processMessage(
+          alice.did, coveringBobTenantGrant.message, { dataStream: coveringBobTenantGrant.dataStream }
+        )).status.code).toBe(202);
+
+        const delegatedBobWithCoveringTenantGrant = await RecordsRead.create({
+          delegatedGrant    : bobDelegateGrant.dataEncodedMessage,
+          filter            : { recordId: delivery.recordsWrite.message.recordId },
+          permissionGrantId : coveringBobTenantGrant.message.recordId,
+          signer            : Jws.createSigner(bobDelegate),
+        });
+        const delegatedBobWithCoveringTenantGrantReply = await dwn.processMessage(alice.did, delegatedBobWithCoveringTenantGrant.message);
+        expect(delegatedBobWithCoveringTenantGrantReply.status.code).toBe(200);
+        expect(delegatedBobWithCoveringTenantGrantReply.entry?.recordsWrite?.recordId).toBe(delivery.recordsWrite.message.recordId);
       });
 
       it('should authorize delegated audience control enumeration against the grantor rather than a self-issued grant', async () => {
