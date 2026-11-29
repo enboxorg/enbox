@@ -344,6 +344,27 @@ export function testRecordsSubscribeHandler(): void {
         expect(abortedCursorReply.status.code).toBe(500);
         expect(abortedCursorMessages).toEqual([]);
 
+        // On an empty tenant log (`bounds === undefined`), cursor-mode empty visibility falls back to the anchor cursor for EOSE.
+        const emptyTenant = await TestDataGenerator.generateDidKeyPersona();
+        const emptyFeedQuery = await TestDataGenerator.generateMessagesQuery({ author: emptyTenant });
+        const emptyFeedReply = await dwn.processMessage(emptyTenant.did, emptyFeedQuery.message);
+        expect(emptyFeedReply.status.code).toBe(200);
+        const anchorCursor = emptyFeedReply.cursor!;
+        expect(anchorCursor.position).toBe('0');
+
+        const emptyTenantMessages: SubscriptionMessage[] = [];
+        const emptyTenantSubscribe = await TestDataGenerator.generateRecordsSubscribe({
+          author : bob,
+          filter : { published: false, author: emptyTenant.did, recipient: carol.did },
+          cursor : anchorCursor,
+        });
+        const emptyTenantReply = await dwn.processMessage(emptyTenant.did, emptyTenantSubscribe.message, {
+          subscriptionHandler: (message): void => { emptyTenantMessages.push(message); },
+        });
+        expect(emptyTenantReply.status.code).toBe(200);
+        expect(emptyTenantMessages).toEqual([{ type: 'eose', cursor: anchorCursor }]);
+        await emptyTenantReply.subscription!.close();
+
         await controlSubReply.subscription!.close();
         await snapshotReply.subscription!.close();
         await cursorReply.subscription!.close();
