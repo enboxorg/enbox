@@ -2,6 +2,34 @@ import type { Dialect } from '@enbox/dwn-sql-store';
 import { Kysely, sql } from 'kysely';
 
 /**
+ * Detects whether an error is a primary-key or unique constraint violation
+ * across PostgreSQL, MySQL, and SQLite dialects.
+ */
+function isDuplicateKeyError(error: unknown): boolean {
+  if (error === null || typeof error !== 'object') {
+    return false;
+  }
+
+  const err = error as Record<string, unknown>;
+  const code = err.code;
+  const errno = err.errno;
+  const message = typeof err.message === 'string' ? err.message : '';
+
+  if (code === '23505' || code === 'ER_DUP_ENTRY' || errno === 1062) {
+    return true;
+  }
+
+  if (typeof code === 'string' && code.startsWith('SQLITE_CONSTRAINT')) {
+    return code === 'SQLITE_CONSTRAINT_UNIQUE'
+      || code === 'SQLITE_CONSTRAINT_PRIMARYKEY'
+      || message.includes('UNIQUE')
+      || message.includes('PRIMARY KEY');
+  }
+
+  return message.includes('duplicate key') || message.includes('Duplicate entry');
+}
+
+/**
  * The SqlTtlCache is responsible for storing and retrieving cache data with TTL (Time-to-Live).
  */
 export class SqlTtlCache {
@@ -68,6 +96,50 @@ export class SqlTtlCache {
   }
 
   /**
+   * Inserts a cache entry only if no non-expired entry already exists for `key`.
+   * Removes any expired entry for `key` first so reusing an expired key succeeds.
+   *
+   * @returns `{ inserted: true }` when inserted, or `{ inserted: false, existing }`
+   *          when a live entry already exists.
+   */
+  public async insertIfAbsent(
+    key: string,
+    value: object,
+    ttl: number,
+  ): Promise<{ inserted: boolean; existing?: object }> {
+    const maxAttempts = 3;
+    const objectString = JSON.stringify(value);
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const now = Date.now();
+      await this.db // NOSONAR: S9382 — bounded sequential retry loop for concurrent expiry/insert races
+        .deleteFrom(SqlTtlCache.cacheTableName)
+        .where('key', '=', key)
+        .where('expiry', '<=', now)
+        .execute();
+
+      const expiry = now + (ttl * 1000);
+      try {
+        await this.db // NOSONAR: S9382 — sequential insert attempt after expired-row cleanup
+          .insertInto(SqlTtlCache.cacheTableName)
+          .values({ key, value: objectString, expiry })
+          .execute();
+        return { inserted: true };
+      } catch (error: unknown) {
+        if (!isDuplicateKeyError(error)) {
+          throw error;
+        }
+        const existing = await this.get(key); // NOSONAR: S9382 — check live conflicting row before retrying
+        if (existing !== undefined) {
+          return { inserted: false, existing };
+        }
+      }
+    }
+
+    throw new Error(`SqlTtlCache: failed to insert key '${key}' after ${maxAttempts} attempts.`);
+  }
+
+  /**
    * Retrieves a cache entry if it is not expired and cleans up expired entries.
    */
   public async get(key: string): Promise<object | undefined> {
@@ -85,10 +157,16 @@ export class SqlTtlCache {
 
     const entry = result[0];
 
-    // if the entry is expired, don't return it and delete it
+    // If the entry is expired, don't return it and conditionally delete only
+    // expired rows so a concurrently inserted fresh row is never wiped.
     const expiry = typeof entry.expiry === 'string' ? Number.parseInt(entry.expiry, 10) : entry.expiry;
-    if (Date.now() >= expiry) {
-      this.delete(key); // no need to await
+    const now = Date.now();
+    if (now >= expiry) {
+      await this.db
+        .deleteFrom(SqlTtlCache.cacheTableName)
+        .where('key', '=', key)
+        .where('expiry', '<=', now)
+        .execute();
       return undefined;
     }
 
@@ -96,7 +174,7 @@ export class SqlTtlCache {
       return JSON.parse(entry.value);
     } catch {
       // Corrupt entry — remove it and return undefined.
-      this.delete(key); // no need to await
+      await this.delete(key);
       return undefined;
     }
   }

@@ -8,6 +8,9 @@
  *   Pushed Authorization Request) and receives a single-use `request_uri`.
  * - `GET /connect/authorize/{requestId}.jwt` — the wallet fetches the sealed
  *   request; the pointer is single-use and expires server-side.
+ * - `POST /connect/handshake` / `GET /connect/handshake/{state}` — the wallet
+ *   publishes its ephemeral X25519 handshake public key (`walletEpk`) before
+ *   approval so the app can derive and show the 3 SAS verification symbols.
  * - `POST /connect/callback` — the wallet posts the sealed response (or the
  *   literal `DENIED` token) keyed by the request `state`.
  * - `GET /connect/token/{state}.jwt` — the app polls for the response. The
@@ -24,12 +27,15 @@
  * @module
  */
 
+import type { Jwk } from '@enbox/crypto';
 import type { ConnectRequestProfile, ConnectTransport, WalletUriHandoff } from './types.js';
 
 import { CryptoUtils } from '@enbox/crypto';
 import { concatenateUrl, sleep } from '@enbox/common';
 
+import { assertX25519PublicJwk } from './envelope.js';
 import { buildWalletConnectUri } from './uri.js';
+import { CONNECT_DENIED_TOKEN } from './types.js';
 
 /** Per-request abort budget applied to every relay HTTP call. */
 const RELAY_HTTP_TIMEOUT_MS = 30_000;
@@ -114,13 +120,13 @@ export type RelayClientTransportOptions = {
  * `requestProfile()` mints the single-use fragment key and records the
  * client-supplied `state` correlator; `deliverRequest()` pushes the sealed
  * request and returns the wallet URI handoff for QR/deep-link display;
- * `awaitResponse()` polls the token route until the wallet responds, the user
- * denies, or the poll budget is exhausted. Relay responses are
- * PIN-strengthened, so `requiresPin` is always `true`.
+ * `awaitResponse()` polls the handshake and token routes until the wallet
+ * publishes its ephemeral `walletEpk` (for pre-approval SAS verification) and
+ * later responds, the user denies, or the poll budget is exhausted.
  */
 export class RelayClientTransport implements ConnectTransport {
-  /** {@inheritDoc ConnectTransport.requiresPin} */
-  public readonly requiresPin: boolean = true;
+  /** {@inheritDoc ConnectTransport.requiresHandshake} */
+  public readonly requiresHandshake: boolean = true;
 
   private readonly _connectServerUrl: string;
   private readonly _walletUri: string;
@@ -199,36 +205,157 @@ export class RelayClientTransport implements ConnectTransport {
   }
 
   /**
-   * Polls `GET /connect/token/{state}.jwt` every `pollIntervalMs` until the
-   * relay returns a body (the sealed response JWE or the `DENIED` token) or
-   * the `timeoutMs` budget is exhausted.
+   * Polls `GET /connect/handshake/{state}` and `GET /connect/token/{state}.jwt`
+   * every `pollIntervalMs` until the wallet responds, the user denies, or the
+   * `timeoutMs` budget is exhausted.
    */
-  public async awaitResponse(): Promise<string> {
+  public async awaitResponse(options?: {
+    onHandshake?: (walletEpk: Jwk) => Promise<void> | void;
+  }): Promise<string> {
     if (this._state === undefined) {
       throw new Error('Connect: call `requestProfile()` before `awaitResponse()`.');
     }
 
-    const tokenUrl = concatenateUrl(this._connectServerUrl, `token/${this._state}.jwt`);
-    const deadline = this._now() + this._timeoutMs;
-    const statusUrl = this.resolveClaimedStatusUrl();
-    let claimedNotified = false;
+    const encodedState = encodeURIComponent(this._state);
+    const poll: {
+      tokenUrl: string;
+      handshakeUrl: string;
+      statusUrl: string | undefined;
+      deadline: number;
+      onHandshake?: (walletEpk: Jwk) => Promise<void> | void;
+      claimed: boolean;
+      handshakeDone: boolean;
+    } = {
+      tokenUrl      : concatenateUrl(this._connectServerUrl, `token/${encodedState}.jwt`),
+      handshakeUrl  : concatenateUrl(this._connectServerUrl, `handshake/${encodedState}`),
+      statusUrl     : this.resolveClaimedStatusUrl(),
+      deadline      : this._now() + this._timeoutMs,
+      onHandshake   : options?.onHandshake,
+      claimed       : false,
+      handshakeDone : false,
+    };
 
-    while (this._now() < deadline) {
+    this._signal?.throwIfAborted();
+    while (this._now() < poll.deadline) {
       this._signal?.throwIfAborted();
 
-      const body = await this.pollToken(tokenUrl);
+      const body = await this.pollResponseCycle(poll); // NOSONAR: S9382 — relay polling must run sequentially across intervals
       if (body !== undefined) {
         return body;
       }
-
-      if (statusUrl !== undefined && !claimedNotified) {
-        await this.pollClaimedStatus(statusUrl, (): void => { claimedNotified = true; });
-      }
-
-      await this.sleepUntilNextPoll();
     }
 
     throw new Error(`Connect: timed out after ${this._timeoutMs}ms waiting for the wallet response.`);
+  }
+
+  /** Polls the wallet's ephemeral handshake key once and invokes `onHandshake` when published. */
+  private async tryHandshake(
+    poll: {
+      handshakeUrl: string;
+      onHandshake?: (walletEpk: Jwk) => Promise<void> | void;
+      handshakeDone: boolean;
+    },
+    handshakeDeadline?: number,
+  ): Promise<void> {
+    if (poll.handshakeDone || poll.onHandshake === undefined) {
+      return;
+    }
+    const walletEpk = await this.pollHandshake(poll.handshakeUrl, handshakeDeadline);
+    if (walletEpk !== undefined) {
+      poll.handshakeDone = true;
+      await poll.onHandshake(walletEpk);
+    }
+  }
+
+  /** Runs one sequential poll cycle for handshake, token, claimed status, and backoff sleep. */
+  private async pollResponseCycle(poll: {
+    tokenUrl: string;
+    handshakeUrl: string;
+    statusUrl: string | undefined;
+    deadline: number;
+    onHandshake?: (walletEpk: Jwk) => Promise<void> | void;
+    claimed: boolean;
+    handshakeDone: boolean;
+  }): Promise<string | undefined> {
+    await this.tryHandshake(poll, poll.deadline);
+    if (this._now() >= poll.deadline) {
+      return undefined;
+    }
+
+    const body = await this.pollToken(poll.tokenUrl, poll.deadline);
+    if (body !== undefined) {
+      if (body !== CONNECT_DENIED_TOKEN && !poll.handshakeDone) {
+        // One final check handles the race where the wallet posted handshake
+        // and response back-to-back between our two polls. Do not clip this
+        // recovery lookup to an already-exhausted polling deadline now that
+        // the single-use response token has been consumed.
+        await this.tryHandshake(poll);
+      }
+      return body;
+    }
+
+    if (this._now() >= poll.deadline) {
+      return undefined;
+    }
+
+    if (poll.statusUrl !== undefined && !poll.claimed && !poll.handshakeDone) {
+      await this.pollClaimedStatus(poll.statusUrl, (): void => { poll.claimed = true; }, poll.deadline);
+    }
+
+    const remainingMs = poll.deadline - this._now();
+    if (remainingMs > 0) {
+      await this.sleepUntilNextPoll(Math.min(this._pollIntervalMs, remainingMs));
+    }
+    return undefined;
+  }
+
+  /** Executes one abort-aware poll fetch, returning `undefined` on transient network errors. */
+  private async fetchPoll(url: string, deadline?: number): Promise<Response | undefined> {
+    try {
+      return await this._fetch(url, { signal: this.requestSignal(deadline) });
+    } catch (error) {
+      if (this._signal?.aborted) {
+        throw error;
+      }
+      return undefined;
+    }
+  }
+
+  /**
+   * Polls `handshakeUrl` once for the wallet's ephemeral X25519 handshake
+   * public key (`walletEpk`). Returns the validated public JWK when published,
+   * or `undefined` while not ready yet.
+   */
+  private async pollHandshake(handshakeUrl: string, deadline?: number): Promise<Jwk | undefined> {
+    const response = await this.fetchPoll(handshakeUrl, deadline);
+    if (response === undefined) {
+      return undefined;
+    }
+
+    if (response.status === 404) {
+      await response.body?.cancel().catch((): void => {});
+      throw new Error('Connect: relay server does not support the pre-approval SAS handshake route.');
+    }
+
+    if (response.ok) {
+      let payload: unknown;
+      try {
+        payload = await response.json();
+      } catch {
+        return undefined;
+      }
+      if (payload !== null && typeof payload === 'object') {
+        const record = payload as { ready?: unknown; walletEpk?: unknown };
+        if (record.ready === true && record.walletEpk !== undefined) {
+          assertX25519PublicJwk(record.walletEpk);
+          return record.walletEpk;
+        }
+      }
+    } else {
+      await response.body?.cancel().catch((): void => {});
+    }
+
+    return undefined;
   }
 
   /**
@@ -257,8 +384,12 @@ export class RelayClientTransport implements ConnectTransport {
    * are steady poll states, never a failure. Only a non-empty 2xx body ends
    * the wait; an empty 2xx (204) falls through to the next poll.
    */
-  private async pollToken(tokenUrl: string): Promise<string | undefined> {
-    const response = await this._fetch(tokenUrl, { signal: this.requestSignal() });
+  private async pollToken(tokenUrl: string, deadline: number): Promise<string | undefined> {
+    const response = await this.fetchPoll(tokenUrl, deadline);
+    if (response === undefined) {
+      return undefined;
+    }
+
     if (response.ok) {
       const body = await response.text();
       if (body.length > 0) {
@@ -279,9 +410,12 @@ export class RelayClientTransport implements ConnectTransport {
    * request has been claimed. Older relays without the status route (or
    * transient failures) degrade silently — progress display is optional.
    */
-  private async pollClaimedStatus(statusUrl: string, markClaimed: () => void): Promise<void> {
+  private async pollClaimedStatus(statusUrl: string, markClaimed: () => void, deadline: number): Promise<void> {
     try {
-      const statusResponse = await this._fetch(statusUrl, { signal: this.requestSignal() });
+      const statusResponse = await this.fetchPoll(statusUrl, deadline);
+      if (statusResponse === undefined) {
+        return;
+      }
       if (statusResponse.ok) {
         const status = await statusResponse.json() as { claimed?: unknown };
         if (status.claimed === true) {
@@ -291,7 +425,10 @@ export class RelayClientTransport implements ConnectTransport {
       } else {
         await statusResponse.body?.cancel().catch((): void => {});
       }
-    } catch {
+    } catch (error) {
+      if (this._signal?.aborted) {
+        throw error;
+      }
       // Older relays without the status route (or transient failures)
       // degrade silently — progress display is optional.
     }
@@ -316,7 +453,7 @@ export class RelayClientTransport implements ConnectTransport {
       method    : 'POST',
       headers   : { 'Content-Type': 'application/json' },
       keepalive : true,
-      signal    : this.requestSignal(),
+      signal    : AbortSignal.timeout(RELAY_HTTP_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -326,17 +463,20 @@ export class RelayClientTransport implements ConnectTransport {
   }
 
   /** Combines the caller's session cancellation with the per-request timeout. */
-  private requestSignal(): AbortSignal {
-    const timeoutSignal = AbortSignal.timeout(RELAY_HTTP_TIMEOUT_MS);
+  private requestSignal(deadline?: number): AbortSignal {
+    const timeoutMs = deadline === undefined
+      ? RELAY_HTTP_TIMEOUT_MS
+      : Math.max(1, Math.min(RELAY_HTTP_TIMEOUT_MS, deadline - this._now()));
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
     return this._signal === undefined
       ? timeoutSignal
       : AbortSignal.any([this._signal, timeoutSignal]);
   }
 
   /** Sleeps between polls while remaining immediately responsive to cancellation. */
-  private async sleepUntilNextPoll(): Promise<void> {
+  private async sleepUntilNextPoll(delayMs = this._pollIntervalMs): Promise<void> {
     if (this._signal === undefined) {
-      await this._sleep(this._pollIntervalMs);
+      await this._sleep(delayMs);
       return;
     }
 
@@ -354,7 +494,7 @@ export class RelayClientTransport implements ConnectTransport {
         return;
       }
 
-      void this._sleep(this._pollIntervalMs).then(
+      void this._sleep(delayMs).then(
         (): void => {
           signal.removeEventListener('abort', onAbort);
           resolve();
@@ -393,6 +533,36 @@ export async function fetchRelayRequest({ requestUri, fetchFn, timeoutMs }: {
   }
 
   return await response.text();
+}
+
+/**
+ * Wallet-side helper: publishes the wallet's ephemeral X25519 handshake public
+ * key (`walletEpk`) to the relay (`POST /connect/handshake`) keyed by `state`
+ * so the requesting app can derive and display the pre-approval SAS
+ * verification symbols.
+ */
+export async function postRelayHandshake({ callbackUrl, state, walletEpk, fetchFn, timeoutMs }: {
+  callbackUrl: string;
+  state: string;
+  walletEpk: Jwk;
+  fetchFn?: FetchFn;
+  timeoutMs?: number;
+}): Promise<void> {
+  assertX25519PublicJwk(walletEpk);
+  const doFetch = fetchFn ?? defaultFetch;
+  const handshakeUrl = new URL('handshake', callbackUrl).toString();
+
+  const response = await doFetch(handshakeUrl, {
+    body    : JSON.stringify({ state, walletEpk }),
+    method  : 'POST',
+    headers : { 'Content-Type': 'application/json' },
+    signal  : AbortSignal.timeout(timeoutMs ?? RELAY_HTTP_TIMEOUT_MS),
+  });
+
+  if (!response.ok) {
+    await response.body?.cancel().catch((): void => {});
+    throw new Error(`Connect: handshake POST failed with HTTP ${response.status}.`);
+  }
 }
 
 /**

@@ -1,10 +1,11 @@
 import type { ConnectModalDeps } from '../src/ui/connect-modal.js';
 import type { PortableDid } from '@enbox/dids';
 import type { WalletOption } from '../src/browser-connect-handler.js';
-import type { ConnectPermissionRequest, ConnectRequestType, ConnectResult, WalletUriHandoff } from '@enbox/connect';
+import type { ConnectPermissionRequest, ConnectRequestType, ConnectResult, ConnectVerificationSymbol, WalletUriHandoff } from '@enbox/connect';
 
 import { afterEach, describe, expect, it } from 'bun:test';
 
+import { CONNECT_VERIFICATION_SYMBOLS } from '@enbox/connect';
 import { DwnInterfaceName, DwnMethodName } from '@enbox/dwn-sdk-js';
 
 import { PopupWindowClosedError } from '../src/dweb-connect-client.js';
@@ -58,14 +59,14 @@ function createFakeStorage(initial: Record<string, string> = {}): Pick<Storage, 
 
 /**
  * A controllable relay driver: records its invocations and exposes the
- * callbacks so tests can walk the session through QR → PIN → result.
+ * callbacks so tests can walk the session through QR → SAS verification → result.
  */
 type FakeRelayCall = {
   walletUri: string;
   connectServerUrl: string;
   onWalletUriReady: (handoff: WalletUriHandoff) => void;
   onClaimed?: () => void;
-  requestPin: (attempt: number, previousError?: Error) => Promise<string>;
+  onVerificationReady?: (symbols: readonly ConnectVerificationSymbol[]) => void;
   delegatePortableDid?: PortableDid;
   requestType?: ConnectRequestType;
   applicationId?: string;
@@ -84,7 +85,7 @@ function createFakeRelay(): { calls: FakeRelayCall[]; runRelay: ConnectModalDeps
         connectServerUrl    : options.connectServerUrl,
         onWalletUriReady    : options.onWalletUriReady,
         onClaimed           : options.onClaimed,
-        requestPin          : options.requestPin,
+        onVerificationReady : options.onVerificationReady,
         delegatePortableDid : options.delegatePortableDid,
         requestType         : options.requestType,
         applicationId       : options.applicationId,
@@ -131,7 +132,9 @@ function deps(overrides: Partial<ConnectModalDeps>): Partial<ConnectModalDeps> {
 
 describe('runConnectModal', () => {
   afterEach(() => {
-    document.querySelector('#enbox-connect-modal')?.remove();
+    const host = document.querySelector('#enbox-connect-modal');
+    host?.shadowRoot?.querySelector<HTMLButtonElement>('.close-btn')?.click();
+    host?.remove();
   });
 
   it('renders the QR stage for the phone path by default', async () => {
@@ -355,9 +358,14 @@ describe('runConnectModal', () => {
     })).toThrow('refresh requests require an existing `delegatePortableDid`');
   });
 
-  it('walks pairing-code entry through to success and remembers the choice', async () => {
+  it('renders SAS verification symbols through to success and remembers the choice', async () => {
     const relay = createFakeRelay();
     const storage = createFakeStorage();
+    const sampleSymbols = [
+      CONNECT_VERIFICATION_SYMBOLS[5],
+      CONNECT_VERIFICATION_SYMBOLS[36],
+      CONNECT_VERIFICATION_SYMBOLS[45],
+    ] as const;
     const promise = runConnectModal({
       wallets            : WALLETS,
       appName            : 'Test Dapp',
@@ -368,17 +376,21 @@ describe('runConnectModal', () => {
     await flush();
     relay.calls[0].onWalletUriReady(HANDOFF);
 
-    // Wallet responded — the runner asks for the pairing code.
-    const pinPromise = relay.calls[0].requestPin(1);
-    const inputs = Array.from(shadowRoot().querySelectorAll<HTMLInputElement>('.pin-input'));
-    expect(inputs).toHaveLength(4);
-    expect(stageText()).toContain('Enter the code shown in Enbox');
-
-    ['1', '2', '3', '4'].forEach((digit, index) => {
-      inputs[index].value = digit;
-      inputs[index].dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await expect(pinPromise).resolves.toBe('1234');
+    // Wallet published its handshake key — the modal displays the 3 SAS symbols.
+    relay.calls[0].onVerificationReady?.(sampleSymbols);
+    const verifyRow = shadowRoot().querySelector<HTMLElement>('.verify-row');
+    expect(verifyRow?.getAttribute('role')).toBe('group');
+    expect(verifyRow?.getAttribute('aria-label')).toContain('Fox, Rocket, Guitar');
+    const cards = Array.from(shadowRoot().querySelectorAll<HTMLElement>('.verify-card'));
+    expect(cards).toHaveLength(3);
+    expect(cards.map((card) => card.querySelector('.verify-label')?.textContent)).toEqual(['Fox', 'Rocket', 'Guitar']);
+    expect(cards.map((card) => card.querySelector('.verify-emoji')?.textContent)).toEqual(['🦊', '🚀', '🎸']);
+    expect(cards.every((card) => card.querySelector('.verify-emoji')?.getAttribute('aria-hidden') === 'true')).toBe(true);
+    expect(stageText()).toContain('Confirm in Enbox');
+    expect(stageText()).toContain('Tap these 3 symbols in Enbox');
+    const verifyStartOver = Array.from(shadowRoot().querySelectorAll<HTMLButtonElement>('.stage .footer-link'))
+      .find((button) => button.textContent === 'Start over');
+    expect(verifyStartOver).toBeDefined();
 
     relay.calls[0].resolve(RESULT);
     await flush();
@@ -446,8 +458,13 @@ describe('runConnectModal', () => {
     await expect(refresh).rejects.toThrow(/cancelled/i);
   });
 
-  it('shakes and retries on a mistyped pairing code', async () => {
+  it('does not overwrite verification symbols when a late claimed notification arrives', async () => {
     const relay = createFakeRelay();
+    const sampleSymbols = [
+      CONNECT_VERIFICATION_SYMBOLS[0],
+      CONNECT_VERIFICATION_SYMBOLS[1],
+      CONNECT_VERIFICATION_SYMBOLS[2],
+    ] as const;
     const promise = runConnectModal({
       wallets            : WALLETS,
       permissionRequests : PERMISSIONS,
@@ -457,11 +474,11 @@ describe('runConnectModal', () => {
 
     await flush();
     relay.calls[0].onWalletUriReady(HANDOFF);
-
-    void relay.calls[0].requestPin(2, new Error('decrypt failed'));
+    relay.calls[0].onVerificationReady?.(sampleSymbols);
+    relay.calls[0].onClaimed?.();
     await flush();
-    expect(shadowRoot().querySelector('.pin-row.shake')).not.toBeNull();
-    expect(stageText()).toContain('That code doesn’t match');
+    expect(shadowRoot().querySelectorAll('.verify-card')).toHaveLength(3);
+    expect(stageText()).toContain('Confirm in Enbox');
   });
 
   it('shows the denial stage and resolves undefined on Close', async () => {
@@ -496,7 +513,7 @@ describe('runConnectModal', () => {
     relay.calls[0].onWalletUriReady(HANDOFF);
 
     // The primary action opens the wallet in a NEW tab: the modal — and the
-    // relay session under it — stays alive for the pairing-code entry.
+    // relay session under it — stays alive for the SAS verification step.
     const link = shadowRoot().querySelector<HTMLAnchorElement>('.deep-link');
     expect(link).not.toBeNull();
     expect(link?.href).toBe(HANDOFF.walletUri);
@@ -533,8 +550,8 @@ describe('runConnectModal', () => {
     qr.click();
     await flush();
 
-    expect(stageText()).toContain('Finish in Enbox');
-    expect(stageText()).toContain('come back here for your code');
+    expect(stageText()).toContain('Open Enbox');
+    expect(stageText()).toContain('match the 3 verification symbols shown here before approving.');
 
     // Start over mints a fresh pointer — the one the wallet tab carried away
     // is single-use.
@@ -545,7 +562,7 @@ describe('runConnectModal', () => {
     expect(relay.calls).toHaveLength(2);
   });
 
-  it('routes an interrupted mobile popup back to the code path', async () => {
+  it('routes an interrupted mobile popup back to the phone path', async () => {
     const relay = createFakeRelay();
     const promise = runConnectModal({
       wallets            : WALLETS,
@@ -559,15 +576,15 @@ describe('runConnectModal', () => {
     promise.catch((): undefined => undefined);
     await flush();
 
-    // On a phone the popup alternative is pitched as skipping the code.
+    // On a phone the popup alternative is pitched as connecting directly.
     const methodLink = shadowRoot().querySelector<HTMLButtonElement>('.method-link');
-    expect(methodLink?.textContent).toContain('without a code');
+    expect(methodLink?.textContent).toContain('directly in this browser');
     methodLink?.click();
     await flush();
 
     expect(stageText()).toContain('The wallet tab was closed.');
     const back = Array.from(shadowRoot().querySelectorAll<HTMLButtonElement>('.stage .footer-link'))
-      .find((button) => button.textContent === 'Use a code instead');
+      .find((button) => button.textContent === 'Use another device instead');
     expect(back).toBeDefined();
     back?.click();
     await flush();
@@ -1063,12 +1080,154 @@ describe('runConnectModal', () => {
     relay.calls[0].onClaimed?.();
     await flush();
 
-    expect(stageText()).toContain('Request received — approve in Enbox');
-    expect(stageText()).toContain('you’ll get a code to enter here');
+    expect(stageText()).toContain('Request received — unlock Enbox');
+    expect(stageText()).toContain('Verification symbols will appear here');
+    const claimedStartOver = Array.from(shadowRoot().querySelectorAll<HTMLButtonElement>('.stage .footer-link'))
+      .find((button) => button.textContent === 'Start over');
+    expect(claimedStartOver).toBeDefined();
 
     // The approval still lands normally after the progress beat.
     relay.calls[0].resolve(RESULT);
     await flush();
     expect(stageText()).toContain('You’re connected');
+  });
+
+  it('resolves with the approved result when dismissed during the connected celebration screen', async () => {
+    const relay = createFakeRelay();
+    const promise = runConnectModal({
+      wallets            : WALLETS,
+      permissionRequests : PERMISSIONS,
+      deps               : deps({ runRelay: relay.runRelay }),
+    });
+    await flush();
+
+    relay.calls[0].resolve(RESULT);
+    await flush();
+    expect(stageText()).toContain('You’re connected');
+
+    // Dismissing during the 1.2s celebration beat resolves immediately rather
+    // than rejecting the already-approved session as cancelled.
+    shadowRoot().querySelector<HTMLButtonElement>('.close-btn')?.click();
+    await expect(promise).resolves.toBe(RESULT);
+    expect(document.querySelector('#enbox-connect-modal')).toBeNull();
+  });
+
+  it('evicts failed discovery results so Try again re-queries wallet discovery', async () => {
+    const relay = createFakeRelay();
+    let discoveryAttempts = 0;
+    const storage = createFakeStorage({
+      'enbox:connect:sessionChoices': JSON.stringify([{
+        delegateDid : 'did:jwk:delegate-retry',
+        providerDid : 'did:dht:owner-retry',
+        method      : 'phone',
+        walletUrl   : WALLETS[0].url,
+      }]),
+    });
+    const promise = runConnectModal({
+      wallets             : WALLETS,
+      permissionRequests  : PERMISSIONS,
+      mode                : 'refresh',
+      delegatePortableDid : { uri: 'did:jwk:delegate-retry', document: { id: 'did:jwk:delegate-retry' }, metadata: {} },
+      expectedProviderDid : 'did:dht:owner-retry',
+      deps                : deps({
+        runRelay                 : relay.runRelay,
+        storage,
+        discoverConnectServerUrl : async (): Promise<string | undefined> => {
+          discoveryAttempts += 1;
+          return discoveryAttempts === 1 ? undefined : 'https://relay.example.com/connect';
+        },
+      }),
+    });
+    promise.catch((): undefined => undefined);
+
+    await flush();
+    expect(discoveryAttempts).toBe(1);
+    expect(stageText()).toContain('unavailable right now');
+
+    shadowRoot().querySelector<HTMLButtonElement>('.stage-btn')?.click();
+    await flush();
+    expect(discoveryAttempts).toBe(2);
+    expect(relay.calls).toHaveLength(1);
+  });
+
+  it('rejects non-HTTP(S) custom wallet URLs without probing or starting a relay', async () => {
+    const relay = createFakeRelay();
+    let probed = 0;
+    const promise = runConnectModal({
+      wallets            : WALLETS,
+      permissionRequests : PERMISSIONS,
+      deps               : deps({
+        runRelay          : relay.runRelay,
+        validateWalletUrl : async (): Promise<boolean> => { probed += 1; return true; },
+      }),
+    });
+    promise.catch((): undefined => undefined);
+    await flush();
+
+    shadowRoot().querySelector<HTMLButtonElement>('.more-tile')?.click();
+    const input = shadowRoot().querySelector<HTMLInputElement>('.url-input');
+    if (input == null) { throw new Error('expected the custom URL input'); }
+    input.value = 'javascript://evil.example/%0aalert(1)';
+    shadowRoot().querySelector<HTMLButtonElement>('.url-go')?.click();
+    await flush();
+
+    expect(probed).toBe(0);
+    expect(relay.calls).toHaveLength(1);
+    expect(input.classList.contains('invalid')).toBe(true);
+  });
+
+  it('traps forward Tab into the modal when activeElement is outside the shadow root', async () => {
+    const relay = createFakeRelay();
+    const promise = runConnectModal({
+      wallets            : WALLETS,
+      permissionRequests : PERMISSIONS,
+      deps               : deps({ runRelay: relay.runRelay }),
+    });
+    promise.catch((): undefined => undefined);
+    await flush();
+
+    // Simulate losing shadow focus after a stage re-render.
+    (shadowRoot().activeElement as HTMLElement | null)?.blur();
+    const tabEvent = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    document.dispatchEvent(tabEvent);
+
+    expect(tabEvent.defaultPrevented).toBe(true);
+    expect(shadowRoot().activeElement).toBe(shadowRoot().querySelector('.close-btn'));
+  });
+
+  it('ignores a stale custom wallet probe that resolves after switching wallets', async () => {
+    const relay = createFakeRelay();
+    let resolveProbe!: (valid: boolean) => void;
+    const promise = runConnectModal({
+      wallets            : WALLETS,
+      permissionRequests : PERMISSIONS,
+      deps               : deps({
+        runRelay          : relay.runRelay,
+        validateWalletUrl : (): Promise<boolean> => new Promise((resolve) => { resolveProbe = resolve; }),
+      }),
+    });
+    promise.catch((): undefined => undefined);
+    await flush();
+
+    // Start probing a slow custom wallet URL, then switch to Prism before it resolves.
+    shadowRoot().querySelector<HTMLButtonElement>('.more-tile')?.click();
+    const input = shadowRoot().querySelector<HTMLInputElement>('.url-input');
+    if (input == null) { throw new Error('expected the custom URL input'); }
+    input.value = 'https://slow-wallet.example';
+    shadowRoot().querySelector<HTMLButtonElement>('.url-go')?.click();
+    await flush();
+
+    rowTiles()[1].click();
+    await flush();
+    expect(relay.calls).toHaveLength(2);
+    expect(relay.calls[1].walletUri).toBe('https://wallet-two.example.com/connect/app');
+
+    // Resolving the abandoned probe must NOT hijack the active Prism session.
+    resolveProbe(true);
+    await flush();
+    await flush();
+    expect(relay.calls).toHaveLength(2);
+    expect(rowNames()).toEqual(['Enbox', 'Prism']);
+    expect(shadowRoot().querySelector('.row-tile.selected .row-tile-name')?.textContent).toBe('Prism');
   });
 });

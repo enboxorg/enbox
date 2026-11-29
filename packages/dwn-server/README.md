@@ -368,9 +368,14 @@ Public endpoints (no auth unless noted). Permissive CORS is applied to the JSON-
 | `POST` | `/provider-auth/token`                | OAuth2 token exchange — built-in OpenAuth handler only.                      |
 | `POST` | `/provider-auth/refresh`              | OAuth2 token refresh — built-in OpenAuth handler only.                       |
 | `POST` | `/connect/par`                         | Pushed Authorization Request store (Enbox Connect).                         |
-| `GET`  | `/connect/authorize/:requestId.jwt`   | Retrieve a stored PAR request object.                                       |
+| `GET`  | `/connect/authorize/:requestId.jwt`   | Retrieve a stored PAR request object (single-use).                          |
+| `GET`  | `/connect/status/:requestId`           | Poll whether a PAR request has been claimed by a wallet.                    |
+| `POST` | `/connect/handshake`                   | Publish a write-once ephemeral X25519 `walletEpk` for pre-approval SAS.     |
+| `GET`  | `/connect/handshake/:state`            | Poll for the wallet's ephemeral X25519 `walletEpk`.                         |
 | `POST` | `/connect/callback`                    | Submit an identity-provider response.                                       |
-| `GET`  | `/connect/token/:state.jwt`           | Retrieve a stored ID token.                                                  |
+| `GET`  | `/connect/token/:state.jwt`           | Retrieve a stored ID token (single-use).                                    |
+| `POST` | `/connect/complete`                    | Record best-effort app completion signal and clear handshake state.         |
+| `GET`  | `/connect/complete/:state`             | Poll whether the requesting app confirmed receipt of the response.          |
 | `GET`  | `/:did/read/records/:recordId`        | Convenience read of a record's data over HTTP.                             |
 | `GET`  | `/:did/read/modules/:module/*`    | Convenience read of a module record over HTTP.                           |
 | `GET`  | `/:did/query` · `/:did/query/modules` | Convenience record / module queries over HTTP.                         |

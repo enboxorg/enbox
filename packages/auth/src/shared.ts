@@ -87,6 +87,7 @@ export type {
   ConnectPermissionRequest,
   ConnectRequestType,
   ConnectResult,
+  ConnectVerificationSymbol,
   ComputeConnectionStatusOptions,
   ConnectionMonitorOptions,
   ConnectionState,
