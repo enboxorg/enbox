@@ -1410,6 +1410,72 @@ export function testRecordsQueryHandler(): void {
         expect(notOwnerPostReply.entries).toHaveLength(0);
       });
 
+      it('should return nothing to a non-owner whose filter names neither them as author nor as recipient', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const bob = await TestDataGenerator.generateDidKeyPersona();
+        const carol = await TestDataGenerator.generateDidKeyPersona();
+        const dave = await TestDataGenerator.generateDidKeyPersona();
+        await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+        const privateWrite = await TestDataGenerator.generateRecordsWrite({ author: alice, recipient: carol.did, schema: 'post' });
+        const privateWriteReply = await dwn.processMessage(alice.did, privateWrite.message, { dataStream: privateWrite.dataStream });
+        expect(privateWriteReply.status.code).toBe(202);
+
+        const bobWrite = await TestDataGenerator.generateRecordsWrite({ author: bob, recipient: dave.did, schema: 'post' });
+        await bobWrite.recordsWrite.signAsOwner(Jws.createSigner(alice));
+        expect((await dwn.processMessage(alice.did, bobWrite.message, { dataStream: bobWrite.dataStream })).status.code).toBe(202);
+
+        // Bob invokes no grant or role, so none of the unpublished records this filter selects are visible to him.
+        const query = await TestDataGenerator.generateRecordsQuery({
+          author : bob,
+          filter : { published: false, author: alice.did, recipient: carol.did },
+        });
+        const reply = await dwn.processMessage(alice.did, query.message);
+        expect(reply.status.code).toBe(200);
+        expect(reply.entries).toEqual([]);
+
+        // Array filters that exclude Bob must also return nothing, while an array including Bob narrows to Bob's records only.
+        const arrayExcludedQuery = await TestDataGenerator.generateRecordsQuery({
+          author : bob,
+          filter : { published: false, author: [alice.did, carol.did], recipient: [carol.did, dave.did] },
+        });
+        const arrayExcludedReply = await dwn.processMessage(alice.did, arrayExcludedQuery.message);
+        expect(arrayExcludedReply.status.code).toBe(200);
+        expect(arrayExcludedReply.entries).toEqual([]);
+
+        const arrayIncludedQuery = await TestDataGenerator.generateRecordsQuery({
+          author : bob,
+          filter : { published: false, author: [alice.did, bob.did], recipient: [carol.did, dave.did] },
+        });
+        const arrayIncludedReply = await dwn.processMessage(alice.did, arrayIncludedQuery.message);
+        expect(arrayIncludedReply.status.code).toBe(200);
+        expect(arrayIncludedReply.entries?.map(entry => entry.recordId)).toEqual([bobWrite.message.recordId]);
+
+        // Positive control: the exact same filter returns Alice's record when Bob invokes a matching tenant grant.
+        const readGrant = await PermissionsModule.createGrant({
+          signer      : Jws.createSigner(alice),
+          grantedTo   : bob.did,
+          dateExpires : Time.createOffsetTimestamp({ seconds: 60 * 60 }),
+          scope       : {
+            interface : DwnInterfaceName.Records,
+            method    : DwnMethodName.Read,
+            module    : defaultTestModuleDefinition.module,
+          },
+        });
+        expect((await dwn.processMessage(
+          alice.did, readGrant.recordsWrite.message, { dataStream: DataStream.fromBytes(readGrant.permissionGrantBytes) }
+        )).status.code).toBe(202);
+
+        const grantedQuery = await TestDataGenerator.generateRecordsQuery({
+          author            : bob,
+          filter            : { published: false, author: alice.did, recipient: carol.did, module: defaultTestModuleDefinition.module },
+          permissionGrantId : readGrant.recordsWrite.message.recordId,
+        });
+        const grantedReply = await dwn.processMessage(alice.did, grantedQuery.message);
+        expect(grantedReply.status.code).toBe(200);
+        expect(grantedReply.entries?.map(entry => entry.recordId)).toEqual([privateWrite.message.recordId]);
+      });
+
       it('should query unpublished records authorized by permissionGrantId', async () => {
         const alice = await TestDataGenerator.generatePersona();
         const bob = await TestDataGenerator.generatePersona();
