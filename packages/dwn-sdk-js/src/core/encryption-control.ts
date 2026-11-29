@@ -968,23 +968,17 @@ export class EncryptionControl {
       });
     };
 
-    if (delegatedGrant !== undefined) {
-      if (recipient !== delegatedGrant.grantor && recipient !== delegatedGrant.grantee) {
-        return false;
-      }
-      if (!await grantCoversDeliveredRole(delegatedGrant)) {
-        return false;
-      }
-      return tenantGrant === undefined || await grantCoversDeliveredRole(tenantGrant);
-    }
-
-    if (tenantGrant === undefined) {
+    const primaryGrant = delegatedGrant ?? tenantGrant;
+    if (primaryGrant === undefined) {
       return false;
     }
-    if (recipient !== tenantGrant.grantor && recipient !== tenantGrant.grantee) {
+    if (recipient !== primaryGrant.grantor && recipient !== primaryGrant.grantee) {
       return false;
     }
-    return grantCoversDeliveredRole(tenantGrant);
+    if (!await grantCoversDeliveredRole(primaryGrant)) {
+      return false;
+    }
+    return delegatedGrant === undefined || tenantGrant === undefined || await grantCoversDeliveredRole(tenantGrant);
   }
 
   private static async resolveControlReadGrants(input: {

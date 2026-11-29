@@ -823,6 +823,137 @@ export function testRecordsSubscribeHandler(): void {
         expect(delegatedCarolRecordIds).not.toContain(delivery.recordsWrite.message.recordId);
       });
 
+      it('should authorize delegated audience control subscriptions against the grantor', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const aliceDelegate = await TestDataGenerator.generateDidKeyPersona();
+        const eve = await TestDataGenerator.generateDidKeyPersona();
+        const eveDelegate = await TestDataGenerator.generateDidKeyPersona();
+
+        const moduleDefinition: ModuleDefinition = {
+          module    : 'http://encryption-control-subscribe-delegated-enumeration.xyz',
+          published : false,
+          types     : {
+            admin  : { schema: 'http://admin-schema', dataFormats: ['application/json'] },
+            member : { schema: 'http://member-schema', dataFormats: ['application/json'] },
+          },
+          structure: {
+            admin  : { $role: true },
+            member : { $role: true },
+          },
+        };
+        const encryptedDefinition = await installEncryptedModule(dwn, alice, moduleDefinition);
+        const memberRuleSet = encryptedDefinition.structure.member as ModuleRuleSet;
+        const initialAudience = await createAudienceControlWrite({
+          author      : alice,
+          module      : moduleDefinition.module,
+          rolePath    : 'member',
+          roleRuleSet : memberRuleSet,
+        });
+        await processControlWrite(dwn, alice.did, initialAudience);
+
+        const eveSelfIssuedGrant = await TestDataGenerator.generateGrantCreate({
+          author    : eve,
+          grantedTo : eveDelegate,
+          delegated : true,
+          scope     : { interface: DwnInterfaceName.Records, method: DwnMethodName.Read, module: moduleDefinition.module },
+        });
+        const narrowTenantGrant = await TestDataGenerator.generateGrantCreate({
+          author    : alice,
+          grantedTo : aliceDelegate,
+          delegated : true,
+          scope     : {
+            interface  : DwnInterfaceName.Records,
+            method     : DwnMethodName.Read,
+            module     : moduleDefinition.module,
+            modulePath : 'admin',
+          },
+        });
+        expect((await dwn.processMessage(alice.did, narrowTenantGrant.message, { dataStream: narrowTenantGrant.dataStream })).status.code).toBe(202);
+        const coveringTenantGrant = await TestDataGenerator.generateGrantCreate({
+          author    : alice,
+          grantedTo : aliceDelegate,
+          delegated : true,
+          scope     : {
+            interface  : DwnInterfaceName.Records,
+            method     : DwnMethodName.Read,
+            module     : moduleDefinition.module,
+            modulePath : 'member',
+          },
+        });
+        expect((await dwn.processMessage(
+          alice.did, coveringTenantGrant.message, { dataStream: coveringTenantGrant.dataStream }
+        )).status.code).toBe(202);
+
+        const eveEvents: RecordEvent[] = [];
+        const narrowEvents: RecordEvent[] = [];
+        const coveringEvents: RecordEvent[] = [];
+        const filter: RecordsFilter = { module: moduleDefinition.module, modulePath: ENCRYPTION_CONTROL_AUDIENCE_PATH };
+
+        const eveSub = await RecordsSubscribe.create({
+          delegatedGrant : eveSelfIssuedGrant.dataEncodedMessage,
+          filter,
+          signer         : Jws.createSigner(eveDelegate),
+        });
+        const narrowSub = await RecordsSubscribe.create({
+          delegatedGrant : narrowTenantGrant.dataEncodedMessage,
+          filter,
+          signer         : Jws.createSigner(aliceDelegate),
+        });
+        const coveringSub = await RecordsSubscribe.create({
+          delegatedGrant : coveringTenantGrant.dataEncodedMessage,
+          filter,
+          signer         : Jws.createSigner(aliceDelegate),
+        });
+
+        const eveReply = await dwn.processMessage(alice.did, eveSub.message, {
+          subscriptionHandler: (msg): void => {
+            if (msg.type === 'event') {
+              eveEvents.push(msg.event as RecordEvent);
+            }
+          },
+        });
+        const narrowReply = await dwn.processMessage(alice.did, narrowSub.message, {
+          subscriptionHandler: (msg): void => {
+            if (msg.type === 'event') {
+              narrowEvents.push(msg.event as RecordEvent);
+            }
+          },
+        });
+        const coveringReply = await dwn.processMessage(alice.did, coveringSub.message, {
+          subscriptionHandler: (msg): void => {
+            if (msg.type === 'event') {
+              coveringEvents.push(msg.event as RecordEvent);
+            }
+          },
+        });
+        expect(eveReply.status.code).toBe(200);
+        expect(eveReply.entries).toEqual([]);
+        expect(narrowReply.status.code).toBe(200);
+        expect(narrowReply.entries).toEqual([]);
+        expect(coveringReply.status.code).toBe(200);
+        expect(coveringReply.entries?.map(entry => entry.recordId)).toEqual([initialAudience.recordsWrite.message.recordId]);
+
+        // Writing a new current audience for `admin` must deliver only to the subscriber whose delegated grant covers `admin`.
+        const adminAudience = await createAudienceControlWrite({
+          author      : alice,
+          module      : moduleDefinition.module,
+          rolePath    : 'admin',
+          roleRuleSet : encryptedDefinition.structure.admin as ModuleRuleSet,
+        });
+        await processControlWrite(dwn, alice.did, adminAudience);
+
+        await Poller.pollUntilSuccessOrTimeout(async () => {
+          expect(narrowEvents.map(event => (event.message as RecordsWriteMessage).recordId))
+            .toContain(adminAudience.recordsWrite.message.recordId);
+        });
+        expect(eveEvents).toEqual([]);
+        expect(coveringEvents).toEqual([]);
+
+        await eveReply.subscription!.close();
+        await narrowReply.subscription!.close();
+        await coveringReply.subscription!.close();
+      });
+
       describe('delivery authorization', () => {
         const createGrantAuthorizedSubscription = async (input: {
           dateExpires?: string;

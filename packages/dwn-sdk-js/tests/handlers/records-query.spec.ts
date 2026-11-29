@@ -481,6 +481,110 @@ export function testRecordsQueryHandler(): void {
         ]);
       });
 
+      it('should restrict delegated delivery control queries to the grantor\'s own deliveries', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const aliceDelegate = await TestDataGenerator.generateDidKeyPersona();
+        const bob = await TestDataGenerator.generateDidKeyPersona();
+
+        const moduleDefinition: ModuleDefinition = {
+          module    : 'http://encryption-control-query-delegated-delivery.xyz',
+          published : false,
+          types     : {
+            admin  : { schema: 'http://admin-schema', dataFormats: ['application/json'] },
+            member : { schema: 'http://member-schema', dataFormats: ['application/json'] },
+          },
+          structure: {
+            admin  : { $role: true },
+            member : { $role: true },
+          },
+        };
+        const encryptedDefinition = await installEncryptedModule(dwn, alice, moduleDefinition);
+        const memberRuleSet = encryptedDefinition.structure.member as ModuleRuleSet;
+        const audience = await createAudienceControlWrite({
+          author      : alice,
+          module      : moduleDefinition.module,
+          rolePath    : 'member',
+          roleRuleSet : memberRuleSet,
+        });
+        await processControlWrite(dwn, alice.did, audience);
+
+        for (const recipient of [alice.did, bob.did]) {
+          const roleRecord = await TestDataGenerator.generateRecordsWrite({
+            author     : alice,
+            data       : Encoder.stringToBytes('member'),
+            dataFormat : 'application/json',
+            module     : moduleDefinition.module,
+            modulePath : 'member',
+            recipient,
+            schema     : 'http://member-schema',
+          });
+          expect((await dwn.processMessage(alice.did, roleRecord.message, { dataStream: roleRecord.dataStream })).status.code).toBe(202);
+        }
+
+        const aliceDelivery = await createDeliveryControlWrite({
+          author             : alice,
+          keyId              : audience.keyId,
+          module             : moduleDefinition.module,
+          recipient          : alice.did,
+          recipientAuthority : EncryptionControlDeliveryRecipientAuthority.RoleHolder,
+          rolePath           : 'member',
+          roleRuleSet        : memberRuleSet,
+        });
+        await processControlWrite(dwn, alice.did, aliceDelivery);
+
+        const bobDelivery = await createDeliveryControlWrite({
+          author             : alice,
+          keyId              : audience.keyId,
+          module             : moduleDefinition.module,
+          recipient          : bob.did,
+          recipientAuthority : EncryptionControlDeliveryRecipientAuthority.RoleHolder,
+          rolePath           : 'member',
+          roleRuleSet        : memberRuleSet,
+        });
+        await processControlWrite(dwn, alice.did, bobDelivery);
+
+        const narrowGrant = await TestDataGenerator.generateGrantCreate({
+          author    : alice,
+          grantedTo : aliceDelegate,
+          delegated : true,
+          scope     : {
+            interface  : DwnInterfaceName.Records,
+            method     : DwnMethodName.Read,
+            module     : moduleDefinition.module,
+            modulePath : 'admin',
+          },
+        });
+        expect((await dwn.processMessage(alice.did, narrowGrant.message, { dataStream: narrowGrant.dataStream })).status.code).toBe(202);
+        const narrowQuery = await RecordsQuery.create({
+          delegatedGrant : narrowGrant.dataEncodedMessage,
+          filter         : { module: moduleDefinition.module, modulePath: ENCRYPTION_CONTROL_DELIVERY_PATH },
+          signer         : Jws.createSigner(aliceDelegate),
+        });
+        expect((await dwn.processMessage(alice.did, narrowQuery.message)).entries).toEqual([]);
+
+        const coveringGrant = await TestDataGenerator.generateGrantCreate({
+          author    : alice,
+          grantedTo : aliceDelegate,
+          delegated : true,
+          scope     : {
+            interface  : DwnInterfaceName.Records,
+            method     : DwnMethodName.Read,
+            module     : moduleDefinition.module,
+            modulePath : 'member',
+          },
+        });
+        expect((await dwn.processMessage(alice.did, coveringGrant.message, { dataStream: coveringGrant.dataStream })).status.code).toBe(202);
+        const coveringQuery = await RecordsQuery.create({
+          delegatedGrant : coveringGrant.dataEncodedMessage,
+          filter         : { module: moduleDefinition.module, modulePath: ENCRYPTION_CONTROL_DELIVERY_PATH },
+          signer         : Jws.createSigner(aliceDelegate),
+        });
+        const coveringReply = await dwn.processMessage(alice.did, coveringQuery.message);
+        expect(coveringReply.status.code).toBe(200);
+        // Even as the tenant's delegate, AliceDelegate only sees Alice's delivery, never Bob's.
+        expect(coveringReply.entries?.map(entry => entry.recordId)).toEqual([aliceDelivery.recordsWrite.message.recordId]);
+      });
+
       it('should hide stale audience control records from delegated broad queries', async () => {
         const alice = await TestDataGenerator.generateDidKeyPersona();
         const bob = await TestDataGenerator.generateDidKeyPersona();

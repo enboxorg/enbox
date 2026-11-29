@@ -46,7 +46,7 @@ import { TestStores } from '../test-stores.js';
 import { TestStubGenerator } from '../utils/test-stub-generator.js';
 import { Time } from '../../src/utils/time.js';
 import { ContentEncryptionAlgorithm, Encryption, KeyAgreementAlgorithm, ROLE_AUDIENCE_DERIVATION_SCHEME } from '../../src/utils/encryption.js';
-import { CoreModuleRegistry, DwnConstant, DwnInterfaceName, DwnMethodName, KeyDerivationScheme, Modules, PermissionsModule, RecordsDelete, RecordsQuery } from '../../src/index.js';
+import { CoreModuleRegistry, DwnConstant, DwnInterfaceName, DwnMethodName, KeyDerivationScheme, Modules, PermissionGrant, PermissionsModule, RecordsDelete, RecordsQuery } from '../../src/index.js';
 import { DataStoreLevel, MessageStoreLevel } from '../../src/store/level.js';
 import { defaultTestModuleDefinition, TestDataGenerator } from '../utils/test-data-generator.js';
 import { DidKey, UniversalResolver } from '@enbox/dids';
@@ -187,6 +187,7 @@ export function testRecordsWriteHandler(): void {
         delegatedGrant?: DataEncodedRecordsWriteMessage;
         keyId: string;
         module: string;
+        permissionGrantId?: string;
         recipient: string;
         recipientAuthority: string;
         rolePath: string;
@@ -221,11 +222,12 @@ export function testRecordsWriteHandler(): void {
               derivationScheme : KeyDerivationScheme.ModulePath,
             }],
           },
-          module     : input.module,
-          modulePath : ENCRYPTION_CONTROL_DELIVERY_PATH,
-          recipient  : input.recipient,
-          schema     : 'https://identity.foundation/dwn/json-schemas/encryption/delivery.json',
-          signer     : Jws.createSigner(input.signer ?? input.author),
+          module            : input.module,
+          modulePath        : ENCRYPTION_CONTROL_DELIVERY_PATH,
+          permissionGrantId : input.permissionGrantId,
+          recipient         : input.recipient,
+          schema            : 'https://identity.foundation/dwn/json-schemas/encryption/delivery.json',
+          signer            : Jws.createSigner(input.signer ?? input.author),
           tags,
         });
 
@@ -860,6 +862,207 @@ export function testRecordsWriteHandler(): void {
           dataStream: DataStream.fromBytes(audience.dataBytes),
         });
         expect(reply.status.code).toBe(202);
+      });
+
+      it('should authorize a collaborator delegate writing control records through a tenant write grant', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const bob = await TestDataGenerator.generateDidKeyPersona();
+        const bobDelegate = await TestDataGenerator.generateDidKeyPersona();
+        const carol = await TestDataGenerator.generateDidKeyPersona();
+
+        const moduleDefinition: ModuleDefinition = {
+          module    : 'http://encryption-control-collaborator-grant-delegate.xyz',
+          published : false,
+          types     : {
+            member : { schema: 'http://member-schema', dataFormats: ['application/json'] },
+            other  : { schema: 'http://other-schema', dataFormats: ['application/json'] },
+          },
+          structure: {
+            member : { $role: true },
+            other  : {},
+          },
+        };
+        const encryptedModuleDefinition = await installEncryptedModule(alice, moduleDefinition);
+        const memberRuleSet = encryptedModuleDefinition.structure.member as ModuleRuleSet;
+
+        const memberRole = await TestDataGenerator.generateRecordsWrite({
+          author     : alice,
+          data       : Encoder.stringToBytes('carol is a member'),
+          dataFormat : 'application/json',
+          module     : moduleDefinition.module,
+          modulePath : 'member',
+          recipient  : carol.did,
+          schema     : 'http://member-schema',
+        });
+        expect((await dwn.processMessage(alice.did, memberRole.message, { dataStream: memberRole.dataStream })).status.code).toBe(202);
+
+        const grantExpiry = Time.createOffsetTimestamp({ seconds: 60 });
+        const coveringTenantGrant = await TestDataGenerator.generateGrantCreate({
+          author      : alice,
+          dateExpires : grantExpiry,
+          grantedTo   : bob,
+          scope       : {
+            interface  : DwnInterfaceName.Records,
+            method     : DwnMethodName.Write,
+            module     : moduleDefinition.module,
+            modulePath : 'member',
+          },
+        });
+        expect((await dwn.processMessage(
+          alice.did, coveringTenantGrant.message, { dataStream: coveringTenantGrant.dataStream }
+        )).status.code).toBe(202);
+
+        const narrowTenantGrant = await TestDataGenerator.generateGrantCreate({
+          author    : alice,
+          grantedTo : bob,
+          scope     : {
+            interface  : DwnInterfaceName.Records,
+            method     : DwnMethodName.Write,
+            module     : moduleDefinition.module,
+            modulePath : 'other',
+          },
+        });
+        expect((await dwn.processMessage(
+          alice.did, narrowTenantGrant.message, { dataStream: narrowTenantGrant.dataStream }
+        )).status.code).toBe(202);
+
+        const coveringDelegateGrant = await TestDataGenerator.generateGrantCreate({
+          author      : bob,
+          dateExpires : grantExpiry,
+          grantedTo   : bobDelegate,
+          delegated   : true,
+          scope       : {
+            interface  : DwnInterfaceName.Records,
+            method     : DwnMethodName.Write,
+            module     : moduleDefinition.module,
+            modulePath : 'member',
+          },
+        });
+        const narrowDelegateGrant = await TestDataGenerator.generateGrantCreate({
+          author    : bob,
+          grantedTo : bobDelegate,
+          delegated : true,
+          scope     : {
+            interface  : DwnInterfaceName.Records,
+            method     : DwnMethodName.Write,
+            module     : moduleDefinition.module,
+            modulePath : 'other',
+          },
+        });
+        const readOnlyDelegateGrant = await TestDataGenerator.generateGrantCreate({
+          author    : bob,
+          grantedTo : bobDelegate,
+          delegated : true,
+          scope     : {
+            interface  : DwnInterfaceName.Records,
+            method     : DwnMethodName.Read,
+            module     : moduleDefinition.module,
+            modulePath : 'member',
+          },
+        });
+
+        // Both delegated grant and tenant grant covering `member` -> accepted for audience and delivery.
+        const acceptedAudience = await createAudienceControlWrite({
+          author            : bob,
+          delegatedGrant    : coveringDelegateGrant.dataEncodedMessage,
+          permissionGrantId : coveringTenantGrant.message.recordId,
+          module            : moduleDefinition.module,
+          rolePath          : 'member',
+          roleRuleSet       : memberRuleSet,
+          signer            : bobDelegate,
+        });
+        expect((await dwn.processMessage(alice.did, acceptedAudience.recordsWrite.message, {
+          dataStream: DataStream.fromBytes(acceptedAudience.dataBytes),
+        })).status.code).toBe(202);
+
+        const acceptedDelivery = await createDeliveryControlWrite({
+          author             : bob,
+          delegatedGrant     : coveringDelegateGrant.dataEncodedMessage,
+          permissionGrantId  : coveringTenantGrant.message.recordId,
+          keyId              : acceptedAudience.keyId,
+          module             : moduleDefinition.module,
+          recipient          : carol.did,
+          recipientAuthority : EncryptionControlDeliveryRecipientAuthority.RoleHolder,
+          rolePath           : 'member',
+          roleRuleSet        : memberRuleSet,
+          signer             : bobDelegate,
+        });
+        expect((await dwn.processMessage(alice.did, acceptedDelivery.recordsWrite.message, {
+          dataStream: DataStream.fromBytes(acceptedDelivery.dataBytes),
+        })).status.code).toBe(202);
+
+        // Narrow delegated grant + covering tenant grant -> 401.
+        const narrowDelegateAudience = await createAudienceControlWrite({
+          author            : bob,
+          delegatedGrant    : narrowDelegateGrant.dataEncodedMessage,
+          permissionGrantId : coveringTenantGrant.message.recordId,
+          module            : moduleDefinition.module,
+          rolePath          : 'member',
+          roleRuleSet       : memberRuleSet,
+          signer            : bobDelegate,
+        });
+        const narrowDelegateReply = await dwn.processMessage(alice.did, narrowDelegateAudience.recordsWrite.message, {
+          dataStream: DataStream.fromBytes(narrowDelegateAudience.dataBytes),
+        });
+        expect(narrowDelegateReply.status.code).toBe(401);
+        expect(narrowDelegateReply.status.detail).toContain(DwnErrorCode.EncryptionControlValidateAudienceWriterUnauthorized);
+
+        // Covering delegated grant + narrow tenant grant -> 401.
+        const narrowTenantAudience = await createAudienceControlWrite({
+          author            : bob,
+          delegatedGrant    : coveringDelegateGrant.dataEncodedMessage,
+          permissionGrantId : narrowTenantGrant.message.recordId,
+          module            : moduleDefinition.module,
+          rolePath          : 'member',
+          roleRuleSet       : memberRuleSet,
+          signer            : bobDelegate,
+        });
+        const narrowTenantReply = await dwn.processMessage(alice.did, narrowTenantAudience.recordsWrite.message, {
+          dataStream: DataStream.fromBytes(narrowTenantAudience.dataBytes),
+        });
+        expect(narrowTenantReply.status.code).toBe(401);
+        expect(narrowTenantReply.status.detail).toContain(DwnErrorCode.EncryptionControlValidateAudienceWriterUnauthorized);
+
+        // Wrong-method delegated grant (`Records.Read` on write) -> 401 GrantAuthorizationMethodMismatch.
+        const readMethodAudience = await createAudienceControlWrite({
+          author            : bob,
+          delegatedGrant    : readOnlyDelegateGrant.dataEncodedMessage,
+          permissionGrantId : coveringTenantGrant.message.recordId,
+          module            : moduleDefinition.module,
+          rolePath          : 'member',
+          roleRuleSet       : memberRuleSet,
+          signer            : bobDelegate,
+        });
+        const readMethodReply = await dwn.processMessage(alice.did, readMethodAudience.recordsWrite.message, {
+          dataStream: DataStream.fromBytes(readMethodAudience.dataBytes),
+        });
+        expect(readMethodReply.status.code).toBe(401);
+        expect(readMethodReply.status.detail).toContain(DwnErrorCode.GrantAuthorizationMethodMismatch);
+
+        // Revoking Bob's tenant grant rejects subsequent control writes from Bob's delegate with 401.
+        const revocation = await PermissionsModule.createRevocation({
+          grant  : PermissionGrant.parse(coveringTenantGrant.dataEncodedMessage),
+          signer : Jws.createSigner(alice),
+        });
+        expect((await dwn.processMessage(
+          alice.did, revocation.recordsWrite.message, { dataStream: DataStream.fromBytes(revocation.permissionRevocationBytes) }
+        )).status.code).toBe(202);
+
+        const revokedAudience = await createAudienceControlWrite({
+          author            : bob,
+          dateCreated       : Time.createOffsetTimestamp({ seconds: 10 }),
+          delegatedGrant    : coveringDelegateGrant.dataEncodedMessage,
+          permissionGrantId : coveringTenantGrant.message.recordId,
+          module            : moduleDefinition.module,
+          rolePath          : 'member',
+          roleRuleSet       : memberRuleSet,
+          signer            : bobDelegate,
+        });
+        const revokedReply = await dwn.processMessage(alice.did, revokedAudience.recordsWrite.message, {
+          dataStream: DataStream.fromBytes(revokedAudience.dataBytes),
+        });
+        expect(revokedReply.status.code).toBe(401);
+        expect(revokedReply.status.detail).toContain(DwnErrorCode.GrantAuthorizationGrantRevoked);
       });
 
       it('should enforce role-path scope coverage on ownerDelegatedGrant control writes', async () => {

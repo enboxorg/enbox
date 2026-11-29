@@ -704,6 +704,91 @@ export function testRecordsCountHandler(): void {
         expect(delegatedCarolReply.count).toBe(0);
       });
 
+      it('should authorize delegated audience control counts against the grantor', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const aliceDelegate = await TestDataGenerator.generateDidKeyPersona();
+        const eve = await TestDataGenerator.generateDidKeyPersona();
+        const eveDelegate = await TestDataGenerator.generateDidKeyPersona();
+
+        const moduleDefinition: ModuleDefinition = {
+          module    : 'http://encryption-control-count-delegated-enumeration.xyz',
+          published : false,
+          types     : {
+            admin  : { schema: 'http://admin-schema', dataFormats: ['application/json'] },
+            member : { schema: 'http://member-schema', dataFormats: ['application/json'] },
+          },
+          structure: {
+            admin  : { $role: true },
+            member : { $role: true },
+          },
+        };
+        const encryptedDefinition = await installEncryptedModule(dwn, alice, moduleDefinition);
+        const audience = await createAudienceControlWrite({
+          author      : alice,
+          module      : moduleDefinition.module,
+          rolePath    : 'member',
+          roleRuleSet : encryptedDefinition.structure.member as ModuleRuleSet,
+        });
+        await processControlWrite(dwn, alice.did, audience);
+
+        const eveSelfIssuedGrant = await TestDataGenerator.generateGrantCreate({
+          author    : eve,
+          grantedTo : eveDelegate,
+          delegated : true,
+          scope     : { interface: DwnInterfaceName.Records, method: DwnMethodName.Read, module: moduleDefinition.module },
+        });
+        const eveCount = await RecordsCount.create({
+          delegatedGrant : eveSelfIssuedGrant.dataEncodedMessage,
+          filter         : { module: moduleDefinition.module, modulePath: ENCRYPTION_CONTROL_AUDIENCE_PATH },
+          signer         : Jws.createSigner(eveDelegate),
+        });
+        const eveReply = await dwn.processMessage(alice.did, eveCount.message);
+        expect(eveReply.status.code).toBe(200);
+        expect(eveReply.count).toBe(0);
+
+        const narrowTenantGrant = await TestDataGenerator.generateGrantCreate({
+          author    : alice,
+          grantedTo : aliceDelegate,
+          delegated : true,
+          scope     : {
+            interface  : DwnInterfaceName.Records,
+            method     : DwnMethodName.Read,
+            module     : moduleDefinition.module,
+            modulePath : 'admin',
+          },
+        });
+        expect((await dwn.processMessage(alice.did, narrowTenantGrant.message, { dataStream: narrowTenantGrant.dataStream })).status.code).toBe(202);
+        const narrowCount = await RecordsCount.create({
+          delegatedGrant : narrowTenantGrant.dataEncodedMessage,
+          filter         : { module: moduleDefinition.module, modulePath: ENCRYPTION_CONTROL_AUDIENCE_PATH },
+          signer         : Jws.createSigner(aliceDelegate),
+        });
+        expect((await dwn.processMessage(alice.did, narrowCount.message)).count).toBe(0);
+
+        const coveringTenantGrant = await TestDataGenerator.generateGrantCreate({
+          author    : alice,
+          grantedTo : aliceDelegate,
+          delegated : true,
+          scope     : {
+            interface  : DwnInterfaceName.Records,
+            method     : DwnMethodName.Read,
+            module     : moduleDefinition.module,
+            modulePath : 'member',
+          },
+        });
+        expect((await dwn.processMessage(
+          alice.did, coveringTenantGrant.message, { dataStream: coveringTenantGrant.dataStream }
+        )).status.code).toBe(202);
+        const coveringCount = await RecordsCount.create({
+          delegatedGrant : coveringTenantGrant.dataEncodedMessage,
+          filter         : { module: moduleDefinition.module, modulePath: ENCRYPTION_CONTROL_AUDIENCE_PATH },
+          signer         : Jws.createSigner(aliceDelegate),
+        });
+        const coveringReply = await dwn.processMessage(alice.did, coveringCount.message);
+        expect(coveringReply.status.code).toBe(200);
+        expect(coveringReply.count).toBe(1);
+      });
+
       it('should count unpublished records authorized by permissionGrantId', async () => {
         const alice = await TestDataGenerator.generatePersona();
         const bob = await TestDataGenerator.generatePersona();
