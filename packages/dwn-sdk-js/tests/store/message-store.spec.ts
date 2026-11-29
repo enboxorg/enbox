@@ -788,7 +788,7 @@ export function testMessageStore(): void {
         expect(count).toBe(7);
       });
 
-      it('should apply zero and empty-string range bounds when querying and counting', async () => {
+      it('should apply zero and empty-string range bounds when querying, counting, and reading the log', async () => {
         const alice = await TestDataGenerator.generateDidKeyPersona();
         const emptyWrite = await TestDataGenerator.generateRecordsWrite({
           data : new Uint8Array(0),
@@ -799,6 +799,13 @@ export function testMessageStore(): void {
           schema : 'https://schema.org/NonEmpty',
           tags   : { count: 5, label: 'alpha' },
         });
+        // A ModulesConfigure row carries NULL/absent `dataSize` and `schema` and must be excluded by range predicates.
+        const moduleConfigure = await TestDataGenerator.generateModulesConfigure({ author: alice });
+        await messageStore.put(alice.did, moduleConfigure.message, {
+          interface : moduleConfigure.message.descriptor.interface,
+          method    : moduleConfigure.message.descriptor.method,
+          module    : moduleConfigure.message.descriptor.definition.module,
+        });
         await messageStore.put(alice.did, emptyWrite.message, {
           ...(await emptyWrite.recordsWrite.constructIndexes(true)),
           schema: '',
@@ -806,9 +813,12 @@ export function testMessageStore(): void {
         await messageStore.put(alice.did, nonEmptyWrite.message, await nonEmptyWrite.recordsWrite.constructIndexes(true));
 
         const expectFilterMatches = async (filter: Filter, expectedRecordIds: string[]): Promise<void> => {
+          const sortedExpected = [...expectedRecordIds].sort();
           const { messages } = await messageStore.query(alice.did, [filter]);
-          expect(messages.map(message => (message as RecordsWriteMessage).recordId)).toEqual(expectedRecordIds);
+          expect(messages.map(message => (message as RecordsWriteMessage).recordId).sort()).toEqual(sortedExpected);
           expect(await messageStore.count(alice.did, [filter])).toBe(expectedRecordIds.length);
+          const { events } = await messageStore.logRead(alice.did, { filters: [filter] });
+          expect(events.map(entry => (entry.event.message as RecordsWriteMessage).recordId).sort()).toEqual(sortedExpected);
         };
         const expectDataSizeMatches = (dataSize: RangeFilter, expectedRecordIds: string[]): Promise<void> =>
           expectFilterMatches({ dataSize }, expectedRecordIds);
@@ -824,8 +834,12 @@ export function testMessageStore(): void {
         await expectSchemaMatches({ lte: '' }, [emptyWrite.message.recordId]);
         await expectSchemaMatches({ gt: '' }, [nonEmptyWrite.message.recordId]);
         await expectSchemaMatches({ lt: '' }, []);
+        // Empty-string prefix range matches every non-NULL string schema and still excludes the schema-less row.
+        await expectSchemaMatches({ gte: '', lt: '\uffff' }, [emptyWrite.message.recordId, nonEmptyWrite.message.recordId]);
 
         await expectFilterMatches({ 'tag.count': { gte: 0, lte: 0 } }, [emptyWrite.message.recordId]);
+        await expectFilterMatches({ 'tag.count': { gt: -1, lt: 1 } }, [emptyWrite.message.recordId]);
+        await expectFilterMatches({ 'tag.count': { gte: -5, lte: 0 } }, [emptyWrite.message.recordId]);
         await expectFilterMatches({ 'tag.count': { gt: 0 } }, [nonEmptyWrite.message.recordId]);
         await expectFilterMatches({ 'tag.count': { lt: 0 } }, []);
         await expectFilterMatches({ 'tag.label': { gte: '', lte: '' } }, [emptyWrite.message.recordId]);
