@@ -7,9 +7,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 
 import { BrowserConnectHandler } from '../src/browser-connect-handler.js';
 import { runConnectModal } from '../src/ui/connect-modal.js';
+import {
+  completeRedirectConnectFromWindowWithMeta,
+  getPendingRedirectConnectType,
+} from '../src/redirect-connect.js';
 import { DwnInterfaceName, DwnMethodName } from '@enbox/dwn-sdk-js';
 
 vi.mock('../src/ui/connect-modal.js', { spy: true });
+vi.mock('../src/redirect-connect.js', { spy: true });
 
 describe('BrowserConnectHandler', () => {
   beforeEach((): void => {
@@ -90,5 +95,89 @@ describe('BrowserConnectHandler', () => {
 
     await expect(handler.requestAccess({ permissionRequests: [] })).rejects.toBeInstanceOf(TypeError);
     expect(runConnectModal).not.toHaveBeenCalled();
+  });
+
+  it('validates redirectUri eagerly when creating BrowserConnectHandler', (): void => {
+    expect(() => BrowserConnectHandler({ redirectUri: 'http://evil.example/callback' })).toThrow('reply.redirectUri');
+    expect(() => BrowserConnectHandler({ redirectUri: 'https://app.example/callback?q=1' })).toThrow('reply.redirectUri');
+  });
+
+  it('automatically completes a pending redirect return without mounting the modal and remembers the chosen wallet', async (): Promise<void> => {
+    const walletUrl = 'https://wallet-one.example.com';
+    const expectedResult: ConnectResult = {
+      connectedDid        : 'did:example:owner',
+      delegatePortableDid : { uri: 'did:example:delegate', document: { id: 'did:example:delegate' }, metadata: {} },
+      delegateGrants      : [],
+      sessionRevocations  : [],
+    };
+    vi.mocked(getPendingRedirectConnectType).mockReturnValue('connect');
+    vi.mocked(completeRedirectConnectFromWindowWithMeta).mockResolvedValue({ result: expectedResult, walletUrl });
+
+    try {
+      localStorage.removeItem('enbox:connect:lastChoice');
+      localStorage.removeItem('enbox:connect:sessionChoices');
+
+      const handler = BrowserConnectHandler({ redirectUri: 'https://app.example/callback', timeout: 45_000 });
+      const result = await handler.requestAccess({ permissionRequests: [], expectedProviderDid: 'did:example:owner' });
+
+      expect(runConnectModal).not.toHaveBeenCalled();
+      expect(completeRedirectConnectFromWindowWithMeta).toHaveBeenCalledWith({
+        localDelegatePortableDid : undefined,
+        expectedProviderDid      : 'did:example:owner',
+        timeoutMs                : 45_000,
+      });
+      expect(result).toBe(expectedResult);
+      expect(JSON.parse(localStorage.getItem('enbox:connect:lastChoice') ?? 'null')).toEqual({
+        method: 'redirect',
+        walletUrl,
+      });
+    } finally {
+      localStorage.removeItem('enbox:connect:lastChoice');
+      localStorage.removeItem('enbox:connect:sessionChoices');
+    }
+  });
+
+  it('handles denied redirect returns, mismatched flow types, and rememberChoice=false cleanly', async (): Promise<void> => {
+    const walletUrl = 'https://wallet-one.example.com';
+    const expectedResult: ConnectResult = {
+      connectedDid        : 'did:example:owner',
+      delegatePortableDid : { uri: 'did:example:delegate', document: { id: 'did:example:delegate' }, metadata: {} },
+      delegateGrants      : [],
+      sessionRevocations  : [],
+    };
+
+    try {
+      localStorage.removeItem('enbox:connect:lastChoice');
+      localStorage.removeItem('enbox:connect:sessionChoices');
+
+      // 1. Denied redirect return returns undefined without reopening the modal or persisting choice.
+      vi.mocked(getPendingRedirectConnectType).mockReturnValue('connect');
+      vi.mocked(completeRedirectConnectFromWindowWithMeta).mockResolvedValue({ result: undefined, walletUrl });
+      const handler = BrowserConnectHandler({ redirectUri: 'https://app.example/callback' });
+      await expect(handler.requestAccess({ permissionRequests: [] })).resolves.toBeUndefined();
+      expect(runConnectModal).not.toHaveBeenCalled();
+      expect(localStorage.getItem('enbox:connect:lastChoice')).toBeNull();
+
+      // 2. Mismatched pending flow type ('refresh' pending while calling 'connect') falls through to the modal.
+      vi.mocked(completeRedirectConnectFromWindowWithMeta).mockClear();
+      vi.mocked(getPendingRedirectConnectType).mockReturnValue('refresh');
+      vi.mocked(runConnectModal).mockResolvedValueOnce(undefined);
+      await expect(handler.requestAccess({ permissionRequests: [] })).resolves.toBeUndefined();
+      expect(completeRedirectConnectFromWindowWithMeta).not.toHaveBeenCalled();
+      expect(runConnectModal).toHaveBeenCalledOnce();
+
+      // 3. rememberChoice: false skips persisting lastChoice / sessionChoices on redirect completion.
+      vi.mocked(runConnectModal).mockClear();
+      vi.mocked(getPendingRedirectConnectType).mockReturnValue('connect');
+      vi.mocked(completeRedirectConnectFromWindowWithMeta).mockResolvedValue({ result: expectedResult, walletUrl });
+      const nonRemembering = BrowserConnectHandler({ redirectUri: 'https://app.example/callback', rememberChoice: false });
+      await expect(nonRemembering.requestAccess({ permissionRequests: [] })).resolves.toBe(expectedResult);
+      expect(runConnectModal).not.toHaveBeenCalled();
+      expect(localStorage.getItem('enbox:connect:lastChoice')).toBeNull();
+      expect(localStorage.getItem('enbox:connect:sessionChoices')).toBeNull();
+    } finally {
+      localStorage.removeItem('enbox:connect:lastChoice');
+      localStorage.removeItem('enbox:connect:sessionChoices');
+    }
   });
 });
