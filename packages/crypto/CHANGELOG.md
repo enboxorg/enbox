@@ -1,5 +1,13 @@
 # @enbox/crypto
 
+## 0.1.13
+
+### Patch Changes
+
+- [#1901](https://github.com/enboxorg/enbox/pull/1901) [`76078db`](https://github.com/enboxorg/enbox/commit/76078db6866380acef5e406e94a21a3b1621f301) Thanks [@LiranCohen](https://github.com/LiranCohen)! - feat(connect): add same-device mobile redirect mode and harden postMessage handshake for no-referrer dapps
+
+- [#1900](https://github.com/enboxorg/enbox/pull/1900) [`99f99a0`](https://github.com/enboxorg/enbox/commit/99f99a05a4c235e667a7f6516f811bba8dd59aed) Thanks [@LiranCohen](https://github.com/LiranCohen)! - feat(connect): replace legacy relay PIN with pre-approval ECDH SAS 3-of-9 emoji+word verification
+
 ## 0.1.12
 
 ### Patch Changes

@@ -1,5 +1,23 @@
 # @enbox/agent
 
+## 0.8.55
+
+### Patch Changes
+
+- [#1873](https://github.com/enboxorg/enbox/pull/1873) [`32f566d`](https://github.com/enboxorg/enbox/commit/32f566de215ebfc23e3a4b6cdf91d2cdea63ff15) Thanks [@LiranCohen](https://github.com/LiranCohen)! - perf(agent): add quorum tail grace to connect approval fan-outs and bound best-effort revocation fan-out
+
+- [#1875](https://github.com/enboxorg/enbox/pull/1875) [`a071979`](https://github.com/enboxorg/enbox/commit/a0719798d5b65021736e1778a438972c57344b99) Thanks [@LiranCohen](https://github.com/LiranCohen)! - perf(agent): add activeOnly filtering to fetchGrants and skip expired-grant revocation reads in permission catalogs, sync scope resolution, and auth session scope derivation
+
+- [#1876](https://github.com/enboxorg/enbox/pull/1876) [`facb10a`](https://github.com/enboxorg/enbox/commit/facb10af8ca9d4332758c0c30a391e6b7a82bc18) Thanks [@LiranCohen](https://github.com/LiranCohen)! - feat(agent): expose getRetainedResolution on AgentDidApi and getRetainedDwnEndpointStatus on AgentIdentityApi
+
+- [#1871](https://github.com/enboxorg/enbox/pull/1871) [`1d02b19`](https://github.com/enboxorg/enbox/commit/1d02b19555f256ecb9f7df5a47048425c549a6d7) Thanks [@enmand](https://github.com/enmand)! - feat: derive agent vault keys with BIP-43 v2 paths and dual-derive v1 fallback (ADR 0009)
+- Updated dependencies [[`76078db`](https://github.com/enboxorg/enbox/commit/76078db6866380acef5e406e94a21a3b1621f301), [`99f99a0`](https://github.com/enboxorg/enbox/commit/99f99a05a4c235e667a7f6516f811bba8dd59aed), [`703e885`](https://github.com/enboxorg/enbox/commit/703e885530ef558a4a2b7588dd61fc6d3417a43e), [`13e63bc`](https://github.com/enboxorg/enbox/commit/13e63bc7f146cd147e9da8738f9a9e40801ad704), [`5de059d`](https://github.com/enboxorg/enbox/commit/5de059da37cc71720350095d83b10e5b2d313a8e)]:
+  - @enbox/crypto@0.1.13
+  - @enbox/connect@0.1.30
+  - @enbox/dwn-sdk-js@0.4.33
+  - @enbox/dids@0.1.16
+  - @enbox/dwn-clients@0.4.41
+
 ## 0.8.54
 
 ### Patch Changes

@@ -1,5 +1,13 @@
 # @enbox/dwn-clients
 
+## 0.4.41
+
+### Patch Changes
+
+- Updated dependencies [[`76078db`](https://github.com/enboxorg/enbox/commit/76078db6866380acef5e406e94a21a3b1621f301), [`99f99a0`](https://github.com/enboxorg/enbox/commit/99f99a05a4c235e667a7f6516f811bba8dd59aed), [`703e885`](https://github.com/enboxorg/enbox/commit/703e885530ef558a4a2b7588dd61fc6d3417a43e), [`13e63bc`](https://github.com/enboxorg/enbox/commit/13e63bc7f146cd147e9da8738f9a9e40801ad704), [`5de059d`](https://github.com/enboxorg/enbox/commit/5de059da37cc71720350095d83b10e5b2d313a8e)]:
+  - @enbox/crypto@0.1.13
+  - @enbox/dwn-sdk-js@0.4.33
+
 ## 0.4.40
 
 ### Patch Changes

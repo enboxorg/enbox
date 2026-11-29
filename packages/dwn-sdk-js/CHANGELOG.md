@@ -1,5 +1,18 @@
 # @enbox/dwn-sdk-js
 
+## 0.4.33
+
+### Patch Changes
+
+- [#1865](https://github.com/enboxorg/enbox/pull/1865) [`703e885`](https://github.com/enboxorg/enbox/commit/703e885530ef558a4a2b7588dd61fc6d3417a43e) Thanks [@LiranCohen](https://github.com/LiranCohen)! - fix(dwn-sdk-js): authorize delegated encryption control writes and reads against the grantor, not the delegated grant
+
+- [#1864](https://github.com/enboxorg/enbox/pull/1864) [`13e63bc`](https://github.com/enboxorg/enbox/commit/13e63bc7f146cd147e9da8738f9a9e40801ad704) Thanks [@LiranCohen](https://github.com/LiranCohen)! - fix(dwn-sdk-js): return nothing to non-owners whose Records filter excludes every visible record
+
+- [#1866](https://github.com/enboxorg/enbox/pull/1866) [`5de059d`](https://github.com/enboxorg/enbox/commit/5de059da37cc71720350095d83b10e5b2d313a8e) Thanks [@LiranCohen](https://github.com/LiranCohen)! - fix(dwn-sdk-js): validate delegated grants on ModulesConfigure, reject unpublished subscriptions sorted by publish date in create and parse, and map core-module grant and module validation failures to 400/401 replies and replication dependencies
+- Updated dependencies [[`76078db`](https://github.com/enboxorg/enbox/commit/76078db6866380acef5e406e94a21a3b1621f301), [`99f99a0`](https://github.com/enboxorg/enbox/commit/99f99a05a4c235e667a7f6516f811bba8dd59aed)]:
+  - @enbox/crypto@0.1.13
+  - @enbox/dids@0.1.16
+
 ## 0.4.32
 
 ### Patch Changes
