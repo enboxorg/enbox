@@ -39,6 +39,7 @@ describe('filterSelectQuery', () => {
       .addColumn('messageTimestamp', 'varchar(30)')
       .addColumn('dateCreated', 'varchar(30)')
       .addColumn('dataFormat', 'varchar(30)')
+      .addColumn('dataSize', 'integer')
       .addColumn('contextId', 'varchar(600)')
       .execute();
 
@@ -74,8 +75,10 @@ describe('filterSelectQuery', () => {
     interface?: string;
     method?: string;
     module?: string;
+    schema?: string;
     author?: string;
     dataFormat?: string;
+    dataSize?: number;
     messageTimestamp?: string;
     dateCreated?: string;
     contextId?: string;
@@ -93,8 +96,10 @@ describe('filterSelectQuery', () => {
         interface           : values.interface ?? null,
         method              : values.method ?? null,
         module              : values.module ?? null,
+        schema              : values.schema ?? null,
         author              : values.author ?? null,
         dataFormat          : values.dataFormat ?? null,
+        dataSize            : values.dataSize ?? null,
         messageTimestamp    : values.messageTimestamp ?? null,
         dateCreated         : values.dateCreated ?? null,
         contextId           : values.contextId ?? null,
@@ -254,6 +259,30 @@ describe('filterSelectQuery', () => {
       expect(results).toHaveLength(2);
       const cids = results.map((r) => r.messageCid).sort();
       expect(cids).toEqual(['cid-1', 'cid-2']);
+    });
+
+    it('should preserve 0 and empty-string bounds while excluding NULL rows and handling empty ranges safely', async () => {
+      await insertMessage({ tenant: 't1', messageCid: 'cid-null' });
+      await insertMessage({ tenant: 't1', messageCid: 'cid-zero', dataSize: 0, schema: '' });
+      await insertMessage({ tenant: 't1', messageCid: 'cid-ten', dataSize: 10, schema: 'https://schema.org/Item' });
+
+      const runFilter = async (filter: Filter): Promise<string[]> => {
+        const query = filterSelectQuery(
+          [filter],
+          db.selectFrom('messageStoreMessages').select('messageCid').where('tenant', '=', 't1'),
+        );
+        const rows = await query.execute();
+        return rows.map((row) => row.messageCid).sort();
+      };
+
+      expect(await runFilter({ dataSize: { gte: 0, lte: 0 } })).toEqual(['cid-zero']);
+      expect(await runFilter({ dataSize: { gt: 0 } })).toEqual(['cid-ten']);
+      expect(await runFilter({ dataSize: { lt: 0 } })).toEqual([]);
+      expect(await runFilter({ schema: { gte: '', lte: '' } })).toEqual(['cid-zero']);
+      expect(await runFilter({ schema: { gt: '' } })).toEqual(['cid-ten']);
+      expect(await runFilter({ schema: { gte: '', lt: '\uffff' } })).toEqual(['cid-ten', 'cid-zero']);
+      expect(await runFilter({ dataSize: {} } as unknown as Filter)).toEqual(['cid-null', 'cid-ten', 'cid-zero']);
+      expect(await runFilter({ dataSize: { gt: undefined } } as unknown as Filter)).toEqual(['cid-null', 'cid-ten', 'cid-zero']);
     });
   });
 

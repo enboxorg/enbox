@@ -2,7 +2,7 @@ import type { AudienceControlWrite } from '../utils/encryption-control-test-util
 import type { DidResolver } from '@enbox/dids';
 import type { Filter } from '../../src/types/query-types.js';
 import type { DataEncodedRecordsWriteMessage, DataStore, EventLog, GenericMessage, MessageStore, ModuleDefinition, ModuleRuleSet, Persona, RecordsWriteMessage, ResumableTaskStore } from '../../src/index.js';
-import type { RecordsQueryReply, RecordsQueryReplyEntry, RecordsWriteDescriptor } from '../../src/types/records-types.js';
+import type { RecordsFilter, RecordsQueryReply, RecordsQueryReplyEntry, RecordsWriteDescriptor } from '../../src/types/records-types.js';
 
 import sinon from 'sinon';
 
@@ -1885,6 +1885,59 @@ export function testRecordsQueryHandler(): void {
           Encoder.bytesToBase64Url(write2.dataBytes!),
           Encoder.bytesToBase64Url(write3.dataBytes!)
         ]));
+      });
+
+      it('should apply zero bounds for `dataSize` and tag range filters across query, count, and cursor subscribe', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        await TestDataGenerator.installDefaultTestModule(dwn, alice);
+        const { cursor: cursorBeforeWrites } = await eventLog.read(alice.did);
+
+        const emptyWrite = await TestDataGenerator.generateRecordsWrite({
+          author : alice,
+          data   : new Uint8Array(0),
+          tags   : { count: 0, label: '' },
+        });
+        const nonEmptyWrite = await TestDataGenerator.generateRecordsWrite({
+          author : alice,
+          data   : TestDataGenerator.randomBytes(10),
+          tags   : { count: 5, label: 'alpha' },
+        });
+        expect((await dwn.processMessage(alice.did, emptyWrite.message, { dataStream: emptyWrite.dataStream })).status.code).toBe(202);
+        expect((await dwn.processMessage(alice.did, nonEmptyWrite.message, { dataStream: nonEmptyWrite.dataStream })).status.code).toBe(202);
+
+        const expectDwnFilterMatches = async (filter: RecordsFilter, expectedRecordIds: string[]): Promise<void> => {
+          const sortedExpected = [...expectedRecordIds].sort();
+          const query = await TestDataGenerator.generateRecordsQuery({ author: alice, filter });
+          const queryReply = await dwn.processMessage(alice.did, query.message);
+          expect(queryReply.status.code).toBe(200);
+          expect(queryReply.entries?.map(entry => entry.recordId).sort()).toEqual(sortedExpected);
+
+          const count = await TestDataGenerator.generateRecordsCount({ author: alice, filter });
+          const countReply = await dwn.processMessage(alice.did, count.message);
+          expect(countReply.status.code).toBe(200);
+          expect(countReply.count).toBe(expectedRecordIds.length);
+
+          const subscribedRecordIds: string[] = [];
+          const subscribe = await TestDataGenerator.generateRecordsSubscribe({ author: alice, filter, cursor: cursorBeforeWrites });
+          const subscribeReply = await dwn.processMessage(alice.did, subscribe.message, {
+            subscriptionHandler: (msg): void => {
+              if (msg.type === 'event') {
+                subscribedRecordIds.push((msg.event.message as RecordsWriteMessage).recordId);
+              }
+            },
+          });
+          expect(subscribeReply.status.code).toBe(200);
+          expect(subscribedRecordIds.sort()).toEqual(sortedExpected);
+          await subscribeReply.subscription!.close();
+        };
+
+        await expectDwnFilterMatches({ dataSize: { gte: 0, lte: 0 } }, [emptyWrite.message.recordId]);
+        await expectDwnFilterMatches({ dataSize: { lte: 0 } }, [emptyWrite.message.recordId]);
+        await expectDwnFilterMatches({ dataSize: { gt: 0 } }, [nonEmptyWrite.message.recordId]);
+        await expectDwnFilterMatches({ dataSize: { lt: 0 } }, []);
+        await expectDwnFilterMatches({ tags: { count: { gte: 0, lte: 0 } } }, [emptyWrite.message.recordId]);
+        await expectDwnFilterMatches({ tags: { count: { gt: 0 } } }, [nonEmptyWrite.message.recordId]);
+        await expectDwnFilterMatches({ tags: { label: { startsWith: '' } } }, [emptyWrite.message.recordId, nonEmptyWrite.message.recordId]);
       });
 
       it('should be able to range query with `dataSize` filter (open & closed range)', async () => {
