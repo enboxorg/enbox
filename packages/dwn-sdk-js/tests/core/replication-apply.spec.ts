@@ -4,7 +4,7 @@ import { describe, expect, it } from 'bun:test';
 
 import { resolveModuleGraph } from '../../src/core/module-graph.js';
 import { TestDataGenerator } from '../utils/test-data-generator.js';
-import { DwnErrorCode, ENCRYPTION_CONTROL_AUDIENCE_PATH, ENCRYPTION_CONTROL_DELIVERY_PATH, EncryptionModule, replicationApplyResultFromReply, ROLE_AUDIENCE_DERIVATION_SCHEME } from '../../src/index.js';
+import { DwnErrorCode, ENCRYPTION_CONTROL_AUDIENCE_PATH, ENCRYPTION_CONTROL_DELIVERY_PATH, EncryptionModule, PermissionsModule, replicationApplyResultFromReply, ROLE_AUDIENCE_DERIVATION_SCHEME } from '../../src/index.js';
 
 function roleDefinition(module: string): ModuleDefinition {
   return {
@@ -320,6 +320,37 @@ describe('replicationApplyResultFromReply', () => {
     })).toEqual({
       kind    : 'Incomplete',
       missing : [{ type: 'Grant', permissionGrantId: grantId }],
+    });
+  });
+
+  it('classifies grant revocation parent grant dependencies and prefers the grant named in detail', async () => {
+    const parentGrantId = 'parent-grant-id';
+    const authGrantId = 'auth-grant-id';
+    const { message } = await TestDataGenerator.generateRecordsWrite({
+      module            : PermissionsModule.uri,
+      modulePath        : PermissionsModule.revocationPath,
+      parentContextId   : parentGrantId,
+      permissionGrantId : authGrantId,
+    });
+
+    expect(replicationApplyResultFromReply(message, {
+      status: {
+        code   : 401,
+        detail : `${DwnErrorCode.GrantAuthorizationGrantMissing}: grant was not found`,
+      },
+    })).toEqual({
+      kind    : 'Incomplete',
+      missing : [{ type: 'Grant', permissionGrantId: parentGrantId }],
+    });
+
+    expect(replicationApplyResultFromReply(message, {
+      status: {
+        code   : 401,
+        detail : `${DwnErrorCode.GrantAuthorizationGrantMissing}: Could not find permission grant with record ID ${authGrantId}.`,
+      },
+    })).toEqual({
+      kind    : 'Incomplete',
+      missing : [{ type: 'Grant', permissionGrantId: authGrantId }],
     });
   });
 

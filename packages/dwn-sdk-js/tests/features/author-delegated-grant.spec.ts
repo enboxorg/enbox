@@ -180,6 +180,88 @@ export function testAuthorDelegatedGrant(): void {
         expect(otherModuleConfigureReply.status.code).toBe(401);
         expect(otherModuleConfigureReply.status.detail).toContain(DwnErrorCode.ModulesGrantAuthorizationScopeModuleMismatch);
       });
+
+      it('should not allow a non-delegated grant to be used as an author-delegated grant', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const bob = await TestDataGenerator.generateDidKeyPersona();
+
+        // Without the check, Bob's configuration would be accepted as authored by Alice, the tenant.
+        const nonDelegatedGrant = await PermissionsModule.createGrant({
+          dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),
+          grantedTo   : bob.did,
+          scope       : { interface: DwnInterfaceName.Modules, method: DwnMethodName.Configure },
+          signer      : Jws.createSigner(alice)
+        });
+        const moduleConfigure = await TestDataGenerator.generateModulesConfigure({
+          delegatedGrant   : nonDelegatedGrant.dataEncodedMessage,
+          author           : bob,
+          moduleDefinition : emailModuleDefinition,
+        });
+
+        const reply = await dwn.processMessage(alice.did, moduleConfigure.message);
+        expect(reply.status.code).toBe(400);
+        expect(reply.status.detail).toContain(DwnErrorCode.RecordsAuthorDelegatedGrantNotADelegatedGrant);
+      });
+
+      it('should reject ModulesConfigure messages with mismatched delegated grant signer, CID, or grant presence', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const bob = await TestDataGenerator.generateDidKeyPersona();
+        const carol = await TestDataGenerator.generateDidKeyPersona();
+
+        const bobDelegatedGrant = await PermissionsModule.createGrant({
+          dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),
+          delegated   : true,
+          grantedTo   : bob.did,
+          scope       : { interface: DwnInterfaceName.Modules, method: DwnMethodName.Configure },
+          signer      : Jws.createSigner(alice),
+        });
+        const carolDelegatedGrant = await PermissionsModule.createGrant({
+          dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),
+          delegated   : true,
+          grantedTo   : carol.did,
+          scope       : { interface: DwnInterfaceName.Modules, method: DwnMethodName.Configure },
+          signer      : Jws.createSigner(alice),
+        });
+
+        // Carol signs using Bob's delegated grant -> grantedTo !== signer.
+        const wrongSigner = await TestDataGenerator.generateModulesConfigure({
+          delegatedGrant   : bobDelegatedGrant.dataEncodedMessage,
+          author           : carol,
+          moduleDefinition : emailModuleDefinition,
+        });
+        const wrongSignerReply = await dwn.processMessage(alice.did, wrongSigner.message);
+        expect(wrongSignerReply.status.code).toBe(400);
+        expect(wrongSignerReply.status.detail).toContain(DwnErrorCode.RecordsAuthorDelegatedGrantGrantedToAndOwnerSignatureMismatch);
+
+        // Swap embedded grant after signing -> CID mismatch with signature payload's delegatedGrantId.
+        const cidMismatch = await TestDataGenerator.generateModulesConfigure({
+          delegatedGrant   : bobDelegatedGrant.dataEncodedMessage,
+          author           : bob,
+          moduleDefinition : emailModuleDefinition,
+        });
+        const otherBobGrant = await PermissionsModule.createGrant({
+          dateExpires : Time.createOffsetTimestamp({ seconds: 200 }),
+          delegated   : true,
+          grantedTo   : bob.did,
+          scope       : { interface: DwnInterfaceName.Modules, method: DwnMethodName.Configure },
+          signer      : Jws.createSigner(alice),
+        });
+        cidMismatch.message.authorization.authorDelegatedGrant = otherBobGrant.dataEncodedMessage;
+        const cidMismatchReply = await dwn.processMessage(alice.did, cidMismatch.message);
+        expect(cidMismatchReply.status.code).toBe(400);
+        expect(cidMismatchReply.status.detail).toContain(DwnErrorCode.RecordsAuthorDelegatedGrantCidMismatch);
+
+        // Remove embedded grant while signature still carries delegatedGrantId -> existence mismatch.
+        const missingGrant = await TestDataGenerator.generateModulesConfigure({
+          delegatedGrant   : carolDelegatedGrant.dataEncodedMessage,
+          author           : carol,
+          moduleDefinition : emailModuleDefinition,
+        });
+        delete missingGrant.message.authorization.authorDelegatedGrant;
+        const missingGrantReply = await dwn.processMessage(alice.did, missingGrant.message);
+        expect(missingGrantReply.status.code).toBe(400);
+        expect(missingGrantReply.status.detail).toContain(DwnErrorCode.RecordsAuthorDelegatedGrantAndIdExistenceMismatch);
+      });
     });
 
     describe('RecordsWrite.parse()', () => {
