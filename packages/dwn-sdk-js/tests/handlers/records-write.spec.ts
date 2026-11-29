@@ -1884,6 +1884,62 @@ export function testRecordsWriteHandler(): void {
             dataStream: DataStream.fromBytes(revocation.permissionRevocationBytes),
           })).toEqual(expect.objectContaining({ kind: 'Applied' }));
         });
+
+        it('should classify a replicated grant revocation authorized by a missing permissionGrantId against that authorizing grant', async () => {
+          const alice = await TestDataGenerator.generateDidKeyPersona();
+          const bob = await TestDataGenerator.generateDidKeyPersona();
+
+          // Parent grant is already stored on Alice's DWN.
+          const parentGrant = await PermissionsModule.createGrant({
+            dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),
+            grantedTo   : bob.did,
+            scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Read, module: grantedModule },
+            signer      : Jws.createSigner(alice),
+          });
+          expect((await dwn.processMessage(
+            alice.did, parentGrant.recordsWrite.message, { dataStream: DataStream.fromBytes(parentGrant.permissionGrantBytes) }
+          )).status.code).toBe(202);
+
+          // Authorizing grant allowing Bob to write grant revocations is NOT yet stored on Alice's DWN.
+          const authGrant = await PermissionsModule.createGrant({
+            dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),
+            grantedTo   : bob.did,
+            scope       : {
+              interface  : DwnInterfaceName.Records,
+              method     : DwnMethodName.Write,
+              module     : PermissionsModule.uri,
+              modulePath : PermissionsModule.revocationPath,
+            },
+            signer: Jws.createSigner(alice),
+          });
+          const authGrantId = authGrant.recordsWrite.message.recordId;
+
+          const revocationBytes = Encoder.objectToBytes({});
+          const revocationWrite = await RecordsWrite.create({
+            data              : revocationBytes,
+            dataFormat        : 'application/json',
+            module            : PermissionsModule.uri,
+            modulePath        : PermissionsModule.revocationPath,
+            parentContextId   : parentGrant.recordsWrite.message.recordId,
+            permissionGrantId : authGrantId,
+            signer            : Jws.createSigner(bob),
+            tags              : { module: grantedModule },
+          });
+
+          // Must report authGrantId as missing rather than looping on the already-materialized parentGrantId.
+          const incompleteResult = await dwn.applyReplicatedMessage(alice.did, revocationWrite.message, {
+            dataStream: DataStream.fromBytes(revocationBytes),
+          });
+          expect(incompleteResult).toEqual({ kind: 'Incomplete', missing: [{ type: 'Grant', permissionGrantId: authGrantId }] });
+
+          expect(await dwn.applyReplicatedMessage(alice.did, authGrant.recordsWrite.message, {
+            dataStream: DataStream.fromBytes(authGrant.permissionGrantBytes),
+          })).toEqual(expect.objectContaining({ kind: 'Applied' }));
+
+          expect(await dwn.applyReplicatedMessage(alice.did, revocationWrite.message, {
+            dataStream: DataStream.fromBytes(revocationBytes),
+          })).toEqual(expect.objectContaining({ kind: 'Applied' }));
+        });
       });
 
       it('should only be able to overwrite existing record if new record has a later `messageTimestamp` value', async () => {
