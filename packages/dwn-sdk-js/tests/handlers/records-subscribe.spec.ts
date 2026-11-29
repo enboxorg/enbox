@@ -328,6 +328,22 @@ export function testRecordsSubscribeHandler(): void {
         });
         expect(invalidCursorReply.status.code).toBe(410);
 
+        // Aborted subscription signals mirror normal snapshot/cursor subscribe behavior without delivering EOSE.
+        const abortedController = new AbortController();
+        abortedController.abort(new Error('subscription aborted'));
+        await expect(dwn.processMessage(alice.did, snapshotSubscribe.message, {
+          subscriptionHandler : () => {},
+          subscriptionSignal  : abortedController.signal,
+        })).rejects.toThrow('subscription aborted');
+
+        const abortedCursorMessages: SubscriptionMessage[] = [];
+        const abortedCursorReply = await dwn.processMessage(alice.did, cursorSubscribe.message, {
+          subscriptionHandler : (message): void => { abortedCursorMessages.push(message); },
+          subscriptionSignal  : abortedController.signal,
+        });
+        expect(abortedCursorReply.status.code).toBe(500);
+        expect(abortedCursorMessages).toEqual([]);
+
         await controlSubReply.subscription!.close();
         await snapshotReply.subscription!.close();
         await cursorReply.subscription!.close();

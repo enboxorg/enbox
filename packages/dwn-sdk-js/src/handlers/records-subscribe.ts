@@ -198,10 +198,9 @@ export class RecordsSubscribeHandler implements MethodHandler {
     subscriptionHandler: SubscriptionListener,
     subscriptionSignal?: AbortSignal,
   ): Promise<RecordsSubscribeReply> {
-    let closed = false;
     const subscription: EventSubscription = {
       id    : messageCid,
-      close : async (): Promise<void> => { closed = true; },
+      close : async (): Promise<void> => {},
     };
 
     if (eventLogCursor === undefined) {
@@ -221,13 +220,11 @@ export class RecordsSubscribeHandler implements MethodHandler {
       const bounds = await executeUnlessAborted(this.deps.eventLog!.getReplayBounds(tenant), subscriptionSignal);
       const eoseCursor = bounds?.latest ?? eventLogCursor;
 
-      if (!closed && !subscriptionSignal?.aborted) {
-        const delivery = subscriptionHandler({ type: 'eose', cursor: eoseCursor });
-        if (subscriptionSignal === undefined) {
-          await delivery;
-        } else {
-          await executeUnlessAborted(Promise.resolve(delivery), subscriptionSignal);
-        }
+      if (!subscriptionSignal?.aborted) {
+        await executeUnlessAborted(
+          Promise.resolve(subscriptionHandler({ type: 'eose', cursor: eoseCursor })),
+          subscriptionSignal,
+        );
       }
 
       return {
