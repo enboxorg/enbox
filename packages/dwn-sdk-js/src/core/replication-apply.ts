@@ -216,7 +216,7 @@ function dependencyRefsFromStatus(
   case DwnErrorCode.RecordsWriteGetInitialWriteNotFound:
     return toRefList(initialWriteDependencyFromMessage(message));
   case DwnErrorCode.GrantAuthorizationGrantMissing:
-    return toRefList(grantDependencyFromMessage(message));
+    return toRefList(grantDependencyFromMessage(message, detail));
   case DwnErrorCode.ModuleAuthorizationMatchingRoleRecordNotFound:
     return toRefList(roleDependencyFromMessage(message, context));
   case DwnErrorCode.ModuleAuthorizationEncryptionRoleAudienceMissing:
@@ -394,7 +394,12 @@ function initialWriteDependencyFromMessage(message: GenericMessage): DependencyR
   };
 }
 
-function grantDependencyFromMessage(message: GenericMessage): DependencyRef | undefined {
+function grantDependencyFromMessage(message: GenericMessage, detail: string): DependencyRef | undefined {
+  const detailGrantId = /permission grant with record ID ([^.\s]+)/.exec(detail)?.[1];
+  if (detailGrantId !== undefined) {
+    return { type: 'Grant', permissionGrantId: detailGrantId };
+  }
+
   if (isEncryptionModuleMessage(message)) {
     const tags = (message.descriptor as Record<string, unknown>).tags;
     const grantId = isRecordObject(tags) ? tags.grantId : undefined;

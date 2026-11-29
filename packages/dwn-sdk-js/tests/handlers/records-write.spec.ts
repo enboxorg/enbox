@@ -1691,16 +1691,16 @@ export function testRecordsWriteHandler(): void {
         }): Promise<{ dataBytes: Uint8Array; recordsWrite: RecordsWrite }> {
           // Admission checks the named grant before validating the envelope, so the data can be opaque.
           const dataBytes = TestDataGenerator.randomBytes(32);
+          const keyId = await Encryption.getKeyId(input.grantee.encryptionKeyPair.publicJwk);
           const tags: Record<string, string> = {
             grantId : input.grantId,
-            keyId   : await Encryption.getKeyId(input.grantee.encryptionKeyPair.publicJwk),
+            keyId,
             module  : grantedModule,
           };
           if (input.modulePath !== undefined) {
             tags.modulePath = input.modulePath;
           }
           const isEncrypted = input.encrypted === true;
-          const keyId = await Encryption.getKeyId(input.grantee.encryptionKeyPair.publicJwk);
           const encryptionInput = isEncrypted ? {
             initializationVector : TestDataGenerator.randomBytes(16),
             key                  : TestDataGenerator.randomBytes(32),
@@ -1800,11 +1800,9 @@ export function testRecordsWriteHandler(): void {
           expect(expiredReply.status.detail).toContain(DwnErrorCode.GrantAuthorizationGrantExpired);
 
           const parsedGrant = PermissionGrant.parse(grant.dataEncodedMessage);
-          const revocationTimestamp = Time.createOffsetTimestamp({ seconds: 12 });
           const revocation = await PermissionsModule.createRevocation({
-            dateRevoked : revocationTimestamp,
-            grant       : parsedGrant,
-            signer      : Jws.createSigner(alice),
+            grant  : parsedGrant,
+            signer : Jws.createSigner(alice),
           });
           expect((await dwn.processMessage(
             alice.did,
