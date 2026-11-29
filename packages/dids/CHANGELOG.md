@@ -1,5 +1,12 @@
 # @enbox/dids
 
+## 0.1.16
+
+### Patch Changes
+
+- Updated dependencies [[`76078db`](https://github.com/enboxorg/enbox/commit/76078db6866380acef5e406e94a21a3b1621f301), [`99f99a0`](https://github.com/enboxorg/enbox/commit/99f99a05a4c235e667a7f6516f811bba8dd59aed)]:
+  - @enbox/crypto@0.1.13
+
 ## 0.1.15
 
 ### Patch Changes
