@@ -102,7 +102,8 @@ export type AuthEvent =
   | 'local-dwn-available'
   | 'local-dwn-unavailable'
   | 'connection-expiring'
-  | 'connection-expired';
+  | 'connection-expired'
+  | 'grants-updated';
 
 /** Payload type for each event, keyed by event name. */
 export interface AuthEventMap {
@@ -122,6 +123,13 @@ export interface AuthEventMap {
   'connection-expiring': { status: ConnectionStatus };
   /** Emitted when the newest delegated connect session becomes expired or revoked. */
   'connection-expired': { status: ConnectionStatus };
+  /** Emitted when remote grant synchronization imports new delegated grants locally. */
+  'grants-updated': {
+    connectedDid: string;
+    delegateDid: string;
+    importedCount: number;
+    addedModules: string[];
+  };
 }
 
 /** A type-safe event handler for a specific event. */
@@ -567,12 +575,42 @@ export type RefreshOptions = {
   connectHandler?: ConnectHandler;
 };
 
+/** Options for {@link AuthManager.syncRemoteGrants}. */
+export type SyncRemoteGrantsOptions = {
+  /**
+   * Minimum elapsed milliseconds since the previous successful remote grant
+   * sync before querying remote DWNs again. Defaults to `0` (always query).
+   */
+  cooldownMs?: number;
+  /** Bypass `cooldownMs` and query immediately. Concurrent calls are still deduplicated. */
+  force?: boolean;
+};
+
+/** Result returned by {@link AuthManager.syncRemoteGrants}. */
+export type SyncRemoteGrantsResult = {
+  /** Number of newly discovered remote grants imported locally. */
+  importedCount: number;
+  /** Sorted, deduplicated non-permissions module URIs whose grants were imported. */
+  addedModules: string[];
+  /** Number of newly discovered session revocation entries persisted. */
+  addedRevocations: number;
+  /** Whether the delegate identity's sync registration options were updated. */
+  syncScopeUpdated: boolean;
+};
+
 /** Options for the opt-in delegated connection monitor. */
 export type ConnectionMonitorOptions = GetConnectionStatusOptions & {
   /** Poll interval in milliseconds. Defaults to five minutes. */
   intervalMs?: number;
   /** Automatically refresh expiring or expired grants. Revoked grants are never auto-refreshed. */
   autoRefresh?: RefreshOptions;
+  /**
+   * Synchronize out-of-band remote delegate grants (e.g. from cross-device
+   * inheritance or sibling fan-out) during active monitor polls.
+   * Defaults to enabled; pass `false` to disable or a {@link SyncRemoteGrantsOptions}
+   * object to configure throttling.
+   */
+  syncRemoteGrants?: boolean | SyncRemoteGrantsOptions;
   /** Receives polling or automatic-refresh failures. */
   onError?: (error: unknown) => void;
 };
