@@ -1,5 +1,14 @@
 # @enbox/electrobun-dwn
 
+## 0.0.117
+
+### Patch Changes
+
+- Updated dependencies [[`7110a14`](https://github.com/enboxorg/enbox/commit/7110a1486b290d63dd71622704df1514a38377b2)]:
+  - @enbox/auth@0.6.103
+  - @enbox/api@0.6.99
+  - @enbox/modules@0.2.126
+
 ## 0.0.116
 
 ### Patch Changes
