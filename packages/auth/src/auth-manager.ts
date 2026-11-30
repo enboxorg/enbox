@@ -497,8 +497,28 @@ export class AuthManager {
       return createEmptySyncRemoteGrantsResult();
     }
 
-    if (this._remoteGrantSync?.session === session) {
-      return this._remoteGrantSync.promise;
+    const isSessionCurrent = (): boolean =>
+      this._session === session &&
+      !session.signal.aborted &&
+      !this._isShuttingDown &&
+      !this._isShutDown;
+
+    const inFlight = this._remoteGrantSync;
+    if (inFlight?.session === session) {
+      if (!options.force) {
+        return inFlight.promise;
+      }
+      try {
+        await inFlight.promise;
+      } catch {
+        // The forced sync below owns its own query and error handling.
+      }
+      if (!isSessionCurrent()) {
+        return createEmptySyncRemoteGrantsResult();
+      }
+      if (this._remoteGrantSync?.session === session) {
+        return this._remoteGrantSync.promise;
+      }
     }
 
     if (
@@ -509,12 +529,6 @@ export class AuthManager {
     ) {
       return createEmptySyncRemoteGrantsResult();
     }
-
-    const isSessionCurrent = (): boolean =>
-      this._session === session &&
-      !session.signal.aborted &&
-      !this._isShuttingDown &&
-      !this._isShutDown;
 
     const run = (async (): Promise<SyncRemoteGrantsResult> => {
       const result = await syncRemoteDelegateGrants({
@@ -1640,7 +1654,8 @@ export class AuthManager {
 
       if (
         monitor.options.syncRemoteGrants !== false &&
-        (status.state === 'active' || status.state === 'expiring-soon') &&
+        status.state !== 'expired' &&
+        status.state !== 'revoked' &&
         this._connectionMonitor === monitor &&
         !this._isConnecting &&
         this._session === session
@@ -1648,7 +1663,12 @@ export class AuthManager {
         const syncOptions = typeof monitor.options.syncRemoteGrants === 'object'
           ? monitor.options.syncRemoteGrants
           : undefined;
-        await this.syncRemoteGrants(syncOptions);
+        try {
+          await this.syncRemoteGrants(syncOptions);
+        } catch {
+          // Remote grant discovery in the connection monitor is best-effort;
+          // transient offline or remote DWN errors must not fail local status monitoring.
+        }
       }
     } catch (error: unknown) {
       this._handleConnectionMonitorError(monitor, error);

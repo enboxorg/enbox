@@ -582,7 +582,10 @@ export type SyncRemoteGrantsOptions = {
    * sync before querying remote DWNs again. Defaults to `0` (always query).
    */
   cooldownMs?: number;
-  /** Bypass `cooldownMs` and query immediately. Concurrent calls are still deduplicated. */
+  /**
+   * Bypass `cooldownMs` and, if an older sync is already in flight, wait for it
+   * to settle before querying again.
+   */
   force?: boolean;
 };
 

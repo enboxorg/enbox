@@ -316,10 +316,19 @@ describe('AuthManager remote delegate grant synchronization', () => {
     expect(result.addedModules).toEqual([PLACES_MODULE]);
   });
 
-  test('isolates individual grant import failures so healthy sibling grants still import', async () => {
+  test('isolates individual grant import failures and skips revocations for unimported grants', async () => {
     const badGrant = createGrantEntry({
       id    : 'grant-failing',
       scope : { interface: 'Records', method: 'Write', module: NOTES_MODULE },
+    });
+    const orphanRevocation = createGrantEntry({
+      id    : 'revocation-for-failing-grant',
+      scope : {
+        interface : 'Records',
+        method    : 'Write',
+        module    : PermissionsModule.uri,
+        contextId : 'grant-failing',
+      },
     });
     const healthyGrant = createGrantEntry({
       id    : 'grant-healthy',
@@ -330,13 +339,13 @@ describe('AuthManager remote delegate grant synchronization', () => {
     const permissionsClear = sinon.spy(async (): Promise<void> => {});
     const agent = createMockAgent({
       permissionsFetchGrants: async (params: any): Promise<PermissionGrantEntry[]> =>
-        params.remote === true ? [badGrant, healthyGrant] : currentLocal,
+        params.remote === true ? [badGrant, orphanRevocation, healthyGrant] : currentLocal,
       processDwnRequest: async (params: any): Promise<any> => {
         if (params.messageType === 'RecordsWrite' && params.rawMessage.recordId === 'grant-failing') {
           return { reply: { status: { code: 400, detail: 'Malformed grant' } } };
         }
         if (params.messageType === 'RecordsWrite' && params.rawMessage.recordId === 'grant-healthy') {
-          currentLocal = [healthyGrant];
+          currentLocal = [...currentLocal, healthyGrant];
           return { reply: { status: { code: 202, detail: 'Accepted' } } };
         }
         return { reply: { status: { code: 202, detail: 'Accepted' } } };
@@ -344,16 +353,20 @@ describe('AuthManager remote delegate grant synchronization', () => {
       permissionsClear,
     });
 
-    const manager = createTestManager(agent);
+    const storage = new MemoryStorage();
+    await setStoredSession(storage, OWNER_DID, DELEGATE_DID, []);
+    const manager = createTestManager(agent, { storage });
     const result = await manager.syncRemoteGrants();
 
     expect(result).toEqual({
-      importedCount    : 1,
+      importedCount    : 2,
       addedModules     : [PLACES_MODULE],
       addedRevocations : 0,
       syncScopeUpdated : true,
     });
     expect(permissionsClear.calledOnce).toBe(true);
+    const persisted = await readPersistedSession(storage);
+    expect(persisted?.revocations).toEqual([]);
   });
 
   test('deduplicates concurrent in-flight syncRemoteGrants calls and enforces cooldownMs and force', async () => {
@@ -423,6 +436,31 @@ describe('AuthManager remote delegate grant synchronization', () => {
       await expect(retryAfterFailureManager.syncRemoteGrants({ cooldownMs: 60_000 }))
         .resolves.toMatchObject({ importedCount: 0 });
       expect(failingCalls).toBe(2);
+
+      // force: true waits for an in-flight query to settle and runs a fresh query.
+      const preApprovalDeferred = createDeferred<PermissionGrantEntry[]>();
+      const lateGrant = createGrantEntry({
+        id    : 'grant-late-arrival',
+        scope : { interface: 'Messages', method: 'Read', module: PLACES_MODULE },
+      });
+      let forcedCalls = 0;
+      const forceManager = createTestManager(createMockAgent({
+        permissionsFetchGrants: async (params: any): Promise<PermissionGrantEntry[]> => {
+          if (params.remote === true) {
+            forcedCalls++;
+            return forcedCalls === 1 ? preApprovalDeferred.promise : [lateGrant];
+          }
+          return [];
+        },
+      }));
+      const inFlight = forceManager.syncRemoteGrants();
+      const forced = forceManager.syncRemoteGrants({ force: true });
+      expect(forcedCalls).toBe(1);
+      preApprovalDeferred.resolve([]);
+      const [inFlightResult, forcedResult] = await Promise.all([inFlight, forced]);
+      expect(forcedCalls).toBe(2);
+      expect(inFlightResult.importedCount).toBe(0);
+      expect(forcedResult.importedCount).toBe(1);
     } finally {
       clock.restore();
     }
@@ -508,7 +546,7 @@ describe('AuthManager remote delegate grant synchronization', () => {
     ]);
   });
 
-  test('runs remote grant sync during active connection-monitor polls unless opted out or inactive', async () => {
+  test('runs remote grant sync during active and legacy monitor polls while isolating failures', async () => {
     const clock = sinon.useFakeTimers();
     const agent = createMockAgent();
     const manager = createTestManager(agent);
@@ -519,15 +557,35 @@ describe('AuthManager remote delegate grant synchronization', () => {
       addedRevocations : 0,
       syncScopeUpdated : false,
     });
+    const onError = sinon.spy();
+    const report = sinon.stub(console, 'error');
 
     try {
       getStatus.resolves({ state: 'active', connectSessionId: 'session-1' } as ConnectionStatus);
-      let stop = manager.startConnectionMonitor({ intervalMs: 60_000 });
+      let stop = manager.startConnectionMonitor({ intervalMs: 60_000, onError });
       await clock.tickAsync(0);
       expect(syncRemoteGrants.calledOnce).toBe(true);
+
+      // Legacy sessions without connectSession metadata report state: 'none' but still sync remote grants.
+      getStatus.resolves({ state: 'none' } as ConnectionStatus);
+      await clock.tickAsync(60_000);
+      expect(syncRemoteGrants.calledTwice).toBe(true);
+
+      // Transient remote grant sync failures must not bubble to onError/console.error.
+      syncRemoteGrants.rejects(new Error('transient remote DWN failure'));
+      await clock.tickAsync(60_000);
+      expect(onError.called).toBe(false);
+      expect(report.called).toBe(false);
       stop();
 
       syncRemoteGrants.resetHistory();
+      syncRemoteGrants.resolves({
+        importedCount    : 0,
+        addedModules     : [],
+        addedRevocations : 0,
+        syncScopeUpdated : false,
+      });
+      getStatus.resolves({ state: 'active', connectSessionId: 'session-1' } as ConnectionStatus);
       stop = manager.startConnectionMonitor({ intervalMs: 60_000, syncRemoteGrants: false });
       await clock.tickAsync(0);
       expect(syncRemoteGrants.called).toBe(false);

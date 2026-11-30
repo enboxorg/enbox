@@ -124,7 +124,11 @@ export async function syncRemoteDelegateGrants(
 
     await userAgent.permissions.clear();
 
-    const revocations = extractSessionRevocations(importedEntries);
+    const knownGrantIds = new Set<string>([
+      ...localGrantIds,
+      ...importedEntries.map(({ grant }): string => grant.id),
+    ]);
+    const revocations = extractSessionRevocations(importedEntries, knownGrantIds);
     const addedRevocations = await mergePersistedSessionRevocations({
       storage,
       connectedDid,
@@ -180,25 +184,24 @@ async function importRemoteGrantEntries(params: {
     }
   }
 
-  const imported: PermissionGrantEntry[] = [];
-  for (const entry of entries) {
-    try {
-      await processConnectedGrants({
-        agent  : userAgent,
-        connectedDid,
-        delegateDid,
-        grants : [entry.message],
-      });
-      imported.push(entry);
-    } catch {
-      // Isolate individual grant import failures so one malformed or rejected
-      // grant does not prevent importing valid sibling grants.
-    }
-  }
-  return imported;
+  const results = await Promise.allSettled(entries.map(async (entry): Promise<PermissionGrantEntry> => {
+    await processConnectedGrants({
+      agent  : userAgent,
+      connectedDid,
+      delegateDid,
+      grants : [entry.message],
+    });
+    return entry;
+  }));
+  return results
+    .filter((result): result is PromiseFulfilledResult<PermissionGrantEntry> => result.status === 'fulfilled')
+    .map((result): PermissionGrantEntry => result.value);
 }
 
-function extractSessionRevocations(entries: readonly PermissionGrantEntry[]): RevocationEntry[] {
+function extractSessionRevocations(
+  entries: readonly PermissionGrantEntry[],
+  knownGrantIds: ReadonlySet<string>,
+): RevocationEntry[] {
   const revocations: RevocationEntry[] = [];
   const seenGrantIds = new Set<string>();
   const seenRevocationGrantIds = new Set<string>();
@@ -212,7 +215,8 @@ function extractSessionRevocations(entries: readonly PermissionGrantEntry[]): Re
       scope.module !== PermissionsModule.uri ||
       !('contextId' in scope) ||
       typeof scope.contextId !== 'string' ||
-      scope.contextId.length === 0
+      scope.contextId.length === 0 ||
+      !knownGrantIds.has(scope.contextId)
     ) {
       continue;
     }
@@ -239,5 +243,5 @@ function collectAddedModules(entries: readonly PermissionGrantEntry[]): string[]
       modules.add(scope.module);
     }
   }
-  return [...modules].sort();
+  return [...modules].sort((a, b): number => a.localeCompare(b));
 }
