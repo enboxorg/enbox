@@ -44,6 +44,8 @@ import type {
   ShutdownOptions,
   StorageAdapter,
   SyncOption,
+  SyncRemoteGrantsOptions,
+  SyncRemoteGrantsResult,
   VaultConnectOptions,
   WalletConnectOptions,
 } from './types.js';
@@ -76,6 +78,7 @@ import {
   requestLocalDwnPairing,
 } from './discovery.js';
 import { clearRegistrationCredentials, registerDwnTenants } from './registration.js';
+import { createEmptySyncRemoteGrantsResult, syncRemoteDelegateGrants } from './connect/remote-grants.js';
 import {
   disconnectPersistedSessionWithinLifecycle,
   restoreSession,
@@ -172,6 +175,8 @@ export class AuthManager {
   private _lifecycleController = new AbortController();
   private _lifecycleCommitTail: Promise<void> = Promise.resolve();
   private _shutdownPromise?: Promise<void>;
+  private _remoteGrantSync?: { session: AgentSession; promise: Promise<SyncRemoteGrantsResult> };
+  private _lastRemoteGrantSync?: { session: AgentSession; at: number };
 
   // Default options from create()
   private readonly _defaultPassword?: string;
@@ -466,6 +471,116 @@ export class AuthManager {
   async refresh(options: RefreshOptions): Promise<AgentSession> {
     assertModuleOptionNames(options, 'refresh');
     return this._refresh(options);
+  }
+
+  /**
+   * Synchronize out-of-band remote grants issued to the active delegated
+   * session into local storage, persisting any discovered session revocation
+   * grants, clearing cached permissions, expanding the delegate sync scope, and
+   * emitting `'grants-updated'` when new grants are imported.
+   *
+   * No-op when not in an active delegated session. Concurrent calls for the
+   * same session share a single in-flight sync.
+   */
+  async syncRemoteGrants(options: SyncRemoteGrantsOptions = {}): Promise<SyncRemoteGrantsResult> {
+    this._guardShutdown();
+
+    const cooldownMs = options.cooldownMs ?? 0;
+    if (!Number.isFinite(cooldownMs) || cooldownMs < 0) {
+      throw new RangeError('Remote grant sync cooldown must be a non-negative finite number.');
+    }
+
+    const session = this._session;
+    const connectedDid = session?.did;
+    const delegateDid = session?.delegateDid;
+    if (session === undefined || connectedDid === undefined || delegateDid === undefined || session.signal.aborted) {
+      return createEmptySyncRemoteGrantsResult();
+    }
+
+    const isSessionCurrent = (): boolean =>
+      this._session === session &&
+      !session.signal.aborted &&
+      !this._isShuttingDown &&
+      !this._isShutDown;
+
+    const inFlight = this._remoteGrantSync;
+    if (inFlight?.session === session) {
+      if (!options.force) {
+        return inFlight.promise;
+      }
+      try {
+        await inFlight.promise;
+      } catch {
+        // The forced sync below owns its own query and error handling.
+      }
+      if (!isSessionCurrent()) {
+        return createEmptySyncRemoteGrantsResult();
+      }
+      if (this._remoteGrantSync?.session === session) {
+        return this._remoteGrantSync.promise;
+      }
+    }
+
+    if (
+      !options.force &&
+      cooldownMs > 0 &&
+      this._lastRemoteGrantSync?.session === session &&
+      Date.now() - this._lastRemoteGrantSync.at < cooldownMs
+    ) {
+      return createEmptySyncRemoteGrantsResult();
+    }
+
+    const run = (async (): Promise<SyncRemoteGrantsResult> => {
+      const result = await syncRemoteDelegateGrants({
+        userAgent : this._userAgent,
+        storage   : this._storage,
+        connectedDid,
+        delegateDid,
+        runCommit : async <T>(operation: () => Promise<T>): Promise<T | undefined> => {
+          if (!isSessionCurrent()) {
+            return undefined;
+          }
+          const releaseCommit = await this._acquireLifecycleCommit();
+          try {
+            if (!isSessionCurrent()) {
+              return undefined;
+            }
+            return await runAuthSessionLifecycle(async (): Promise<T | undefined> => {
+              if (!isSessionCurrent()) {
+                return undefined;
+              }
+              return operation();
+            });
+          } finally {
+            releaseCommit();
+          }
+        },
+      });
+
+      if (isSessionCurrent()) {
+        this._lastRemoteGrantSync = { session, at: Date.now() };
+        if (result.importedCount > 0) {
+          this._emitter.emit('grants-updated', {
+            connectedDid,
+            delegateDid,
+            importedCount : result.importedCount,
+            addedModules  : result.addedModules,
+          });
+        }
+      }
+
+      return result;
+    })();
+
+    const entry = { session, promise: run };
+    this._remoteGrantSync = entry;
+    try {
+      return await run;
+    } finally {
+      if (this._remoteGrantSync === entry) {
+        this._remoteGrantSync = undefined;
+      }
+    }
   }
 
   /**
@@ -1536,6 +1651,25 @@ export class AuthManager {
       }
 
       await this._handleConnectionMonitorStatus(monitor, status);
+
+      if (
+        monitor.options.syncRemoteGrants !== false &&
+        status.state !== 'expired' &&
+        status.state !== 'revoked' &&
+        this._connectionMonitor === monitor &&
+        !this._isConnecting &&
+        this._session === session
+      ) {
+        const syncOptions = typeof monitor.options.syncRemoteGrants === 'object'
+          ? monitor.options.syncRemoteGrants
+          : undefined;
+        try {
+          await this.syncRemoteGrants(syncOptions);
+        } catch {
+          // Remote grant discovery in the connection monitor is best-effort;
+          // transient offline or remote DWN errors must not fail local status monitoring.
+        }
+      }
     } catch (error: unknown) {
       this._handleConnectionMonitorError(monitor, error);
     } finally {
@@ -1766,6 +1900,8 @@ export class AuthManager {
   private _abortSessionLifetime(): void {
     this._sessionLifetime?.abort();
     this._sessionLifetime = undefined;
+    this._remoteGrantSync = undefined;
+    this._lastRemoteGrantSync = undefined;
   }
 
   private _setState(state: AuthState): void {

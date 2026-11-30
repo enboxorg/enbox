@@ -81,6 +81,57 @@ export async function persistSessionBinding(params: {
   await storage.set(STORAGE_KEYS.SESSION, JSON.stringify(session));
 }
 
+/**
+ * Merge newly discovered revocation mappings into the persisted delegated
+ * session record if its binding still matches `connectedDid` and `delegateDid`.
+ *
+ * Duplicate or conflicting mappings for an already-tracked grant are skipped
+ * so out-of-band remote grant data cannot overwrite existing revocation state.
+ */
+export async function mergePersistedSessionRevocations(params: {
+  storage: StorageAdapter;
+  connectedDid: string;
+  delegateDid: string;
+  revocations: RevocationEntry[];
+}): Promise<number> {
+  const { storage, connectedDid, delegateDid, revocations } = params;
+  if (revocations.length === 0) {
+    return 0;
+  }
+
+  const current = await readPersistedSession(storage);
+  if (!hasSessionBinding(current, connectedDid, delegateDid) || current === null) {
+    return 0;
+  }
+
+  const seenGrantIds = new Set(current.revocations.map((entry): string => entry.grantId));
+  const seenRevocationGrantIds = new Set(current.revocations.map((entry): string => entry.revocationGrantId));
+  const fresh: RevocationEntry[] = [];
+  for (const entry of revocations) {
+    if (!isRevocationEntry(entry)) {
+      continue;
+    }
+    if (seenGrantIds.has(entry.grantId) || seenRevocationGrantIds.has(entry.revocationGrantId)) {
+      continue;
+    }
+    seenGrantIds.add(entry.grantId);
+    seenRevocationGrantIds.add(entry.revocationGrantId);
+    fresh.push(entry);
+  }
+  if (fresh.length === 0) {
+    return 0;
+  }
+
+  const merged = mergeRevocations(current.revocations, fresh);
+  const next: PersistedSession = {
+    ...current,
+    revocations: merged,
+  };
+  validatePersistedSession(next);
+  await storage.set(STORAGE_KEYS.SESSION, JSON.stringify(next));
+  return merged.length - current.revocations.length;
+}
+
 export type RevocationEntry = { grantId: string; revocationGrantId: string };
 
 export type RetryEntry = {

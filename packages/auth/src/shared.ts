@@ -124,6 +124,8 @@ export type {
   OwnerSyncModuleRoots,
   SyncIntervalString,
   SyncOption,
+  SyncRemoteGrantsOptions,
+  SyncRemoteGrantsResult,
   VaultConnectOptions,
   VerifiedConnectAuthentication,
   WalletConnectOptions,
