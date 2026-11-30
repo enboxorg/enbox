@@ -1,5 +1,12 @@
 # @enbox/modules
 
+## 0.2.126
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @enbox/api@0.6.99
+
 ## 0.2.125
 
 ### Patch Changes

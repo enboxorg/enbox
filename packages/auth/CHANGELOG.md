@@ -1,5 +1,11 @@
 # @enbox/auth
 
+## 0.6.103
+
+### Patch Changes
+
+- [#1910](https://github.com/enboxorg/enbox/pull/1910) [`7110a14`](https://github.com/enboxorg/enbox/commit/7110a1486b290d63dd71622704df1514a38377b2) Thanks [@LiranCohen](https://github.com/LiranCohen)! - feat(auth): add `AuthManager.syncRemoteGrants()` and `'grants-updated'` event for out-of-band remote delegate grant synchronization
+
 ## 0.6.102
 
 ### Patch Changes

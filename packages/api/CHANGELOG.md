@@ -1,5 +1,12 @@
 # @enbox/api
 
+## 0.6.99
+
+### Patch Changes
+
+- Updated dependencies [[`7110a14`](https://github.com/enboxorg/enbox/commit/7110a1486b290d63dd71622704df1514a38377b2)]:
+  - @enbox/auth@0.6.103
+
 ## 0.6.98
 
 ### Patch Changes
