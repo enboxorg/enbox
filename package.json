@@ -67,9 +67,11 @@
   },
   "packageManager": "bun@1.4.4",
   "overrides": {
-    "minimatch": "11.0.1",
+    "cross-spawn": "7.1.2",
+    "minimatch": "11.0.10",
     "picomatch": "npm:@ryotsu/picomatch@4.0.7-a",
-    "undici": "7.30.1"
+    "undici": "7.30.1",
+    "ws": "8.23.1"
   },
   "engines": {
     "bun": ">=1.4.4"
