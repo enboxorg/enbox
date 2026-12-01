@@ -20,7 +20,7 @@ import { resolveModuleGraph } from '../core/module-graph.js';
 import { StorageController } from '../store/storage-controller.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
-import { getRuleSetAtPath, getTypeName } from '../utils/modules.js';
+import { enforcedModuleDefinitionsEqual, getRuleSetAtPath, getTypeName } from '../utils/modules.js';
 import { validateImportedModuleContracts, validateModuleUpgrade } from '../core/module-upgrade.js';
 
 type StoredInitialWriteConfigValidity = 'valid' | 'invalid' | 'unknown';
@@ -116,10 +116,11 @@ export class ModulesConfigureHandler implements MethodHandler {
     }
 
     // Historical imports validate their own governing-time graph, never today's dependents.
-    const incomingMessageIsNewest = newestMessage === undefined || await Message.isNewer(message, newestMessage);
+    const previousNewest = newestMessage;
+    const incomingMessageIsNewest = previousNewest === undefined || await Message.isNewer(message, previousNewest);
     if (incomingMessageIsNewest) {
       try {
-        await this.validateActiveConfiguration(tenant, message.descriptor.definition, newestMessage?.descriptor.definition);
+        await this.validateActiveConfiguration(tenant, message.descriptor.definition, previousNewest?.descriptor.definition);
       } catch (error) {
         return messageReplyFromError(error, 400);
       }
@@ -161,11 +162,18 @@ export class ModulesConfigureHandler implements MethodHandler {
       }
     }
 
-    await this.purgeRecordsInvalidatedByModuleConfig(
-      tenant,
-      message.descriptor.definition.module,
-      prefetchedRecordsWrites,
-    );
+    // A latest-only metadata refresh preserves enforced policy and encryption keys verbatim
+    // and cannot invalidate any existing stored records.
+    const isMetadataOnlyLatestUpdate = incomingMessageIsNewest
+      && previousNewest !== undefined
+      && enforcedModuleDefinitionsEqual(previousNewest.descriptor.definition, message.descriptor.definition);
+    if (!isMetadataOnlyLatestUpdate) {
+      await this.purgeRecordsInvalidatedByModuleConfig(
+        tenant,
+        message.descriptor.definition.module,
+        prefetchedRecordsWrites,
+      );
+    }
 
     return messageReply;
   };

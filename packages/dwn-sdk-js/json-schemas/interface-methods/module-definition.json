@@ -16,6 +16,29 @@
     "published": {
       "type": "boolean"
     },
+    "metadata": {
+      "$comment": "Optional non-normative human and AI-agent descriptive metadata. Ignored by DWN authorization, record validation, and policy equality checks.",
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "agentGuidance": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        }
+      }
+    },
     "uses": {
       "$comment": "Maps alias names to external module URIs for composition. Each alias can be used in $ref values and cross-module role/of references using 'alias:path' syntax.",
       "type": "object",

@@ -153,4 +153,50 @@ describe('TypedEnbox automatic module configuration', () => {
     expect(fake.counts()).toEqual({ imports: 1, localQueries: 3, remoteQueries: 2 });
     expect(typed.isConfigured).toBe(true);
   });
+
+  it('should preserve installed metadata on default configure() and refresh only when updateMetadata is true', async () => {
+    const installedDefinition: ModuleDefinition = {
+      ...definition,
+      metadata: { title: 'Original Notes', description: 'Original description.' },
+    };
+    const refreshedDefinition = {
+      ...definition,
+      metadata: { title: 'Updated Notes', description: 'Updated description.', agentGuidance: 'Show recent notes first.' },
+    } as const satisfies ModuleDefinition;
+    const refreshedModule = defineModule({
+      definition : refreshedDefinition,
+      codecs     : { note: recordCodecs.json<unknown>() },
+    });
+
+    let configuredCount = 0;
+    let lastConfigured: ModuleDefinition | undefined;
+    const dwn = {
+      connectedDid : 'did:example:owner',
+      isDelegate   : false,
+      modules      : {
+        query: async (): Promise<unknown> => ({
+          status  : { code: 200, detail: 'OK' },
+          modules : [{ definition: installedDefinition }],
+        }),
+        configure: async (params: { definition: ModuleDefinition }): Promise<unknown> => {
+          configuredCount += 1;
+          lastConfigured = params.definition;
+          return { status: { code: 202, detail: 'Accepted' }, module: { definition: params.definition } };
+        },
+      },
+    } as unknown as DwnApi;
+
+    const typed = new TypedEnbox(dwn, refreshedModule);
+
+    // Default configure() uses policy equality and does NOT overwrite installed metadata.
+    const defaultResult = await typed.configure();
+    expect(defaultResult.status.code).toBe(200);
+    expect(configuredCount).toBe(0);
+
+    // Explicit updateMetadata: true publishes the refreshed metadata.
+    const refreshResult = await typed.configure({ updateMetadata: true });
+    expect(refreshResult.status.code).toBe(202);
+    expect(configuredCount).toBe(1);
+    expect(lastConfigured?.metadata).toEqual(refreshedDefinition.metadata);
+  });
 });

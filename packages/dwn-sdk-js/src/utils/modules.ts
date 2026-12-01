@@ -76,8 +76,34 @@ function stripModuleEncryptionMetadata(value: unknown): unknown {
   return result;
 }
 
-/** Whether two module definitions have the same authored policy. */
+/**
+ * Removes top-level non-normative `metadata` without mutating the definition.
+ * Only the root `metadata` property is stripped so nested record types named
+ * `metadata` inside `types` or `structure` are preserved verbatim.
+ */
+function stripTopLevelModuleMetadata(definition: ModuleDefinition): Omit<ModuleDefinition, 'metadata'> {
+  if (!Object.hasOwn(definition, 'metadata')) {
+    return definition;
+  }
+
+  const { metadata: _metadata, ...policy } = definition;
+  return policy;
+}
+
+/** Whether two module definitions have the same authored policy (ignoring encryption keys and top-level metadata). */
 export function authoredModuleDefinitionsEqual(left: ModuleDefinition, right: ModuleDefinition): boolean {
+  return canonicalJsonStringify(stripModuleEncryptionMetadata(stripTopLevelModuleMetadata(left)))
+    === canonicalJsonStringify(stripModuleEncryptionMetadata(stripTopLevelModuleMetadata(right)));
+}
+
+/** Whether two module definitions have the same enforced policy and encryption keys (ignoring top-level metadata). */
+export function enforcedModuleDefinitionsEqual(left: ModuleDefinition, right: ModuleDefinition): boolean {
+  return canonicalJsonStringify(stripTopLevelModuleMetadata(left))
+    === canonicalJsonStringify(stripTopLevelModuleMetadata(right));
+}
+
+/** Whether two module definitions have the same authored policy and top-level metadata (ignoring encryption keys). */
+export function authoredModuleDefinitionsExactEqual(left: ModuleDefinition, right: ModuleDefinition): boolean {
   return canonicalJsonStringify(stripModuleEncryptionMetadata(left))
     === canonicalJsonStringify(stripModuleEncryptionMetadata(right));
 }

@@ -184,6 +184,7 @@ export enum DwnErrorCode {
   ModulesConfigureDuplicateRefTarget = 'ModulesConfigureDuplicateRefTarget',
   ModulesConfigureDuplicateUsesModule = 'ModulesConfigureDuplicateUsesModule',
   ModulesConfigureIncompatibleContractUpdate = 'ModulesConfigureIncompatibleContractUpdate',
+  ModulesConfigureInvalidMetadata = 'ModulesConfigureInvalidMetadata',
   ModulesConfigureInvalidRefAlias = 'ModulesConfigureInvalidRefAlias',
   ModulesConfigureInvalidRefNodeHasDirectives = 'ModulesConfigureInvalidRefNodeHasDirectives',
   ModulesConfigureInvalidRefNotAtRoot = 'ModulesConfigureInvalidRefNotAtRoot',

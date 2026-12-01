@@ -2687,6 +2687,79 @@ export function testModulesConfigureHandler(): void {
           const postV2Reply = await dwn.processMessage(alice.did, postV2.message, { dataStream: postV2.dataStream });
           expect(postV2Reply.status.code).toBe(202);
         });
+
+        it('should store, query, and update top-level metadata without purging existing records', async () => {
+          const alice = await TestDataGenerator.generateDidKeyPersona();
+          const moduleUri = 'https://example.com/modules/metadata-notes/v1';
+
+          const v1: ModuleDefinition = {
+            module    : moduleUri,
+            published : true,
+            metadata  : {
+              title         : 'Notes',
+              description   : 'Personal markdown notes.',
+              agentGuidance : 'Render a clean markdown editor with instant search.',
+            },
+            types: {
+              note: { dataFormats: ['text/markdown'] },
+            },
+            structure: {
+              note: {},
+            },
+          };
+
+          const configureV1 = await TestDataGenerator.generateModulesConfigure({
+            author           : alice,
+            moduleDefinition : v1,
+          });
+          expect((await dwn.processMessage(alice.did, configureV1.message)).status.code).toBe(202);
+          // Replaying the identical metadata configure returns 409 Conflict.
+          expect((await dwn.processMessage(alice.did, configureV1.message)).status.code).toBe(409);
+
+          const note = await TestDataGenerator.generateRecordsWrite({
+            author     : alice,
+            module     : moduleUri,
+            modulePath : 'note',
+            dataFormat : 'text/markdown',
+            data       : new TextEncoder().encode('# Hello'),
+          });
+          expect((await dwn.processMessage(alice.did, note.message, { dataStream: note.dataStream })).status.code).toBe(202);
+
+          await Time.minimalSleep();
+
+          const v2: ModuleDefinition = {
+            ...v1,
+            metadata: {
+              title         : 'Field Notes',
+              description   : 'Personal markdown notes and quick drafts.',
+              agentGuidance : 'Render a clean markdown editor with tags and instant search.',
+            },
+          };
+          const configureV2 = await TestDataGenerator.generateModulesConfigure({
+            author           : alice,
+            moduleDefinition : v2,
+          });
+          expect((await dwn.processMessage(alice.did, configureV2.message)).status.code).toBe(202);
+
+          const queryMessageData = await TestDataGenerator.generateModulesQuery({
+            author : alice,
+            filter : { module: moduleUri },
+          });
+          const queryReply = await dwn.processMessage(alice.did, queryMessageData.message);
+          expect(queryReply.status.code).toBe(200);
+          expect(queryReply.entries).toHaveLength(1);
+          expect(queryReply.entries![0].descriptor.definition.metadata).toEqual(v2.metadata);
+
+          // Stored records remain intact after a metadata-only refresh.
+          const queryRecords = await TestDataGenerator.generateRecordsQuery({
+            author : alice,
+            filter : { module: moduleUri, modulePath: 'note' },
+          });
+          const recordsReply = await dwn.processMessage(alice.did, queryRecords.message);
+          expect(recordsReply.status.code).toBe(200);
+          expect(recordsReply.entries).toHaveLength(1);
+          expect(recordsReply.entries![0].recordId).toBe(note.message.recordId);
+        });
       });
     });
   });

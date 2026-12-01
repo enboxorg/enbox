@@ -502,6 +502,7 @@ export type {
   PermissionRequestData as DwnPermissionRequestData,
   PermissionScope as DwnPermissionScope,
   ModuleDefinition as DwnModuleDefinition,
+  ModuleMetadata as DwnModuleMetadata,
   ModulePermissionScope as DwnModulePermissionScope,
   PublicKeyJwk as DwnPublicKeyJwk,
   RecordsPermissionScope as DwnRecordsPermissionScope,

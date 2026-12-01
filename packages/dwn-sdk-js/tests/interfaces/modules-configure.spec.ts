@@ -8,7 +8,16 @@ import { ModulesConfigureHandler } from '../../src/handlers/modules-configure.js
 import { TestDataGenerator } from '../utils/test-data-generator.js';
 import { Time } from '../../src/utils/time.js';
 import { afterEach, describe, expect, it } from 'bun:test';
-import { DwnErrorCode, DwnInterfaceName, DwnMethodName, Message, Modules } from '../../src/index.js';
+import {
+  authoredModuleDefinitionsEqual,
+  authoredModuleDefinitionsExactEqual,
+  DwnErrorCode,
+  DwnInterfaceName,
+  DwnMethodName,
+  enforcedModuleDefinitionsEqual,
+  Message,
+  Modules,
+} from '../../src/index.js';
 
 describe('ModulesConfigure', () => {
   describe('parse()', () => {
@@ -1170,6 +1179,199 @@ describe('ModulesConfigure', () => {
             definition : encryptedDefinition,
           })).resolves.toBeDefined();
           expect(capturedWarnings).toHaveLength(0);
+        });
+      });
+
+      describe('module metadata validation and equality', () => {
+        const baseDefinition = (): ModuleDefinition => ({
+          module    : 'https://example.com/modules/events/v1',
+          published : true,
+          types     : {
+            event: { dataFormats: ['application/json'] },
+          },
+          structure: {
+            event: {},
+          },
+        });
+
+        it('should accept valid title, description, and multiline agentGuidance without mutating caller input', async () => {
+          const alice = await TestDataGenerator.generatePersona();
+          const input: ModuleDefinition = {
+            ...baseDefinition(),
+            metadata: {
+              title         : 'Personal Events',
+              description   : 'Schedules, venues, and reminders for personal events.',
+              agentGuidance : 'Render calendar and map views.\n\t- Prefer stored coordinates before geocoding.\r\n- Allow quick creation.',
+            },
+          };
+
+          const configured = await ModulesConfigure.create({
+            signer     : Jws.createSigner(alice),
+            definition : input,
+          });
+          const parsed = await ModulesConfigure.parse(configured.message);
+
+          expect(parsed.message.descriptor.definition.metadata).toEqual(input.metadata);
+          expect(parsed.message.descriptor.definition.metadata).not.toBe(input.metadata);
+        });
+
+        it('should strip undefined metadata properties cleanly before DAG-CBOR signing', async () => {
+          const alice = await TestDataGenerator.generatePersona();
+          const withUndefinedTopLevel: ModuleDefinition = {
+            ...baseDefinition(),
+            metadata: undefined,
+          };
+          const configuredNone = await ModulesConfigure.create({
+            signer     : Jws.createSigner(alice),
+            definition : withUndefinedTopLevel,
+          });
+          expect(Object.hasOwn(configuredNone.message.descriptor.definition, 'metadata')).toBe(false);
+
+          const withUndefinedField: ModuleDefinition = {
+            ...baseDefinition(),
+            metadata: {
+              title       : 'Events',
+              description : undefined,
+            },
+          };
+          const configuredPartial = await ModulesConfigure.create({
+            signer     : Jws.createSigner(alice),
+            definition : withUndefinedField,
+          });
+          expect(configuredPartial.message.descriptor.definition.metadata).toEqual({ title: 'Events' });
+        });
+
+        it('should reject empty, unknown-property, non-object, and over-length metadata via JSON Schema', async () => {
+          const alice = await TestDataGenerator.generatePersona();
+          const signer = Jws.createSigner(alice);
+
+          await expect(ModulesConfigure.create({
+            signer,
+            definition: { ...baseDefinition(), metadata: {} },
+          })).rejects.toThrow(DwnErrorCode.SchemaValidatorFailure);
+
+          await expect(ModulesConfigure.create({
+            signer,
+            definition: { ...baseDefinition(), metadata: { title: 'Events', extra: 'nope' } as unknown as ModuleDefinition['metadata'] },
+          })).rejects.toThrow(DwnErrorCode.SchemaValidatorAdditionalPropertyNotAllowed);
+
+          await expect(ModulesConfigure.create({
+            signer,
+            definition: { ...baseDefinition(), metadata: 'not-an-object' as unknown as ModuleDefinition['metadata'] },
+          })).rejects.toThrow(DwnErrorCode.SchemaValidatorFailure);
+
+          await expect(ModulesConfigure.create({
+            signer,
+            definition: { ...baseDefinition(), metadata: { title: 'a'.repeat(101) } },
+          })).rejects.toThrow(DwnErrorCode.SchemaValidatorFailure);
+
+          await expect(ModulesConfigure.create({
+            signer,
+            definition: { ...baseDefinition(), metadata: { description: 'a'.repeat(501) } },
+          })).rejects.toThrow(DwnErrorCode.SchemaValidatorFailure);
+
+          await expect(ModulesConfigure.create({
+            signer,
+            definition: { ...baseDefinition(), metadata: { agentGuidance: 'a'.repeat(4001) } },
+          })).rejects.toThrow(DwnErrorCode.SchemaValidatorFailure);
+        });
+
+        it('should accept exact maximum length bounds (100 / 500 / 4000)', async () => {
+          const alice = await TestDataGenerator.generatePersona();
+          const configured = await ModulesConfigure.create({
+            signer     : Jws.createSigner(alice),
+            definition : {
+              ...baseDefinition(),
+              metadata: {
+                title         : 't'.repeat(100),
+                description   : 'd'.repeat(500),
+                agentGuidance : 'g'.repeat(4000),
+              },
+            },
+          });
+          expect(configured.message.descriptor.definition.metadata?.title).toHaveLength(100);
+          expect(configured.message.descriptor.definition.metadata?.description).toHaveLength(500);
+          expect(configured.message.descriptor.definition.metadata?.agentGuidance).toHaveLength(4000);
+        });
+
+        it('should reject whitespace-only metadata and disallowed control characters', async () => {
+          const alice = await TestDataGenerator.generatePersona();
+          const signer = Jws.createSigner(alice);
+
+          for (const bad of [
+            { title: '   ' },
+            { description: '   ' },
+            { agentGuidance: ' \n\t ' },
+            { title: 'Line 1\nLine 2' },
+            { title: 'Line 1\u2028Line 2' },
+            { description: 'Line 1\nLine 2' },
+            { description: 'Tab\there' },
+            { agentGuidance: 'Bad\u0000NUL' },
+            { agentGuidance: 'Bad\u001BESC' },
+            { agentGuidance: 'Bad\u007FDEL' },
+          ]) {
+            await expect(ModulesConfigure.create({
+              signer,
+              definition: { ...baseDefinition(), metadata: bad },
+            })).rejects.toThrow(DwnErrorCode.ModulesConfigureInvalidMetadata);
+          }
+        });
+
+        it('should strip only top-level metadata in policy equality while preserving record types named "metadata"', async () => {
+          const alice = await TestDataGenerator.generatePersona();
+          const keyDeriver = TestDataGenerator.createModulePathKeyDeriver(alice.keyId, alice.encryptionKeyPair.privateJwk);
+
+          const plainV1: ModuleDefinition = {
+            module    : 'https://example.com/modules/media/v1',
+            published : true,
+            types     : {
+              photo    : { dataFormats: ['image/png'], encryptionRequired: true },
+              metadata : { dataFormats: ['application/json'] },
+            },
+            structure: {
+              photo: {
+                metadata: { $size: { max: 4096 } },
+              },
+            },
+          };
+          const withTopMeta: ModuleDefinition = {
+            ...plainV1,
+            metadata: { title: 'Media Library', description: 'Encrypted photos with metadata sidecars.' },
+          };
+          const withDifferentTopMeta: ModuleDefinition = {
+            ...plainV1,
+            metadata: { title: 'Photo Vault', agentGuidance: 'Display EXIF metadata alongside photos.' },
+          };
+          const withChangedNestedMetadataType: ModuleDefinition = {
+            ...plainV1,
+            structure: {
+              photo: {
+                metadata: { $size: { max: 8192 } },
+              },
+            },
+          };
+
+          const encryptedV1 = await Modules.deriveAndInjectPublicEncryptionKeys(plainV1, keyDeriver);
+          const encryptedWithMeta = await Modules.deriveAndInjectPublicEncryptionKeys(withTopMeta, keyDeriver);
+
+          // authoredModuleDefinitionsEqual ignores both encryption keys and top-level metadata
+          expect(authoredModuleDefinitionsEqual(plainV1, withTopMeta)).toBe(true);
+          expect(authoredModuleDefinitionsEqual(withTopMeta, withDifferentTopMeta)).toBe(true);
+          expect(authoredModuleDefinitionsEqual(encryptedV1, withDifferentTopMeta)).toBe(true);
+          // Nested record type named "metadata" IS part of policy and MUST NOT be stripped
+          expect(authoredModuleDefinitionsEqual(plainV1, withChangedNestedMetadataType)).toBe(false);
+
+          // enforcedModuleDefinitionsEqual ignores top-level metadata ONLY (preserves encryption keys)
+          expect(enforcedModuleDefinitionsEqual(plainV1, withTopMeta)).toBe(true);
+          expect(enforcedModuleDefinitionsEqual(encryptedV1, encryptedWithMeta)).toBe(true);
+          expect(enforcedModuleDefinitionsEqual(plainV1, encryptedV1)).toBe(false);
+          expect(enforcedModuleDefinitionsEqual(plainV1, withChangedNestedMetadataType)).toBe(false);
+
+          // authoredModuleDefinitionsExactEqual ignores encryption keys ONLY (preserves top-level metadata)
+          expect(authoredModuleDefinitionsExactEqual(plainV1, encryptedV1)).toBe(true);
+          expect(authoredModuleDefinitionsExactEqual(withTopMeta, encryptedWithMeta)).toBe(true);
+          expect(authoredModuleDefinitionsExactEqual(plainV1, withTopMeta)).toBe(false);
+          expect(authoredModuleDefinitionsExactEqual(withTopMeta, withDifferentTopMeta)).toBe(false);
         });
       });
     });

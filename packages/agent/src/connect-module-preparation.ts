@@ -393,11 +393,10 @@ export async function resolveConnectModulePreparationPlan(params: {
   const inferredProviderUris = new Set(permissionRequests
     .filter(request => request.permissionScopes.length === 0 && usedUris.has(request.moduleDefinition.module))
     .map(request => request.moduleDefinition.module));
+  const requestedDefinitionsByUri = collectRequestedModuleDefinitions(permissionRequests);
   if (usedUris.size === 0) {
     return { permissionRequests, inferredProviderUris };
   }
-
-  const requestedDefinitionsByUri = collectRequestedModuleDefinitions(permissionRequests);
   const installedDefinitionsByUri = new Map<string, DwnModuleDefinition | undefined>();
   const fetchInstalled = async (moduleUri: string): Promise<DwnModuleDefinition | undefined> => {
     if (installedDefinitionsByUri.has(moduleUri)) {
@@ -865,9 +864,14 @@ export async function prepareModule(
 
   // Install or upgrade locally, then reuse the freshly signed configure for
   // the fan-out; when local state is already current, fan out the stored
-  // configure entry instead of re-signing an identical one.
+  // configure entry instead of re-signing an identical one. On a missing-key
+  // upgrade, preserve the owner's installed definition (including its metadata)
+  // rather than substituting the requester's metadata.
+  const configureDefinition = setupStatus === 'upgrade' && installedDefinition !== undefined
+    ? copyAuthoredDefinition(installedDefinition)
+    : moduleDefinition;
   const configureMessage = setupStatus === 'install' || setupStatus === 'upgrade' || overridesLocalDefinition
-    ? await configureModuleLocally(selectedDid, agent, moduleDefinition)
+    ? await configureModuleLocally(selectedDid, agent, configureDefinition)
     : existingEntry;
 
   const endpointsNeedingConfigure = remoteStates

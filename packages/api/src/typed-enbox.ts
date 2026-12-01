@@ -63,6 +63,7 @@ import { resolveTypedModuleGraph } from './define-module.js';
 import { assertValidRecordWithin, compileRecordFilter, compileRecordQuery } from './record-query.js';
 import {
   authoredModuleDefinitionsEqual,
+  authoredModuleDefinitionsExactEqual,
   DateSort,
   FilterUtility,
   getTypeName,
@@ -78,6 +79,16 @@ import { installedModuleDefinitionsEqual, recordRepresentationsEqual } from './m
 
 const INITIAL_SUBSCRIPTION_OVERLAP_LIMIT = 1_000;
 const INITIAL_SUBSCRIPTION_PAGE_LIMIT = 100;
+
+/** Options for {@link TypedEnbox.configure}. */
+export type ConfigureModuleOptions = {
+  /**
+   * When `true`, re-configures the module if its top-level `metadata`
+   * (`title`, `description`, `agentGuidance`) differs from the currently
+   * installed definition even when enforced policy and encryption keys match.
+   */
+  updateMetadata?: boolean;
+};
 
 /** Resolves the decoded value type `T` for a given module path from a codec map. */
 export type DataForPath<
@@ -1143,7 +1154,7 @@ export class TypedEnbox<
    * console.log(status.code); // 202 (first install) or 200 (already installed)
    * ```
    */
-  public async configure(): Promise<DwnResponseStatus & { module?: Module }> {
+  public async configure(options?: ConfigureModuleOptions): Promise<DwnResponseStatus & { module?: Module }> {
     this._assertActive();
     await this.ensureDependenciesReady();
     if (this._dwn.isDelegate) {
@@ -1162,7 +1173,10 @@ export class TypedEnbox<
       const existing = modules[0];
       const encryptionKeysComplete = !this._requiresKeyAgreement
         || collectMissingKeyAgreementPaths(existing.definition).length === 0;
-      if (authoredModuleDefinitionsEqual(existing.definition, this._definition) && encryptionKeysComplete) {
+      const definitionMatches = options?.updateMetadata === true
+        ? authoredModuleDefinitionsExactEqual(existing.definition, this._definition)
+        : authoredModuleDefinitionsEqual(existing.definition, this._definition);
+      if (definitionMatches && encryptionKeysComplete) {
         this._configured = true;
         return { status: { code: 200, detail: 'OK' }, module: existing };
       }

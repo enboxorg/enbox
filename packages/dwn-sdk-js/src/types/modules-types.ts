@@ -10,6 +10,22 @@ export type ModulesConfigureDescriptor = {
   permissionGrantId?: string;
 };
 
+/**
+ * Optional non-normative descriptive metadata for a module.
+ * Ignored by DWN authorization, record validation, and policy equality.
+ */
+export type ModuleMetadata = {
+  /** Short human-readable display title (1–100 code points, single-line). */
+  title?: string;
+  /** Concise human-readable summary of what the module stores (1–500 code points, single-line). */
+  description?: string;
+  /**
+   * Untrusted domain documentation for AI/LLM builders describing record
+   * relationships, lifecycle conventions, and UX idioms (1–4000 code points).
+   */
+  agentGuidance?: string;
+};
+
 export type ModuleDefinition = {
   module: string;
   $keyAgreement?: ModuleKeyAgreement;
@@ -17,6 +33,11 @@ export type ModuleDefinition = {
    * Denotes if this Module Definition can be returned by unauthenticated or unauthorized `ModulesQuery`.
    */
   published: boolean;
+
+  /**
+   * Optional non-normative human and AI-agent descriptive metadata.
+   */
+  metadata?: ModuleMetadata;
 
   /**
    * Maps alias names to external module URIs that this module composes with.

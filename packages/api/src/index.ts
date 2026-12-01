@@ -101,3 +101,4 @@ export {
 } from '@enbox/agent';
 export type { DwnEndpointResolution } from '@enbox/dids';
 export { Time } from '@enbox/dwn-sdk-js';
+export type { ModuleMetadata } from '@enbox/dwn-sdk-js';
