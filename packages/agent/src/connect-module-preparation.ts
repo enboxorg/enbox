@@ -701,7 +701,7 @@ async function inspectRemoteModuleStates(
   selectedDid: string,
   agent: EnboxPlatformAgent,
   allowDefinitionOverride: boolean,
-): Promise<Array<{ dwnUrl: string; setupStatus: ModuleSetupStatus }>> {
+): Promise<Array<{ dwnUrl: string; setupStatus: ModuleSetupStatus; installedDefinition: DwnModuleDefinition | undefined }>> {
   const inspections = await mapConcurrentSettled(
     reachableReplies,
     MODULE_FANOUT_CONCURRENCY,
@@ -726,7 +726,7 @@ async function inspectRemoteModuleStates(
           `Module '${moduleDefinition.module}' conflicts with the latest definition or encryption keys on ${dwnUrl}.`,
         );
       }
-      return { dwnUrl, setupStatus };
+      return { dwnUrl, setupStatus, installedDefinition };
     },
   );
   return inspections.map(inspection => {
@@ -803,6 +803,26 @@ async function verifyEndpointsConverged(
   }
 }
 
+function selectConfigureDefinition(
+  setupStatus: ModuleSetupStatus,
+  installedDefinition: DwnModuleDefinition | undefined,
+  remoteStates: Array<{ setupStatus: ModuleSetupStatus; installedDefinition: DwnModuleDefinition | undefined }>,
+  requestedDefinition: DwnModuleDefinition,
+): DwnModuleDefinition {
+  if (setupStatus === 'upgrade' && installedDefinition !== undefined) {
+    return copyAuthoredDefinition(installedDefinition);
+  }
+  if (setupStatus === 'install') {
+    const existingRemote = remoteStates.find(
+      (state) => state.setupStatus === 'configured' || state.setupStatus === 'upgrade',
+    )?.installedDefinition;
+    if (existingRemote !== undefined) {
+      return copyAuthoredDefinition(existingRemote);
+    }
+  }
+  return requestedDefinition;
+}
+
 /**
  * Prepares one requested module on the provider's DWNs for the approval
  * ceremony. See the module JSDoc for the full contract.
@@ -864,12 +884,10 @@ export async function prepareModule(
 
   // Install or upgrade locally, then reuse the freshly signed configure for
   // the fan-out; when local state is already current, fan out the stored
-  // configure entry instead of re-signing an identical one. On a missing-key
-  // upgrade, preserve the owner's installed definition (including its metadata)
-  // rather than substituting the requester's metadata.
-  const configureDefinition = setupStatus === 'upgrade' && installedDefinition !== undefined
-    ? copyAuthoredDefinition(installedDefinition)
-    : moduleDefinition;
+  // configure entry instead of re-signing an identical one. Preserve the
+  // owner's existing installed definition (including its metadata) on
+  // missing-key upgrades or when a reachable remote already holds it.
+  const configureDefinition = selectConfigureDefinition(setupStatus, installedDefinition, remoteStates, moduleDefinition);
   const configureMessage = setupStatus === 'install' || setupStatus === 'upgrade' || overridesLocalDefinition
     ? await configureModuleLocally(selectedDid, agent, configureDefinition)
     : existingEntry;

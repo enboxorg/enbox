@@ -104,7 +104,6 @@ export type { PrivateKeySignerOptions } from './utils/private-key-signer.js';
 export {
   Modules,
   authoredModuleDefinitionsEqual,
-  authoredModuleDefinitionsExactEqual,
   enforcedModuleDefinitionsEqual,
   getRecordsWriteRoleIdentity,
   getRoleAudienceContextId,

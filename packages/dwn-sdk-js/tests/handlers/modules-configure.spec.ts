@@ -2739,7 +2739,15 @@ export function testModulesConfigureHandler(): void {
             author           : alice,
             moduleDefinition : v2,
           });
-          expect((await dwn.processMessage(alice.did, configureV2.message)).status.code).toBe(202);
+          const querySpy = sinon.spy(messageStore, 'query');
+          try {
+            expect((await dwn.processMessage(alice.did, configureV2.message)).status.code).toBe(202);
+            const recordRevalidationQueries = querySpy.getCalls().filter(call =>
+              (call.args[1] as Array<{ interface?: string }>).some(filter => filter.interface === DwnInterfaceName.Records));
+            expect(recordRevalidationQueries).toHaveLength(0);
+          } finally {
+            querySpy.restore();
+          }
 
           const queryMessageData = await TestDataGenerator.generateModulesQuery({
             author : alice,

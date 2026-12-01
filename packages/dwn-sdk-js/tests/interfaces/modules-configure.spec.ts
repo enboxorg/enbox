@@ -10,7 +10,6 @@ import { Time } from '../../src/utils/time.js';
 import { afterEach, describe, expect, it } from 'bun:test';
 import {
   authoredModuleDefinitionsEqual,
-  authoredModuleDefinitionsExactEqual,
   DwnErrorCode,
   DwnInterfaceName,
   DwnMethodName,
@@ -1260,9 +1259,34 @@ describe('ModulesConfigure', () => {
             definition: { ...baseDefinition(), metadata: 'not-an-object' as unknown as ModuleDefinition['metadata'] },
           })).rejects.toThrow(DwnErrorCode.SchemaValidatorFailure);
 
+          for (const nonObject of [null, []]) {
+            await expect(ModulesConfigure.create({
+              signer,
+              definition: { ...baseDefinition(), metadata: nonObject as unknown as ModuleDefinition['metadata'] },
+            })).rejects.toThrow(DwnErrorCode.SchemaValidatorFailure);
+          }
+
+          // Own `__proto__` from parsed JSON must remain an own property and be rejected by additionalProperties: false.
+          const protoPayload = JSON.parse('{"title":"Safe","__proto__":{"description":"Injected"}}');
+          await expect(ModulesConfigure.create({
+            signer,
+            definition: { ...baseDefinition(), metadata: protoPayload },
+          })).rejects.toThrow(DwnErrorCode.SchemaValidatorAdditionalPropertyNotAllowed);
+
+          // All-undefined metadata must also fail direct validateModuleDefinition() without going through create().
+          expect(() => ModulesConfigure.validateModuleDefinition({
+            ...baseDefinition(),
+            metadata: { title: undefined },
+          })).toThrow(DwnErrorCode.ModulesConfigureInvalidMetadata);
+
           await expect(ModulesConfigure.create({
             signer,
             definition: { ...baseDefinition(), metadata: { title: 'a'.repeat(101) } },
+          })).rejects.toThrow(DwnErrorCode.SchemaValidatorFailure);
+
+          await expect(ModulesConfigure.create({
+            signer,
+            definition: { ...baseDefinition(), metadata: { title: '😀'.repeat(101) } },
           })).rejects.toThrow(DwnErrorCode.SchemaValidatorFailure);
 
           await expect(ModulesConfigure.create({
@@ -1276,20 +1300,20 @@ describe('ModulesConfigure', () => {
           })).rejects.toThrow(DwnErrorCode.SchemaValidatorFailure);
         });
 
-        it('should accept exact maximum length bounds (100 / 500 / 4000)', async () => {
+        it('should accept exact maximum Unicode code-point length bounds (100 / 500 / 4000)', async () => {
           const alice = await TestDataGenerator.generatePersona();
           const configured = await ModulesConfigure.create({
             signer     : Jws.createSigner(alice),
             definition : {
               ...baseDefinition(),
               metadata: {
-                title         : 't'.repeat(100),
+                title         : '😀'.repeat(100),
                 description   : 'd'.repeat(500),
                 agentGuidance : 'g'.repeat(4000),
               },
             },
           });
-          expect(configured.message.descriptor.definition.metadata?.title).toHaveLength(100);
+          expect([...configured.message.descriptor.definition.metadata!.title!]).toHaveLength(100);
           expect(configured.message.descriptor.definition.metadata?.description).toHaveLength(500);
           expect(configured.message.descriptor.definition.metadata?.agentGuidance).toHaveLength(4000);
         });
@@ -1367,11 +1391,11 @@ describe('ModulesConfigure', () => {
           expect(enforcedModuleDefinitionsEqual(plainV1, encryptedV1)).toBe(false);
           expect(enforcedModuleDefinitionsEqual(plainV1, withChangedNestedMetadataType)).toBe(false);
 
-          // authoredModuleDefinitionsExactEqual ignores encryption keys ONLY (preserves top-level metadata)
-          expect(authoredModuleDefinitionsExactEqual(plainV1, encryptedV1)).toBe(true);
-          expect(authoredModuleDefinitionsExactEqual(withTopMeta, encryptedWithMeta)).toBe(true);
-          expect(authoredModuleDefinitionsExactEqual(plainV1, withTopMeta)).toBe(false);
-          expect(authoredModuleDefinitionsExactEqual(withTopMeta, withDifferentTopMeta)).toBe(false);
+          // authoredModuleDefinitionsEqual(..., { includeMetadata: true }) ignores encryption keys ONLY (preserves top-level metadata)
+          expect(authoredModuleDefinitionsEqual(plainV1, encryptedV1, { includeMetadata: true })).toBe(true);
+          expect(authoredModuleDefinitionsEqual(withTopMeta, encryptedWithMeta, { includeMetadata: true })).toBe(true);
+          expect(authoredModuleDefinitionsEqual(plainV1, withTopMeta, { includeMetadata: true })).toBe(false);
+          expect(authoredModuleDefinitionsEqual(withTopMeta, withDifferentTopMeta, { includeMetadata: true })).toBe(false);
         });
       });
     });

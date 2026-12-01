@@ -1670,6 +1670,33 @@ describe('generateModuleCode()', () => {
     expect(code).toContain('"private-note" : recordCodecs.text(),');
     expect(code).toContain('hero_image     : recordCodecs.bytes("image/png"),');
   });
+
+  it('should preserve top-level metadata including multiline agentGuidance in generated definitions', async () => {
+    const definition = {
+      module    : 'https://example.com/modules/metadata-codegen',
+      published : true,
+      metadata  : {
+        title         : 'Field Notes',
+        description   : 'Markdown notes with optional tags.',
+        agentGuidance : 'Render a list + editor.\nSupport instant search.',
+      },
+      types: {
+        note: { dataFormats: ['text/markdown'] },
+      },
+      structure: {
+        note: {},
+      },
+    };
+
+    const { code } = await generateModuleCode(definition, {
+      schemasDir : SCHEMAS_DIR,
+      moduleName : 'FieldNotes',
+    });
+
+    expect(code).toContain('metadata');
+    expect(code).toContain('"Field Notes"');
+    expect(code).toContain('"Render a list + editor.\\nSupport instant search."');
+  });
 });
 
 // ---------------------------------------------------------------------------

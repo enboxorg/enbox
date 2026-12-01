@@ -806,11 +806,13 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
   }
 
   private static validateMetadata(metadata: ModuleMetadata): void {
+    let hasField = false;
     for (const field of ['title', 'description', 'agentGuidance'] as const) {
-      const value = metadata[field];
+      const value = Object.hasOwn(metadata, field) ? metadata[field] : undefined;
       if (value === undefined) {
         continue;
       }
+      hasField = true;
 
       if (value.trim().length === 0) {
         throw new DwnError(
@@ -825,6 +827,13 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
           `module metadata '${field}' contains disallowed control characters.`
         );
       }
+    }
+
+    if (!hasField) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidMetadata,
+        'module metadata must define at least one field.'
+      );
     }
   }
 
@@ -845,20 +854,6 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     return usesCopy;
   }
 
-  private static cloneMetadata(metadata: unknown): unknown {
-    if (!ModulesConfigure.isRecord(metadata)) {
-      return metadata;
-    }
-
-    const cleaned: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(metadata)) {
-      if (value !== undefined) {
-        cleaned[key] = value;
-      }
-    }
-    return cleaned;
-  }
-
   private static normalizeDefinition(definition: ModuleDefinition): ModuleDefinition {
     // Deep clone types and normalize schema URLs to avoid mutating the caller's nested objects
     const typesCopy: ModuleDefinition['types'] = {};
@@ -872,13 +867,16 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
 
     const usesCopy = ModulesConfigure.normalizeUses(definition.uses);
     const { metadata, ...rest } = definition;
+    const metadataCopy = ModulesConfigure.isRecord(metadata)
+      ? Object.fromEntries(Object.entries(metadata).filter(([ , value ]) => value !== undefined)) as ModuleMetadata
+      : metadata;
 
     return {
       ...rest,
       module : normalizeModuleUrl(definition.module),
       types  : typesCopy,
       ...(usesCopy !== undefined && { uses: usesCopy }),
-      ...(metadata !== undefined && { metadata: ModulesConfigure.cloneMetadata(metadata) as ModuleMetadata }),
+      ...(metadata !== undefined && { metadata: metadataCopy }),
     };
   }
 }

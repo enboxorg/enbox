@@ -213,6 +213,36 @@ describe('Followed context attached modules', () => {
     expect(applyReplicatedMessage.secondCall.args).toEqual([root.sourceDid, consumer]);
     expect(processRequest.calledOnce).toBe(true);
 
+    // A newer local metadata-only refresh with matching enforced policy/keys still satisfies admission,
+    // while an enforced-policy mismatch is still rejected.
+    const consumerWithNewerMetadata = {
+      ...consumer,
+      descriptor: {
+        ...consumer.descriptor,
+        definition: {
+          ...consumer.descriptor.definition,
+          metadata: { title: 'Realtime Notes v2' },
+        },
+      },
+    };
+    applyReplicatedMessage.resetHistory();
+    applyReplicatedMessage.resetBehavior();
+    applyReplicatedMessage.resolves({ kind: 'Applied' });
+    processRequest.resetBehavior();
+    processRequest.resolves({ reply: { status: { code: 200 }, entries: [consumerWithNewerMetadata] } });
+    await expect(engine['admitFollowedModule'](root, prepared, undefined)).resolves.toBeUndefined();
+
+    const consumerWithDifferentPolicy = {
+      ...consumer,
+      descriptor: {
+        ...consumer.descriptor,
+        definition: { ...consumer.descriptor.definition, published: false },
+      },
+    };
+    processRequest.resolves({ reply: { status: { code: 200 }, entries: [consumerWithDifferentPolicy] } });
+    await expect(engine['admitFollowedModule'](root, prepared, undefined))
+      .rejects.toThrow('the verified consumer configuration is not active in the local replica');
+
     applyReplicatedMessage.resetHistory();
     applyReplicatedMessage.resetBehavior();
     applyReplicatedMessage.resolves({ kind: 'Invalid' });

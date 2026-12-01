@@ -432,5 +432,11 @@ describe('ModuleReadinessApi', () => {
     expect(installedModuleDefinitionsEqual(withMetaV1, withMetaV2)).toBe(true);
     expect(installedModuleDefinitionsEqual(undefined, withMetaV1)).toBe(false);
     expect(installedModuleDefinitionsEqual(undefined, undefined)).toBe(true);
+
+    const withKeyAgreement: ModuleDefinition = {
+      ...withMetaV1,
+      $keyAgreement: { publicKeyJwk: { kty: 'OKP', crv: 'X25519', x: 'hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo' } },
+    };
+    expect(installedModuleDefinitionsEqual(withMetaV1, withKeyAgreement)).toBe(false);
   });
 });

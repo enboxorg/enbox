@@ -5,8 +5,8 @@ import type { GenericMessage, MessagesQueryReply, MessagesQueryReplyEntry, Messa
 
 import { CryptoUtils } from '@enbox/crypto';
 import { Level } from 'level';
-import { BroadcastChannelWakePublisher, DwnError, DwnInterfaceName, DwnMethodName, Encoder, Message, Records, resolveModuleRoleScope } from '@enbox/dwn-sdk-js';
-import { canonicalJsonStringify, MAX_TIMER_DELAY_MS, parseDurationInMilliseconds, runSerializedByKey, runWithCrossContextLock, sleep } from '@enbox/common';
+import { BroadcastChannelWakePublisher, DwnError, DwnInterfaceName, DwnMethodName, Encoder, enforcedModuleDefinitionsEqual, Message, Records, resolveModuleRoleScope } from '@enbox/dwn-sdk-js';
+import { MAX_TIMER_DELAY_MS, parseDurationInMilliseconds, runSerializedByKey, runWithCrossContextLock, sleep } from '@enbox/common';
 import { RateLimitError, SubscriptionHandlerTerminalError } from '@enbox/dwn-clients';
 
 import type { EnboxPlatformAgent } from './types/agent.js';
@@ -1621,8 +1621,9 @@ export class SyncEngineLevel implements SyncEngine {
       messageParams : { filter: { module: prepared.module } },
     });
     const expected = prepared.configurations.find(message => message.descriptor.definition.module === prepared.module)!;
-    if (reply.status.code !== 200 || canonicalJsonStringify(reply.entries?.[0]?.descriptor.definition) !==
-        canonicalJsonStringify(expected.descriptor.definition)) {
+    const activeDefinition = reply.entries?.[0]?.descriptor.definition;
+    if (reply.status.code !== 200 || activeDefinition === undefined
+        || !enforcedModuleDefinitionsEqual(activeDefinition, expected.descriptor.definition)) {
       throw new Error('SyncEngineLevel: the verified consumer configuration is not active in the local replica.');
     }
     if (hasSupersededDependency) {

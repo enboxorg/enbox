@@ -182,4 +182,4 @@ export type {
 // Common DWN primitives for record queries, permission scopes, and module
 // typing (from @enbox/dwn-sdk-js).
 export { DateSort, DwnInterfaceName, DwnMethodName } from '@enbox/dwn-sdk-js';
-export type { ModuleActionRule, ModuleDefinition, ModuleMetadata } from '@enbox/dwn-sdk-js';
+export type { ModuleActionRule, ModuleDefinition } from '@enbox/dwn-sdk-js';

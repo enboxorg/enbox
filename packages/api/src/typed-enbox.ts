@@ -63,7 +63,6 @@ import { resolveTypedModuleGraph } from './define-module.js';
 import { assertValidRecordWithin, compileRecordFilter, compileRecordQuery } from './record-query.js';
 import {
   authoredModuleDefinitionsEqual,
-  authoredModuleDefinitionsExactEqual,
   DateSort,
   FilterUtility,
   getTypeName,
@@ -1135,15 +1134,17 @@ export class TypedEnbox<
   /**
    * Configures (installs) this module on the local DWN.
    *
-   * If the module is already installed with an identical definition,
-   * this is a no-op and returns the existing module with status `200`.
-   * If the definition has changed (e.g. new types, modified structure),
-   * the module is re-configured with the updated definition and returns
-   * status `202`.
+   * If the module is already installed with an identical authored policy,
+   * this is a no-op and returns the existing module with status `200`
+   * (preserving existing top-level `metadata` unless `options.updateMetadata`
+   * is `true`). If the definition has changed (e.g. new types, modified
+   * structure), the module is re-configured with the updated definition and
+   * returns status `202`.
    *
    * Record operations prepare the module automatically. Call this method
    * directly only when the application needs the installation result first.
    *
+   * @param options - Optional configuration flags (ignored for delegate sessions).
    * @returns The DWN response status and the installed module object.
    *
    * @example
@@ -1173,9 +1174,9 @@ export class TypedEnbox<
       const existing = modules[0];
       const encryptionKeysComplete = !this._requiresKeyAgreement
         || collectMissingKeyAgreementPaths(existing.definition).length === 0;
-      const definitionMatches = options?.updateMetadata === true
-        ? authoredModuleDefinitionsExactEqual(existing.definition, this._definition)
-        : authoredModuleDefinitionsEqual(existing.definition, this._definition);
+      const definitionMatches = authoredModuleDefinitionsEqual(existing.definition, this._definition, {
+        includeMetadata: options?.updateMetadata === true,
+      });
       if (definitionMatches && encryptionKeysComplete) {
         this._configured = true;
         return { status: { code: 200, detail: 'OK' }, module: existing };

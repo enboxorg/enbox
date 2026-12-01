@@ -850,6 +850,22 @@ describe('connect module preparation — composed modules', () => {
     expect(configures).toHaveLength(1);
     const configuredDef = (configures[0].args[0] as { messageParams: { definition: DwnModuleDefinition } }).messageParams.definition;
     expect(configuredDef.metadata).toEqual(installedWithMeta.metadata);
+
+    // On a fresh/unsynced local DWN where a remote endpoint already has the
+    // module installed, local installation also preserves the remote owner's metadata.
+    const freshLocal = stubAgent({
+      installed    : undefined,
+      endpoints    : ['https://dwn-a.example/'],
+      remoteBefore : { ...installedEncryptedModule, metadata: installedWithMeta.metadata },
+      remoteAfter  : { ...installedEncryptedModule, metadata: installedWithMeta.metadata },
+    });
+
+    await prepareModule('did:example:owner', freshLocal.agent, requestedWithDifferentMeta);
+
+    const freshConfigures = configureCalls(freshLocal.processDwnRequest);
+    expect(freshConfigures).toHaveLength(1);
+    const freshDef = (freshConfigures[0].args[0] as { messageParams: { definition: DwnModuleDefinition } }).messageParams.definition;
+    expect(freshDef.metadata).toEqual(installedWithMeta.metadata);
   });
 
   it('should reject duplicate module URIs in resolveConnectModulePreparationPlan even without uses dependencies', async () => {

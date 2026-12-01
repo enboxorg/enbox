@@ -90,22 +90,25 @@ function stripTopLevelModuleMetadata(definition: ModuleDefinition): Omit<ModuleD
   return policy;
 }
 
-/** Whether two module definitions have the same authored policy (ignoring encryption keys and top-level metadata). */
-export function authoredModuleDefinitionsEqual(left: ModuleDefinition, right: ModuleDefinition): boolean {
-  return canonicalJsonStringify(stripModuleEncryptionMetadata(stripTopLevelModuleMetadata(left)))
-    === canonicalJsonStringify(stripModuleEncryptionMetadata(stripTopLevelModuleMetadata(right)));
+/**
+ * Whether two module definitions have the same authored policy (ignoring encryption keys).
+ * Top-level `metadata` is ignored by default; pass `{ includeMetadata: true }` to compare it too.
+ */
+export function authoredModuleDefinitionsEqual(
+  left: ModuleDefinition,
+  right: ModuleDefinition,
+  options?: { includeMetadata?: boolean },
+): boolean {
+  const prepare = (definition: ModuleDefinition): unknown => stripModuleEncryptionMetadata(
+    options?.includeMetadata === true ? definition : stripTopLevelModuleMetadata(definition),
+  );
+  return canonicalJsonStringify(prepare(left)) === canonicalJsonStringify(prepare(right));
 }
 
 /** Whether two module definitions have the same enforced policy and encryption keys (ignoring top-level metadata). */
 export function enforcedModuleDefinitionsEqual(left: ModuleDefinition, right: ModuleDefinition): boolean {
   return canonicalJsonStringify(stripTopLevelModuleMetadata(left))
     === canonicalJsonStringify(stripTopLevelModuleMetadata(right));
-}
-
-/** Whether two module definitions have the same authored policy and top-level metadata (ignoring encryption keys). */
-export function authoredModuleDefinitionsExactEqual(left: ModuleDefinition, right: ModuleDefinition): boolean {
-  return canonicalJsonStringify(stripModuleEncryptionMetadata(left))
-    === canonicalJsonStringify(stripModuleEncryptionMetadata(right));
 }
 
 /**
