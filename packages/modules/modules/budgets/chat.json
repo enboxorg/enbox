@@ -1,0 +1,26 @@
+{
+  "summary": "Planned spending limits per category, repeating monthly or for a fixed period. Actual spending goes to Expenses.",
+  "targets": [
+    {
+      "path": "budget",
+      "utterance": "Keep my food spending to $1,200 a month.",
+      "distinguish": "Default to a monthly repeating budget in the user’s currency rather than asking. A single limit is the budget’s own limit; several category limits are allocations. A bill names a separate obligation, and spending already done goes to Expenses."
+    },
+    {
+      "path": "budget/allocation",
+      "utterance": "Cap January dining out at 150 euros.",
+      "distinguish": "Select the existing budget, or create a monthly one first. A limit alone records no payment; actual spending goes to Expenses."
+    }
+  ],
+  "hints": {
+    "keywords": [
+      "budget",
+      "spending limit",
+      "allocate",
+      "expenses",
+      "monthly spending",
+      "spending plan"
+    ],
+    "sensitive": true
+  }
+}

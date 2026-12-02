@@ -1,0 +1,95 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://enbox.id/modules/expenses/v1/schemas/expense",
+  "title": "ExpenseData",
+  "description": "Money the user spent, as they reported it.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "What the money was spent on, in the user's words."
+    },
+    "amount": {
+      "$ref": "#/definitions/expenseMoney"
+    },
+    "spentOn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 10,
+      "format": "date",
+      "description": "The day the money was spent."
+    },
+    "category": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "description": "A spending category such as groceries or transport. Reuse budget allocation names so spending can be compared with a budget."
+    },
+    "merchant": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "The shop, service or person that was paid."
+    },
+    "paymentMethod": {
+      "type": "string",
+      "enum": [
+        "cash",
+        "card",
+        "bank-transfer",
+        "mobile-payment",
+        "other"
+      ],
+      "description": "How it was paid."
+    },
+    "account": {
+      "$ref": "#/definitions/expenseRecordReference"
+    },
+    "receipt": {
+      "$ref": "#/definitions/expenseRecordReference"
+    },
+    "transaction": {
+      "$ref": "#/definitions/expenseRecordReference"
+    },
+    "notes": {
+      "$ref": "https://enbox.id/schemas/common/note-text/v1"
+    },
+    "source": {
+      "$ref": "#/definitions/expenseSource"
+    },
+    "labels": {
+      "$ref": "https://enbox.id/schemas/common/labels/v1"
+    }
+  },
+  "required": [
+    "description",
+    "amount",
+    "spentOn"
+  ],
+  "examples": [
+    {
+      "description": "Dinner with Sam",
+      "amount": {
+        "amount": "42.50",
+        "currency": "USD"
+      },
+      "spentOn": "2026-01-15",
+      "category": "Dining out",
+      "merchant": "Corner Bistro"
+    }
+  ],
+  "definitions": {
+    "expenseMoney": {
+      "$ref": "https://enbox.id/schemas/common/money/v1"
+    },
+    "expenseRecordReference": {
+      "$ref": "https://enbox.id/schemas/common/record-reference/v1"
+    },
+    "expenseSource": {
+      "$ref": "https://enbox.id/schemas/common/provenance/v1"
+    }
+  }
+}

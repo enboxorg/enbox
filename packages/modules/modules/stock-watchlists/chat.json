@@ -1,0 +1,37 @@
+{
+  "summary": "Watchlists of stocks to follow, one record per ticker, with reasons and target prices.",
+  "targets": [
+    {
+      "path": "watchlist/stock",
+      "utterance": "Keep track of XYZ, GOOG, KDP, TGT, NFLX and NVDA for me.",
+      "distinguish": "One stock record per ticker, saved inside the chosen watchlist (create one named watchlist first if the user has none). Never create a watchlist named after a ticker, and never infer shares or cost basis."
+    },
+    {
+      "path": "watchlist",
+      "utterance": "Create a watchlist named Dividend research.",
+      "distinguish": "Only for a list the user names or asks for. Tickers go inside a watchlist as stocks."
+    }
+  ],
+  "hints": {
+    "keywords": [
+      "watchlist",
+      "track these stocks",
+      "stock ticker",
+      "follow this stock"
+    ],
+    "sensitive": false,
+    "sensitiveFields": [
+      "reason",
+      "targetPrice",
+      "research"
+    ],
+    "publicLookupFields": [
+      "symbol",
+      "exchange",
+      "isin",
+      "name",
+      "currency",
+      "assetClass"
+    ]
+  }
+}
