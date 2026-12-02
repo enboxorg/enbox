@@ -3,7 +3,7 @@ import type { DataEncodedRecordsWriteMessage } from '../types/records-types.js';
 import type { MessageSigner } from '../types/signer.js';
 import type { ValidationStateReader } from '../types/validation-state-reader.js';
 import type {
-  ModuleActionRule, ModuleDefinition, ModuleRuleSet, ModulesConfigureDescriptor,
+  ModuleActionRule, ModuleDefinition, ModuleMetadata, ModuleRuleSet, ModulesConfigureDescriptor,
   ModulesConfigureMessage, ModuleTypes, ModuleUses
 } from '../types/modules-types.js';
 
@@ -114,10 +114,15 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
   ): void {
     validateModuleDefinitionSchema(definition);
     ModulesConfigure.validateReservedEncryptionControlPath(definition);
-    const { module, types, uses } = definition;
+    const { module, metadata, types, uses } = definition;
 
     // validate module url
     validateModuleUrlNormalized(module);
+
+    // validate optional descriptive metadata
+    if (metadata !== undefined) {
+      ModulesConfigure.validateMetadata(metadata);
+    }
 
     // validate schema url normalized
     for (const typeName in types) {
@@ -784,39 +789,94 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     return parsed;
   }
 
-  private static normalizeDefinition(definition: ModuleDefinition): ModuleDefinition {
-    // Deep clone types to avoid mutating the caller's nested objects
-    const typesCopy: ModuleDefinition['types'] = {};
-    for (const typeName in definition.types) {
-      typesCopy[typeName] = { ...definition.types[typeName] };
+  private static hasDisallowedControlChar(value: string, allowMultiline: boolean): boolean {
+    for (const char of value) {
+      const code = char.codePointAt(0)!;
+      if (allowMultiline && (code === 0x09 || code === 0x0A || code === 0x0D)) {
+        continue;
+      }
+      if (code <= 0x1F || code === 0x7F) {
+        return true;
+      }
+      if (!allowMultiline && (code === 0x2028 || code === 0x2029)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static validateMetadata(metadata: ModuleMetadata): void {
+    let hasField = false;
+    for (const field of ['title', 'description', 'agentGuidance'] as const) {
+      const value = Object.hasOwn(metadata, field) ? metadata[field] : undefined;
+      if (value === undefined) {
+        continue;
+      }
+      hasField = true;
+
+      if (value.trim().length === 0) {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigureInvalidMetadata,
+          `module metadata '${field}' must contain at least one non-whitespace character.`
+        );
+      }
+
+      if (ModulesConfigure.hasDisallowedControlChar(value, field === 'agentGuidance')) {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigureInvalidMetadata,
+          `module metadata '${field}' contains disallowed control characters.`
+        );
+      }
     }
 
-    // Normalize schema url
-    for (const typeName in typesCopy) {
-      const schema = typesCopy[typeName].schema;
-      if (schema !== undefined) {
-        typesCopy[typeName].schema = normalizeSchemaUrl(schema);
-      }
+    if (!hasField) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidMetadata,
+        'module metadata must define at least one field.'
+      );
+    }
+  }
+
+  private static normalizeUses(uses: ModuleDefinition['uses']): ModuleDefinition['uses'] {
+    if (uses === undefined) {
+      return undefined;
     }
 
     // Normalize `uses` module URLs (skip invalid URLs — they will be caught by validateUses)
-    let usesCopy: ModuleDefinition['uses'];
-    if (definition.uses !== undefined) {
-      usesCopy = {};
-      for (const alias in definition.uses) {
-        try {
-          usesCopy[alias] = normalizeModuleUrl(definition.uses[alias]);
-        } catch {
-          usesCopy[alias] = definition.uses[alias];
-        }
+    const usesCopy: Record<string, string> = {};
+    for (const alias in uses) {
+      try {
+        usesCopy[alias] = normalizeModuleUrl(uses[alias]);
+      } catch {
+        usesCopy[alias] = uses[alias];
       }
     }
+    return usesCopy;
+  }
+
+  private static normalizeDefinition(definition: ModuleDefinition): ModuleDefinition {
+    // Deep clone types and normalize schema URLs to avoid mutating the caller's nested objects
+    const typesCopy: ModuleDefinition['types'] = {};
+    for (const typeName in definition.types) {
+      const typeCopy = { ...definition.types[typeName] };
+      if (typeCopy.schema !== undefined) {
+        typeCopy.schema = normalizeSchemaUrl(typeCopy.schema);
+      }
+      typesCopy[typeName] = typeCopy;
+    }
+
+    const usesCopy = ModulesConfigure.normalizeUses(definition.uses);
+    const { metadata, ...rest } = definition;
+    const metadataCopy = ModulesConfigure.isRecord(metadata)
+      ? Object.fromEntries(Object.entries(metadata).filter(([ , value ]) => value !== undefined)) as ModuleMetadata
+      : metadata;
 
     return {
-      ...definition,
+      ...rest,
       module : normalizeModuleUrl(definition.module),
       types  : typesCopy,
       ...(usesCopy !== undefined && { uses: usesCopy }),
+      ...(metadata !== undefined && { metadata: metadataCopy }),
     };
   }
 }

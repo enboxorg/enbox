@@ -1,11 +1,16 @@
-import type { ResolvedModuleNode } from '@enbox/dwn-sdk-js';
+import type { ModuleDefinition, ResolvedModuleNode } from '@enbox/dwn-sdk-js';
 
-import { canonicalJsonStringify } from '@enbox/common';
-import { lexicographicalCompare } from '@enbox/dwn-sdk-js';
+import { enforcedModuleDefinitionsEqual, lexicographicalCompare } from '@enbox/dwn-sdk-js';
 
-/** Deterministic equality for module definitions, including runtime encryption keys. */
-export function installedModuleDefinitionsEqual(left: unknown, right: unknown): boolean {
-  return canonicalJsonStringify(left) === canonicalJsonStringify(right);
+/** Deterministic equality for installed module definitions, including runtime encryption keys and ignoring top-level metadata. */
+export function installedModuleDefinitionsEqual(
+  left: ModuleDefinition | undefined,
+  right: ModuleDefinition | undefined,
+): boolean {
+  if (left === undefined || right === undefined) {
+    return left === right;
+  }
+  return enforcedModuleDefinitionsEqual(left, right);
 }
 
 /** Whether two resolved record nodes have the same wire representation, owning module/path, and ancestor chain. */

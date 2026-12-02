@@ -1,8 +1,7 @@
 import type { DataStore } from '../types/data-store.js';
-import type { GenericMessageReply } from '../types/message-types.js';
-import type { ProgressToken } from '../types/subscriptions.js';
 import type { RecordsWriteMessage } from '../types/records-types.js';
 import type { ValidationStateReader } from '../types/validation-state-reader.js';
+import type { GenericMessage, GenericMessageReply } from '../types/message-types.js';
 import type { HandlerDependencies, MethodHandler } from '../types/method-handler.js';
 import type { ModuleDefinition, ModulesConfigureMessage } from '../types/modules-types.js';
 
@@ -20,7 +19,7 @@ import { resolveModuleGraph } from '../core/module-graph.js';
 import { StorageController } from '../store/storage-controller.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
-import { getRuleSetAtPath, getTypeName } from '../utils/modules.js';
+import { enforcedModuleDefinitionsEqual, getRuleSetAtPath, getTypeName } from '../utils/modules.js';
 import { validateImportedModuleContracts, validateModuleUpgrade } from '../core/module-upgrade.js';
 
 type StoredInitialWriteConfigValidity = 'valid' | 'invalid' | 'unknown';
@@ -116,42 +115,55 @@ export class ModulesConfigureHandler implements MethodHandler {
     }
 
     // Historical imports validate their own governing-time graph, never today's dependents.
-    const incomingMessageIsNewest = newestMessage === undefined || await Message.isNewer(message, newestMessage);
+    const previousNewest = newestMessage;
+    const incomingMessageIsNewest = previousNewest === undefined || await Message.isNewer(message, previousNewest);
     if (incomingMessageIsNewest) {
       try {
-        await this.validateActiveConfiguration(tenant, message.descriptor.definition, newestMessage?.descriptor.definition);
+        await this.validateActiveConfiguration(tenant, message.descriptor.definition, previousNewest?.descriptor.definition);
       } catch (error) {
         return messageReplyFromError(error, 400);
       }
       newestMessage = message;
     }
 
-    // write the incoming message to DB if incoming message is newest
-    let messageReply: GenericMessageReply;
-    let position: ProgressToken | undefined;
-    if (incomingMessageIsNewest) {
-      const indexes = ModulesConfigureHandler.constructIndexes(modulesConfigure, true);
+    // write the incoming message to DB
+    const indexes = ModulesConfigureHandler.constructIndexes(modulesConfigure, incomingMessageIsNewest);
+    const { position } = await this.deps.messageStore.put(tenant, message, indexes);
+    const messageReply: GenericMessageReply = {
+      status: { code: 202, detail: 'Accepted' },
+      position,
+    };
 
-      const putResult = await this.deps.messageStore.put(tenant, message, indexes);
-      position = putResult.position;
+    await this.demoteHistoricalConfigurations(tenant, existingMessages, newestMessage);
 
-      messageReply = {
-        status: { code: 202, detail: 'Accepted' },
-        position,
-      };
-    } else {
-      // incoming message is older — still store it as a historical version (not the latest)
-      const indexes = ModulesConfigureHandler.constructIndexes(modulesConfigure, false);
-
-      const putResult = await this.deps.messageStore.put(tenant, message, indexes);
-      position = putResult.position;
-
-      messageReply = {
-        status: { code: 202, detail: 'Accepted' },
-        position,
-      };
+    // A latest-only metadata refresh preserves enforced policy and encryption keys verbatim
+    // and cannot invalidate any existing stored records.
+    if (!ModulesConfigureHandler.isMetadataOnlyLatestUpdate(incomingMessageIsNewest, previousNewest, message)) {
+      await this.purgeRecordsInvalidatedByModuleConfig(
+        tenant,
+        message.descriptor.definition.module,
+        prefetchedRecordsWrites,
+      );
     }
 
+    return messageReply;
+  };
+
+  private static isMetadataOnlyLatestUpdate(
+    incomingMessageIsNewest: boolean,
+    previousNewest: ModulesConfigureMessage | undefined,
+    incomingMessage: ModulesConfigureMessage,
+  ): boolean {
+    return incomingMessageIsNewest
+      && previousNewest !== undefined
+      && enforcedModuleDefinitionsEqual(previousNewest.descriptor.definition, incomingMessage.descriptor.definition);
+  }
+
+  private async demoteHistoricalConfigurations(
+    tenant: string,
+    existingMessages: GenericMessage[],
+    newestMessage: ModulesConfigureMessage | undefined,
+  ): Promise<void> {
     // re-index previously-latest messages as no longer the latest base state.
     for (const existingMessage of existingMessages) {
       if (existingMessage !== newestMessage) {
@@ -160,15 +172,7 @@ export class ModulesConfigureHandler implements MethodHandler {
         );
       }
     }
-
-    await this.purgeRecordsInvalidatedByModuleConfig(
-      tenant,
-      message.descriptor.definition.module,
-      prefetchedRecordsWrites,
-    );
-
-    return messageReply;
-  };
+  }
 
   /** Demote stored metadata without parsing or revalidating a retained historical definition. */
   private async markConfigurationHistorical(tenant: string, message: ModulesConfigureMessage): Promise<void> {

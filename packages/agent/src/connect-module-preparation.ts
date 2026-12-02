@@ -393,11 +393,10 @@ export async function resolveConnectModulePreparationPlan(params: {
   const inferredProviderUris = new Set(permissionRequests
     .filter(request => request.permissionScopes.length === 0 && usedUris.has(request.moduleDefinition.module))
     .map(request => request.moduleDefinition.module));
+  const requestedDefinitionsByUri = collectRequestedModuleDefinitions(permissionRequests);
   if (usedUris.size === 0) {
     return { permissionRequests, inferredProviderUris };
   }
-
-  const requestedDefinitionsByUri = collectRequestedModuleDefinitions(permissionRequests);
   const installedDefinitionsByUri = new Map<string, DwnModuleDefinition | undefined>();
   const fetchInstalled = async (moduleUri: string): Promise<DwnModuleDefinition | undefined> => {
     if (installedDefinitionsByUri.has(moduleUri)) {
@@ -702,7 +701,7 @@ async function inspectRemoteModuleStates(
   selectedDid: string,
   agent: EnboxPlatformAgent,
   allowDefinitionOverride: boolean,
-): Promise<Array<{ dwnUrl: string; setupStatus: ModuleSetupStatus }>> {
+): Promise<Array<{ dwnUrl: string; setupStatus: ModuleSetupStatus; installedDefinition: DwnModuleDefinition | undefined }>> {
   const inspections = await mapConcurrentSettled(
     reachableReplies,
     MODULE_FANOUT_CONCURRENCY,
@@ -727,7 +726,7 @@ async function inspectRemoteModuleStates(
           `Module '${moduleDefinition.module}' conflicts with the latest definition or encryption keys on ${dwnUrl}.`,
         );
       }
-      return { dwnUrl, setupStatus };
+      return { dwnUrl, setupStatus, installedDefinition };
     },
   );
   return inspections.map(inspection => {
@@ -804,6 +803,26 @@ async function verifyEndpointsConverged(
   }
 }
 
+function selectConfigureDefinition(
+  setupStatus: ModuleSetupStatus,
+  installedDefinition: DwnModuleDefinition | undefined,
+  remoteStates: Array<{ setupStatus: ModuleSetupStatus; installedDefinition: DwnModuleDefinition | undefined }>,
+  requestedDefinition: DwnModuleDefinition,
+): DwnModuleDefinition {
+  if (setupStatus === 'upgrade' && installedDefinition !== undefined) {
+    return copyAuthoredDefinition(installedDefinition);
+  }
+  if (setupStatus === 'install') {
+    const existingRemote = remoteStates.find(
+      (state) => state.setupStatus === 'configured' || state.setupStatus === 'upgrade',
+    )?.installedDefinition;
+    if (existingRemote !== undefined) {
+      return copyAuthoredDefinition(existingRemote);
+    }
+  }
+  return requestedDefinition;
+}
+
 /**
  * Prepares one requested module on the provider's DWNs for the approval
  * ceremony. See the module JSDoc for the full contract.
@@ -865,9 +884,12 @@ export async function prepareModule(
 
   // Install or upgrade locally, then reuse the freshly signed configure for
   // the fan-out; when local state is already current, fan out the stored
-  // configure entry instead of re-signing an identical one.
+  // configure entry instead of re-signing an identical one. Preserve the
+  // owner's existing installed definition (including its metadata) on
+  // missing-key upgrades or when a reachable remote already holds it.
+  const configureDefinition = selectConfigureDefinition(setupStatus, installedDefinition, remoteStates, moduleDefinition);
   const configureMessage = setupStatus === 'install' || setupStatus === 'upgrade' || overridesLocalDefinition
-    ? await configureModuleLocally(selectedDid, agent, moduleDefinition)
+    ? await configureModuleLocally(selectedDid, agent, configureDefinition)
     : existingEntry;
 
   const endpointsNeedingConfigure = remoteStates

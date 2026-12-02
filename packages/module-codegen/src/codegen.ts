@@ -14,7 +14,7 @@
  */
 
 import type { JSONSchema4 } from 'json-schema';
-import type { ModuleDefinition, ResolvedModuleGraph } from '@enbox/dwn-sdk-js';
+import type { ModuleDefinition, ModuleMetadata, ResolvedModuleGraph } from '@enbox/dwn-sdk-js';
 
 import type { JsonSchema, SchemaResolution } from './schema-resolver.js';
 
@@ -33,6 +33,7 @@ export type ModuleDefinitionInput = {
   types: Record<string, ModuleTypeInput>;
   structure: Record<string, unknown>;
   published?: boolean;
+  metadata?: ModuleMetadata;
   uses?: Record<string, string>;
   [key: string]: unknown;
 };

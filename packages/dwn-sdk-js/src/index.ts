@@ -15,7 +15,7 @@ export type { RecordedValidationRead } from './core/recording-validation-state-r
 export { RecordingValidationStateReader } from './core/recording-validation-state-reader.js';
 export type { MessagesFilter, MessagesQueryDescriptor, MessagesQueryMessage, MessagesQueryReply, MessagesQueryReplyEntry, MessagesReadMessage, MessagesReadReply, MessagesReadReplyEntry, MessagesReadDescriptor, MessagesSubscribeDescriptor, MessagesSubscribeMessage, MessagesSubscribeReply, MessagesSubscribeMessageOptions } from './types/messages-types.js';
 export type { GT, LT, Filter, FilterValue, KeyValues, EqualFilter, OneOfFilter, RangeFilter, RangeCriterion, PaginationCursor, QueryOptions, RangeValue, StartsWithFilter, SubtreeFilter } from './types/query-types.js';
-export type { ModulesConfigureDescriptor, ModuleDefinition, ModuleTypes, ModuleRuleSet, ModulesQueryFilter, ModulesConfigureMessage, ModulesQueryMessage, ModulesQueryReply, ModuleActionRule, ModuleDeliveryStrategy, ModuleKeyAgreement, ModulesQueryDescriptor, ModuleRecordLimitDefinition, ModuleSizeDefinition, ModuleTagsDefinition, ModuleTagSchema, ModuleType, ModuleUses } from './types/modules-types.js';
+export type { ModulesConfigureDescriptor, ModuleDefinition, ModuleMetadata, ModuleTypes, ModuleRuleSet, ModulesQueryFilter, ModulesConfigureMessage, ModulesQueryMessage, ModulesQueryReply, ModuleActionRule, ModuleDeliveryStrategy, ModuleKeyAgreement, ModulesQueryDescriptor, ModuleRecordLimitDefinition, ModuleSizeDefinition, ModuleTagsDefinition, ModuleTagSchema, ModuleType, ModuleUses } from './types/modules-types.js';
 export type { DataEncodedRecordsWriteMessage, RecordsCountDescriptor, RecordsCountMessage, RecordsCountReply, RecordsDeleteMessage, RecordsFilter, RecordsQueryMessage, RecordsQueryReply, RecordsQueryReplyEntry, RecordsReadMessage, RecordsReadReply, RecordsReadReplicationSupportEntry, RecordsSubscribeDescriptor, RecordsSubscribeMessage, RecordsSubscribeReply, RecordsWriteDescriptor, RecordsWriteTags, RecordsWriteTagValue, RecordsWriteMessage, RecordsWriteSignaturePayload, RecordsDeleteDescriptor, RecordsQueryDescriptor, RecordsReadDescriptor, RecordsSubscribeMessageOptions, RecordsWriteMessageOptions, InternalRecordsWriteMessage, RecordEvent, RecordsWriteTagsFilter } from './types/records-types.js';
 export type { GeneralJws, SignatureEntry } from './types/jws-types.js';
 export { authenticate } from './core/auth.js';
@@ -104,6 +104,7 @@ export type { PrivateKeySignerOptions } from './utils/private-key-signer.js';
 export {
   Modules,
   authoredModuleDefinitionsEqual,
+  enforcedModuleDefinitionsEqual,
   getRecordsWriteRoleIdentity,
   getRoleAudienceContextId,
   getRoleContextPrefix,

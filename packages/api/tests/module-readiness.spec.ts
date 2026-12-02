@@ -416,4 +416,27 @@ describe('ModuleReadinessApi', () => {
       graphB.nodesByDeclaredPath.get('note')!,
     )).toBe(true);
   });
+
+  it('should treat local and hosted definitions with identical policy/keys but different metadata as equal in installedModuleDefinitionsEqual', async () => {
+    const { installedModuleDefinitionsEqual } = await import('../src/module-definition-utils.js');
+    const base: ModuleDefinition = {
+      module    : 'https://example.com/modules/readiness-meta',
+      published : true,
+      types     : { note: { dataFormats: ['text/plain'] } },
+      structure : { note: {} },
+    };
+    const withMetaV1: ModuleDefinition = { ...base, metadata: { title: 'Notes v1' } };
+    const withMetaV2: ModuleDefinition = { ...base, metadata: { title: 'Notes v2', agentGuidance: 'Searchable list.' } };
+
+    expect(installedModuleDefinitionsEqual(base, withMetaV1)).toBe(true);
+    expect(installedModuleDefinitionsEqual(withMetaV1, withMetaV2)).toBe(true);
+    expect(installedModuleDefinitionsEqual(undefined, withMetaV1)).toBe(false);
+    expect(installedModuleDefinitionsEqual(undefined, undefined)).toBe(true);
+
+    const withKeyAgreement: ModuleDefinition = {
+      ...withMetaV1,
+      $keyAgreement: { publicKeyJwk: { kty: 'OKP', crv: 'X25519', x: 'hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo' } },
+    };
+    expect(installedModuleDefinitionsEqual(withMetaV1, withKeyAgreement)).toBe(false);
+  });
 });
