@@ -1,4 +1,4 @@
-import type { ModuleActionRule, ModuleDefinition, ModuleRuleSet, ModuleType } from '@enbox/dwn-sdk-js';
+import type { ModuleActionRule, ModuleDefinition, ModuleMetadata, ModuleRuleSet, ModuleType } from '@enbox/dwn-sdk-js';
 
 import { ModulesConfigure, resolveModuleGraph } from '@enbox/dwn-sdk-js';
 
@@ -7,6 +7,8 @@ import { assertModulePath, assertRoleReference } from './roles.js';
 export type AttachModuleDefinitionOptions = {
   module: string;
   source: ModuleDefinition;
+  /** Optional descriptive metadata for the generated definition; `addModuleAttachment` preserves `source.metadata` when omitted. */
+  metadata?: ModuleMetadata;
   /** One concrete source root; owner-local sibling state is deliberately excluded. */
   root: string;
   provider: ModuleDefinition;
@@ -122,9 +124,11 @@ function buildAttachment(options: AttachModuleDefinitionOptions, includeSource: 
       throw new TypeError(`attachModuleDefinition: unused or unknown source role '${role}'.`);
     }
   }
+  const metadata = options.metadata ?? (includeSource ? source.metadata : undefined);
   const definition: ModuleDefinition = {
     module    : options.module,
     published : includeSource ? source.published : true,
+    ...(metadata === undefined ? {} : { metadata: structuredClone(metadata) }),
     uses,
     types     : includeSource ? structuredClone(source.types) : types,
     structure : { ...(includeSource ? structuredClone(source.structure) : {}), [attachment]: { $ref: `${alias}:${parentPath}`, [root]: subtree } },

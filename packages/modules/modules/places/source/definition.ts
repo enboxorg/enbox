@@ -5,7 +5,12 @@ import { roleDefinition } from '../../../src/authoring/roles.js';
 export const definition = {
   module    : 'https://enbox.id/modules/places/v1',
   published : true,
-  types     : {
+  metadata  : {
+    title         : 'Places',
+    description   : 'Saved places, public venues, addresses, and geographic coordinates.',
+    agentGuidance : 'Stores reusable place records (`place`) with clean standard street addresses or "Venue Name, City, State" in `address.formatted` (placing directions, pavilion commentary, or entry tips in `notes`), plus exact `coordinates` (`{ latitude, longitude }`). Referenced by Events and Trips via `place: { recordId, moduleUri: "https://enbox.id/modules/places/v1", modulePath: "place", contextId }`; prefer stored `coordinates` from linked Place records before geocoding.',
+  },
+  types: {
     place: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

@@ -3,6 +3,7 @@ import type { RecordCodec, TypedModule } from '@enbox/api';
 
 import { DidJwk } from '@enbox/dids';
 import { Ed25519 } from '@enbox/crypto';
+import { ModulesConfigure } from '@enbox/dwn-sdk-js';
 import { RecordValidationError } from '@enbox/api';
 import { resolveTypedModuleGraph } from '@enbox/api/advanced';
 import { describe, expect, it } from 'bun:test';
@@ -80,6 +81,10 @@ describe('standard module catalog', () => {
         expect(definition).toEqual(authored.definition);
         expect(entry.definition).toEqual(definition);
         expect(entry.examples).toEqual(examples);
+        expect(() => ModulesConfigure.validateModuleDefinition(definition, { requireKeyAgreement: false })).not.toThrow();
+        expect(definition.metadata?.title?.trim().length).toBeGreaterThan(0);
+        expect(definition.metadata?.description?.trim().length).toBeGreaterThan(0);
+        expect(definition.metadata?.agentGuidance?.trim().length).toBeGreaterThan(0);
         const catalog = JSON.parse(await readFile(new URL('catalog.json', base), 'utf8'));
         expect(entry.capture).toEqual(catalog.capture);
         expect(entry.capture.identity.length).toBeGreaterThan(0);

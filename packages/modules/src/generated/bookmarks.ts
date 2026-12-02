@@ -182,7 +182,13 @@ export type ViewerData = Record<string, never>;
 export const BookmarksDefinition = {
   published : true,
   module    : 'https://enbox.id/modules/bookmarks/v1',
-  types     : {
+  metadata  : {
+    title       : 'Bookmarks',
+    description : 'A URL or DWN record the user wants to revisit.',
+    agentGuidance:
+      'Save references and reading intent; organize existing bookmarks with folder entries. Match the saved URL or tenant-relative record target and the user\'s selected bookmark. Use Recipes when the user supplies the recipe itself. A DID-relative record link keeps its owner context. Out of scope: The contents of the linked document or an authorization grant to it.',
+  },
+  types: {
     bookmark: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

@@ -1,6 +1,11 @@
 {
   "module": "https://enbox.id/modules/groceries/v1",
   "published": true,
+  "metadata": {
+    "title": "Groceries",
+    "description": "Food and household consumables the user wants to buy for a shopping trip.",
+    "agentGuidance": "Record shopping intent, then update purchase state when known; link purchases and pantry items instead of copying their histories. Match the selected list and item, including quantity/variant distinctions. Prepare one item per stated product under the selected list. Already owned quantities belong to Pantry. Create a list only for an explicit new list or a confirmed choice of parent. Use the selected Collaboration space and the parent record at this path. Keep independent and household instances separate when resolving a match. Out of scope: Existing pantry inventory or an aspirational gift wishlist."
+  },
   "uses": {
     "collaboration": "https://enbox.id/modules/collaboration/v1"
   },

@@ -92,7 +92,13 @@ export type ViewerData = Record<string, never>;
 export const FilesDefinition = {
   published : true,
   module    : 'https://enbox.id/modules/files/v1',
-  types     : {
+  metadata  : {
+    title       : 'Files',
+    description : 'Private file identity and encrypted content revisions.',
+    agentGuidance:
+      'Store encrypted content revisions and update currentContent deliberately; verify its target and parent when resolving it. Use the file upload or revision workflow with actual bytes. Link an existing file from its receipt, credential evidence or document record when appropriate. Match the selected file identity and known content digest; filenames alone are not unique. Out of scope: Copying a linked file merely because another module references it.',
+  },
+  types: {
     file: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

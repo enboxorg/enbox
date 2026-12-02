@@ -7,7 +7,12 @@ import { withCollaborationSpace } from '../../with-collaboration-space.js';
 const independent = {
   module    : 'https://enbox.id/modules/tasks/v1',
   published : true,
-  types     : {
+  metadata  : {
+    title         : 'Tasks',
+    description   : 'An action the user intends to complete, including a deadline or reminder.',
+    agentGuidance : 'Maintain actionable state and shared checklists; keep private reminders and pinning in owner-local state. Match the selected task record, project and intended action. Use Events for a scheduled occurrence. Resolve relative dates in the user’s timezone before preparing the record. Resolve the existing task record ID and store the alert in the user’s private state. A client schedules delivery. Use the selected Collaboration space and the parent record at this path. Keep independent and household instances separate when resolving a match. Out of scope: A calendar appointment or habit check-in as the same task fact.',
+  },
+  types: {
     task: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

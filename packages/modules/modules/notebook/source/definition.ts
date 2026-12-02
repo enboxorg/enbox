@@ -5,7 +5,12 @@ import { roleDefinition } from '../../../src/authoring/roles.js';
 export const definition = {
   module    : 'https://enbox.id/modules/notebook/v1',
   published : true,
-  types     : {
+  metadata  : {
+    title         : 'Notebook',
+    description   : 'Editable pages, collaborative text updates and attachments compatible with notesd.',
+    agentGuidance : 'Update owner-managed page metadata and append @enbox/crdt frames; use the notesd attachment envelope for page-owned files. Open or create the selected notebook page and encode its body as a CRDT update. Use the page attachment envelope for page-owned files. Match the existing notebook and stable page record ID. Out of scope: A second flat note format or raw Markdown in the delta path; Structured items such as amounts, dates, contacts or tasks; save them to their own collections.',
+  },
+  types: {
     notebook: {
       schema             : 'https://enbox.id/schemas/notebook/v1/notebook',
       dataFormats        : ['application/json'],

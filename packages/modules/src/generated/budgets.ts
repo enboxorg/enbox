@@ -180,7 +180,13 @@ export type ViewerData = Record<string, never>;
 export const BudgetsDefinition = {
   published : true,
   module    : 'https://enbox.id/modules/budgets/v1',
-  types     : {
+  metadata  : {
+    title       : 'Budgets',
+    description : 'Planned spending limits per category, repeating monthly or for a fixed period. Actual spending goes to Expenses.',
+    agentGuidance:
+      'Maintain planned limits; reconcile actual spending from linked accounts and ledger records. Match the selected budget period and currency. Default to a monthly repeating budget in the user’s currency rather than asking. A single limit is the budget’s own limit; several category limits are allocations. A bill names a separate obligation, and spending already done goes to Expenses. Select the existing budget, or create a monthly one first. A limit alone records no payment; actual spending goes to Expenses. Out of scope: Recorded spending that belongs in Transactions.',
+  },
+  types: {
     budget: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

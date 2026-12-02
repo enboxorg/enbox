@@ -8,7 +8,13 @@ export type { ProfileData, LinkData, AvatarData, HeroData } from '../profile-cod
 export const ProfileDefinition = {
   module    : 'https://identity.foundation/modules/profile',
   published : true,
-  types     : {
+  metadata  : {
+    title       : 'Profile',
+    description : 'Self-published identity profile, avatar and hero images, and external links.',
+    agentGuidance:
+      'Stores the owner’s public profile (displayName, bio, tagline, location, website, pronouns) as a singleton at `profile`, with singleton binary images at `profile/avatar` and `profile/hero` and external links at `profile/link`. All paths are publicly readable; confirm public visibility before updating. Private notes or contact details for other people belong in Contacts rather than Profile.',
+  },
+  types: {
     profile : { dataFormats: ['application/json'], schema: 'https://identity.foundation/schemas/profile/profile' },
     link    : { dataFormats: ['application/json'], schema: 'https://identity.foundation/schemas/profile/link' },
     avatar  : { dataFormats: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] },

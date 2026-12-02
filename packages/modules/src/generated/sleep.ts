@@ -80,7 +80,13 @@ export type SessionSource = {
 export const SleepDefinition = {
   published : true,
   module    : 'https://enbox.id/modules/sleep/v1',
-  types     : {
+  metadata  : {
+    title       : 'Sleep',
+    description : 'Reported or measured sleep intervals, duration and quality.',
+    agentGuidance:
+      'Record actual sleep intervals and supplied quality observations. Match the observed sleep interval and source. Resolve dates across midnight. A bedtime goal or alarm is distinct from an observed interval. Out of scope: A bedtime goal as an observed sleep session.',
+  },
+  types: {
     session: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

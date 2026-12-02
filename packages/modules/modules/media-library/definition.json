@@ -1,6 +1,11 @@
 {
   "module": "https://enbox.id/modules/media-library/v1",
   "published": true,
+  "metadata": {
+    "title": "Media Library",
+    "description": "Personal books, film, TV, podcasts, music and games; library intent, reading or playback progress, highlights and reviews on the selected edition or episode.",
+    "agentGuidance": "Capture a stated library choice on the selected work, series or episode. Append observed consumption and dated progress to that item. Attach personal notes, quotes and reviews to their source. Resolve the selected edition or release using its type and qualified identifiers. A title can denote a book, movie, soundtrack or game. Scope a podcast GUID or TV episode number to its actual series. Choose the identifiable book edition, film, album, song, or game release. A saved web article belongs to Bookmarks. Out of scope: A web article saved by URL belongs in Bookmarks. A purchase or physical copy has independent evidence in Purchases and Belongings; A discussion of a book or a recommendation question alone establishes no intent, consumption session or rating."
+  },
   "types": {
     "work": {
       "schema": "https://enbox.id/modules/media-library/v1/schemas/work",

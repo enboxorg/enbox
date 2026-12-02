@@ -157,7 +157,13 @@ export type ProgressSource = {
 export const GoalsDefinition = {
   published : true,
   module    : 'https://enbox.id/modules/goals/v1',
-  types     : {
+  metadata  : {
+    title       : 'Goals',
+    description : 'A desired measurable outcome with a horizon or progress measure.',
+    agentGuidance:
+      'Maintain intended outcomes and append observed progress with evidence. Match the user\'s selected outcome and time horizon. An actual run is a workout. A recurring practice is a habit. Out of scope: A single scheduled task or an unsupported claim of progress.',
+  },
+  types: {
     goal: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

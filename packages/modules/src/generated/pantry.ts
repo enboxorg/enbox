@@ -206,7 +206,13 @@ export type ViewerData = Record<string, never>;
 export const PantryDefinition = {
   published : true,
   module    : 'https://enbox.id/modules/pantry/v1',
-  types     : {
+  metadata  : {
+    title       : 'Pantry',
+    description : 'Food actually on hand, where it is stored and observed stock changes.',
+    agentGuidance:
+      'Maintain stock and append observed stock changes; link purchase evidence. Match the storage context and actual stock item/batch. Resolve the pantry. Buying intent belongs to Groceries. Select the actual stock item. A planned meal does not consume stock. Out of scope: A needed grocery item as stock already available.',
+  },
+  types: {
     pantry: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

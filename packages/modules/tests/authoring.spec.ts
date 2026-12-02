@@ -268,13 +268,28 @@ describe('realtime authoring', () => {
   };
 
   it('keeps advertisements owner-managed and session writes author-scoped in declared role order', () => {
-    const definition = realtimeDefinition(options);
+    const metadata = { title: 'Live Session', description: 'Realtime editing rendezvous.' };
+    const definition = realtimeDefinition({ ...options, metadata });
+    expect(definition.metadata).toEqual(metadata);
     const graph = resolveModuleGraph(definition, (id): ModuleDefinition | undefined => (id === provider.module ? provider : undefined), {
       requireKeyAgreement: false,
     });
     expect(graph.nodesByDeclaredPath.get('space/live')!.actions.every((action): boolean => action.rule.can.join() === 'read')).toBe(true);
     expect(graph.nodesByDeclaredPath.get('space/live/session')!.actions[0].rule.can).toEqual(['create', 'delete', 'read']);
     expect(graph.nodesByDeclaredPath.get('space/live/session')!.actions[2].rule.can).toEqual(['read']);
+
+    const withMetaSource: ModuleDefinition = { ...source, metadata: { title: 'Source', description: 'Source description.' } };
+    const attached = addModuleAttachment({
+      source       : withMetaSource,
+      root         : 'list',
+      provider,
+      parentPath   : 'space',
+      alias        : 'shared-space',
+      attachment   : 'space',
+      roleBindings : { 'list/editor': ['space/admin', 'space/editor'], 'list/viewer': ['space/viewer'] },
+      rootActions  : [{ role: 'shared-space:space/viewer', can: ['read'] }],
+    });
+    expect(attached.metadata).toEqual(withMetaSource.metadata);
   });
 
   it('rejects invalid roots, duplicate roles, and writers without read access', () => {

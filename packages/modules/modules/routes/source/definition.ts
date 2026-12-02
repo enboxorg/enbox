@@ -5,7 +5,12 @@ import { roleDefinition } from '../../../src/authoring/roles.js';
 export const definition = {
   module    : 'https://enbox.id/modules/routes/v1',
   published : true,
-  types     : {
+  metadata  : {
+    title         : 'Routes',
+    description   : 'Planned paths and waypoints, and separate recorded tracks.',
+    agentGuidance : 'Keep planned geometry/waypoints and observed tracks distinct, linking places and workouts. Match the selected route and distinct recorded track occurrence. A named route describes a path; a single destination belongs to Places. Select the route and link the place when known. Use recorded positions or source geometry. Link a workout when the user also logged exercise. Out of scope: A planned route as an actual journey or workout.',
+  },
+  types: {
     route: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

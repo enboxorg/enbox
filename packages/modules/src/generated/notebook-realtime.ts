@@ -48,7 +48,13 @@ export type SessionData = {
 export const NotebookRealtimeDefinition = {
   published : true,
   module    : 'https://enbox.id/modules/notebook-realtime/v1',
-  uses      : {
+  metadata  : {
+    title       : 'Notebook Realtime',
+    description : 'Live editing sessions attached to an existing notebook page.',
+    agentGuidance:
+      'The owner maintains rendezvous metadata; authorized writers create their own peer-session records. Open live editing for an existing Notebook page. Reuse its membership and generate session keys through the realtime client. Use the existing Notebook page context; the advertisement is a singleton projection. Out of scope: Treating transient realtime state as the durable note body or a session peerKey as a private key.',
+  },
+  uses: {
     notebook: 'https://enbox.id/modules/notebook/v1',
   },
   types: {

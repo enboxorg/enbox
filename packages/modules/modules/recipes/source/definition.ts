@@ -5,7 +5,12 @@ import { roleDefinition } from '../../../src/authoring/roles.js';
 export const definition = {
   module    : 'https://enbox.id/modules/recipes/v1',
   published : true,
-  types     : {
+  metadata  : {
+    title         : 'Recipes',
+    description   : 'A recipe with supplied ingredients and instructions.',
+    agentGuidance : 'Maintain ingredients and instructions; keep authored variations, plans and eating observations distinct. Match the selected recipe or source identity and the intended variation. A request for recipe ideas expresses no personal recipe. Store a URL alone as a bookmark. Out of scope: A meal plan or consumption log as a new recipe.',
+  },
+  types: {
     recipe: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

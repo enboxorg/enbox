@@ -1133,7 +1133,14 @@ export type ReviewAddress = {
 export const IdentityDocumentsDefinition = {
   published : true,
   module    : 'https://enbox.id/modules/identity-documents/v1',
-  types     : {
+  metadata  : {
+    title: 'Identity Documents',
+    description:
+      'Personal government IDs, including driving licences, passports and national or state ID cards. Store one issuance, its reported fields, and the evidence behind them.',
+    agentGuidance:
+      'Link source scans, retain extraction attempts, and record review/corrections before treating fields as reviewed. Match a selected issuance using kind, issuer and the reviewed document number. A renewal can have a new number or validity period. Ask before replacing a prior issuance when the match is ambiguous. Match the person’s document issuance; use documentType=drivers-licence for a licence. Vehicle registration identifies a vehicle. Prepare scan-derived fields for review. Out of scope: Vehicle plate and registration details describe the vehicle. Signed credentials and presentations belong in Credentials; A photo alone supplies evidence. Record user review separately from issuer verification.',
+  },
+  types: {
     document: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

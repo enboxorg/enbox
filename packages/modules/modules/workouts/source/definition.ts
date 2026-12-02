@@ -3,7 +3,12 @@ import type { ModuleDefinition } from '@enbox/dwn-sdk-js';
 export const definition = {
   module    : 'https://enbox.id/modules/workouts/v1',
   published : true,
-  types     : {
+  metadata  : {
+    title         : 'Workouts',
+    description   : 'Exercise actually performed and explicitly created training routines.',
+    agentGuidance : 'Keep reusable routines and actual exercise observations distinct, linking route data. Match the actual workout occurrence and selected routine. A training goal and an intended workout do not establish a session. A reusable routine is distinct from an observed workout. Out of scope: A routine or scheduled exercise as completed activity.',
+  },
+  types: {
     routine: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

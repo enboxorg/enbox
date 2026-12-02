@@ -6,7 +6,7 @@ import { ModuleTestWorld } from './utils/module-test-world.js';
 import { readFile } from 'node:fs/promises';
 import { recordCodecs } from '@enbox/api';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { DataStream, RecordsDelete, RecordsRead, RecordsWrite } from '@enbox/dwn-sdk-js';
+import { authoredModuleDefinitionsEqual, DataStream, RecordsDelete, RecordsRead, RecordsWrite } from '@enbox/dwn-sdk-js';
 import { exampleValue, expectExample, recordData } from './utils/record-examples.js';
 import { NotebookCatalog, NotebookCodecs, NotebookDefinition } from '../src/notebook.js';
 import { NotebookRealtimeCodecs, NotebookRealtimeDefinition } from '../src/notebook-realtime.js';
@@ -19,8 +19,8 @@ describe('notesd interoperability', () => {
   it('preserves the executable notesd v1 wire definitions at the pinned source commit', async () => {
     const fixture = JSON.parse(await readFile(new URL('./fixtures/notesd-notebook-v1.json', import.meta.url), 'utf8'));
     expect(fixture.commit).toBe('377645c881b0d1a86710130957cc5d583b249c8f');
-    expect(NotebookDefinition).toEqual(fixture.notebook);
-    expect(NotebookRealtimeDefinition).toEqual(fixture.realtime);
+    expect(authoredModuleDefinitionsEqual(NotebookDefinition, fixture.notebook)).toBe(true);
+    expect(authoredModuleDefinitionsEqual(NotebookRealtimeDefinition, fixture.realtime)).toBe(true);
     expect(NotebookCodecs.attachment.maxEncodedBytesFor(50_000_000)).toBe(fixture.attachmentMaxBytes);
   });
 

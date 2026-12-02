@@ -557,7 +557,13 @@ export type CheckInSource = {
 export const HabitsDefinition = {
   published : true,
   module    : 'https://enbox.id/modules/habits/v1',
-  types     : {
+  metadata  : {
+    title       : 'Habits',
+    description : 'An explicitly tracked repeating practice and its actual check-ins.',
+    agentGuidance:
+      'Maintain the habit schedule and record actual check-ins, linking the intended goal. Match the selected recurring practice and check-in date. One-off actions go to Tasks. Resolve the habit and date. Repetition alone is insufficient evidence of completion. Out of scope: Inferring completion because a recurring task or reminder exists.',
+  },
+  types: {
     habit: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,
