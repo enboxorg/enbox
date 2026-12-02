@@ -5,7 +5,12 @@ import { roleDefinition } from '../../../src/authoring/roles.js';
 export const definition = {
   module    : 'https://enbox.id/modules/stock-watchlists/v2',
   published : true,
-  types     : {
+  metadata  : {
+    title         : 'Stock Watchlists',
+    description   : 'Watchlists of stocks to follow, one record per ticker, with reasons and target prices.',
+    agentGuidance : 'Stores named `watchlist` containers with one nested `watchlist/stock` record per ticker symbol and optional `watchlist/stock/note` research notes. Tracking or watching ticker symbols maps to watchlist interests rather than owned holdings—preserve literal symbols without inventing company names or assuming share counts or cost basis, and omit creating a new watchlist container unless the user names one. Ticker symbols and exchange fields are public identifiers suitable for live quote lookups; owned positions belong in Investment Holdings.',
+  },
+  types: {
     watchlist: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

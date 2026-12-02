@@ -146,7 +146,13 @@ export type ViewerData = Record<string, never>;
 export const MealPlansDefinition = {
   published : true,
   module    : 'https://enbox.id/modules/meal-plans/v1',
-  uses      : {
+  metadata  : {
+    title       : 'Meal Plans',
+    description : 'Meals the user plans to serve on specified dates and meal slots.',
+    agentGuidance:
+      'Plan meals and link recipes; record consumption in Food Diary and shopping intent in Groceries. Match the selected plan, date and meal slot. Select the meal plan and confirm the intended date. Actual consumption goes to Food Diary. Use the selected Collaboration space and the parent record at this path. Keep independent and household instances separate when resolving a match. Out of scope: An eating observation or pantry stock change.',
+  },
+  uses: {
     collaboration: 'https://enbox.id/modules/collaboration/v1',
   },
   types: {

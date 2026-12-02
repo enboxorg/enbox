@@ -111,7 +111,13 @@ export type ViewerData = Record<string, never>;
 export const BelongingsDefinition = {
   published : true,
   module    : 'https://enbox.id/modules/belongings/v1',
-  types     : {
+  metadata  : {
+    title       : 'Belongings',
+    description : 'A particular physical item owned by the user, with serial, manufacturer and ownership details.',
+    agentGuidance:
+      'Maintain ownership and common item identity here; attach device, vehicle, warranty and maintenance records to this item. Match the selected physical item; serial numbers identify a manufacturer-specific item, not a product model. A product the user might buy goes to Shopping Wishlists. Repairs and vehicle registration refer back to the existing item. Out of scope: An unpurchased wish or a second copy of device/vehicle identity.',
+  },
+  types: {
     item: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

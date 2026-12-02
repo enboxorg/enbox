@@ -3,7 +3,12 @@ import type { ModuleDefinition } from '@enbox/dwn-sdk-js';
 export const definition = {
   module    : 'https://enbox.id/modules/credentials/v1',
   published : true,
-  types     : {
+  metadata  : {
+    title         : 'Credentials',
+    description   : 'Issuer-secured credential artifacts, verification history and holder-authorized presentations.',
+    agentGuidance : 'Preserve issuer-secured bytes; record verification and disclosure decisions separately from editable metadata. Open the credential wallet to receive native issuer-secured bytes, verify a credential, or approve a specific presentation. An ID scan goes to Identity Documents. Match native credential identifier, issuer, format and the selected immutable artifact. Out of scope: Creating a verifiable credential from OCR fields or a user assertion.',
+  },
+  types: {
     credential: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

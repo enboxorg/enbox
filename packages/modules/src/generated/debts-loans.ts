@@ -144,7 +144,13 @@ export type RepaymentSource = {
 export const DebtsLoansDefinition = {
   published : true,
   module    : 'https://enbox.id/modules/debts-loans/v1',
-  types     : {
+  metadata  : {
+    title       : 'Debts and Loans',
+    description : 'Individual borrowing and lending agreements, repayment terms and actual repayments.',
+    agentGuidance:
+      'Maintain terms and repayment evidence, linking actual transactions. Match the agreement and counterparties; similar amounts do not identify the same loan. The agreement describes who owes whom. A ledger movement requires independent account details. Select the loan; link a known transaction when appropriate. Distinguish money received from an instalment that is only due. Out of scope: Treating a planned repayment as a completed transfer.',
+  },
+  types: {
     loan: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

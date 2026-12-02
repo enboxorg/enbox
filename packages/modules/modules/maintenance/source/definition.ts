@@ -3,7 +3,12 @@ import type { ModuleDefinition } from '@enbox/dwn-sdk-js';
 export const definition = {
   module    : 'https://enbox.id/modules/maintenance/v1',
   published : true,
-  uses      : {
+  metadata  : {
+    title         : 'Maintenance',
+    description   : 'Planned maintenance and performed service on an existing belonging.',
+    agentGuidance : 'Keep plans and performed services distinct; record repairs once here for any asset kind. Resolve the existing Belongings item and the service occurrence. Resolve the asset. A future service belongs to a plan and cannot establish a repair. Use the selected vehicle’s Belongings item as parent. Out of scope: A duplicate device-specific repair record or a scheduled service marked as performed.',
+  },
+  uses: {
     belongings: 'https://enbox.id/modules/belongings/v1',
   },
   types: {

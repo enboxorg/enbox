@@ -1,6 +1,11 @@
 {
   "module": "https://enbox.id/modules/flashcards/v1",
   "published": true,
+  "metadata": {
+    "title": "Flashcards",
+    "description": "Study prompts, answer cards, deck membership and observed review history.",
+    "agentGuidance": "Maintain cards and deck references; append study reviews under the user's private study state. Match the selected card and deck membership; text alone need not identify a unique card. Store the supplied prompt and answer. A learning outcome or course schedule belongs to Goals or Learning Plans. Use a deck only when the user wants a reusable set of cards. Resolve the card and the destination deck before saving membership. Out of scope: Duplicating learning goals or converting a review attempt into a new card."
+  },
   "types": {
     "card": {
       "dataFormats": [

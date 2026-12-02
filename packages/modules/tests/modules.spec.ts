@@ -47,8 +47,9 @@ describe('@enbox/modules', () => {
 
   describe('ProfileModule', () => {
     it('matches the wallet-pinned Profile definition and published payload schemas', async () => {
-      // DAG-CBOR CIDs of the definition and schemas in the released @enbox/modules@0.2.124 tarball.
-      expect(await Cid.computeCid(ProfileDefinition)).toBe('bafyreiciwptfpkneykqwwateeokujvmnelv2joxhy2ntarpzl6dbvlzeki');
+      // DAG-CBOR CIDs of the policy definition (excluding non-normative top-level metadata) and schemas in @enbox/modules@0.2.124.
+      const { metadata: _metadata, ...policyProfile } = ProfileDefinition;
+      expect(await Cid.computeCid(policyProfile)).toBe('bafyreiciwptfpkneykqwwateeokujvmnelv2joxhy2ntarpzl6dbvlzeki');
       expect(await Cid.computeCid(ProfileSchemas.profile)).toBe('bafyreie5esj2qpzlvw5xjked6y4knjl2aaxmcdolrn6gszggq3zt2spjbi');
       expect(await Cid.computeCid(ProfileSchemas.link)).toBe('bafyreifwubtd2gijhq7kbafksuobkrqdg7po26giksxouup3jn7trnrx34');
     });

@@ -466,7 +466,13 @@ export type CommunicationRecordReference = {
 export const PreferencesDefinition = {
   published : false,
   module    : 'https://identity.foundation/modules/preferences',
-  types     : {
+  metadata  : {
+    title       : 'Preferences',
+    description : 'Wallet and user settings for theme, locale, privacy, notifications, food, travel, communication, and accessibility.',
+    agentGuidance:
+      'Stores private owner-only preference singletons at `theme`, `locale`, encrypted `privacy`, `accessibility`, `food`, `travel`, and `communication`, plus per-channel `notification` records (requiring a `channel` DWN tag). Store explicit stated preferences only; notification preferences describe desired behavior without scheduling delivery, and allergies, actual meals, flight seats, or contact addresses belong in their own domain modules.',
+  },
+  types: {
     theme: {
       dataFormats        : ['application/json'],
       encryptionRequired : false,

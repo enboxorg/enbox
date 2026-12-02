@@ -5,7 +5,12 @@ import { roleDefinition } from '../../../src/authoring/roles.js';
 export const definition = {
   module    : 'https://enbox.id/modules/personal-projects/v1',
   published : true,
-  types     : {
+  metadata  : {
+    title         : 'Personal Projects',
+    description   : 'A named personal undertaking with a stated outcome and milestones.',
+    agentGuidance : 'Maintain project intent and milestones; link existing Tasks and other resources. Match the selected project and milestone. A single next action goes to Tasks. Resolve the existing project and link any dependent tasks. Out of scope: Duplicating task bodies inside milestone lists.',
+  },
+  types: {
     project: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

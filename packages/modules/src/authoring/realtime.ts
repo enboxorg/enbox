@@ -1,4 +1,4 @@
-import type { ModuleDefinition } from '@enbox/dwn-sdk-js';
+import type { ModuleDefinition, ModuleMetadata } from '@enbox/dwn-sdk-js';
 
 import { assertModulePath } from './roles.js';
 import { validateAuthoredGraph } from './attachments.js';
@@ -6,6 +6,7 @@ import { validateAuthoredGraph } from './attachments.js';
 export type RealtimeDefinitionOptions = {
   module: string;
   schemaBase: string;
+  metadata?: ModuleMetadata;
   provider: ModuleDefinition;
   alias: string;
   parentPath: string;
@@ -38,6 +39,7 @@ export function realtimeDefinition(options: RealtimeDefinitionOptions): ModuleDe
   const definition: ModuleDefinition = {
     module    : options.module,
     published : true,
+    ...(options.metadata === undefined ? {} : { metadata: structuredClone(options.metadata) }),
     uses      : { [alias]: options.provider.module },
     types     : {
       live    : { schema: `${options.schemaBase}/live`, dataFormats: ['application/json'], encryptionRequired: true },

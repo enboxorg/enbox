@@ -421,7 +421,13 @@ export type AllergySource = {
 export const HealthProfileDefinition = {
   published : true,
   module    : 'https://enbox.id/modules/health-profile/v1',
-  types     : {
+  metadata  : {
+    title       : 'Health Profile',
+    description : 'Health assertions the user explicitly reports, including allergies.',
+    agentGuidance:
+      'Keep reported conditions, allergies and emergency information with assertion provenance and supporting records. Match the person and the selected condition/allergy assertion. Select the person’s health profile. A stated dislike or dietary choice belongs to Preferences. Preserve who made the assertion. Symptoms alone do not establish a diagnosis. Out of scope: Inferring diagnoses or confirming user-supplied claims as clinician-verified facts.',
+  },
+  types: {
     profile: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

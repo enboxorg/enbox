@@ -237,7 +237,13 @@ export type ViewerData = Record<string, never>;
 export const PetCareDefinition = {
   published : true,
   module    : 'https://enbox.id/modules/pet-care/v1',
-  types     : {
+  metadata  : {
+    title       : 'Pet Care',
+    description : 'An individual animal, its care observations and reported veterinary visits.',
+    agentGuidance:
+      'Maintain pet facts and care observations with linked veterinary documents. Match the animal identity and care/visit occurrence. Resolve the particular animal and preserve the supplied ID. Select the pet and distinguish performed care from a reminder. Select the animal and record only observations or instructions as supplied. Out of scope: A planned care reminder as performed care or inferred veterinary advice.',
+  },
+  types: {
     pet: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

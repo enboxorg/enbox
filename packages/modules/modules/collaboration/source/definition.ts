@@ -5,7 +5,12 @@ import { roleDefinition } from '../../../src/authoring/roles.js';
 export const definition = {
   module    : 'https://enbox.id/modules/collaboration/v1',
   published : true,
-  types     : {
+  metadata  : {
+    title         : 'Collaboration',
+    description   : 'User-selected shared contexts with a single membership roster.',
+    agentGuidance : 'Create a deliberate membership/lifecycle boundary; the owner manages roles and each feature declares its own access. Open managed sharing for the selected space. Confirm the recipient and role through the owner’s membership or invitation workflow. Use the explicitly selected shared space record; its name alone is not unique. Out of scope: A bookmark folder or a request to grant membership inferred from conversation text.',
+  },
+  types: {
     space: {
       schema             : 'https://enbox.id/modules/collaboration/v1/schemas/space',
       dataFormats        : ['application/json'],

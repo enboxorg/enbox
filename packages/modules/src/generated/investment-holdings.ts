@@ -215,7 +215,13 @@ export type TradeSource = {
 export const InvestmentHoldingsDefinition = {
   published : true,
   module    : 'https://enbox.id/modules/investment-holdings/v1',
-  uses      : {
+  metadata  : {
+    title       : 'Investment Holdings',
+    description : 'Stated positions and executed trades for the selected investment account.',
+    agentGuidance:
+      'Record ownership snapshots and authored lot/trade history; link optional ledger entries and research interests. Match the Financial Accounts parent, instrument identifiers and selected dated position. Interest or a hypothetical trade belongs to no position. Obtain the as-of time and account before saving. Use an executed trade with the selected position and supplied transaction details. Out of scope: An intention to buy or a watchlist observation.',
+  },
+  uses: {
     accounts: 'https://enbox.id/modules/financial-accounts/v1',
   },
   types: {

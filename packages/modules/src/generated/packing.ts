@@ -205,7 +205,13 @@ export type ViewerData = Record<string, never>;
 export const PackingDefinition = {
   published : true,
   module    : 'https://enbox.id/modules/packing/v1',
-  types     : {
+  metadata  : {
+    title       : 'Packing',
+    description : 'Trip packing checklists with bags, travellers and packed state.',
+    agentGuidance:
+      'Track intended and packed items; link existing belongings and trip records. Match the selected trip packing list, traveller and item. The itinerary belongs in Trips. A packing list describes items to take. Resolve the list. An item to buy goes in Groceries or Shopping Wishlists based on purchase intent. Out of scope: Changing ownership or inventory merely because an item is on a packing list.',
+  },
+  types: {
     list: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

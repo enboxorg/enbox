@@ -5,7 +5,12 @@ import { roleDefinition } from '../../../src/authoring/roles.js';
 export const definition = {
   module    : 'https://enbox.id/modules/events/v1',
   published : true,
-  types     : {
+  metadata  : {
+    title         : 'Events',
+    description   : 'A scheduled occurrence with a time or date, including appointments.',
+    agentGuidance : 'Stores planned occurrences at `event`, recurrence overrides at `event/exception`, authored RSVPs at `event/response`, and personal reminders in owner-local `state`. Format physical venue `location` cleanly as a street address or "Venue Name, City, State" (placing entry notes in `description`), and link deduplicated public venues in Places (`https://enbox.id/modules/places/v1`, path `place`) via `place: { recordId, moduleUri, modulePath, contextId }`. When building apps alongside Places, resolve stored `coordinates` from linked Place records before geocoding and support both schedule/calendar and map views. Task deadlines and completed clinical visits belong in Tasks and Medical Records.',
+  },
+  types: {
     event: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,

@@ -131,7 +131,13 @@ export type ConfigurationSource = {
 export const DevicesDefinition = {
   published : true,
   module    : 'https://enbox.id/modules/devices/v1',
-  uses      : {
+  metadata  : {
+    title       : 'Devices',
+    description : 'Operational properties and dated configurations of an identified device.',
+    agentGuidance:
+      'Store operational device details and dated configuration snapshots; use Belongings for identity and Maintenance for repairs. Resolve the existing Belongings item first. Select the Belongings item. Manufacturer, model, serial and ownership stay there. Select the device. A repair or parts replacement belongs in Maintenance. Out of scope: Duplicating manufacturer, model, serial number, ownership state, or maintenance history.',
+  },
+  uses: {
     belongings: 'https://enbox.id/modules/belongings/v1',
   },
   types: {

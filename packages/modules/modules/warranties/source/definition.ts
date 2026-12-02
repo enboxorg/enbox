@@ -3,7 +3,12 @@ import type { ModuleDefinition } from '@enbox/dwn-sdk-js';
 export const definition = {
   module    : 'https://enbox.id/modules/warranties/v1',
   published : true,
-  uses      : {
+  metadata  : {
+    title         : 'Warranties',
+    description   : 'Coverage from a manufacturer or retailer and claims for a selected owned item.',
+    agentGuidance : 'Attach coverage and claim records to the existing item and link evidence. Resolve the Belongings item and warranty provider/policy period. Resolve its existing Belongings item and coverage terms. Separately purchased insurance stays in Insurance. A fault report alone does not establish a claim or a completed repair. Out of scope: A general insurance policy or an unverified claim outcome.',
+  },
+  uses: {
     belongings: 'https://enbox.id/modules/belongings/v1',
   },
   types: {

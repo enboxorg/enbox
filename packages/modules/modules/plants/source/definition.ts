@@ -5,7 +5,12 @@ import { roleDefinition } from '../../../src/authoring/roles.js';
 export const definition = {
   module    : 'https://enbox.id/modules/plants/v1',
   published : true,
-  types     : {
+  metadata  : {
+    title         : 'Plants',
+    description   : 'An individual plant and its observed care history.',
+    agentGuidance : 'Maintain plant metadata and append actual care observations. Match the individual plant, not only its species. Match the individual plant and location; the species alone is ambiguous. A care log records work performed. A future reminder belongs to Tasks. Out of scope: A care schedule as evidence that watering happened.',
+  },
+  types: {
     plant: {
       dataFormats        : ['application/json'],
       encryptionRequired : true,
