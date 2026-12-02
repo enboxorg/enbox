@@ -19,6 +19,10 @@ describe('@enbox/modules', () => {
   it('should export catalog definitions that satisfy the module wire schema', () => {
     for (const definition of [ProfileDefinition, PreferencesDefinition, ConnectDefinition]) {
       expect(() => validateModuleDefinitionSchema(definition)).not.toThrow();
+      expect(() => ModulesConfigure.validateModuleDefinition(definition, { requireKeyAgreement: false })).not.toThrow();
+      expect(definition.metadata?.title?.trim().length).toBeGreaterThan(0);
+      expect(definition.metadata?.description?.trim().length).toBeGreaterThan(0);
+      expect(definition.metadata?.agentGuidance?.trim().length).toBeGreaterThan(0);
     }
   });
 
@@ -33,6 +37,7 @@ describe('@enbox/modules', () => {
         const configured = await typed.configure();
         expect(configured.module).toBeDefined();
         expect(() => ModulesConfigure.validateModuleDefinition(configured.module!.definition)).not.toThrow();
+        expect(configured.module!.definition.metadata).toEqual(module.definition.metadata);
       }
     } finally {
       await context.close();
