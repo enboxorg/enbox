@@ -1,5 +1,11 @@
 # @enbox/modules
 
+## 0.2.128
+
+### Patch Changes
+
+- [#1916](https://github.com/enboxorg/enbox/pull/1916) [`8a8576f`](https://github.com/enboxorg/enbox/commit/8a8576f4b6e2f14b8de133289abde277a1b74eb7) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Add descriptive `metadata` (`title`, `description`, `agentGuidance`) to `ProfileDefinition`, `ConnectDefinition`, and `PreferencesDefinition`.
+
 ## 0.2.127
 
 ### Patch Changes

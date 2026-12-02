@@ -1,5 +1,12 @@
 # @enbox/browser
 
+## 0.3.95
+
+### Patch Changes
+
+- Updated dependencies [[`8a8576f`](https://github.com/enboxorg/enbox/commit/8a8576f4b6e2f14b8de133289abde277a1b74eb7)]:
+  - @enbox/modules@0.2.128
+
 ## 0.3.94
 
 ### Patch Changes
