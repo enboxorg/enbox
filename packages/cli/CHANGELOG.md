@@ -1,5 +1,15 @@
 # @enbox/cli
 
+## 0.1.53
+
+### Patch Changes
+
+- Updated dependencies [[`b0b2f44`](https://github.com/enboxorg/enbox/commit/b0b2f44355530cbf12530024fbee7123bcfe824b)]:
+  - @enbox/agent@0.8.56
+  - @enbox/api@0.6.100
+  - @enbox/auth@0.6.104
+  - @enbox/connect@0.1.31
+
 ## 0.1.52
 
 ### Patch Changes

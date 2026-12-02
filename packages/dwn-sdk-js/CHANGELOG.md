@@ -1,5 +1,11 @@
 # @enbox/dwn-sdk-js
 
+## 0.4.34
+
+### Patch Changes
+
+- [#1913](https://github.com/enboxorg/enbox/pull/1913) [`b0b2f44`](https://github.com/enboxorg/enbox/commit/b0b2f44355530cbf12530024fbee7123bcfe824b) Thanks [@LiranCohen](https://github.com/LiranCohen)! - feat(modules): add optional top-level `metadata` (`title`, `description`, `agentGuidance`) to `ModuleDefinition` with metadata-aware policy equality, Connect metadata preservation, and `TypedEnbox.configure({ updateMetadata })`
+
 ## 0.4.33
 
 ### Patch Changes
