@@ -57,7 +57,12 @@ export type NotificationData = {
 export const PreferencesDefinition = {
   module    : 'https://identity.foundation/modules/preferences',
   published : false,
-  types     : {
+  metadata  : {
+    title         : 'Preferences',
+    description   : 'Wallet and user settings for theme, locale, privacy, and notifications.',
+    agentGuidance : 'Stores private owner-only preference records: singletons at `theme`, `locale`, and encrypted `privacy`, plus per-channel records at `notification` (requiring a `channel` DWN tag). Store explicit owner settings only; notification preferences describe desired behavior and do not schedule delivery.',
+  },
+  types: {
     theme: {
       schema      : 'https://identity.foundation/schemas/preferences/theme',
       dataFormats : ['application/json'],
