@@ -1,6 +1,6 @@
 {
   "name": "@enbox/dwn-clients",
-  "version": "0.4.41",
+  "version": "0.4.42",
   "type": "module",
   "main": "./dist/esm/index.js",
   "module": "./dist/esm/index.js",

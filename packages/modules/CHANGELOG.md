@@ -1,5 +1,13 @@
 # @enbox/modules
 
+## 0.2.127
+
+### Patch Changes
+
+- Updated dependencies [[`b0b2f44`](https://github.com/enboxorg/enbox/commit/b0b2f44355530cbf12530024fbee7123bcfe824b)]:
+  - @enbox/dwn-sdk-js@0.4.34
+  - @enbox/api@0.6.100
+
 ## 0.2.126
 
 ### Patch Changes
