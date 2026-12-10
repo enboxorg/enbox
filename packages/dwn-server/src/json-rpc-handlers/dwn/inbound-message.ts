@@ -66,6 +66,11 @@ export async function enforceInboundDwnMessageLimits(params: InboundDwnMessagePa
     return rateLimitResult;
   }
 
+  const writePolicyResult = await enforceWritePolicyGate(params);
+  if (writePolicyResult !== undefined) {
+    return writePolicyResult;
+  }
+
   if (
     context.config &&
     context.adminStore &&
@@ -74,6 +79,50 @@ export async function enforceInboundDwnMessageLimits(params: InboundDwnMessagePa
   ) {
     return enforceQuota(target, message, context);
   }
+}
+
+/**
+ * Invokes an optional {@link RequestContext.writePolicyGate} for mutating DWN
+ * messages (`RecordsWrite`, `RecordsDelete`, `ModulesConfigure`) before the
+ * message body stream is read or passed to `dwn.processMessage()`.
+ */
+export async function enforceWritePolicyGate(params: InboundDwnMessageParams): Promise<HandlerResponse | undefined> {
+  const { context, message, requestId, target } = params;
+  if (context.writePolicyGate === undefined) {
+    return undefined;
+  }
+
+  const { interface: dwnInterface, method } = message.descriptor;
+  const isRecordsWrite = dwnInterface === DwnInterfaceName.Records && method === DwnMethodName.Write;
+  const isMutatingWrite = isRecordsWrite
+    || (dwnInterface === DwnInterfaceName.Records && method === DwnMethodName.Delete)
+    || (dwnInterface === DwnInterfaceName.Modules && method === DwnMethodName.Configure);
+  if (!isMutatingWrite) {
+    return undefined;
+  }
+
+  const rawDataSize = (message.descriptor as { dataSize?: unknown }).dataSize;
+  const declaredDataSize = isRecordsWrite && typeof rawDataSize === 'number' && Number.isFinite(rawDataSize)
+    ? Math.max(0, rawDataSize)
+    : 0;
+
+  const decision = await context.writePolicyGate({
+    tenant    : target,
+    message,
+    declaredDataSize,
+    transport : context.transport,
+  });
+  if (decision.allowed === false) {
+    const jsonRpcResponse = createJsonRpcErrorResponse(
+      requestId,
+      JsonRpcErrorCodes.InvalidRequest,
+      decision.detail,
+      { code: decision.code, httpStatus: decision.status ?? 403 },
+    );
+    return { jsonRpcResponse };
+  }
+
+  return undefined;
 }
 
 export function enforceTenantRateLimit(params: InboundDwnMessageParams): HandlerResponse | undefined {

@@ -18,6 +18,12 @@ import type { RegistrationManager } from './registration/registration-manager.js
 import type { RegistrationStore } from './registration/registration-store.js';
 import type { RequestContext } from './lib/json-rpc-router.js';
 import type { SocketConnection } from './connection/socket-connection.js';
+import type {
+  HttpRouteHandler,
+  MetricsAuthHandler,
+  ServerInfoAugmenter,
+  WritePolicyGate,
+} from './extension-hooks.js';
 
 import log from 'loglevel';
 
@@ -96,6 +102,11 @@ export class HttpApi {
   #sessionManager: AdminSessionManager | undefined;
   #adminUiPath: string | undefined;
   #eventBus: EventBus | undefined;
+  #writePolicyGate: WritePolicyGate | undefined;
+  #serverInfoAugmenter: ServerInfoAugmenter | undefined;
+  #registrationHandler: HttpRouteHandler | undefined;
+  #customRouteHandler: HttpRouteHandler | undefined;
+  #metricsAuthHandler: MetricsAuthHandler | undefined;
   #localNodePairingManager: LocalNodePairingManager;
   connectServer: ConnectServer;
   registrationManager: RegistrationManager;
@@ -120,6 +131,11 @@ export class HttpApi {
       ttlCacheDialect? : Dialect;
       localNodePairingManager?: LocalNodePairingManager;
       eventBus? : EventBus;
+      writePolicyGate? : WritePolicyGate;
+      serverInfoAugmenter? : ServerInfoAugmenter;
+      registrationHandler? : HttpRouteHandler;
+      customRouteHandler? : HttpRouteHandler;
+      metricsAuthHandler? : MetricsAuthHandler;
     },
   ): Promise<HttpApi> {
     const httpApi = new HttpApi();
@@ -161,6 +177,11 @@ export class HttpApi {
     httpApi.#sessionManager = options?.sessionManager;
     httpApi.#adminUiPath = resolvedAdminUiPath;
     httpApi.#eventBus = options?.eventBus;
+    httpApi.#writePolicyGate = options?.writePolicyGate;
+    httpApi.#serverInfoAugmenter = options?.serverInfoAugmenter;
+    httpApi.#registrationHandler = options?.registrationHandler;
+    httpApi.#customRouteHandler = options?.customRouteHandler;
+    httpApi.#metricsAuthHandler = options?.metricsAuthHandler;
     httpApi.#localNodePairingManager = options?.localNodePairingManager ?? new InMemoryLocalNodePairingManager();
 
     if (registrationManager !== undefined) {
@@ -189,6 +210,10 @@ export class HttpApi {
 
   get config(): DwnServerConfig {
     return this.#config;
+  }
+
+  get writePolicyGate(): WritePolicyGate | undefined {
+    return this.#writePolicyGate;
   }
 
   get ipRateLimiter(): RateLimiter | undefined {
@@ -436,7 +461,7 @@ export class HttpApi {
     }
 
     // --- Registration routes ---
-    const registrationResponse = await this.#matchRegistrationRoutes(req, path, method);
+    const registrationResponse = await this.#matchRegistrationRoutes(req, url, path, method);
     if (registrationResponse) {
       return registrationResponse;
     }
@@ -445,6 +470,14 @@ export class HttpApi {
     const connectResponse = await this.#matchConnectRoutes(req, path, method);
     if (connectResponse) {
       return connectResponse;
+    }
+
+    // --- Custom extension routes (e.g. admission plugin routes, custom admin API) ---
+    if (this.#customRouteHandler !== undefined) {
+      const customResponse = await this.#customRouteHandler(req, url);
+      if (customResponse !== null) {
+        return customResponse;
+      }
     }
 
     // --- DID routes (parameterized) ---
@@ -483,10 +516,15 @@ export class HttpApi {
     return null;
   }
 
-  /** Serves Prometheus metrics, gated by admin authentication when an admin token is configured. */
+  /** Serves Prometheus metrics, gated by custom metricsAuthHandler or admin authentication. */
   async #handleMetrics(req: Request): Promise<Response> {
-    // Metrics require admin authentication when an admin token is configured.
-    if (this.#config.adminToken) {
+    if (this.#metricsAuthHandler !== undefined) {
+      const authError = await this.#metricsAuthHandler(req);
+      if (authError !== null) {
+        return authError;
+      }
+    } else if (this.#config.adminToken) {
+      // Metrics require admin authentication when an admin token is configured.
       const authResult = validateAdminAuth(req, this.#config, this.#sessionManager);
       if (authResult.error) {
         return authResult.error;
@@ -711,6 +749,8 @@ export class HttpApi {
         managementUrl : this.#config.providerAuthManagementUrl,
       };
     }
+
+    this.#serverInfoAugmenter?.(serverInfo);
 
     return Response.json(serverInfo);
   }
@@ -955,6 +995,7 @@ export class HttpApi {
       tenantRateLimiter     : this.#tenantRateLimiter,
       isLocalNodeAuthenticated,
       messageProcessedHooks : this.#messageProcessedHooks,
+      writePolicyGate       : this.#writePolicyGate,
     };
     let routerResult: Awaited<ReturnType<typeof jsonRpcRouter.handle>>;
     try {
@@ -986,6 +1027,11 @@ export class HttpApi {
           status  : 429,
           headers : { 'retry-after': String(retryAfterSec) },
         });
+      }
+
+      const policyHttpStatus = (jsonRpcResponse.error.data as { httpStatus?: unknown } | undefined)?.httpStatus;
+      if (typeof policyHttpStatus === 'number' && policyHttpStatus >= 400 && policyHttpStatus < 600) {
+        return Response.json(jsonRpcResponse, { status: policyHttpStatus });
       }
 
       return Response.json(jsonRpcResponse, { status: 500 });
@@ -1166,8 +1212,14 @@ export class HttpApi {
   // ---------------------------------------------------------------------------
 
   async #matchRegistrationRoutes(
-    req: Request, path: string, method: string
+    req: Request, url: URL, path: string, method: string
   ): Promise<Response | null> {
+    if ((path === '/registration' || path.startsWith('/registration/')) && this.#registrationHandler !== undefined) {
+      const customResponse = await this.#registrationHandler(req, url);
+      if (customResponse !== null) {
+        return customResponse;
+      }
+    }
     if (method === 'GET' && path === '/registration/proof-of-work'
       && this.#config.registrationProofOfWorkEnabled) {
       const proofOfWorkChallenge = this.registrationManager.getProofOfWorkChallenge();

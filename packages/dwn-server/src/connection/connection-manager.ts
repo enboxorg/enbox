@@ -8,6 +8,7 @@ import type { DwnServerConfig } from '../config.js';
 import type { MessageProcessedHook } from '../message-processed-hook.js';
 import type { RateLimiter } from '../rate-limiter.js';
 import type { RegistrationStore } from '../registration/registration-store.js';
+import type { WritePolicyGate } from '../extension-hooks.js';
 import type { WsData } from '../http-api.js';
 
 import { SocketConnection } from './socket-connection.js';
@@ -45,6 +46,7 @@ export class InMemoryConnectionManager implements ConnectionManager {
     private readonly serverConfig?: DwnServerConfig,
     private readonly tenantRateLimiter?: RateLimiter,
     private readonly messageProcessedHooks?: MessageProcessedHook[],
+    private readonly writePolicyGate?: WritePolicyGate,
   ) {}
 
   async connect(socket: ServerWebSocket<WsData>): Promise<void> {
@@ -55,6 +57,7 @@ export class InMemoryConnectionManager implements ConnectionManager {
       },
       this.maxInFlight, this.activityLog,
       this.adminStore, this.registrationStore, this.serverConfig, this.tenantRateLimiter, this.messageProcessedHooks,
+      this.writePolicyGate,
     );
 
     // Attach the connection to the ws.data so Bun's websocket handlers can delegate to it.
