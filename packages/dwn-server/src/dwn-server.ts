@@ -144,17 +144,25 @@ type AdminApiSetupResult = {
   sessionManager: AdminSessionManager | undefined;
 };
 
+type BorrowedDialectHandle = {
+  dialect: Dialect;
+  destroy: () => Promise<void>;
+};
+
 /**
  * Wraps a SQL dialect so server migrations, `ConnectServer`, and admin stores
  * borrow a single lazily-initialized `Driver` whose `destroy()` is a no-op.
  *
  * This prevents `AuditLog.close()` / `AdminPasskeyStore.close()` from closing
- * or double-ending a shared caller pool/handle, and prevents startup migrations
- * from opening a separate handle on connection-factory dialects.
+ * or double-ending a shared pool/handle, and prevents startup migrations from
+ * opening a separate handle on connection-factory dialects. The caller that
+ * owns the dialect (`DwnServer` for internally resolved dialects, or the
+ * embedder for an injected `serverDialect`) calls `destroy()` once on teardown.
  */
-function createBorrowedDialect(dialect: Dialect): Dialect {
+function createBorrowedDialect(dialect: Dialect): BorrowedDialectHandle {
   let sharedDriver: Driver | undefined;
   let initPromise: Promise<void> | undefined;
+  let destroyPromise: Promise<void> | undefined;
 
   const getSharedDriver = (): Driver => {
     sharedDriver ??= dialect.createDriver();
@@ -179,7 +187,7 @@ function createBorrowedDialect(dialect: Dialect): Dialect {
     },
   };
 
-  return new Proxy(dialect, {
+  const borrowedDialect = new Proxy(dialect, {
     get(target, prop): unknown {
       if (prop === 'createDriver') {
         return (): Driver => borrowedDriver;
@@ -188,6 +196,16 @@ function createBorrowedDialect(dialect: Dialect): Dialect {
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
+
+  const destroy = async (): Promise<void> => {
+    if (sharedDriver === undefined) {
+      return;
+    }
+    destroyPromise ??= sharedDriver.destroy();
+    await destroyPromise;
+  };
+
+  return { dialect: borrowedDialect, destroy };
 }
 
 /**
@@ -219,6 +237,7 @@ export class DwnServer {
   #sessionManager: AdminSessionManager | undefined;
   #eventBus: EventBus | undefined;
   #ownsEventBus: boolean = false;
+  #ownedServerDialectDestroy: (() => Promise<void>) | undefined;
   readonly #externalHooks: MessageProcessedHook[];
   readonly #externalRegistrationManager: RegistrationManager | undefined;
   readonly #externalOpenAuthHandler: OpenAuthHandler | undefined;
@@ -262,7 +281,12 @@ export class DwnServer {
       assertLocalNodeBindHostname(this.config.hostname);
     }
 
-    await this.#setupServer();
+    try {
+      await this.#setupServer();
+    } catch (error) {
+      await this.#destroyOwnedServerDialect().catch((): void => {});
+      throw error;
+    }
     if (this.#registerProcessHandlers) {
       this.processHandlers = setProcessHandlers(this);
     }
@@ -280,8 +304,13 @@ export class DwnServer {
     // databases even when `skipServerMigrations` is `true`). Wrap it as a
     // borrowed dialect so startup migrations, admin stores, and ConnectServer
     // share one Driver and store.close() never destroys or double-ends the pool.
+    // When DwnServer created the dialect itself, stop() destroys it once after
+    // all consumers have stopped; externally injected dialects remain caller-owned.
+    const isExternalServerDialect = this.#externalServerDialect !== undefined;
     const rawServerDialect = this.#externalServerDialect ?? resolveServerDatabaseDialect(this.config);
-    const serverDialect = rawServerDialect === undefined ? undefined : createBorrowedDialect(rawServerDialect);
+    const borrowedServerDialect = rawServerDialect === undefined ? undefined : createBorrowedDialect(rawServerDialect);
+    const serverDialect = borrowedServerDialect?.dialect;
+    this.#ownedServerDialectDestroy = isExternalServerDialect ? undefined : borrowedServerDialect?.destroy;
     if (!this.#skipServerMigrations && serverDialect !== undefined) {
       const migrationDb = new Kysely<Record<string, unknown>>({ dialect: serverDialect });
       const applied = await runServerMigrations(migrationDb, serverDialect);
@@ -678,6 +707,7 @@ export class DwnServer {
     }
 
     await this.#httpApi.close();
+    await this.#destroyOwnedServerDialect();
 
     if (this.processHandlers !== undefined) {
       removeProcessHandlers(this.processHandlers);
@@ -685,6 +715,15 @@ export class DwnServer {
     }
 
     this.serverState = DwnServerState.Stopped;
+  }
+
+  async #destroyOwnedServerDialect(): Promise<void> {
+    if (this.#ownedServerDialectDestroy === undefined) {
+      return;
+    }
+    const destroyServerDialect = this.#ownedServerDialectDestroy;
+    this.#ownedServerDialectDestroy = undefined;
+    await destroyServerDialect();
   }
 
   get httpServer(): Server<WsData> {

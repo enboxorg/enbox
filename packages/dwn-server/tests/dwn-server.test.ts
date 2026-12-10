@@ -2,6 +2,7 @@ import type { Dwn } from '@enbox/dwn-sdk-js';
 import type { EventBus } from '../src/event-bus.js';
 
 import { join } from 'node:path';
+import { SqliteDialect } from '@enbox/dwn-sql-store';
 import { TestDataGenerator } from '@enbox/dwn-sdk-js';
 import { tmpdir } from 'node:os';
 import { WebSocket } from 'ws';
@@ -438,6 +439,51 @@ describe('DwnServer', () => {
           expect(rows.rows).toHaveLength(1);
         } finally {
           await callerDb.destroy();
+        }
+
+        // 3. When NO external serverDialect is injected, DwnServer owns the internally
+        // resolved dialect and must destroy its shared Driver exactly once on stop().
+        const dbPathOwned = join(tempDir, 'owned.sqlite');
+        const { dwn: ownedTestDwn } = await getTestDwn();
+        let ownedCreateDriverCalls = 0;
+        let ownedDestroyCalls = 0;
+        const originalCreateDriver = SqliteDialect.prototype.createDriver;
+        SqliteDialect.prototype.createDriver = function wrappedCreateDriver(
+          this: SqliteDialect,
+          ...args: Parameters<SqliteDialect['createDriver']>
+        ): ReturnType<SqliteDialect['createDriver']> {
+          ownedCreateDriverCalls += 1;
+          const realDriver = originalCreateDriver.apply(this, args);
+          return new Proxy(realDriver, {
+            get(dTarget, dProp): unknown {
+              if (dProp === 'destroy') {
+                return async (): Promise<void> => {
+                  ownedDestroyCalls += 1;
+                  return dTarget.destroy();
+                };
+              }
+              const v = Reflect.get(dTarget, dProp, dTarget);
+              return typeof v === 'function' ? v.bind(dTarget) : v;
+            },
+          });
+        };
+        try {
+          const ownedServer = new DwnServer({
+            dwn    : ownedTestDwn,
+            config : {
+              ...dwnServerConfig,
+              adminToken           : 'test-admin-token',
+              registrationStoreUrl : `sqlite://${dbPathOwned}`,
+              ttlCacheUrl          : `sqlite://${dbPathOwned}`,
+            },
+          });
+          await ownedServer.start();
+          expect(ownedCreateDriverCalls).toBe(1);
+          expect(ownedDestroyCalls).toBe(0);
+          await ownedServer.stop();
+          expect(ownedDestroyCalls).toBe(1);
+        } finally {
+          SqliteDialect.prototype.createDriver = originalCreateDriver;
         }
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
