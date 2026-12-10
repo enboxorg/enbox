@@ -34,9 +34,15 @@ export type WritePolicyDecision =
     /**
      * Whether replication/sync callers should treat this denial as transient
      * and retryable rather than a terminal invalid-message failure.
-     * Defaults to `true` for HTTP `429` and `5xx` statuses, and `false`
-     * otherwise (`TenantMessageQuotaExceeded` / `TenantStorageQuotaExceeded`
-     * remain retryable quota blocks in `@enbox/dwn-clients`).
+     *
+     * - HTTP `429` is always treated as a retryable rate-limit rejection by
+     *   HTTP clients (use a non-429 `4xx` status such as `403` for permanent
+     *   denials).
+     * - HTTP `5xx` defaults to `true`.
+     * - Other `4xx` statuses default to `false` (set `retryable: true` for
+     *   renewable leases or transient policy blocks; `TenantMessageQuotaExceeded`
+     *   and `TenantStorageQuotaExceeded` remain retryable quota blocks in
+     *   `@enbox/dwn-clients`).
      */
     retryable?: boolean;
   };

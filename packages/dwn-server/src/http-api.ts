@@ -431,74 +431,49 @@ export class HttpApi {
     method: string,
     isLocalNodeAuthenticated: boolean,
   ): Promise<Response> {
-    // --- CORS preflight ---
     if (method === 'OPTIONS') {
-      if ((path === '/registration' || path.startsWith('/registration/')) && this.#registrationHandler !== undefined) {
-        const preflightRes = await this.#registrationHandler(req, url);
-        if (preflightRes !== null) {
-          return preflightRes;
-        }
-      }
-      if (this.#customRouteHandler !== undefined) {
-        const preflightRes = await this.#customRouteHandler(req, url);
-        if (preflightRes !== null) {
-          return preflightRes;
-        }
-      }
-      return new Response(null, { status: 204 });
+      return this.#handleCorsPreflight(req, url, path);
     }
 
-    // --- Static routes ---
-    const staticResponse = await this.#matchStaticRoutes(req, path, method);
-    if (staticResponse) {
-      return staticResponse;
-    }
-
-    // --- Local node convenience routes ---
-    const localNodeResponse = this.#matchLocalNodeConvenienceRoutes(req, path, method);
-    if (localNodeResponse) {
-      return localNodeResponse;
-    }
-
-    // --- JSON-RPC POST ---
     if (method === 'POST' && path === '/') {
       return this.#handleJsonRpcPost(req, isLocalNodeAuthenticated);
     }
 
-    // --- Admin routes ---
-    const adminResponse = await this.#matchAdminRoutes(req, url, path, method);
-    if (adminResponse) {
-      return adminResponse;
+    const matched = await this.#matchStaticRoutes(req, path, method)
+      ?? this.#matchLocalNodeConvenienceRoutes(req, path, method)
+      ?? await this.#matchAdminRoutes(req, url, path, method)
+      ?? await this.#matchProviderAuthRoutes(req, url, path, method)
+      ?? await this.#matchRegistrationRoutes(req, url, path, method)
+      ?? await this.#matchConnectRoutes(req, path, method)
+      ?? await this.#invokeCustomRouteHandler(req, url);
+
+    return matched ?? this.#matchDidRoutes(req, url, path);
+  }
+
+  async #handleCorsPreflight(req: Request, url: URL, path: string): Promise<Response> {
+    const registrationPreflight = await this.#invokeRegistrationHandler(req, url, path);
+    if (registrationPreflight !== null) {
+      return registrationPreflight;
     }
 
-    // --- Provider auth (open-auth) routes ---
-    const providerAuthResponse = await this.#matchProviderAuthRoutes(req, url, path, method);
-    if (providerAuthResponse) {
-      return providerAuthResponse;
-    }
-
-    // --- Registration routes ---
-    const registrationResponse = await this.#matchRegistrationRoutes(req, url, path, method);
-    if (registrationResponse) {
-      return registrationResponse;
-    }
-
-    // --- Connect routes ---
-    const connectResponse = await this.#matchConnectRoutes(req, path, method);
-    if (connectResponse) {
-      return connectResponse;
-    }
-
-    // --- Custom extension routes (e.g. admission plugin routes, custom admin API) ---
-    if (this.#customRouteHandler !== undefined) {
-      const customResponse = await this.#customRouteHandler(req, url);
-      if (customResponse !== null) {
-        return customResponse;
+    // Never invoke customRouteHandler on unauthenticated OPTIONS /admin/api/*
+    // when built-in AdminApi guards /admin/api/* routes.
+    const isGuardedAdminPath = this.#adminApi !== undefined && path.startsWith('/admin/api/');
+    if (!isGuardedAdminPath) {
+      const customPreflight = await this.#invokeCustomRouteHandler(req, url);
+      if (customPreflight !== null) {
+        return customPreflight;
       }
     }
 
-    // --- DID routes (parameterized) ---
-    return this.#matchDidRoutes(req, url, path);
+    return new Response(null, { status: 204 });
+  }
+
+  async #invokeCustomRouteHandler(req: Request, url: URL): Promise<Response | null> {
+    if (this.#customRouteHandler === undefined) {
+      return null;
+    }
+    return this.#customRouteHandler(req, url);
   }
 
   // ---------------------------------------------------------------------------
@@ -1239,18 +1214,24 @@ export class HttpApi {
   // Registration routes
   // ---------------------------------------------------------------------------
 
+  async #invokeRegistrationHandler(req: Request, url: URL, path: string): Promise<Response | null> {
+    const isRegistrationPath = path === '/registration' || path.startsWith('/registration/');
+    if (!isRegistrationPath || this.#registrationHandler === undefined) {
+      return null;
+    }
+    // Clone requests with a body so an extension hook can inspect the payload
+    // (e.g. `await req.json()`) and still return `null` to fall through cleanly
+    // to built-in registration routes.
+    const handlerReq = req.body !== null ? req.clone() : req;
+    return this.#registrationHandler(handlerReq, url);
+  }
+
   async #matchRegistrationRoutes(
     req: Request, url: URL, path: string, method: string
   ): Promise<Response | null> {
-    if ((path === '/registration' || path.startsWith('/registration/')) && this.#registrationHandler !== undefined) {
-      // Clone requests with a body so an extension hook can inspect the payload
-      // (e.g. `await req.json()`) and still return `null` to fall through cleanly
-      // to built-in registration routes.
-      const handlerReq = req.body !== null ? req.clone() : req;
-      const customResponse = await this.#registrationHandler(handlerReq, url);
-      if (customResponse !== null) {
-        return customResponse;
-      }
+    const customResponse = await this.#invokeRegistrationHandler(req, url, path);
+    if (customResponse !== null) {
+      return customResponse;
     }
     if (method === 'GET' && path === '/registration/proof-of-work'
       && this.#config.registrationProofOfWorkEnabled) {
@@ -1265,24 +1246,27 @@ export class HttpApi {
 
     if (method === 'POST' && path === '/registration'
       && this.#config.registrationStoreUrl !== undefined) {
-      const requestBody = await req.json();
-      log.info('Registration request received');
-
-      try {
-        await this.registrationManager.handleRegistrationRequest(requestBody);
-        return Response.json({ success: true }, { status: 200 });
-      } catch (error) {
-        const dwnServerError = error as DwnServerError;
-        if (dwnServerError.code === undefined) {
-          log.info('Error handling registration request:', error);
-          return Response.json({ success: false }, { status: 500 });
-        } else {
-          return Response.json(dwnServerError, { status: 400 });
-        }
-      }
+      return this.#handleBuiltInRegistrationPost(req);
     }
 
     return null;
+  }
+
+  async #handleBuiltInRegistrationPost(req: Request): Promise<Response> {
+    const requestBody = await req.json();
+    log.info('Registration request received');
+
+    try {
+      await this.registrationManager.handleRegistrationRequest(requestBody);
+      return Response.json({ success: true }, { status: 200 });
+    } catch (error) {
+      const dwnServerError = error as DwnServerError;
+      if (dwnServerError.code === undefined) {
+        log.info('Error handling registration request:', error);
+        return Response.json({ success: false }, { status: 500 });
+      }
+      return Response.json(dwnServerError, { status: 400 });
+    }
   }
 
   // ---------------------------------------------------------------------------

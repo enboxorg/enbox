@@ -112,12 +112,7 @@ export async function enforceWritePolicyGate(
     return undefined;
   }
 
-  const rawDataSize = descriptor.dataSize;
-  const declaredDataSize = declaredDataSizeOverride !== undefined
-    ? Math.max(0, declaredDataSizeOverride)
-    : isRecordsWrite && typeof rawDataSize === 'number' && Number.isFinite(rawDataSize)
-      ? Math.max(0, rawDataSize)
-      : 0;
+  const declaredDataSize = resolveDeclaredDataSize(isRecordsWrite, descriptor.dataSize, declaredDataSizeOverride);
 
   const decision = await context.writePolicyGate({
     tenant    : target,
@@ -143,12 +138,27 @@ export async function enforceWritePolicyGate(
   return undefined;
 }
 
+function resolveDeclaredDataSize(
+  isRecordsWrite: boolean,
+  rawDataSize: unknown,
+  declaredDataSizeOverride?: number,
+): number {
+  if (declaredDataSizeOverride !== undefined) {
+    return Math.max(0, declaredDataSizeOverride);
+  }
+  if (isRecordsWrite && typeof rawDataSize === 'number' && Number.isFinite(rawDataSize)) {
+    return Math.max(0, rawDataSize);
+  }
+  return 0;
+}
+
 function resolveWritePolicyJsonRpcErrorCode(status: number, retryable?: boolean): JsonRpcErrorCodes {
-  const isRetryable = retryable ?? (status === 429 || status >= 500);
+  if (status === 429) {
+    return JsonRpcErrorCodes.TooManyRequests;
+  }
+  const isRetryable = retryable ?? (status >= 500);
   if (isRetryable) {
-    return status === 429
-      ? JsonRpcErrorCodes.TooManyRequests
-      : JsonRpcErrorCodes.InternalError;
+    return JsonRpcErrorCodes.InternalError;
   }
   if (status === 401) {
     return JsonRpcErrorCodes.Unauthorized;

@@ -407,8 +407,13 @@ describe('DwnServer extension hooks', () => {
     expect(inspectedScheme).toBe('pow');
     expect(regFallbackRes.status).toBe(400);
 
-    // 2. With built-in AdminApi enabled, unauthenticated custom /admin/api/* is rejected with 401
-    // (never invoking customRouteHandler), while authenticated requests reach customRouteHandler.
+    // 2. With built-in AdminApi enabled, unauthenticated GET AND OPTIONS /admin/api/* must
+    // never invoke customRouteHandler (GET -> 401, OPTIONS -> 204), while authenticated
+    // requests reach customRouteHandler.
+    const adminPreflight = await fetch(`${baseUrl}/admin/api/custom-ping`, { method: 'OPTIONS' });
+    expect(adminPreflight.status).toBe(204);
+    expect(customAdminCalls).toBe(0);
+
     const unauthCustomAdmin = await fetch(`${baseUrl}/admin/api/custom-ping`);
     expect(unauthCustomAdmin.status).toBe(401);
     expect(customAdminCalls).toBe(0);
