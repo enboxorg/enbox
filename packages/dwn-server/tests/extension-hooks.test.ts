@@ -386,9 +386,11 @@ describe('DwnServer extension hooks', () => {
         return null;
       },
       customRouteHandler: async (req, url): Promise<Response | null> => {
-        if (req.method === 'GET' && url.pathname === '/admin/api/custom-ping') {
+        if (url.pathname === '/admin/api/custom-ping') {
           customAdminCalls += 1;
-          return Response.json({ pong: true }, { status: 200 });
+          if (req.method === 'GET') {
+            return Response.json({ pong: true }, { status: 200 });
+          }
         }
         return null;
       },
