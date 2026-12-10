@@ -1548,6 +1548,161 @@ describe('DurableEventLog', () => {
     }
   });
 
+  it('should match SQL boolean/range tag semantics, preserve CID on idle wakes, isolate listener payloads, and defer initial-write lookups', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const wakes = new EventEmitterWakePublisher();
+
+    const pinnedWrite = await TestDataGenerator.generateRecordsWrite({
+      author     : alice,
+      module     : 'https://notes.example/app',
+      modulePath : 'note',
+      tags       : { pinned: true, rating: 'unrated' },
+    });
+    const pinnedIndexes = await pinnedWrite.recordsWrite.constructIndexes(true);
+    // Simulate MessageStoreSql returning boolean tags as numeric 1 from valueNumber.
+    const sqlStylePinnedEntry: EventLogEntry = {
+      seq        : '1',
+      position   : '1',
+      event      : { message: pinnedWrite.message },
+      indexes    : { ...pinnedIndexes, 'tag.pinned': 1 },
+      messageCid : await Message.getCid(pinnedWrite.message),
+    };
+
+    const unrelatedInitial = await TestDataGenerator.generateRecordsWrite({
+      author     : alice,
+      module     : 'https://other.example/app',
+      modulePath : 'item',
+    });
+    const unrelatedUpdate = await TestDataGenerator.generateFromRecordsWrite({
+      author        : alice,
+      existingWrite : unrelatedInitial.recordsWrite,
+    });
+    const matchedUpdate = await TestDataGenerator.generateFromRecordsWrite({
+      author        : alice,
+      existingWrite : pinnedWrite.recordsWrite,
+      tags          : { pinned: true, rating: 7 },
+    });
+
+    const baseStore = new ScriptedFeedStore(alice.did, [], wakes);
+    const observedCursors: Array<ProgressToken | undefined> = [];
+    let initialWriteQueryCount = 0;
+    const trackingStore: DurableEventLogStore = {
+      epoch       : (): Promise<string> => baseStore.epoch(),
+      fingerprint : (tenant, scopes): Promise<string> => baseStore.fingerprint(tenant, scopes),
+      logBounds   : (tenant): Promise<{ oldest: ProgressToken; latest: ProgressToken } | undefined> => baseStore.logBounds(tenant),
+      query       : async (_tenant, filters): Promise<{ messages: GenericMessage[] }> => {
+        initialWriteQueryCount += 1;
+        const entryId = (filters[0] as { entryId?: string } | undefined)?.entryId;
+        if (entryId === pinnedWrite.message.recordId) {
+          return { messages: [pinnedWrite.message] };
+        }
+        return { messages: [unrelatedInitial.message] };
+      },
+      logRead: async (tenant, options = {}): Promise<EventLogReadResult> => {
+        observedCursors.push(options.cursor);
+        return baseStore.logRead(tenant, options);
+      },
+    };
+
+    const log = new DurableEventLog(trackingStore, wakes, { idleRedrainIntervalMs: 0 });
+    await log.open();
+
+    const pinnedEvents1: SubscriptionMessage[] = [];
+    const pinnedEvents2: SubscriptionMessage[] = [];
+    const numericRangeEvents: SubscriptionMessage[] = [];
+    const subs: EventSubscription[] = [];
+
+    try {
+      // Listener 1 mutates delivered event.message; listener 2 must not observe that mutation.
+      subs.push(await log.subscribe(
+        alice.did,
+        'pinned-1',
+        (msg): void => {
+          if (msg.type === 'event') {
+            (msg.event.message as unknown as Record<string, unknown>).__mutatedBySub1 = true;
+          }
+          pinnedEvents1.push(msg);
+        },
+        { filters: [{ 'tag.pinned': true }] },
+      ));
+      subs.push(await log.subscribe(
+        alice.did,
+        'pinned-2',
+        (msg): void => { pinnedEvents2.push(msg); },
+        { filters: [{ 'tag.pinned': true }] },
+      ));
+      subs.push(await log.subscribe(
+        alice.did,
+        'rating-gte-5',
+        (msg): void => { numericRangeEvents.push(msg); },
+        { filters: [{ 'tag.rating': { gte: 5 } }] },
+      ));
+
+      // 1. Boolean tag (stored as 1) matches `pinned: true`; string tag "unrated" does NOT match `gte: 5`.
+      baseStore.append(sqlStylePinnedEntry);
+      wakes.publish({ tenant: alice.did, seq: '1' });
+      await Poller.pollUntilSuccessOrTimeout(async () => {
+        expect(pinnedEvents1).toHaveLength(1);
+        expect(pinnedEvents2).toHaveLength(1);
+      });
+      expect(numericRangeEvents).toHaveLength(0);
+      // Listener isolation: mutation on sub1 must not leak to sub2.
+      const sub2First = pinnedEvents2[0];
+      expect(sub2First.type === 'event' && '__mutatedBySub1' in (sub2First.event.message as unknown as Record<string, unknown>)).toBe(false);
+
+      // 2. Idle wakes must preserve the verified cursor.messageCid on pinned-1 / pinned-2.
+      await new Promise<void>((resolve): void => { setTimeout(resolve, 10); });
+      observedCursors.length = 0;
+      wakes.publish({ tenant: alice.did, seq: '1' });
+      await Poller.pollUntilSuccessOrTimeout(async () => {
+        expect(observedCursors.length).toBeGreaterThanOrEqual(2);
+      });
+      observedCursors.length = 0;
+      wakes.publish({ tenant: alice.did, seq: '1' });
+      await Poller.pollUntilSuccessOrTimeout(async () => {
+        expect(observedCursors.length).toBeGreaterThanOrEqual(2);
+      });
+      expect(observedCursors.some((c): boolean => c?.position === '1' && c.messageCid === sqlStylePinnedEntry.messageCid)).toBe(true);
+
+      // 3. Unrelated record updates must NOT trigger initial-write store.query() lookups.
+      initialWriteQueryCount = 0;
+      const unrelatedUpdateIndexes = await unrelatedUpdate.recordsWrite.constructIndexes(true);
+      const unrelatedUpdateCid = await Message.getCid(unrelatedUpdate.message);
+      for (let i = 2; i <= 11; i += 1) {
+        baseStore.append({
+          seq        : String(i),
+          position   : String(i),
+          event      : { message: unrelatedUpdate.message },
+          indexes    : unrelatedUpdateIndexes,
+          messageCid : unrelatedUpdateCid,
+        });
+      }
+      wakes.publish({ tenant: alice.did, seq: '11' });
+      await new Promise<void>((resolve): void => { setTimeout(resolve, 30); });
+      expect(initialWriteQueryCount).toBe(0);
+
+      // 4. Matched update shares ONE initial-write lookup across all 3 matching subscribers.
+      const matchedIndexes = await matchedUpdate.recordsWrite.constructIndexes(true);
+      baseStore.append({
+        seq        : '12',
+        position   : '12',
+        event      : { message: matchedUpdate.message },
+        indexes    : { ...matchedIndexes, 'tag.pinned': 1 },
+        messageCid : await Message.getCid(matchedUpdate.message),
+      });
+      wakes.publish({ tenant: alice.did, seq: '12' });
+      await Poller.pollUntilSuccessOrTimeout(async () => {
+        expect(pinnedEvents1).toHaveLength(2);
+        expect(pinnedEvents2).toHaveLength(2);
+        expect(numericRangeEvents).toHaveLength(1);
+      });
+      expect(initialWriteQueryCount).toBe(1);
+    } finally {
+      await Promise.all(subs.map((sub): Promise<void> => sub.close()));
+      await log.close();
+    }
+  });
+
   async function storeRecord(author: Persona): Promise<StoredRecord> {
     const record = await TestDataGenerator.generateRecordsWrite({ author });
     const indexes = await record.recordsWrite.constructIndexes(true);
