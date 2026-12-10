@@ -35,8 +35,8 @@ import { RegistrationManager } from './registration/registration-manager.js';
 import { runServerMigrations } from './server-migration-runner.js';
 import { WebhookManager } from './admin/webhook-manager.js';
 import { WsApi } from './ws-api.js';
+import { acquireServerDatabaseDialect, getDialectFromUrl, getDwnConfig } from './storage.js';
 import { DidDht, DidJwk, DidKey, DidResolverCacheMemory, DidWeb, UniversalResolver } from '@enbox/dids';
-import { getDialectFromUrl, getDwnConfig, resolveServerDatabaseDialect } from './storage.js';
 import { removeProcessHandlers, setProcessHandlers } from './process-handlers.js';
 
 /**
@@ -304,13 +304,18 @@ export class DwnServer {
     // databases even when `skipServerMigrations` is `true`). Wrap it as a
     // borrowed dialect so startup migrations, admin stores, and ConnectServer
     // share one Driver and store.close() never destroys or double-ends the pool.
-    // When DwnServer created the dialect itself, stop() destroys it once after
-    // all consumers have stopped; externally injected dialects remain caller-owned.
-    const isExternalServerDialect = this.#externalServerDialect !== undefined;
-    const rawServerDialect = this.#externalServerDialect ?? resolveServerDatabaseDialect(this.config);
+    // Internally resolved dialects are released through their ownership lease
+    // (closing a shared cached PostgreSQL pool only when its last server stops);
+    // externally injected dialects remain caller-owned.
+    const ownedLease = this.#externalServerDialect === undefined
+      ? acquireServerDatabaseDialect(this.config)
+      : undefined;
+    const rawServerDialect = this.#externalServerDialect ?? ownedLease?.dialect;
     const borrowedServerDialect = rawServerDialect === undefined ? undefined : createBorrowedDialect(rawServerDialect);
     const serverDialect = borrowedServerDialect?.dialect;
-    this.#ownedServerDialectDestroy = isExternalServerDialect ? undefined : borrowedServerDialect?.destroy;
+    this.#ownedServerDialectDestroy = ownedLease === undefined
+      ? undefined
+      : (): Promise<void> => ownedLease.release(borrowedServerDialect?.destroy);
     if (!this.#skipServerMigrations && serverDialect !== undefined) {
       const migrationDb = new Kysely<Record<string, unknown>>({ dialect: serverDialect });
       const applied = await runServerMigrations(migrationDb, serverDialect);

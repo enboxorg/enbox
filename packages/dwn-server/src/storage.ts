@@ -128,16 +128,15 @@ function loadPostgresDependencies(): PostgresDependencies {
  * multiple DWN stores sharing the same Postgres URL reuse a single
  * `pg.Pool`, reducing connection count from 4 × pool_max to 1 × pool_max.
  */
-const postgresDialectCache: Map<string, Dialect> = new Map();
+type CachedPostgresDialect = {
+  dialect: Dialect;
+  pool: PgPool;
+  refs: number;
+};
 
-function getOrCreateDialect(connectionUrl: URL, config: DwnServerConfig): Dialect {
-  const protocol = connectionUrl.protocol.slice(0, -1);
+const postgresDialectCache: Map<string, CachedPostgresDialect> = new Map();
 
-  if (protocol !== BackendTypes.POSTGRES) {
-    // getDialectFromUrl handles its own caching for SQLite/MySQL.
-    return getDialectFromUrl(connectionUrl);
-  }
-
+function getOrCreatePostgresDialectEntry(connectionUrl: URL, config: DwnServerConfig): CachedPostgresDialect {
   const key = connectionUrl.toString();
   const cached = postgresDialectCache.get(key);
   if (cached !== undefined) {
@@ -153,17 +152,32 @@ function getOrCreateDialect(connectionUrl: URL, config: DwnServerConfig): Dialec
     max               : config.pgPoolMax,
     idleTimeoutMillis : config.pgPoolIdleTimeout,
   });
-  makePostgresPoolEndIdempotent(pool, (): void => {
-    postgresDialectCache.delete(key);
-  });
 
   const dialect = new PostgresDialect({
     pool   : async (): Promise<PgPool> => pool,
     cursor : Cursor,
   });
 
-  postgresDialectCache.set(key, dialect);
-  return dialect;
+  const entry: CachedPostgresDialect = { dialect, pool, refs: 0 };
+  makePostgresPoolEndIdempotent(pool, (): void => {
+    if (postgresDialectCache.get(key) === entry) {
+      postgresDialectCache.delete(key);
+    }
+  });
+
+  postgresDialectCache.set(key, entry);
+  return entry;
+}
+
+function getOrCreateDialect(connectionUrl: URL, config: DwnServerConfig): Dialect {
+  const protocol = connectionUrl.protocol.slice(0, -1);
+
+  if (protocol !== BackendTypes.POSTGRES) {
+    // getDialectFromUrl handles its own caching for SQLite/MySQL.
+    return getDialectFromUrl(connectionUrl);
+  }
+
+  return getOrCreatePostgresDialectEntry(connectionUrl, config).dialect;
 }
 
 /**
@@ -254,14 +268,17 @@ async function runSqlMigrationsIfNeeded(config: DwnServerConfig): Promise<void> 
   }
 }
 
-/**
- * Validates that `registrationStoreUrl` and `ttlCacheUrl` do not point at two
- * different SQL databases (since `cacheEntries` is managed by the server
- * migration system alongside the registration/admin tables) and returns the
- * shared dialect for the server SQL database, or `undefined` when no SQL
- * backend is configured.
- */
-export function resolveServerDatabaseDialect(config: DwnServerConfig): Dialect | undefined {
+export type ServerDatabaseDialectLease = {
+  dialect: Dialect;
+  /**
+   * Releases this server's ownership lease on the resolved dialect.
+   * For shared cached PostgreSQL pools, destroys the underlying pool only once
+   * the last active server borrower releases its lease.
+   */
+  release: (destroyBorrowedDriver?: () => Promise<void>) => Promise<void>;
+};
+
+function resolveServerDatabaseUrl(config: DwnServerConfig): URL | undefined {
   const sqlBackends = new Set<string>([BackendTypes.SQLITE, BackendTypes.MYSQL, BackendTypes.POSTGRES]);
 
   // Determine the target URL for server tables. Prefer registrationStoreUrl
@@ -269,11 +286,7 @@ export function resolveServerDatabaseDialect(config: DwnServerConfig): Dialect |
   // ttlCacheUrl when no registration store is configured (the cacheEntries
   // table still needs a schema).
   const targetUrl = config.registrationStoreUrl ?? config.ttlCacheUrl;
-  if (!targetUrl) {
-    return undefined;
-  }
-
-  if (isFilePath(targetUrl)) {
+  if (!targetUrl || isFilePath(targetUrl)) {
     return undefined;
   }
 
@@ -313,7 +326,66 @@ export function resolveServerDatabaseDialect(config: DwnServerConfig): Dialect |
     }
   }
 
-  return getOrCreateDialect(parsedUrl, config);
+  return parsedUrl;
+}
+
+/**
+ * Validates that `registrationStoreUrl` and `ttlCacheUrl` do not point at two
+ * different SQL databases (since `cacheEntries` is managed by the server
+ * migration system alongside the registration/admin tables) and returns the
+ * shared dialect for the server SQL database, or `undefined` when no SQL
+ * backend is configured.
+ */
+export function resolveServerDatabaseDialect(config: DwnServerConfig): Dialect | undefined {
+  const parsedUrl = resolveServerDatabaseUrl(config);
+  return parsedUrl === undefined ? undefined : getOrCreateDialect(parsedUrl, config);
+}
+
+/**
+ * Resolves and validates the server SQL database dialect and acquires an
+ * ownership lease for one `DwnServer` instance. Multiple servers sharing the
+ * same PostgreSQL URL share the cached pool and only close it when the last
+ * active server releases its lease.
+ */
+export function acquireServerDatabaseDialect(config: DwnServerConfig): ServerDatabaseDialectLease | undefined {
+  const parsedUrl = resolveServerDatabaseUrl(config);
+  if (parsedUrl === undefined) {
+    return undefined;
+  }
+
+  const protocol = parsedUrl.protocol.slice(0, -1);
+  if (protocol !== BackendTypes.POSTGRES) {
+    const dialect = getDialectFromUrl(parsedUrl);
+    let released = false;
+    return {
+      dialect,
+      release: async (destroyBorrowedDriver?: () => Promise<void>): Promise<void> => {
+        if (released) {
+          return;
+        }
+        released = true;
+        await destroyBorrowedDriver?.();
+      },
+    };
+  }
+
+  const entry = getOrCreatePostgresDialectEntry(parsedUrl, config);
+  entry.refs += 1;
+  let released = false;
+  return {
+    dialect : entry.dialect,
+    release : async (destroyBorrowedDriver?: () => Promise<void>): Promise<void> => {
+      if (released) {
+        return;
+      }
+      released = true;
+      entry.refs = Math.max(0, entry.refs - 1);
+      if (entry.refs === 0) {
+        await destroyBorrowedDriver?.();
+        await entry.pool.end();
+      }
+    },
+  };
 }
 
 /**
