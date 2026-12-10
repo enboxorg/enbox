@@ -1,8 +1,6 @@
 import type { Dwn } from '@enbox/dwn-sdk-js';
 import type { EventBus } from '../src/event-bus.js';
 
-import sinon from 'sinon';
-
 import { join } from 'node:path';
 import { TestDataGenerator } from '@enbox/dwn-sdk-js';
 import { tmpdir } from 'node:os';
@@ -14,8 +12,8 @@ import { getDialectFromUrl } from '../src/storage.js';
 import { getTestDwn } from './test-dwn.js';
 import { InMemoryEventBus } from '../src/event-bus.js';
 import { LocalNodePairingManager } from '../src/local-node-pairing.js';
-import { afterEach, describe, expect, it } from 'bun:test';
 import { createHttpDwnRpcRequestBody, HTTP_DWN_RPC_MEDIA_TYPE } from '@enbox/dwn-clients';
+import { describe, expect, it } from 'bun:test';
 import { Kysely, sql } from 'kysely';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { runServerMigrations, runServerMigrationsIfNeeded } from '../src/index.js';
@@ -182,14 +180,33 @@ describe('DwnServer', () => {
     });
   });
 
-  describe('serverless lifecycle hooks (migrations, shared dialect, and EventBus flush)', () => {
-    afterEach((): void => {
-      sinon.restore();
-    });
-
+  describe('serverless lifecycle hooks (migrations, shared dialect, process handlers, and EventBus flush)', () => {
     it('should export runServerMigrations and runServerMigrationsIfNeeded from the package entrypoint', () => {
       expect(typeof runServerMigrations).toBe('function');
       expect(typeof runServerMigrationsIfNeeded).toBe('function');
+    });
+
+    it('should skip process signal registration when registerProcessHandlers is false', async () => {
+      ({ dwn } = await getTestDwn());
+      const sigtermBefore = process.listenerCount('SIGTERM');
+      const sigintBefore = process.listenerCount('SIGINT');
+      const server = new DwnServer({
+        dwn,
+        config                  : dwnServerConfig,
+        registerProcessHandlers : false,
+      });
+
+      try {
+        await server.start();
+        expect(server.processHandlers).toBeUndefined();
+        expect(process.listenerCount('SIGTERM')).toBe(sigtermBefore);
+        expect(process.listenerCount('SIGINT')).toBe(sigintBefore);
+      } finally {
+        await server.stop();
+      }
+
+      expect(process.listenerCount('SIGTERM')).toBe(sigtermBefore);
+      expect(process.listenerCount('SIGINT')).toBe(sigintBefore);
     });
 
     it('should skip startup server migrations when skipServerMigrations is true and reuse an injected serverDialect', async () => {
@@ -229,9 +246,10 @@ describe('DwnServer', () => {
       }
     });
 
-    it('should await eventBus.flush() before returning POST / responses and leave external eventBus lifecycle to caller', async () => {
+    it('should await eventBus.flush() only on mutating POST / requests, tolerate flush errors, and leave close to caller', async () => {
       ({ dwn } = await getTestDwn({ withEvents: true }));
-      let flushed = false;
+      let flushCalls = 0;
+      let shouldFailFlush = false;
       let closedByServer = false;
       const baseBus = new InMemoryEventBus();
       const customEventBus: EventBus = {
@@ -242,10 +260,13 @@ describe('DwnServer', () => {
         publish   : (wake): void => baseBus.publish(wake),
         subscribe : (listener): (() => void) => baseBus.subscribe(listener),
         flush     : async (): Promise<void> => {
+          flushCalls += 1;
           await new Promise<void>((resolve): void => {
             setTimeout(resolve, 5);
           });
-          flushed = true;
+          if (shouldFailFlush) {
+            throw new Error('simulated pubsub flush timeout');
+          }
         },
       };
 
@@ -258,21 +279,59 @@ describe('DwnServer', () => {
       try {
         await server.start();
         const alice = await TestDataGenerator.generateDidKeyPersona();
-        const { message } = await TestDataGenerator.generateRecordsQuery({ author: alice });
-        const body = createHttpDwnRpcRequestBody({
-          jsonrpc : '2.0',
-          id      : 'flush-test-1',
-          method  : 'dwn.processMessage',
-          params  : { target: alice.did, message },
-        });
-        const response = await fetch(`http://127.0.0.1:${server.httpServer.port}/`, {
+        await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+        // 1. Read-only RecordsQuery must NOT wait on eventBus.flush().
+        const { message: queryMessage } = await TestDataGenerator.generateRecordsQuery({ author: alice });
+        const queryResponse = await fetch(`http://127.0.0.1:${server.httpServer.port}/`, {
           method  : 'POST',
           headers : { 'content-type': HTTP_DWN_RPC_MEDIA_TYPE },
-          body    : body as BodyInit,
+          body    : createHttpDwnRpcRequestBody({
+            jsonrpc : '2.0',
+            id      : 'flush-query-1',
+            method  : 'dwn.processMessage',
+            params  : { target: alice.did, message: queryMessage },
+          }) as BodyInit,
         });
+        expect(queryResponse.status).toBe(200);
+        expect(flushCalls).toBe(0);
 
-        expect(response.status).toBe(200);
-        expect(flushed).toBe(true);
+        // 2. Mutating RecordsWrite must await eventBus.flush() before responding.
+        const { message: writeMessage, dataStream } = await TestDataGenerator.generateRecordsWrite({
+          author : alice,
+          data   : new TextEncoder().encode('hello flush'),
+        });
+        const writeResponse = await fetch(`http://127.0.0.1:${server.httpServer.port}/`, {
+          method  : 'POST',
+          headers : { 'content-type': HTTP_DWN_RPC_MEDIA_TYPE },
+          body    : createHttpDwnRpcRequestBody({
+            jsonrpc : '2.0',
+            id      : 'flush-write-1',
+            method  : 'dwn.processMessage',
+            params  : { target: alice.did, message: writeMessage },
+          }, dataStream) as BodyInit,
+        });
+        expect(writeResponse.status).toBe(200);
+        expect(flushCalls).toBe(1);
+
+        // 3. A best-effort flush rejection must not fail an already-committed HTTP write.
+        shouldFailFlush = true;
+        const { message: write2, dataStream: dataStream2 } = await TestDataGenerator.generateRecordsWrite({
+          author : alice,
+          data   : new TextEncoder().encode('hello flush error'),
+        });
+        const write2Response = await fetch(`http://127.0.0.1:${server.httpServer.port}/`, {
+          method  : 'POST',
+          headers : { 'content-type': HTTP_DWN_RPC_MEDIA_TYPE },
+          body    : createHttpDwnRpcRequestBody({
+            jsonrpc : '2.0',
+            id      : 'flush-write-2',
+            method  : 'dwn.processMessage',
+            params  : { target: alice.did, message: write2 },
+          }, dataStream2) as BodyInit,
+        });
+        expect(write2Response.status).toBe(200);
+        expect(flushCalls).toBe(2);
       } finally {
         await server.stop();
       }

@@ -32,7 +32,7 @@ import {
   normalizeReadableStream,
   parseHttpDwnRpcRequestBody,
 } from '@enbox/dwn-clients';
-import { DateSort, type Dwn, ModulesQuery, RecordsQuery, RecordsRead, type RecordsReadReply } from '@enbox/dwn-sdk-js';
+import { DateSort, type Dwn, DwnInterfaceName, DwnMethodName, ModulesQuery, RecordsQuery, RecordsRead, type RecordsReadReply } from '@enbox/dwn-sdk-js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -903,6 +903,29 @@ export class HttpApi {
     }
   }
 
+  /**
+   * Returns `true` when an HTTP JSON-RPC request can publish wake events
+   * (mutating writes or replicated message applies) so read-only queries do not
+   * wait on concurrent publish flushes.
+   */
+  static #shouldFlushEventBus(dwnRpcRequest: JsonRpcRequest): boolean {
+    if (dwnRpcRequest.method === 'dwn.applyReplicatedMessage') {
+      return true;
+    }
+    if (dwnRpcRequest.method !== 'dwn.processMessage') {
+      return false;
+    }
+    const descriptor = (dwnRpcRequest.params as {
+      message?: { descriptor?: { interface?: unknown; method?: unknown } };
+    } | undefined)?.message?.descriptor;
+    if (!descriptor) {
+      return false;
+    }
+    return (descriptor.interface === DwnInterfaceName.Records && descriptor.method === DwnMethodName.Write)
+      || (descriptor.interface === DwnInterfaceName.Records && descriptor.method === DwnMethodName.Delete)
+      || (descriptor.interface === DwnInterfaceName.Modules && descriptor.method === DwnMethodName.Configure);
+  }
+
   async #handleJsonRpcPost(req: Request, isLocalNodeAuthenticated: boolean): Promise<Response> {
     const decoded = await this.#decodeJsonRpcPost(req);
     if ('errorResponse' in decoded) {
@@ -955,7 +978,7 @@ export class HttpApi {
       status : jsonRpcResponse?.result?.reply?.status?.code || 0,
     });
 
-    if (this.#eventBus?.flush !== undefined) {
+    if (this.#eventBus?.flush !== undefined && HttpApi.#shouldFlushEventBus(dwnRpcRequest)) {
       try {
         await this.#eventBus.flush();
       } catch (error) {
