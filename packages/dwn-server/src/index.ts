@@ -14,6 +14,14 @@ export { DwnServer } from './dwn-server.js';
 export type { DwnServerOptions } from './dwn-server.js';
 export { InMemoryEventBus } from './event-bus.js';
 export type { EventBus } from './event-bus.js';
+export type {
+  HttpRouteHandler,
+  MetricsAuthHandler,
+  ServerInfoAugmenter,
+  WritePolicyContext,
+  WritePolicyDecision,
+  WritePolicyGate,
+} from './extension-hooks.js';
 export { HttpApi } from './http-api.js';
 export { jsonRpcRouter } from './json-rpc-api.js';
 export { LocalNodePairingManager } from './local-node-pairing.js';

@@ -10,6 +10,12 @@ import type { ProviderAuthPlugin } from './registration/provider-auth-plugin.js'
 import type { RegistrationStore } from './registration/registration-store.js';
 import type { Server } from 'bun';
 import type { WsData } from './http-api.js';
+import type {
+  HttpRouteHandler,
+  MetricsAuthHandler,
+  ServerInfoAugmenter,
+  WritePolicyGate,
+} from './extension-hooks.js';
 
 import { ActivityLog } from './admin/activity-log.js';
 import { AdminApi } from './admin/admin-api.js';
@@ -116,6 +122,47 @@ export type DwnServerOptions = {
    * shutdown themselves. Defaults to `true`.
    */
   registerProcessHandlers?: boolean;
+
+  /**
+   * Optional write-policy gate evaluated before mutating DWN messages
+   * (`RecordsWrite`, `RecordsDelete`, `ModulesConfigure`) are processed.
+   */
+  writePolicyGate?: WritePolicyGate;
+
+  /**
+   * Optional hook invoked on `GET /info` to append custom
+   * `registrationRequirements` and admission metadata.
+   */
+  serverInfoAugmenter?: ServerInfoAugmenter;
+
+  /**
+   * Optional handler invoked for `/registration` and `/registration/*` before
+   * built-in registration routes. Return `null` to fall through.
+   */
+  registrationHandler?: HttpRouteHandler;
+
+  /**
+   * Optional custom HTTP route handler evaluated for non-admin `OPTIONS`
+   * preflights (unauthenticated `OPTIONS /admin/api/*` requests are not
+   * forwarded when built-in `AdminApi` is enabled), authenticated unmatched
+   * `/admin/api/*` paths when built-in `AdminApi` is enabled, and unmatched
+   * non-built-in routes before `/:did` routes. Return `null` to fall through.
+   */
+  customRouteHandler?: HttpRouteHandler;
+
+  /**
+   * Optional authentication guard for `GET /metrics`. When provided, replaces
+   * the default `config.adminToken` authentication check and allows protecting
+   * `/metrics` even when built-in `AdminApi` is disabled.
+   */
+  metricsAuthHandler?: MetricsAuthHandler;
+
+  /**
+   * Optional HTTP idle connection timeout in seconds passed to `Bun.serve()`.
+   * Set to `0` to disable Bun's default 10-second idle timeout when serving
+   * large or slow streaming uploads behind a reverse proxy.
+   */
+  httpIdleTimeoutSeconds?: number;
 };
 
 /**
@@ -245,6 +292,12 @@ export class DwnServer {
   readonly #skipServerMigrations: boolean;
   readonly #externalEventBus: EventBus | undefined;
   readonly #registerProcessHandlers: boolean;
+  readonly #writePolicyGate: WritePolicyGate | undefined;
+  readonly #serverInfoAugmenter: ServerInfoAugmenter | undefined;
+  readonly #registrationHandler: HttpRouteHandler | undefined;
+  readonly #customRouteHandler: HttpRouteHandler | undefined;
+  readonly #metricsAuthHandler: MetricsAuthHandler | undefined;
+  readonly #httpIdleTimeoutSeconds: number | undefined;
   readonly #localNodePairingManager: LocalNodePairingManager;
 
   /**
@@ -264,6 +317,12 @@ export class DwnServer {
     this.#skipServerMigrations = options.skipServerMigrations ?? false;
     this.#externalEventBus = options.eventBus;
     this.#registerProcessHandlers = options.registerProcessHandlers ?? true;
+    this.#writePolicyGate = options.writePolicyGate;
+    this.#serverInfoAugmenter = options.serverInfoAugmenter;
+    this.#registrationHandler = options.registrationHandler;
+    this.#customRouteHandler = options.customRouteHandler;
+    this.#metricsAuthHandler = options.metricsAuthHandler;
+    this.#httpIdleTimeoutSeconds = options.httpIdleTimeoutSeconds;
     this.#localNodePairingManager = options.localNodePairingManager ?? new InMemoryLocalNodePairingManager();
 
     log.setLevel(this.config.logLevel as log.LogLevelDesc);
@@ -358,6 +417,12 @@ export class DwnServer {
         localNodePairingManager : this.#localNodePairingManager,
         ttlCacheDialect         : serverDialect,
         eventBus                : this.#eventBus,
+        writePolicyGate         : this.#writePolicyGate,
+        serverInfoAugmenter     : this.#serverInfoAugmenter,
+        registrationHandler     : this.#registrationHandler,
+        customRouteHandler      : this.#customRouteHandler,
+        metricsAuthHandler      : this.#metricsAuthHandler,
+        httpIdleTimeoutSeconds  : this.#httpIdleTimeoutSeconds,
       },
     );
 

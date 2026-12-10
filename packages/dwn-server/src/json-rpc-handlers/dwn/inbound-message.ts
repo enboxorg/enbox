@@ -66,6 +66,11 @@ export async function enforceInboundDwnMessageLimits(params: InboundDwnMessagePa
     return rateLimitResult;
   }
 
+  const writePolicyResult = await enforceWritePolicyGate(params);
+  if (writePolicyResult !== undefined) {
+    return writePolicyResult;
+  }
+
   if (
     context.config &&
     context.adminStore &&
@@ -74,6 +79,91 @@ export async function enforceInboundDwnMessageLimits(params: InboundDwnMessagePa
   ) {
     return enforceQuota(target, message, context);
   }
+}
+
+/**
+ * Invokes an optional {@link RequestContext.writePolicyGate} for mutating DWN
+ * messages (`RecordsWrite`, `RecordsDelete`, `ModulesConfigure`) before the
+ * message body stream is read or passed to `dwn.processMessage()`.
+ */
+export async function enforceWritePolicyGate(
+  params: InboundDwnMessageParams & { declaredDataSizeOverride?: number },
+): Promise<HandlerResponse | undefined> {
+  const { context, declaredDataSizeOverride, message, requestId, target } = params;
+  if (context.writePolicyGate === undefined) {
+    return undefined;
+  }
+
+  const descriptor = message?.descriptor as {
+    interface?: unknown;
+    method?: unknown;
+    dataSize?: unknown;
+  } | undefined;
+  if (descriptor === undefined || typeof target !== 'string' || target.length === 0) {
+    return undefined;
+  }
+
+  const { interface: dwnInterface, method } = descriptor;
+  const isRecordsWrite = dwnInterface === DwnInterfaceName.Records && method === DwnMethodName.Write;
+  const isMutatingWrite = isRecordsWrite
+    || (dwnInterface === DwnInterfaceName.Records && method === DwnMethodName.Delete)
+    || (dwnInterface === DwnInterfaceName.Modules && method === DwnMethodName.Configure);
+  if (!isMutatingWrite) {
+    return undefined;
+  }
+
+  const declaredDataSize = resolveDeclaredDataSize(isRecordsWrite, descriptor.dataSize, declaredDataSizeOverride);
+
+  const decision = await context.writePolicyGate({
+    tenant    : target,
+    message,
+    declaredDataSize,
+    transport : context.transport,
+  });
+  if (decision.allowed === false) {
+    const httpStatus = decision.status ?? 403;
+    const errorCode = resolveWritePolicyJsonRpcErrorCode(httpStatus, decision.retryable);
+    const jsonRpcResponse = createJsonRpcErrorResponse(
+      requestId,
+      errorCode,
+      decision.detail,
+      { code: decision.code },
+    );
+    return {
+      jsonRpcResponse,
+      httpStatus,
+    };
+  }
+
+  return undefined;
+}
+
+function resolveDeclaredDataSize(
+  isRecordsWrite: boolean,
+  rawDataSize: unknown,
+  declaredDataSizeOverride?: number,
+): number {
+  if (declaredDataSizeOverride !== undefined) {
+    return Math.max(0, declaredDataSizeOverride);
+  }
+  if (isRecordsWrite && typeof rawDataSize === 'number' && Number.isFinite(rawDataSize)) {
+    return Math.max(0, rawDataSize);
+  }
+  return 0;
+}
+
+function resolveWritePolicyJsonRpcErrorCode(status: number, retryable?: boolean): JsonRpcErrorCodes {
+  if (status === 429) {
+    return JsonRpcErrorCodes.TooManyRequests;
+  }
+  const isRetryable = retryable ?? (status >= 500);
+  if (isRetryable) {
+    return JsonRpcErrorCodes.InternalError;
+  }
+  if (status === 401) {
+    return JsonRpcErrorCodes.Unauthorized;
+  }
+  return JsonRpcErrorCodes.InvalidRequest;
 }
 
 export function enforceTenantRateLimit(params: InboundDwnMessageParams): HandlerResponse | undefined {

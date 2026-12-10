@@ -18,6 +18,12 @@ import type { RegistrationManager } from './registration/registration-manager.js
 import type { RegistrationStore } from './registration/registration-store.js';
 import type { RequestContext } from './lib/json-rpc-router.js';
 import type { SocketConnection } from './connection/socket-connection.js';
+import type {
+  HttpRouteHandler,
+  MetricsAuthHandler,
+  ServerInfoAugmenter,
+  WritePolicyGate,
+} from './extension-hooks.js';
 
 import log from 'loglevel';
 
@@ -96,6 +102,12 @@ export class HttpApi {
   #sessionManager: AdminSessionManager | undefined;
   #adminUiPath: string | undefined;
   #eventBus: EventBus | undefined;
+  #writePolicyGate: WritePolicyGate | undefined;
+  #serverInfoAugmenter: ServerInfoAugmenter | undefined;
+  #registrationHandler: HttpRouteHandler | undefined;
+  #customRouteHandler: HttpRouteHandler | undefined;
+  #metricsAuthHandler: MetricsAuthHandler | undefined;
+  #httpIdleTimeoutSeconds: number | undefined;
   #localNodePairingManager: LocalNodePairingManager;
   connectServer: ConnectServer;
   registrationManager: RegistrationManager;
@@ -120,6 +132,12 @@ export class HttpApi {
       ttlCacheDialect? : Dialect;
       localNodePairingManager?: LocalNodePairingManager;
       eventBus? : EventBus;
+      writePolicyGate? : WritePolicyGate;
+      serverInfoAugmenter? : ServerInfoAugmenter;
+      registrationHandler? : HttpRouteHandler;
+      customRouteHandler? : HttpRouteHandler;
+      metricsAuthHandler? : MetricsAuthHandler;
+      httpIdleTimeoutSeconds? : number;
     },
   ): Promise<HttpApi> {
     const httpApi = new HttpApi();
@@ -161,6 +179,12 @@ export class HttpApi {
     httpApi.#sessionManager = options?.sessionManager;
     httpApi.#adminUiPath = resolvedAdminUiPath;
     httpApi.#eventBus = options?.eventBus;
+    httpApi.#writePolicyGate = options?.writePolicyGate;
+    httpApi.#serverInfoAugmenter = options?.serverInfoAugmenter;
+    httpApi.#registrationHandler = options?.registrationHandler;
+    httpApi.#customRouteHandler = options?.customRouteHandler;
+    httpApi.#metricsAuthHandler = options?.metricsAuthHandler;
+    httpApi.#httpIdleTimeoutSeconds = options?.httpIdleTimeoutSeconds;
     httpApi.#localNodePairingManager = options?.localNodePairingManager ?? new InMemoryLocalNodePairingManager();
 
     if (registrationManager !== undefined) {
@@ -189,6 +213,10 @@ export class HttpApi {
 
   get config(): DwnServerConfig {
     return this.#config;
+  }
+
+  get writePolicyGate(): WritePolicyGate | undefined {
+    return this.#writePolicyGate;
   }
 
   get ipRateLimiter(): RateLimiter | undefined {
@@ -221,8 +249,10 @@ export class HttpApi {
     }
 
     this.#server = Bun.serve<WsData>({
-      hostname: this.#config.hostname,
+      hostname           : this.#config.hostname,
       port,
+      maxRequestBodySize : Math.max(128 * 1024 * 1024, this.#config.maxRecordDataSize + 2 * 1024 * 1024),
+      ...(this.#httpIdleTimeoutSeconds !== undefined ? { idleTimeout: this.#httpIdleTimeoutSeconds } : {}),
 
       fetch: async (req: Request, server): Promise<Response | undefined> => {
         const startTime = performance.now();
@@ -401,54 +431,49 @@ export class HttpApi {
     method: string,
     isLocalNodeAuthenticated: boolean,
   ): Promise<Response> {
-    // --- CORS preflight ---
     if (method === 'OPTIONS') {
-      return new Response(null, { status: 204 });
+      return this.#handleCorsPreflight(req, url, path);
     }
 
-    // --- Static routes ---
-    const staticResponse = await this.#matchStaticRoutes(req, path, method);
-    if (staticResponse) {
-      return staticResponse;
-    }
-
-    // --- Local node convenience routes ---
-    const localNodeResponse = this.#matchLocalNodeConvenienceRoutes(req, path, method);
-    if (localNodeResponse) {
-      return localNodeResponse;
-    }
-
-    // --- JSON-RPC POST ---
     if (method === 'POST' && path === '/') {
       return this.#handleJsonRpcPost(req, isLocalNodeAuthenticated);
     }
 
-    // --- Admin routes ---
-    const adminResponse = await this.#matchAdminRoutes(req, url, path, method);
-    if (adminResponse) {
-      return adminResponse;
+    const matched = await this.#matchStaticRoutes(req, path, method)
+      ?? this.#matchLocalNodeConvenienceRoutes(req, path, method)
+      ?? await this.#matchAdminRoutes(req, url, path, method)
+      ?? await this.#matchProviderAuthRoutes(req, url, path, method)
+      ?? await this.#matchRegistrationRoutes(req, url, path, method)
+      ?? await this.#matchConnectRoutes(req, path, method)
+      ?? await this.#invokeCustomRouteHandler(req, url);
+
+    return matched ?? this.#matchDidRoutes(req, url, path);
+  }
+
+  async #handleCorsPreflight(req: Request, url: URL, path: string): Promise<Response> {
+    const registrationPreflight = await this.#invokeRegistrationHandler(req, url, path);
+    if (registrationPreflight !== null) {
+      return registrationPreflight;
     }
 
-    // --- Provider auth (open-auth) routes ---
-    const providerAuthResponse = await this.#matchProviderAuthRoutes(req, url, path, method);
-    if (providerAuthResponse) {
-      return providerAuthResponse;
+    // Never invoke customRouteHandler on unauthenticated OPTIONS /admin/api/*
+    // when built-in AdminApi guards /admin/api/* routes.
+    const isGuardedAdminPath = this.#adminApi !== undefined && path.startsWith('/admin/api/');
+    if (!isGuardedAdminPath) {
+      const customPreflight = await this.#invokeCustomRouteHandler(req, url);
+      if (customPreflight !== null) {
+        return customPreflight;
+      }
     }
 
-    // --- Registration routes ---
-    const registrationResponse = await this.#matchRegistrationRoutes(req, path, method);
-    if (registrationResponse) {
-      return registrationResponse;
-    }
+    return new Response(null, { status: 204 });
+  }
 
-    // --- Connect routes ---
-    const connectResponse = await this.#matchConnectRoutes(req, path, method);
-    if (connectResponse) {
-      return connectResponse;
+  async #invokeCustomRouteHandler(req: Request, url: URL): Promise<Response | null> {
+    if (this.#customRouteHandler === undefined) {
+      return null;
     }
-
-    // --- DID routes (parameterized) ---
-    return this.#matchDidRoutes(req, url, path);
+    return this.#customRouteHandler(req, url);
   }
 
   // ---------------------------------------------------------------------------
@@ -483,10 +508,15 @@ export class HttpApi {
     return null;
   }
 
-  /** Serves Prometheus metrics, gated by admin authentication when an admin token is configured. */
+  /** Serves Prometheus metrics, gated by custom metricsAuthHandler or admin authentication. */
   async #handleMetrics(req: Request): Promise<Response> {
-    // Metrics require admin authentication when an admin token is configured.
-    if (this.#config.adminToken) {
+    if (this.#metricsAuthHandler !== undefined) {
+      const authError = await this.#metricsAuthHandler(req);
+      if (authError !== null) {
+        return authError;
+      }
+    } else if (this.#config.adminToken) {
+      // Metrics require admin authentication when an admin token is configured.
       const authResult = validateAdminAuth(req, this.#config, this.#sessionManager);
       if (authResult.error) {
         return authResult.error;
@@ -538,7 +568,7 @@ export class HttpApi {
   async #matchAdminRoutes(req: Request, url: URL, path: string, method: string): Promise<Response | null> {
     // --- Admin API routes ---
     if (path.startsWith('/admin/api/') && this.#adminApi) {
-      return this.#adminApi.route(req, url, path, method);
+      return this.#adminApi.route(req, url, path, method, this.#customRouteHandler);
     }
 
     // --- Admin UI static files (only when admin API is enabled) ---
@@ -712,6 +742,8 @@ export class HttpApi {
       };
     }
 
+    this.#serverInfoAugmenter?.(serverInfo);
+
     return Response.json(serverInfo);
   }
 
@@ -726,15 +758,26 @@ export class HttpApi {
       return;
     }
 
-    response.headers.set('access-control-allow-origin', allowedOrigin);
-    response.headers.set('access-control-allow-methods', 'GET, POST, OPTIONS');
-    response.headers.set('access-control-allow-headers', this.#config.localNodeProfileEnabled
-      ? 'authorization, content-type'
-      : '*');
-    response.headers.set('access-control-expose-headers', 'dwn-response');
+    const preserveCustomCors = !this.#config.localNodeProfileEnabled;
+    if (!preserveCustomCors || !response.headers.has('access-control-allow-origin')) {
+      response.headers.set('access-control-allow-origin', allowedOrigin);
+    }
+    if (!preserveCustomCors || !response.headers.has('access-control-allow-methods')) {
+      response.headers.set('access-control-allow-methods', 'GET, POST, OPTIONS');
+    }
+    if (!preserveCustomCors || !response.headers.has('access-control-allow-headers')) {
+      response.headers.set('access-control-allow-headers', this.#config.localNodeProfileEnabled
+        ? 'authorization, content-type'
+        : '*');
+    }
+    if (!preserveCustomCors || !response.headers.has('access-control-expose-headers')) {
+      response.headers.set('access-control-expose-headers', 'dwn-response');
+    }
     // Cache preflight responses for 24 hours to reduce OPTIONS round-trips
     // for browser-based DWN clients communicating with a local server.
-    response.headers.set('access-control-max-age', '86400');
+    if (!preserveCustomCors || !response.headers.has('access-control-max-age')) {
+      response.headers.set('access-control-max-age', '86400');
+    }
 
     if (allowedOrigin !== '*') {
       response.headers.set('vary', 'Origin');
@@ -955,6 +998,7 @@ export class HttpApi {
       tenantRateLimiter     : this.#tenantRateLimiter,
       isLocalNodeAuthenticated,
       messageProcessedHooks : this.#messageProcessedHooks,
+      writePolicyGate       : this.#writePolicyGate,
     };
     let routerResult: Awaited<ReturnType<typeof jsonRpcRouter.handle>>;
     try {
@@ -967,15 +1011,16 @@ export class HttpApi {
         // A handler may still hold a reader lock; it owns cleanup in that case.
       });
     }
-    const { jsonRpcResponse, dataStream: responseDataStream } = routerResult;
+    const { jsonRpcResponse, dataStream: responseDataStream, httpStatus } = routerResult;
     const shouldFlushEventBus = this.#eventBus?.flush !== undefined && HttpApi.#shouldFlushEventBus(dwnRpcRequest);
 
     if (jsonRpcResponse.error) {
       requestCounter.inc({ method: dwnRpcRequest.method, error: 1 });
 
       // Flush pending wakes if an unexpected internal error happened after a
-      // mutating write already committed to the message store.
-      if (shouldFlushEventBus && jsonRpcResponse.error.code === JsonRpcErrorCodes.InternalError) {
+      // mutating write already committed to the message store (skip pre-write
+      // policy rejections that explicitly override `httpStatus`).
+      if (shouldFlushEventBus && httpStatus === undefined && jsonRpcResponse.error.code === JsonRpcErrorCodes.InternalError) {
         await this.#flushEventBusBestEffort();
       }
 
@@ -986,6 +1031,10 @@ export class HttpApi {
           status  : 429,
           headers : { 'retry-after': String(retryAfterSec) },
         });
+      }
+
+      if (typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus < 600) {
+        return Response.json(jsonRpcResponse, { status: httpStatus });
       }
 
       return Response.json(jsonRpcResponse, { status: 500 });
@@ -1165,9 +1214,25 @@ export class HttpApi {
   // Registration routes
   // ---------------------------------------------------------------------------
 
+  async #invokeRegistrationHandler(req: Request, url: URL, path: string): Promise<Response | null> {
+    const isRegistrationPath = path === '/registration' || path.startsWith('/registration/');
+    if (!isRegistrationPath || this.#registrationHandler === undefined) {
+      return null;
+    }
+    // Clone requests with a body so an extension hook can inspect the payload
+    // (e.g. `await req.json()`) and still return `null` to fall through cleanly
+    // to built-in registration routes.
+    const handlerReq = req.body !== null ? req.clone() : req;
+    return this.#registrationHandler(handlerReq, url);
+  }
+
   async #matchRegistrationRoutes(
-    req: Request, path: string, method: string
+    req: Request, url: URL, path: string, method: string
   ): Promise<Response | null> {
+    const customResponse = await this.#invokeRegistrationHandler(req, url, path);
+    if (customResponse !== null) {
+      return customResponse;
+    }
     if (method === 'GET' && path === '/registration/proof-of-work'
       && this.#config.registrationProofOfWorkEnabled) {
       const proofOfWorkChallenge = this.registrationManager.getProofOfWorkChallenge();
@@ -1181,24 +1246,27 @@ export class HttpApi {
 
     if (method === 'POST' && path === '/registration'
       && this.#config.registrationStoreUrl !== undefined) {
-      const requestBody = await req.json();
-      log.info('Registration request received');
-
-      try {
-        await this.registrationManager.handleRegistrationRequest(requestBody);
-        return Response.json({ success: true }, { status: 200 });
-      } catch (error) {
-        const dwnServerError = error as DwnServerError;
-        if (dwnServerError.code === undefined) {
-          log.info('Error handling registration request:', error);
-          return Response.json({ success: false }, { status: 500 });
-        } else {
-          return Response.json(dwnServerError, { status: 400 });
-        }
-      }
+      return this.#handleBuiltInRegistrationPost(req);
     }
 
     return null;
+  }
+
+  async #handleBuiltInRegistrationPost(req: Request): Promise<Response> {
+    const requestBody = await req.json();
+    log.info('Registration request received');
+
+    try {
+      await this.registrationManager.handleRegistrationRequest(requestBody);
+      return Response.json({ success: true }, { status: 200 });
+    } catch (error) {
+      const dwnServerError = error as DwnServerError;
+      if (dwnServerError.code === undefined) {
+        log.info('Error handling registration request:', error);
+        return Response.json({ success: false }, { status: 500 });
+      }
+      return Response.json(dwnServerError, { status: 400 });
+    }
   }
 
   // ---------------------------------------------------------------------------

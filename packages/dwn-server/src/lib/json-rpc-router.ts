@@ -6,6 +6,7 @@ import type { MessageProcessedHook } from '../message-processed-hook.js';
 import type { RateLimiter } from '../rate-limiter.js';
 import type { RegistrationStore } from '../registration/registration-store.js';
 import type { SocketConnection } from '../connection/socket-connection.js';
+import type { WritePolicyGate } from '../extension-hooks.js';
 import type { JsonRpcId, JsonRpcRequest, JsonRpcResponse } from '@enbox/dwn-clients';
 
 import { createJsonRpcErrorResponse, JsonRpcErrorCodes } from '@enbox/dwn-clients';
@@ -35,11 +36,15 @@ export type RequestContext = {
   isLocalNodeAuthenticated?: boolean;
   /** Hooks invoked after every `dwn.processMessage()` call (fire-and-forget). */
   messageProcessedHooks?: MessageProcessedHook[];
+  /** Custom write-policy gate evaluated before mutating DWN writes. */
+  writePolicyGate?: WritePolicyGate;
 };
 
 export type HandlerResponse = {
   jsonRpcResponse: JsonRpcResponse;
   dataStream?: ReadableStream<Uint8Array>;
+  /** Optional HTTP status code override when `jsonRpcResponse.error` is returned over HTTP. */
+  httpStatus?: number;
 };
 
 export type JsonRpcHandler = (
