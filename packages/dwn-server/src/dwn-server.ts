@@ -142,10 +142,11 @@ export type DwnServerOptions = {
   registrationHandler?: HttpRouteHandler;
 
   /**
-   * Optional custom HTTP route handler evaluated for custom `OPTIONS`
-   * preflights, authenticated unmatched `/admin/api/*` paths (when built-in
-   * `AdminApi` is enabled), and unmatched non-built-in routes before `/:did`
-   * routes. Return `null` to fall through.
+   * Optional custom HTTP route handler evaluated for non-admin `OPTIONS`
+   * preflights (unauthenticated `OPTIONS /admin/api/*` requests are not
+   * forwarded when built-in `AdminApi` is enabled), authenticated unmatched
+   * `/admin/api/*` paths when built-in `AdminApi` is enabled, and unmatched
+   * non-built-in routes before `/:did` routes. Return `null` to fall through.
    */
   customRouteHandler?: HttpRouteHandler;
 
