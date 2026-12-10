@@ -1,3 +1,4 @@
+import pg from 'pg';
 import { describe, expect, it } from 'bun:test';
 
 import { config as defaultConfig } from '../src/config.js';
@@ -7,6 +8,7 @@ import {
   getDialectFromUrl,
   makePostgresPoolEndIdempotent,
   resolveServerDatabaseDialect,
+  runServerMigrationsIfNeeded,
 } from '../src/storage.js';
 
 describe('storage', () => {
@@ -125,6 +127,27 @@ describe('storage', () => {
         const driver = dialect.createDriver();
         await driver.init();
         await driver.destroy();
+      }
+    });
+
+    it('should close the dedicated PostgreSQL pool if runServerMigrationsIfNeeded() fails', async () => {
+      let poolEndCalls = 0;
+      const originalEnd = pg.Pool.prototype.end;
+      pg.Pool.prototype.end = function wrappedEnd(this: pg.Pool, ...args: unknown[]): Promise<void> {
+        poolEndCalls += 1;
+        return (originalEnd as (...a: unknown[]) => Promise<void>).apply(this, args);
+      } as typeof pg.Pool.prototype.end;
+
+      try {
+        const failingPgUrl = `postgres://user:pass@127.0.0.1:1/fail_mig_${crypto.randomUUID().replace(/-/g, '')}`;
+        await expect(runServerMigrationsIfNeeded({
+          ...defaultConfig,
+          registrationStoreUrl : failingPgUrl,
+          ttlCacheUrl          : failingPgUrl,
+        })).rejects.toThrow();
+        expect(poolEndCalls).toBe(1);
+      } finally {
+        pg.Pool.prototype.end = originalEnd;
       }
     });
   });

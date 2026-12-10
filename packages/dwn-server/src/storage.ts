@@ -414,25 +414,27 @@ export function acquireServerDatabaseDialect(config: DwnServerConfig): ServerDat
  *          backend was configured or needed.
  */
 export async function runServerMigrationsIfNeeded(config: DwnServerConfig): Promise<Dialect | undefined> {
-  const dialect = resolveServerDatabaseDialect(config);
-  if (dialect === undefined) {
+  const lease = acquireServerDatabaseDialect(config);
+  if (lease === undefined) {
     return undefined;
   }
 
-  const db = new Kysely<Record<string, unknown>>({ dialect });
+  const db = new Kysely<Record<string, unknown>>({ dialect: lease.dialect });
   try {
-    const applied = await runServerMigrations(db, dialect);
+    const applied = await runServerMigrations(db, lease.dialect);
     if (applied.length > 0) {
       console.log(`Server migrations applied: ${applied.join(', ')}`);
     }
-  } finally {
-    // NOTE: We intentionally do NOT destroy the Kysely instance for any
-    // backend. The dialect is returned to the caller for reuse (e.g. by the
-    // TTL cache and admin stores). For in-memory SQLite, destroying would
-    // lose the database.
+  } catch (error) {
+    // Migration failed before the caller received the dialect handle — close
+    // the dedicated pool/connection so repeated failures do not leak connections.
+    await lease.release((): Promise<void> => db.destroy()).catch((): void => {});
+    throw error;
   }
 
-  return dialect;
+  // NOTE: On success we intentionally do NOT destroy the Kysely instance — the
+  // dialect is returned to the caller for reuse (e.g. TTL cache / admin stores).
+  return lease.dialect;
 }
 
 function getLevelStore(
