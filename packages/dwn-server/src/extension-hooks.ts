@@ -27,10 +27,18 @@ export type WritePolicyDecision =
     allowed: false;
     /** HTTP status code returned over JSON-RPC HTTP (defaults to `403`). */
     status?: number;
-    /** Machine-readable rejection code (e.g. `'QuotaExceeded'` or `'LeaseExpired'`). */
+    /** Machine-readable rejection code (e.g. `'TenantStorageQuotaExceeded'` or `'LeaseServiceUnavailable'`). */
     code: string;
     /** Human-readable rejection detail. */
     detail: string;
+    /**
+     * Whether replication/sync callers should treat this denial as transient
+     * and retryable rather than a terminal invalid-message failure.
+     * Defaults to `true` for HTTP `429` and `5xx` statuses, and `false`
+     * otherwise (`TenantMessageQuotaExceeded` / `TenantStorageQuotaExceeded`
+     * remain retryable quota blocks in `@enbox/dwn-clients`).
+     */
+    retryable?: boolean;
   };
 
 /**

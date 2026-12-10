@@ -126,19 +126,34 @@ export async function enforceWritePolicyGate(
     transport : context.transport,
   });
   if (decision.allowed === false) {
+    const httpStatus = decision.status ?? 403;
+    const errorCode = resolveWritePolicyJsonRpcErrorCode(httpStatus, decision.retryable);
     const jsonRpcResponse = createJsonRpcErrorResponse(
       requestId,
-      JsonRpcErrorCodes.InvalidRequest,
+      errorCode,
       decision.detail,
       { code: decision.code },
     );
     return {
       jsonRpcResponse,
-      httpStatus: decision.status ?? 403,
+      httpStatus,
     };
   }
 
   return undefined;
+}
+
+function resolveWritePolicyJsonRpcErrorCode(status: number, retryable?: boolean): JsonRpcErrorCodes {
+  const isRetryable = retryable ?? (status === 429 || status >= 500);
+  if (isRetryable) {
+    return status === 429
+      ? JsonRpcErrorCodes.TooManyRequests
+      : JsonRpcErrorCodes.InternalError;
+  }
+  if (status === 401) {
+    return JsonRpcErrorCodes.Unauthorized;
+  }
+  return JsonRpcErrorCodes.InvalidRequest;
 }
 
 export function enforceTenantRateLimit(params: InboundDwnMessageParams): HandlerResponse | undefined {

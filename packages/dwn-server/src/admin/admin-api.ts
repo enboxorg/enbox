@@ -8,6 +8,7 @@ import type { AuditLog } from './audit-log.js';
 import type { ConnectionManager } from '../connection/connection-manager.js';
 import type { Dwn } from '@enbox/dwn-sdk-js';
 import type { DwnServerConfig } from '../config.js';
+import type { HttpRouteHandler } from '../extension-hooks.js';
 import type { RateLimiter } from '../rate-limiter.js';
 import type { RegistrationManager } from '../registration/registration-manager.js';
 import type { RegistrationStore } from '../registration/registration-store.js';
@@ -165,7 +166,13 @@ export class AdminApi {
    * Routes an admin API request. Called by `HttpApi` for paths starting with `/admin/api/`.
    * @returns A `Response` to send to the client.
    */
-  public async route(req: Request, url: URL, path: string, method: string): Promise<Response> {
+  public async route(
+    req: Request,
+    url: URL,
+    path: string,
+    method: string,
+    fallbackHandler?: HttpRouteHandler,
+  ): Promise<Response> {
     // Strip the `/admin/api` prefix for cleaner matching.
     const subPath = path.slice('/admin/api'.length);
 
@@ -199,7 +206,7 @@ export class AdminApi {
       // an unawaited promise so its rejection propagates to the caller (HttpApi),
       // exactly as before this dispatch was extracted. This `try` therefore only
       // handles errors thrown synchronously while matching (e.g. a malformed URL).
-      return this.#dispatchAuthenticatedRoutes(req, url, subPath, method, authResult);
+      return this.#dispatchAuthenticatedRoutes(req, url, subPath, method, authResult, fallbackHandler);
     } catch (error) {
       log.error('Admin API error:', error);
       return Response.json({ error: 'Internal server error' }, { status: 500 });
@@ -212,7 +219,12 @@ export class AdminApi {
    * checked, so route match order is unchanged.
    */
   #dispatchAuthenticatedRoutes(
-    req: Request, url: URL, subPath: string, method: string, authResult: AdminAuthResult,
+    req: Request,
+    url: URL,
+    subPath: string,
+    method: string,
+    authResult: AdminAuthResult,
+    fallbackHandler?: HttpRouteHandler,
   ): Response | Promise<Response> {
     // --- Passkey management ---
     const passkeyResult = this.#matchPasskeyManagementRoutes(req, subPath, method, authResult);
@@ -254,6 +266,12 @@ export class AdminApi {
     const webhookResult = this.#matchWebhookRoutes(req, subPath, method);
     if (webhookResult) {
       return webhookResult;
+    }
+
+    if (fallbackHandler !== undefined) {
+      return Promise.resolve(fallbackHandler(req, url)).then(
+        (customResponse): Response => customResponse ?? new Response('Not Found', { status: 404 }),
+      );
     }
 
     return new Response('Not Found', { status: 404 });
