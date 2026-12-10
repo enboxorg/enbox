@@ -147,19 +147,16 @@ export class FilterUtility {
    * @returns true if all of the range filter conditions are met.
    */
   private static matchRange(rangeFilter: RangeFilter, indexedValue: string | number): boolean {
-    if (typeof indexedValue !== 'string' && typeof indexedValue !== 'number') {
+    if (rangeFilter.lt !== undefined && indexedValue >= rangeFilter.lt) {
       return false;
     }
-    if (rangeFilter.lt !== undefined && (typeof indexedValue !== typeof rangeFilter.lt || indexedValue >= rangeFilter.lt)) {
+    if (rangeFilter.lte !== undefined && indexedValue > rangeFilter.lte) {
       return false;
     }
-    if (rangeFilter.lte !== undefined && (typeof indexedValue !== typeof rangeFilter.lte || indexedValue > rangeFilter.lte)) {
+    if (rangeFilter.gt !== undefined && indexedValue <= rangeFilter.gt) {
       return false;
     }
-    if (rangeFilter.gt !== undefined && (typeof indexedValue !== typeof rangeFilter.gt || indexedValue <= rangeFilter.gt)) {
-      return false;
-    }
-    if (rangeFilter.gte !== undefined && (typeof indexedValue !== typeof rangeFilter.gte || indexedValue < rangeFilter.gte)) {
+    if (rangeFilter.gte !== undefined && indexedValue < rangeFilter.gte) {
       return false;
     }
     return true;

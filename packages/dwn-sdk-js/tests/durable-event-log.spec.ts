@@ -25,6 +25,7 @@ import { MessageStoreLevel } from '../src/store/message-store-level.js';
 import { Poller } from './utils/poller.js';
 import { Replication } from '../src/utils/replication.js';
 import { TestDataGenerator } from './utils/test-data-generator.js';
+import { assertValidSubtreeFilters, FilterUtility } from '../src/utils/filter.js';
 import { DwnError, DwnErrorCode } from '../src/core/dwn-error.js';
 
 type StoredRecord = GenerateRecordsWriteOutput & {
@@ -114,14 +115,32 @@ class ScriptedFeedStore implements DurableEventLogStore {
       this.wakePublisher.publish({ tenant: this.tenant, seq: ScriptedFeedStore.getPosition(entry) });
     }
 
-    const events = this.entries
-      .filter(entry => BigInt(ScriptedFeedStore.getPosition(entry)) > cursorPosition)
-      .slice(0, limit);
+    const hasFilters = options.filters !== undefined && options.filters.length > 0;
+    if (hasFilters) {
+      assertValidSubtreeFilters(options.filters!);
+    }
+
+    const scanned = this.entries
+      .filter(entry => BigInt(ScriptedFeedStore.getPosition(entry)) > cursorPosition);
+    const allMatched = hasFilters
+      ? scanned.filter(entry => FilterUtility.matchAnyFilter(entry.indexes, options.filters!))
+      : scanned;
+    const events = allMatched.slice(0, limit);
     const lastEvent = events.at(-1);
-    const resultCursor = lastEvent === undefined
-      ? options.cursor
-      : await this.createToken(ScriptedFeedStore.getPosition(lastEvent), lastEvent.messageCid);
-    const drained = BigInt(resultCursor?.position ?? options.cursor?.position ?? '0') >= this.getHeadPosition();
+    const currentHead = this.getHeadPosition();
+    let resultCursor: ProgressToken | undefined;
+    if (scanned.length === 0) {
+      resultCursor = options.cursor;
+    } else if (allMatched.length > limit && lastEvent !== undefined) {
+      resultCursor = await this.createToken(ScriptedFeedStore.getPosition(lastEvent), lastEvent.messageCid);
+    } else {
+      const headStr = currentHead.toString();
+      const headCid = lastEvent !== undefined && ScriptedFeedStore.getPosition(lastEvent) === headStr
+        ? lastEvent.messageCid
+        : undefined;
+      resultCursor = await this.createToken(headStr, headCid);
+    }
+    const drained = BigInt(resultCursor?.position ?? options.cursor?.position ?? '0') >= currentHead;
 
     return { events, cursor: resultCursor, drained };
   }
@@ -1300,7 +1319,7 @@ describe('DurableEventLog', () => {
     await scriptedLog.close();
   });
 
-  it('should coalesce concurrent live wake reads across 100 subscribers on the same tenant into one logRead', async () => {
+  it('should coalesce concurrent live wake reads across 100 subscribers by canonical filter into O(unique filters) logReads', async () => {
     const alice = await TestDataGenerator.generateDidKeyPersona();
     const bob = await TestDataGenerator.generateDidKeyPersona();
     const localWakePublisher = new EventEmitterWakePublisher();
@@ -1343,11 +1362,15 @@ describe('DurableEventLog', () => {
       for (let i = 0; i < 40; i += 1) {
         const bucket: SubscriptionMessage[] = [];
         postReceived.push(bucket);
+        // Alternate key insertion order to verify canonical filter coalescing.
+        const filter = i % 2 === 0
+          ? { module: 'https://social.example/feed', modulePath: 'post' }
+          : { modulePath: 'post', module: 'https://social.example/feed' };
         subscriptions.push(await scriptedLog.subscribe(
           alice.did,
           `post-sub-${i}`,
           (msg): void => { bucket.push(msg); },
-          { filters: [{ module: 'https://social.example/feed' }] },
+          { filters: [filter] },
         ));
       }
       for (let i = 0; i < 30; i += 1) {
@@ -1375,7 +1398,7 @@ describe('DurableEventLog', () => {
       await new Promise<void>((resolve): void => { setTimeout(resolve, 10); });
       expect(scriptedStore.readCount).toBe(0);
 
-      // Commit entry1 (matches feed + unfiltered, not other) -> single coalesced logRead across all 100 subscribers.
+      // Commit entry1 -> 3 coalesced logReads across 100 subscribers (1 per unique filter group: feed, other, unfiltered).
       scriptedStore.append(entry1);
       localWakePublisher.publish({ tenant: alice.did, seq: '1' });
       await Poller.pollUntilSuccessOrTimeout(async () => {
@@ -1383,11 +1406,9 @@ describe('DurableEventLog', () => {
         expect(allReceived.every((bucket): boolean => bucket.length === 1)).toBe(true);
       });
       expect(noteReceived.every((bucket): boolean => bucket.length === 0)).toBe(true);
-      expect(scriptedStore.readCount).toBe(1);
+      expect(scriptedStore.readCount).toBe(3);
 
-      // Commit entry2 (matches other + unfiltered, not feed) -> O(1) coalesced reads
-      // across all 100 subscribers: 1 read for matched subscribers carrying entry1's
-      // messageCid, and 1 read for unmatched filtered subscribers whose cursor strips it.
+      // Commit entry2 -> 3 more coalesced logReads (6 total across 200 subscriber wakes).
       scriptedStore.append(entry2);
       localWakePublisher.publish({ tenant: alice.did, seq: '2' });
       await Poller.pollUntilSuccessOrTimeout(async () => {
@@ -1395,7 +1416,7 @@ describe('DurableEventLog', () => {
         expect(allReceived.every((bucket): boolean => bucket.length === 2)).toBe(true);
       });
       expect(postReceived.every((bucket): boolean => bucket.length === 1)).toBe(true);
-      expect(scriptedStore.readCount).toBe(3);
+      expect(scriptedStore.readCount).toBe(6);
     } finally {
       await Promise.all(subscriptions.map((sub): Promise<void> => sub.close()));
       await scriptedLog.close();
@@ -1548,7 +1569,7 @@ describe('DurableEventLog', () => {
     }
   });
 
-  it('should match SQL boolean/range tag semantics, preserve CID on idle wakes, isolate listener payloads, and defer initial-write lookups', async () => {
+  it('should preserve native store filter semantics (SQL boolean delete tags & case-insensitive startsWith), idle CIDs, listener isolation, and shared initial-write lookups', async () => {
     const alice = await TestDataGenerator.generateDidKeyPersona();
     const wakes = new EventEmitterWakePublisher();
 
@@ -1556,18 +1577,14 @@ describe('DurableEventLog', () => {
       author     : alice,
       module     : 'https://notes.example/app',
       modulePath : 'note',
-      tags       : { pinned: true, rating: 'unrated' },
+      tags       : { pinned: true, title: 'Sample' },
     });
     const pinnedIndexes = await pinnedWrite.recordsWrite.constructIndexes(true);
-    // Simulate MessageStoreSql returning boolean tags as numeric 1 from valueNumber.
-    const sqlStylePinnedEntry: EventLogEntry = {
-      seq        : '1',
-      position   : '1',
-      event      : { message: pinnedWrite.message },
-      indexes    : { ...pinnedIndexes, 'tag.pinned': 1 },
-      messageCid : await Message.getCid(pinnedWrite.message),
-    };
-
+    const pinnedDelete = await TestDataGenerator.generateRecordsDelete({
+      author   : alice,
+      recordId : pinnedWrite.message.recordId,
+    });
+    const pinnedDeleteIndexes = pinnedDelete.recordsDelete.constructIndexes(pinnedWrite.message, pinnedWrite.message);
     const unrelatedInitial = await TestDataGenerator.generateRecordsWrite({
       author     : alice,
       module     : 'https://other.example/app',
@@ -1577,20 +1594,50 @@ describe('DurableEventLog', () => {
       author        : alice,
       existingWrite : unrelatedInitial.recordsWrite,
     });
-    const matchedUpdate = await TestDataGenerator.generateFromRecordsWrite({
-      author        : alice,
-      existingWrite : pinnedWrite.recordsWrite,
-      tags          : { pinned: true, rating: 7 },
-    });
 
-    const baseStore = new ScriptedFeedStore(alice.did, [], wakes);
+    // Simulate MessageStoreSql returning numeric 1 for boolean tags on BOTH
+    // writes and deletes, and SQLite's case-insensitive LIKE for startsWith.
+    const sqlEntries: EventLogEntry[] = [];
+    const sqlEpoch = crypto.randomUUID();
+    const sqlStreamId = await Replication.deriveStreamId(alice.did);
     const observedCursors: Array<ProgressToken | undefined> = [];
+    const observedFilterCalls: Array<Filter[] | undefined> = [];
     let initialWriteQueryCount = 0;
-    const trackingStore: DurableEventLogStore = {
-      epoch       : (): Promise<string> => baseStore.epoch(),
-      fingerprint : (tenant, scopes): Promise<string> => baseStore.fingerprint(tenant, scopes),
-      logBounds   : (tenant): Promise<{ oldest: ProgressToken; latest: ProgressToken } | undefined> => baseStore.logBounds(tenant),
-      query       : async (_tenant, filters): Promise<{ messages: GenericMessage[] }> => {
+
+    const matchesSqlFilter = (entry: EventLogEntry, filter: Filter): boolean => {
+      for (const [key, expected] of Object.entries(filter)) {
+        const stored = entry.indexes[key];
+        if (typeof expected === 'boolean') {
+          if (stored !== expected && stored !== (expected ? 1 : 0)) {
+            return false;
+          }
+        } else if (typeof expected === 'object' && expected !== null && !Array.isArray(expected) && 'gte' in expected && 'lt' in expected && typeof expected.gte === 'string' && expected.lt === `${expected.gte}\uffff`) {
+          // SQLite ASCII case-insensitive LIKE prefix match.
+          if (typeof stored !== 'string' || !stored.toLowerCase().startsWith(expected.gte.toLowerCase())) {
+            return false;
+          }
+        } else if (stored !== expected) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const sqlLikeStore: DurableEventLogStore = {
+      epoch       : async (): Promise<string> => sqlEpoch,
+      fingerprint : async (): Promise<string> => Replication.fingerprintToHex(Replication.emptyFingerprint()),
+      logBounds   : async (): Promise<{ oldest: ProgressToken; latest: ProgressToken } | undefined> => {
+        if (sqlEntries.length === 0) {
+          return undefined;
+        }
+        const first = sqlEntries[0];
+        const last = sqlEntries[sqlEntries.length - 1];
+        return {
+          oldest : { streamId: sqlStreamId, epoch: sqlEpoch, position: first.position ?? first.seq, messageCid: first.messageCid },
+          latest : { streamId: sqlStreamId, epoch: sqlEpoch, position: last.position ?? last.seq, messageCid: last.messageCid },
+        };
+      },
+      query: async (_tenant, filters): Promise<{ messages: GenericMessage[] }> => {
         initialWriteQueryCount += 1;
         const entryId = (filters[0] as { entryId?: string } | undefined)?.entryId;
         if (entryId === pinnedWrite.message.recordId) {
@@ -1598,22 +1645,37 @@ describe('DurableEventLog', () => {
         }
         return { messages: [unrelatedInitial.message] };
       },
-      logRead: async (tenant, options = {}): Promise<EventLogReadResult> => {
+      logRead: async (_tenant, options = {}): Promise<EventLogReadResult> => {
         observedCursors.push(options.cursor);
-        return baseStore.logRead(tenant, options);
+        observedFilterCalls.push(options.filters);
+        const start = options.cursor === undefined ? 0n : BigInt(options.cursor.position);
+        const scanned = sqlEntries.filter((entry): boolean => BigInt(entry.position ?? entry.seq) > start);
+        const hasFilters = options.filters !== undefined && options.filters.length > 0;
+        const matched = hasFilters
+          ? scanned.filter((entry): boolean => options.filters!.some((f): boolean => matchesSqlFilter(entry, f)))
+          : scanned;
+        if (scanned.length === 0) {
+          return { events: [], cursor: options.cursor, drained: true };
+        }
+        const head = scanned[scanned.length - 1];
+        const headPos = head.position ?? head.seq;
+        const lastMatched = matched.at(-1);
+        const cursor: ProgressToken = lastMatched !== undefined && (lastMatched.position ?? lastMatched.seq) === headPos
+          ? { streamId: sqlStreamId, epoch: sqlEpoch, position: headPos, messageCid: lastMatched.messageCid }
+          : { streamId: sqlStreamId, epoch: sqlEpoch, position: headPos };
+        return { events: matched, cursor, drained: true };
       },
     };
 
-    const log = new DurableEventLog(trackingStore, wakes, { idleRedrainIntervalMs: 0 });
+    const log = new DurableEventLog(sqlLikeStore, wakes, { idleRedrainIntervalMs: 0 });
     await log.open();
 
     const pinnedEvents1: SubscriptionMessage[] = [];
     const pinnedEvents2: SubscriptionMessage[] = [];
-    const numericRangeEvents: SubscriptionMessage[] = [];
+    const prefixEvents: SubscriptionMessage[] = [];
     const subs: EventSubscription[] = [];
 
     try {
-      // Listener 1 mutates delivered event.message; listener 2 must not observe that mutation.
       subs.push(await log.subscribe(
         alice.did,
         'pinned-1',
@@ -1633,24 +1695,33 @@ describe('DurableEventLog', () => {
       ));
       subs.push(await log.subscribe(
         alice.did,
-        'rating-gte-5',
-        (msg): void => { numericRangeEvents.push(msg); },
-        { filters: [{ 'tag.rating': { gte: 5 } }] },
+        'prefix-sa',
+        (msg): void => { prefixEvents.push(msg); },
+        { filters: [{ 'tag.title': { gte: 'sa', lt: 'sa\uffff' } }] },
       ));
 
-      // 1. Boolean tag (stored as 1) matches `pinned: true`; string tag "unrated" does NOT match `gte: 5`.
-      baseStore.append(sqlStylePinnedEntry);
+      // 1. Write with numeric tag.pinned=1 and tag.title='Sample' matches both pinned subscribers (1 coalesced logRead)
+      // AND case-insensitive SQLite prefix subscriber (1 logRead for its filter), with isolated listener payloads.
+      const pinnedWriteCid = await Message.getCid(pinnedWrite.message);
+      sqlEntries.push({
+        seq        : '1',
+        position   : '1',
+        event      : { message: pinnedWrite.message },
+        indexes    : { ...pinnedIndexes, 'tag.pinned': 1 },
+        messageCid : pinnedWriteCid,
+      });
       wakes.publish({ tenant: alice.did, seq: '1' });
       await Poller.pollUntilSuccessOrTimeout(async () => {
         expect(pinnedEvents1).toHaveLength(1);
         expect(pinnedEvents2).toHaveLength(1);
+        expect(prefixEvents).toHaveLength(1);
       });
-      expect(numericRangeEvents).toHaveLength(0);
-      // Listener isolation: mutation on sub1 must not leak to sub2.
+      // 2 unique filter groups across 3 subscribers -> 2 logReads (pinned-1 & pinned-2 coalesced into 1).
+      expect(observedFilterCalls).toHaveLength(2);
       const sub2First = pinnedEvents2[0];
       expect(sub2First.type === 'event' && '__mutatedBySub1' in (sub2First.event.message as unknown as Record<string, unknown>)).toBe(false);
 
-      // 2. Idle wakes must preserve the verified cursor.messageCid on pinned-1 / pinned-2.
+      // 2. Idle wakes preserve the verified cursor.messageCid.
       await new Promise<void>((resolve): void => { setTimeout(resolve, 10); });
       observedCursors.length = 0;
       wakes.publish({ tenant: alice.did, seq: '1' });
@@ -1662,14 +1733,14 @@ describe('DurableEventLog', () => {
       await Poller.pollUntilSuccessOrTimeout(async () => {
         expect(observedCursors.length).toBeGreaterThanOrEqual(2);
       });
-      expect(observedCursors.some((c): boolean => c?.position === '1' && c.messageCid === sqlStylePinnedEntry.messageCid)).toBe(true);
+      expect(observedCursors.every((c): boolean => c?.position === '1' && c.messageCid === pinnedWriteCid)).toBe(true);
 
-      // 3. Unrelated record updates must NOT trigger initial-write store.query() lookups.
+      // 3. Unrelated record updates trigger 0 initial-write lookups because SQL filters them out before returning.
       initialWriteQueryCount = 0;
       const unrelatedUpdateIndexes = await unrelatedUpdate.recordsWrite.constructIndexes(true);
       const unrelatedUpdateCid = await Message.getCid(unrelatedUpdate.message);
       for (let i = 2; i <= 11; i += 1) {
-        baseStore.append({
+        sqlEntries.push({
           seq        : String(i),
           position   : String(i),
           event      : { message: unrelatedUpdate.message },
@@ -1681,22 +1752,26 @@ describe('DurableEventLog', () => {
       await new Promise<void>((resolve): void => { setTimeout(resolve, 30); });
       expect(initialWriteQueryCount).toBe(0);
 
-      // 4. Matched update shares ONE initial-write lookup across all 3 matching subscribers.
-      const matchedIndexes = await matchedUpdate.recordsWrite.constructIndexes(true);
-      baseStore.append({
+      // 4. RecordsDelete has no descriptor.tags — only inherited numeric tag.pinned=1 in indexes.
+      // Both pinned-1 & pinned-2 receive the delete via 1 coalesced logRead AND share 1 initial-write lookup!
+      observedFilterCalls.length = 0;
+      sqlEntries.push({
         seq        : '12',
         position   : '12',
-        event      : { message: matchedUpdate.message },
-        indexes    : { ...matchedIndexes, 'tag.pinned': 1 },
-        messageCid : await Message.getCid(matchedUpdate.message),
+        event      : { message: pinnedDelete.message },
+        indexes    : { ...pinnedDeleteIndexes, 'tag.pinned': 1 },
+        messageCid : await Message.getCid(pinnedDelete.message),
       });
       wakes.publish({ tenant: alice.did, seq: '12' });
       await Poller.pollUntilSuccessOrTimeout(async () => {
         expect(pinnedEvents1).toHaveLength(2);
         expect(pinnedEvents2).toHaveLength(2);
-        expect(numericRangeEvents).toHaveLength(1);
+        expect(prefixEvents).toHaveLength(2);
       });
-      expect(initialWriteQueryCount).toBe(1);
+      // 2 unique filter groups across 3 subscribers -> 2 logReads.
+      expect(observedFilterCalls).toHaveLength(2);
+      // pinned-1 and pinned-2 share 1 initial-write lookup; prefix-sa has its own page (so 2 total, not 3).
+      expect(initialWriteQueryCount).toBe(2);
     } finally {
       await Promise.all(subs.map((sub): Promise<void> => sub.close()));
       await log.close();

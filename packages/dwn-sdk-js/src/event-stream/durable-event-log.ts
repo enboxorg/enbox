@@ -1,3 +1,4 @@
+import type { Filter } from '../types/query-types.js';
 import type { GenericMessage } from '../types/message-types.js';
 import type { MessageStore } from '../types/message-store.js';
 import type { RecordsWriteMessage } from '../types/records-types.js';
@@ -17,14 +18,12 @@ import type {
   Wake,
   WakeSubscriber,
 } from '../types/subscriptions.js';
-import type { Filter, KeyValues } from '../types/query-types.js';
 
 import { executeUnlessAborted } from '../utils/abort.js';
 import { Messages } from '../utils/messages.js';
 import { Records } from '../utils/records.js';
 import { RecordsWrite } from '../interfaces/records-write.js';
 import { Replication } from '../utils/replication.js';
-import { assertValidSubtreeFilters, FilterUtility } from '../utils/filter.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
 
@@ -178,22 +177,7 @@ export class DurableEventLog implements EventLog {
       liveReady        : options.cursor === undefined,
       redrainRequested : false,
     };
-    const previousSubscription = this.subscriptions.get(id);
-    if (previousSubscription !== undefined) {
-      this.closeSubscription(previousSubscription);
-    }
-    this.subscriptions.set(id, subscription);
-    let tenantSet = this.subscriptionsByTenant.get(tenant);
-    if (tenantSet === undefined) {
-      tenantSet = new Set();
-      this.subscriptionsByTenant.set(tenant, tenantSet);
-    }
-    tenantSet.add(subscription);
-    if (signal !== undefined) {
-      const onAbort = (): void => this.closeSubscription(subscription);
-      signal.addEventListener('abort', onAbort, { once: true });
-      subscription.unsubscribeAbort = (): void => signal.removeEventListener('abort', onAbort);
-    }
+    this.registerSubscription(subscription);
 
     if (options.cursor !== undefined) {
       try {
@@ -422,6 +406,28 @@ export class DurableEventLog implements EventLog {
     }
   }
 
+  private registerSubscription(subscription: DurableSubscription): void {
+    const previousSubscription = this.subscriptions.get(subscription.id);
+    if (previousSubscription !== undefined) {
+      this.closeSubscription(previousSubscription);
+    }
+    this.subscriptions.set(subscription.id, subscription);
+
+    let tenantSet = this.subscriptionsByTenant.get(subscription.tenant);
+    if (tenantSet === undefined) {
+      tenantSet = new Set();
+      this.subscriptionsByTenant.set(subscription.tenant, tenantSet);
+    }
+    tenantSet.add(subscription);
+
+    const { signal } = subscription;
+    if (signal !== undefined) {
+      const onAbort = (): void => this.closeSubscription(subscription);
+      signal.addEventListener('abort', onAbort, { once: true });
+      subscription.unsubscribeAbort = (): void => signal.removeEventListener('abort', onAbort);
+    }
+  }
+
   /** Read a page and fence any generation change that occurred within the read itself. */
   private async readSubscriptionPage(
     subscription: DurableSubscription,
@@ -429,29 +435,22 @@ export class DurableEventLog implements EventLog {
     coalesceLiveRead = false,
   ): Promise<EventLogReadResult> {
     const { streamId, epoch } = cursor;
-    const hasFilters = subscription.filters !== undefined && subscription.filters.length > 0;
     const tenantSubCount = this.subscriptionsByTenant.get(subscription.tenant)?.size ?? 0;
 
     let result: EventLogReadResult;
-    if (coalesceLiveRead && (!hasFilters || tenantSubCount > 1)) {
-      if (hasFilters) {
-        assertValidSubtreeFilters(subscription.filters!);
-      }
+    if (coalesceLiveRead && tenantSubCount > 1) {
       const sharedPage = await executeUnlessAborted(
-        this.readCoalescedLivePage(subscription.tenant, cursor),
+        this.readCoalescedLivePage(subscription.tenant, cursor, subscription.filters),
         subscription.signal,
       );
-      const filteredResult = hasFilters
-        ? DurableEventLog.filterCoalescedReadResult(sharedPage.result, subscription.filters!, cursor)
-        : sharedPage.result;
-      const events = filteredResult.events.length > 0
+      const events = sharedPage.result.events.length > 0
         ? await executeUnlessAborted(
-          this.attachInitialWrites(subscription.tenant, filteredResult.events, sharedPage.initialWrites, true),
+          this.attachInitialWrites(subscription.tenant, sharedPage.result.events, sharedPage.initialWrites, true),
           subscription.signal,
         )
-        : filteredResult.events;
+        : sharedPage.result.events;
       result = {
-        ...filteredResult,
+        ...sharedPage.result,
         events,
       };
     } else {
@@ -469,83 +468,59 @@ export class DurableEventLog implements EventLog {
   }
 
   /**
-   * Filters a shared unfiltered page for a filtered subscriber while preserving
-   * the store invariant that `cursor.messageCid` is set only when the cursor
-   * position corresponds to a row delivered to this subscriber (or when an idle
-   * wake left the cursor unchanged at its already-verified position).
+   * Produces a deterministic cache key for a subscription's filter list so
+   * equivalent filters (regardless of object property insertion order) coalesce
+   * onto the same native `store.logRead()` query without changing store filter
+   * semantics.
    */
-  private static filterCoalescedReadResult(
-    sharedResult: EventLogReadResult,
-    filters: Filter[],
-    incomingCursor: ProgressToken,
-  ): EventLogReadResult {
-    const events = sharedResult.events.filter((entry): boolean =>
-      FilterUtility.matchAnyFilter(DurableEventLog.resolveIndexesForFiltering(entry), filters));
-    let cursor = sharedResult.cursor;
-    if (cursor?.messageCid !== undefined) {
-      if (cursor.position === incomingCursor.position) {
-        cursor = incomingCursor;
-      } else {
-        const lastMatched = events.at(-1);
-        const lastMatchedPosition = lastMatched === undefined ? undefined : DurableEventLog.getEntryPosition(lastMatched);
-        if (lastMatchedPosition !== cursor.position) {
-          cursor = { streamId: cursor.streamId, epoch: cursor.epoch, position: cursor.position };
-        }
-      }
+  private static canonicalizeFilters(filters?: Filter[]): string {
+    if (filters === undefined || filters.length === 0) {
+      return '';
     }
-    return {
-      ...sharedResult,
-      events,
-      cursor,
-    };
+    return DurableEventLog.canonicalizeJson(filters);
+  }
+
+  private static canonicalizeJson(value: unknown): string {
+    if (Array.isArray(value)) {
+      return `[${value.map((item): string => DurableEventLog.canonicalizeJson(item)).join(',')}]`;
+    }
+    if (value !== null && typeof value === 'object') {
+      const entries = Object.entries(value as Record<string, unknown>)
+        .filter(([, entryValue]): boolean => entryValue !== undefined)
+        .sort(([a], [b]): number => a.localeCompare(b));
+      return `{${entries.map(([k, v]): string => `${JSON.stringify(k)}:${DurableEventLog.canonicalizeJson(v)}`).join(',')}}`;
+    }
+    return JSON.stringify(value);
   }
 
   /**
-   * Restores boolean tag types from `message.descriptor.tags` when a SQL store
-   * persisted boolean tags into a numeric column (`0`/`1`), keeping in-memory
-   * filter evaluation aligned with SQL and Level stores.
-   */
-  private static resolveIndexesForFiltering(entry: EventLogEntry): KeyValues {
-    const tags = (entry.event.message.descriptor as { tags?: Record<string, unknown> } | undefined)?.tags;
-    if (tags === undefined || tags === null || typeof tags !== 'object') {
-      return entry.indexes;
-    }
-
-    let resolved: KeyValues | undefined;
-    for (const [tagName, tagValue] of Object.entries(tags)) {
-      const indexKey = `tag.${tagName}`;
-      const storedValue = entry.indexes[indexKey];
-      if (storedValue === undefined) {
-        continue;
-      }
-
-      if (typeof tagValue === 'boolean' && typeof storedValue === 'number') {
-        resolved ??= { ...entry.indexes };
-        resolved[indexKey] = tagValue;
-      }
-    }
-
-    return resolved ?? entry.indexes;
-  }
-
-  /**
-   * Coalesces concurrent unfiltered live-tail `store.logRead()` calls targeting
-   * the same `(tenant, streamId, epoch, position, messageCid)` into one DB
-   * query. Initial-write lookups are deferred until after per-subscriber
-   * filtering and shared via `page.initialWrites` so selective subscribers
-   * never trigger DB queries for unmatched rows.
+   * Coalesces concurrent live-tail `store.logRead()` calls targeting the same
+   * `(tenant, streamId, epoch, position, messageCid, canonicalFilters)` into
+   * one DB query while keeping native store filter semantics intact.
    *
-   * Including `cursor.messageCid` ensures a subscriber with a mismatched CID
-   * cannot poison healthy subscribers or bypass `message_mismatch` detection.
+   * Initial-write lookups are shared via `page.initialWrites` across all
+   * subscribers sharing that page, and each subscriber receives an isolated
+   * cloned `MessageEvent`. Including `cursor.messageCid` ensures a subscriber
+   * with a mismatched CID cannot poison healthy subscribers or bypass
+   * `message_mismatch` detection.
    */
-  private readCoalescedLivePage(tenant: string, cursor: ProgressToken): Promise<CoalescedLivePage> {
-    const key = `${tenant}\0${cursor.streamId}\0${cursor.epoch}\0${cursor.position}\0${cursor.messageCid ?? ''}`;
+  private readCoalescedLivePage(
+    tenant: string,
+    cursor: ProgressToken,
+    filters?: Filter[],
+  ): Promise<CoalescedLivePage> {
+    const filterKey = DurableEventLog.canonicalizeFilters(filters);
+    const key = `${tenant}\0${cursor.streamId}\0${cursor.epoch}\0${cursor.position}\0${cursor.messageCid ?? ''}\0${filterKey}`;
     const existing = this.inFlightLiveReads.get(key);
     if (existing !== undefined) {
       return existing;
     }
 
-    const request = this.store.logRead(tenant, { cursor, limit: this.readLimit }).then((rawResult): CoalescedLivePage => ({
+    const request = this.store.logRead(tenant, {
+      cursor,
+      filters : filters !== undefined && filters.length > 0 ? filters : undefined,
+      limit   : this.readLimit,
+    }).then((rawResult): CoalescedLivePage => ({
       result: {
         ...rawResult,
         events: DurableEventLog.detachEntryEncodedData(rawResult.events),
@@ -634,16 +609,13 @@ export class DurableEventLog implements EventLog {
     sharedInitialWrites?: Map<string, Promise<RecordsWriteMessage | undefined>>,
     cloneEvents = false,
   ): Promise<EventLogEntry[]> {
-    const result: EventLogEntry[] = [];
-    for (const entry of entries) {
+    return Promise.all(entries.map(async (entry): Promise<EventLogEntry> => {
       const attachedEvent = await this.attachInitialWrite(tenant, entry.event, sharedInitialWrites);
-      result.push({
+      return {
         ...entry,
         event: cloneEvents ? structuredClone(attachedEvent) : attachedEvent,
-      });
-    }
-
-    return result;
+      };
+    }));
   }
 
   private async attachInitialWrite(
