@@ -20,11 +20,11 @@ import type {
 } from '../types/subscriptions.js';
 
 import { executeUnlessAborted } from '../utils/abort.js';
-import { FilterUtility } from '../utils/filter.js';
 import { Messages } from '../utils/messages.js';
 import { Records } from '../utils/records.js';
 import { RecordsWrite } from '../interfaces/records-write.js';
 import { Replication } from '../utils/replication.js';
+import { assertValidSubtreeFilters, FilterUtility } from '../utils/filter.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
 
@@ -429,15 +429,15 @@ export class DurableEventLog implements EventLog {
 
     let result: EventLogReadResult;
     if (coalesceLiveRead && (!hasFilters || tenantSubCount > 1)) {
+      if (hasFilters) {
+        assertValidSubtreeFilters(subscription.filters!);
+      }
       const sharedResult = await executeUnlessAborted(
         this.readCoalescedLivePage(subscription.tenant, cursor),
         subscription.signal,
       );
       result = hasFilters
-        ? {
-          ...sharedResult,
-          events: sharedResult.events.filter((entry): boolean => FilterUtility.matchAnyFilter(entry.indexes, subscription.filters!)),
-        }
+        ? DurableEventLog.filterCoalescedReadResult(sharedResult, subscription.filters!)
         : sharedResult;
     } else {
       result = await executeUnlessAborted(this.read(subscription.tenant, {
@@ -454,13 +454,41 @@ export class DurableEventLog implements EventLog {
   }
 
   /**
+   * Filters a shared unfiltered page for a filtered subscriber while preserving
+   * the store invariant that `cursor.messageCid` is set only when the cursor
+   * position corresponds to a row delivered to this subscriber.
+   */
+  private static filterCoalescedReadResult(
+    sharedResult: EventLogReadResult,
+    filters: Filter[],
+  ): EventLogReadResult {
+    const events = sharedResult.events.filter((entry): boolean => FilterUtility.matchAnyFilter(entry.indexes, filters));
+    let cursor = sharedResult.cursor;
+    if (cursor?.messageCid !== undefined) {
+      const lastMatched = events.at(-1);
+      const lastMatchedPosition = lastMatched === undefined ? undefined : DurableEventLog.getEntryPosition(lastMatched);
+      if (lastMatchedPosition !== cursor.position) {
+        cursor = { streamId: cursor.streamId, epoch: cursor.epoch, position: cursor.position };
+      }
+    }
+    return {
+      ...sharedResult,
+      events,
+      cursor,
+    };
+  }
+
+  /**
    * Coalesces concurrent unfiltered live-tail reads targeting the same
-   * `(tenant, streamId, epoch, position)` into a single `store.logRead()` +
-   * `attachInitialWrites()` round-trip so high-fanout tenants do not trigger
-   * O(N) duplicate database queries per committed write.
+   * `(tenant, streamId, epoch, position, messageCid)` into a single
+   * `store.logRead()` + `attachInitialWrites()` round-trip so high-fanout
+   * tenants do not trigger O(N) duplicate database queries per committed write.
+   *
+   * Including `cursor.messageCid` ensures a subscriber with a mismatched CID
+   * cannot poison healthy subscribers or bypass `message_mismatch` detection.
    */
   private readCoalescedLivePage(tenant: string, cursor: ProgressToken): Promise<EventLogReadResult> {
-    const key = `${tenant}\0${cursor.streamId}\0${cursor.epoch}\0${cursor.position}`;
+    const key = `${tenant}\0${cursor.streamId}\0${cursor.epoch}\0${cursor.position}\0${cursor.messageCid ?? ''}`;
     const existing = this.inFlightLiveReads.get(key);
     if (existing !== undefined) {
       return existing;

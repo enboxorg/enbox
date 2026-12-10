@@ -1385,7 +1385,9 @@ describe('DurableEventLog', () => {
       expect(noteReceived.every((bucket): boolean => bucket.length === 0)).toBe(true);
       expect(scriptedStore.readCount).toBe(1);
 
-      // Commit entry2 (matches other + unfiltered, not feed) -> single coalesced logRead across all 100 subscribers.
+      // Commit entry2 (matches other + unfiltered, not feed) -> O(1) coalesced reads
+      // across all 100 subscribers: 1 read for matched subscribers carrying entry1's
+      // messageCid, and 1 read for unmatched filtered subscribers whose cursor strips it.
       scriptedStore.append(entry2);
       localWakePublisher.publish({ tenant: alice.did, seq: '2' });
       await Poller.pollUntilSuccessOrTimeout(async () => {
@@ -1393,7 +1395,153 @@ describe('DurableEventLog', () => {
         expect(allReceived.every((bucket): boolean => bucket.length === 2)).toBe(true);
       });
       expect(postReceived.every((bucket): boolean => bucket.length === 1)).toBe(true);
-      expect(scriptedStore.readCount).toBe(2);
+      expect(scriptedStore.readCount).toBe(3);
+    } finally {
+      await Promise.all(subscriptions.map((sub): Promise<void> => sub.close()));
+      await scriptedLog.close();
+    }
+  });
+
+  it('should isolate coalesced reads by cursor.messageCid, strip unmatched CIDs, and validate subtree filters', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const localWakePublisher = new EventEmitterWakePublisher();
+
+    const feedRecord = await TestDataGenerator.generateRecordsWrite({
+      author     : alice,
+      module     : 'https://social.example/feed',
+      modulePath : 'post',
+    });
+    const otherRecord = await TestDataGenerator.generateRecordsWrite({
+      author     : alice,
+      module     : 'https://social.example/other',
+      modulePath : 'note',
+    });
+    const entry1: EventLogEntry = {
+      seq        : '1',
+      position   : '1',
+      event      : { message: feedRecord.message },
+      indexes    : await feedRecord.recordsWrite.constructIndexes(true),
+      messageCid : await Message.getCid(feedRecord.message),
+    };
+    const entry2: EventLogEntry = {
+      seq        : '2',
+      position   : '2',
+      event      : { message: otherRecord.message },
+      indexes    : await otherRecord.recordsWrite.constructIndexes(true),
+      messageCid : await Message.getCid(otherRecord.message),
+    };
+
+    const baseStore = new ScriptedFeedStore(alice.did, [entry1], localWakePublisher);
+    let boundsOverrideCid: string | undefined;
+    let rejectCid: string | undefined;
+    const validatingStore: DurableEventLogStore = {
+      epoch       : (): Promise<string> => baseStore.epoch(),
+      fingerprint : (tenant, scopes): Promise<string> => baseStore.fingerprint(tenant, scopes),
+      query       : (tenant, filters): Promise<{ messages: GenericMessage[] }> => baseStore.query(tenant, filters),
+      logBounds   : async (tenant): Promise<{ oldest: ProgressToken; latest: ProgressToken } | undefined> => {
+        const bounds = await baseStore.logBounds(tenant);
+        if (bounds !== undefined && boundsOverrideCid !== undefined) {
+          return { ...bounds, latest: { ...bounds.latest, messageCid: boundsOverrideCid } };
+        }
+        return bounds;
+      },
+      logRead: async (tenant, options = {}): Promise<EventLogReadResult> => {
+        if (rejectCid !== undefined && options.cursor?.messageCid === rejectCid) {
+          throw new DwnError(DwnErrorCode.EventLogProgressGap, 'progress token gap: message_mismatch');
+        }
+        return baseStore.logRead(tenant, options);
+      },
+    };
+
+    const drainErrors: unknown[] = [];
+    const scriptedLog = new DurableEventLog(validatingStore, localWakePublisher, {
+      idleRedrainIntervalMs : 0,
+      errorHandler          : (err): void => { drainErrors.push(err); },
+    });
+    await scriptedLog.open();
+
+    const healthyEvents: SubscriptionMessage[] = [];
+    const mismatchedEvents: SubscriptionMessage[] = [];
+    const badFilterEvents: SubscriptionMessage[] = [];
+    const subscriptions: EventSubscription[] = [];
+
+    try {
+      // 1. Filtered subscriber that does not match entry1 must not copy entry1.messageCid into its cursor.
+      const stripWakes = new EventEmitterWakePublisher();
+      const emptyBaseStore = new ScriptedFeedStore(alice.did, [], stripWakes);
+      const secondWakeCursors: Array<ProgressToken | undefined> = [];
+      const stripTestStore: DurableEventLogStore = {
+        epoch       : (): Promise<string> => emptyBaseStore.epoch(),
+        fingerprint : (tenant, scopes): Promise<string> => emptyBaseStore.fingerprint(tenant, scopes),
+        query       : (tenant, filters): Promise<{ messages: GenericMessage[] }> => emptyBaseStore.query(tenant, filters),
+        logBounds   : (tenant): Promise<{ oldest: ProgressToken; latest: ProgressToken } | undefined> => emptyBaseStore.logBounds(tenant),
+        logRead     : async (tenant, options = {}): Promise<EventLogReadResult> => {
+          secondWakeCursors.push(options.cursor);
+          return emptyBaseStore.logRead(tenant, options);
+        },
+      };
+      const stripLog = new DurableEventLog(stripTestStore, stripWakes, { idleRedrainIntervalMs: 0 });
+      await stripLog.open();
+      try {
+        const subBEvents: SubscriptionMessage[] = [];
+        const subA = await stripLog.subscribe(alice.did, 'sub-a', (): void => {}, { filters: [{ module: 'https://social.example/other' }] });
+        const subB = await stripLog.subscribe(alice.did, 'sub-b', (msg): void => { subBEvents.push(msg); });
+        emptyBaseStore.append(entry1);
+        stripWakes.publish({ tenant: alice.did, seq: '1' });
+        await Poller.pollUntilSuccessOrTimeout(async () => {
+          expect(subBEvents).toHaveLength(1);
+        });
+        await new Promise<void>((resolve): void => { setTimeout(resolve, 10); });
+        secondWakeCursors.length = 0;
+
+        emptyBaseStore.append(entry2);
+        stripWakes.publish({ tenant: alice.did, seq: '2' });
+        await Poller.pollUntilSuccessOrTimeout(async () => {
+          expect(subBEvents).toHaveLength(2);
+          expect(secondWakeCursors).toHaveLength(2);
+        });
+        // sub-a did not match entry1, so its cursor at position 1 must omit entry1.messageCid.
+        expect(secondWakeCursors.some((c): boolean => c?.position === '1' && c.messageCid === undefined)).toBe(true);
+        expect(secondWakeCursors.some((c): boolean => c?.position === '1' && c.messageCid === entry1.messageCid)).toBe(true);
+        await subA.close();
+        await subB.close();
+      } finally {
+        await stripLog.close();
+      }
+
+      // 2. Register mismatched-cid BEFORE healthy-live so mismatched-cid initiates its read first;
+      // its message_mismatch ProgressGap must fail ONLY mismatched-cid, never poisoning healthy-live.
+      boundsOverrideCid = 'cid-stale-divergent';
+      subscriptions.push(await scriptedLog.subscribe(
+        alice.did,
+        'mismatched-cid',
+        (msg): void => { mismatchedEvents.push(msg); },
+      ));
+      boundsOverrideCid = undefined;
+      subscriptions.push(await scriptedLog.subscribe(
+        alice.did,
+        'healthy-live',
+        (msg): void => { healthyEvents.push(msg); },
+      ));
+      // 3. Invalid subtree filter must still reject with TypeError on coalesced multi-subscriber reads.
+      subscriptions.push(await scriptedLog.subscribe(
+        alice.did,
+        'bad-subtree-filter',
+        (msg): void => { badFilterEvents.push(msg); },
+        { filters: [{ author: { subtree: 'invalid' } as never }] },
+      ));
+
+      rejectCid = 'cid-stale-divergent';
+      baseStore.append(entry2);
+      localWakePublisher.publish({ tenant: alice.did, seq: '2' });
+
+      await Poller.pollUntilSuccessOrTimeout(async () => {
+        expect(healthyEvents.some((m): boolean => m.type === 'event' && m.messageCid === entry2.messageCid)).toBe(true);
+        expect(mismatchedEvents.some((m): boolean => m.type === 'error' && m.error.code === 'ProgressGap')).toBe(true);
+        expect(drainErrors.some((err): boolean => err instanceof TypeError)).toBe(true);
+      });
+      expect(healthyEvents.some((m): boolean => m.type === 'error')).toBe(false);
+      expect(badFilterEvents).toHaveLength(0);
     } finally {
       await Promise.all(subscriptions.map((sub): Promise<void> => sub.close()));
       await scriptedLog.close();
