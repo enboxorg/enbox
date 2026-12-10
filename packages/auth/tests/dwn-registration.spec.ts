@@ -1254,6 +1254,60 @@ describe('AuthManager.registerDwnTenants', (): void => {
     await sessionManager.connectVault({ password: 'test-password', sync: 'off' });
     expect(preSessionSignal?.aborted).toBe(true);
     expect((await preSessionPending as Error).message).toContain('invalidated');
+
+    // 3. Registration started on managerA while sibling managerB.lock() is awaiting stopSync()
+    //    must still have its signal aborted once vault.lock() finishes.
+    const raceAgent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => info(['blind-token-v1']) });
+    const stopSyncEntered = deferred<void>();
+    const releaseStopSync = deferred<void>();
+    sinon.stub(raceAgent.sync, 'stopSync').callsFake(async (): Promise<void> => {
+      stopSyncEntered.resolve();
+      await releaseStopSync.promise;
+    });
+    const enteredDuringStopSync = deferred<void>();
+    let duringStopSyncSignal: AbortSignal | undefined;
+    const raceManagerA = await managerFor(raceAgent, {
+      customRegistrationHandlers: {
+        'blind-token-v1': async ({ signal }): Promise<void> => {
+          duringStopSyncSignal = signal;
+          enteredDuringStopSync.resolve();
+          await new Promise<void>((_resolve, reject): void => {
+            signal.addEventListener('abort', (): void => reject(new Error('aborted after stopSync lock')), { once: true });
+          });
+        },
+      },
+    });
+    const raceManagerB = await managerFor(raceAgent);
+    const lockPromise = raceManagerB.lock();
+    await stopSyncEntered.promise;
+    const raceRegPending = raceManagerA.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] }).catch((error: unknown) => error);
+    await enteredDuringStopSync.promise;
+    releaseStopSync.resolve();
+    await lockPromise;
+    expect(duringStopSyncSignal?.aborted).toBe(true);
+    expect((await raceRegPending as Error).message).toMatch(/aborted|locked/i);
+
+    // 4. Sibling AuthManager.shutdown() must abort an already-running handler's signal.
+    const shutdownAgent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => info(['blind-token-v1']) });
+    const enteredShutdown = deferred<void>();
+    let shutdownSignal: AbortSignal | undefined;
+    const shutdownManagerA = await managerFor(shutdownAgent, {
+      customRegistrationHandlers: {
+        'blind-token-v1': async ({ signal }): Promise<void> => {
+          shutdownSignal = signal;
+          enteredShutdown.resolve();
+          await new Promise<void>((_resolve, reject): void => {
+            signal.addEventListener('abort', (): void => reject(new Error('aborted by sibling shutdown')), { once: true });
+          });
+        },
+      },
+    });
+    const shutdownManagerB = await managerFor(shutdownAgent);
+    const shutdownRegPending = shutdownManagerA.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] }).catch((error: unknown) => error);
+    await enteredShutdown.promise;
+    await shutdownManagerB.shutdown();
+    expect(shutdownSignal?.aborted).toBe(true);
+    expect((await shutdownRegPending as Error).message).toMatch(/aborted|locked/i);
   });
 
 });

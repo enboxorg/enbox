@@ -493,7 +493,7 @@ async function registerPair(
     const customHandlers = registration.customRegistrationHandlers;
     if (customHandlers !== undefined) {
       const matchedRequirement = requirements.find(
-        (req): boolean => Object.prototype.hasOwnProperty.call(customHandlers, req) && typeof customHandlers[req] === 'function',
+        (req): boolean => Object.hasOwn(customHandlers, req) && typeof customHandlers[req] === 'function',
       );
       if (matchedRequirement !== undefined) {
         const customHandler = customHandlers[matchedRequirement];

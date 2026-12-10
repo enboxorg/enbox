@@ -791,8 +791,13 @@ export class AuthManager {
     // 2. Clear the session (but keep the stored session for restore).
     this._session = undefined;
 
-    // 3. Lock the vault.
-    await this._userAgent.vault.lock();
+    // 3. Lock the vault and abort any sibling registrations started while
+    //    sync was stopping or the vault was locking.
+    try {
+      await this._userAgent.vault.lock();
+    } finally {
+      abortPendingRegistrations(this._userAgent);
+    }
     this._emitter.emit('vault-locked', {});
 
     // 4. Transition state.
@@ -977,6 +982,7 @@ export class AuthManager {
     this._isShuttingDown = true;
     this._invalidateConnectionAttempts();
     this._abortSessionLifetime();
+    abortPendingRegistrations(this._userAgent);
     this.stopConnectionMonitor();
     this._shutdownPromise = this._runShutdown(options);
     return this._shutdownPromise;
@@ -1012,6 +1018,8 @@ export class AuthManager {
       this._emitter.emit('vault-locked', {});
     } catch {
       // Best-effort — don't block shutdown on teardown errors.
+    } finally {
+      abortPendingRegistrations(this._userAgent);
     }
 
     // 2. Clear the active session.
