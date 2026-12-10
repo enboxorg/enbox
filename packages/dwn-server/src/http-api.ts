@@ -9,6 +9,7 @@ import type { AdminSessionManager } from './admin/admin-session.js';
 import type { AdminStore } from './admin/admin-store.js';
 import type { DwnServerConfig } from './config.js';
 import type { DwnServerError } from './dwn-error.js';
+import type { EventBus } from './event-bus.js';
 import type { LocalNodePairingManager } from './local-node-pairing.js';
 import type { MessageProcessedHook } from './message-processed-hook.js';
 import type { OpenAuthHandler } from './registration/open-auth-handler.js';
@@ -94,6 +95,7 @@ export class HttpApi {
   #openAuthHandler: OpenAuthHandler | undefined;
   #sessionManager: AdminSessionManager | undefined;
   #adminUiPath: string | undefined;
+  #eventBus: EventBus | undefined;
   #localNodePairingManager: LocalNodePairingManager;
   connectServer: ConnectServer;
   registrationManager: RegistrationManager;
@@ -117,6 +119,7 @@ export class HttpApi {
       sessionManager? : AdminSessionManager;
       ttlCacheDialect? : Dialect;
       localNodePairingManager?: LocalNodePairingManager;
+      eventBus? : EventBus;
     },
   ): Promise<HttpApi> {
     const httpApi = new HttpApi();
@@ -157,6 +160,7 @@ export class HttpApi {
     httpApi.#openAuthHandler = options?.openAuthHandler;
     httpApi.#sessionManager = options?.sessionManager;
     httpApi.#adminUiPath = resolvedAdminUiPath;
+    httpApi.#eventBus = options?.eventBus;
     httpApi.#localNodePairingManager = options?.localNodePairingManager ?? new InMemoryLocalNodePairingManager();
 
     if (registrationManager !== undefined) {
@@ -950,6 +954,14 @@ export class HttpApi {
       method : dwnRpcRequest.method,
       status : jsonRpcResponse?.result?.reply?.status?.code || 0,
     });
+
+    if (this.#eventBus?.flush !== undefined) {
+      try {
+        await this.#eventBus.flush();
+      } catch (error) {
+        log.warn('EventBus flush failed before HTTP response:', error);
+      }
+    }
 
     if (responseDataStream) {
       return new Response(responseDataStream, {
