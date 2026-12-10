@@ -1343,5 +1343,46 @@ export function testDwnClass(): void {
         expect(applyAttempts).toBe(2);
       });
     });
+
+    describe('open() and resumeTasks()', () => {
+      it('should resume pending tasks on open() by default', async () => {
+        const messageStoreStub = sinon.createStubInstance(MessageStoreLevel);
+        const dataStoreStub = sinon.createStubInstance(DataStoreLevel);
+        const resumableTaskStoreStub = sinon.createStubInstance(ResumableTaskStoreLevel);
+        resumableTaskStoreStub.grab.resolves([]);
+
+        const customDwn = await Dwn.create({
+          didResolver,
+          messageStore       : messageStoreStub,
+          dataStore          : dataStoreStub,
+          resumableTaskStore : resumableTaskStoreStub,
+        });
+
+        expect(resumableTaskStoreStub.grab.calledOnce).toBe(true);
+        await customDwn.close();
+      });
+
+      it('should skip task resumption on open() when skipResumeOnOpen is true and allow manual resumeTasks()', async () => {
+        const messageStoreStub = sinon.createStubInstance(MessageStoreLevel);
+        const dataStoreStub = sinon.createStubInstance(DataStoreLevel);
+        const resumableTaskStoreStub = sinon.createStubInstance(ResumableTaskStoreLevel);
+        resumableTaskStoreStub.grab.resolves([]);
+
+        const customDwn = await Dwn.create({
+          didResolver,
+          messageStore       : messageStoreStub,
+          dataStore          : dataStoreStub,
+          resumableTaskStore : resumableTaskStoreStub,
+          skipResumeOnOpen   : true,
+        });
+
+        expect(resumableTaskStoreStub.grab.called).toBe(false);
+
+        await customDwn.resumeTasks();
+        expect(resumableTaskStoreStub.grab.calledOnce).toBe(true);
+
+        await customDwn.close();
+      });
+    });
   });
 }
