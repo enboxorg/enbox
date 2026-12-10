@@ -1,5 +1,6 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
 import type { DidResolver } from '@enbox/dids';
+import type { Driver } from 'kysely';
 import type { DwnServerConfig } from './config.js';
 import type { EventBus } from './event-bus.js';
 import type { LocalNodePairingManager } from './local-node-pairing.js';
@@ -24,16 +25,18 @@ import { HttpApi } from './http-api.js';
 import { InMemoryEventBus } from './event-bus.js';
 import { LocalNodePairingManager as InMemoryLocalNodePairingManager } from './local-node-pairing.js';
 import { JwtProviderAuthPlugin } from './registration/jwt-provider-auth-plugin.js';
+import { Kysely } from 'kysely';
 import { loadProviderAuthPlugin } from './registration/provider-auth-plugin.js';
 import log from 'loglevel';
 import { OpenAuthHandler } from './registration/open-auth-handler.js';
 import { PluginLoader } from './plugin-loader.js';
 import { RateLimiter } from './rate-limiter.js';
 import { RegistrationManager } from './registration/registration-manager.js';
+import { runServerMigrations } from './server-migration-runner.js';
 import { WebhookManager } from './admin/webhook-manager.js';
 import { WsApi } from './ws-api.js';
+import { acquireServerDatabaseDialect, getDialectFromUrl, getDwnConfig } from './storage.js';
 import { DidDht, DidJwk, DidKey, DidResolverCacheMemory, DidWeb, UniversalResolver } from '@enbox/dids';
-import { getDialectFromUrl, getDwnConfig, runServerMigrationsIfNeeded } from './storage.js';
 import { removeProcessHandlers, setProcessHandlers } from './process-handlers.js';
 
 /**
@@ -80,6 +83,39 @@ export type DwnServerOptions = {
    * Shell-specific wrappers use this to approve or deny pairing requests.
    */
   localNodePairingManager?: LocalNodePairingManager;
+
+  /**
+   * Optional pre-configured SQL dialect reused by ConnectServer (`SqlTtlCache`)
+   * and admin auxiliary stores (`AuditLog`, `WebhookManager`, `AdminPasskeyStore`)
+   * so serverless deployments share one connection pool instead of opening
+   * duplicate pools. (`AdminStore` and internal `RegistrationManager` still
+   * resolve from their configured URLs when enabled.)
+   */
+  serverDialect?: Dialect;
+
+  /**
+   * When `true`, skips running server schema migrations on startup. Useful for
+   * serverless HTTP runtimes where schema migrations execute in a dedicated
+   * migration job prior to rollout. Pair with `serverDialect` in Postgres
+   * deployments so `ConnectServer` does not open a separate default pool.
+   * Defaults to `false`.
+   */
+  skipServerMigrations?: boolean;
+
+  /**
+   * Optional externally managed EventBus. When supplied, `HttpApi` awaits
+   * `eventBus.flush?.()` after mutating JSON-RPC POST requests before sending
+   * the HTTP response, and the caller retains ownership of its `open()`/`close()`
+   * lifecycle.
+   */
+  eventBus?: EventBus;
+
+  /**
+   * When `false`, `DwnServer.start()` does not register process-wide `SIGINT` /
+   * `SIGTERM` handlers, allowing embedders to orchestrate ordered graceful
+   * shutdown themselves. Defaults to `true`.
+   */
+  registerProcessHandlers?: boolean;
 };
 
 /**
@@ -108,6 +144,70 @@ type AdminApiSetupResult = {
   sessionManager: AdminSessionManager | undefined;
 };
 
+type BorrowedDialectHandle = {
+  dialect: Dialect;
+  destroy: () => Promise<void>;
+};
+
+/**
+ * Wraps a SQL dialect so server migrations, `ConnectServer`, and admin stores
+ * borrow a single lazily-initialized `Driver` whose `destroy()` is a no-op.
+ *
+ * This prevents `AuditLog.close()` / `AdminPasskeyStore.close()` from closing
+ * or double-ending a shared pool/handle, and prevents startup migrations from
+ * opening a separate handle on connection-factory dialects. The caller that
+ * owns the dialect (`DwnServer` for internally resolved dialects, or the
+ * embedder for an injected `serverDialect`) calls `destroy()` once on teardown.
+ */
+function createBorrowedDialect(dialect: Dialect): BorrowedDialectHandle {
+  let sharedDriver: Driver | undefined;
+  let initPromise: Promise<void> | undefined;
+  let destroyPromise: Promise<void> | undefined;
+
+  const getSharedDriver = (): Driver => {
+    sharedDriver ??= dialect.createDriver();
+    return sharedDriver;
+  };
+
+  const borrowedDriver: Driver = {
+    init: (): Promise<void> => {
+      initPromise ??= getSharedDriver().init().catch((error: unknown): never => {
+        initPromise = undefined;
+        throw error;
+      });
+      return initPromise;
+    },
+    acquireConnection   : () => getSharedDriver().acquireConnection(),
+    beginTransaction    : (conn, settings) => getSharedDriver().beginTransaction(conn, settings),
+    commitTransaction   : (conn) => getSharedDriver().commitTransaction(conn),
+    rollbackTransaction : (conn) => getSharedDriver().rollbackTransaction(conn),
+    releaseConnection   : (conn) => getSharedDriver().releaseConnection(conn),
+    destroy             : async (): Promise<void> => {
+      // Borrowed driver: the dialect owner controls connection/pool teardown.
+    },
+  };
+
+  const borrowedDialect = new Proxy(dialect, {
+    get(target, prop): unknown {
+      if (prop === 'createDriver') {
+        return (): Driver => borrowedDriver;
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+
+  const destroy = async (): Promise<void> => {
+    if (sharedDriver === undefined) {
+      return;
+    }
+    destroyPromise ??= sharedDriver.destroy();
+    await destroyPromise;
+  };
+
+  return { dialect: borrowedDialect, destroy };
+}
+
 /**
  * State of the DwnServer, either Stopped or Started, to help short-circuit start and stop logic.
  */
@@ -118,7 +218,7 @@ enum DwnServerState {
 
 export class DwnServer {
   serverState = DwnServerState.Stopped;
-  processHandlers: ProcessHandlers;
+  processHandlers?: ProcessHandlers;
 
   /**
    * A custom DID resolver to use in the DWN.
@@ -136,9 +236,15 @@ export class DwnServer {
   #passkeyStore: AdminPasskeyStore | undefined;
   #sessionManager: AdminSessionManager | undefined;
   #eventBus: EventBus | undefined;
+  #ownsEventBus: boolean = false;
+  #ownedServerDialectDestroy: (() => Promise<void>) | undefined;
   readonly #externalHooks: MessageProcessedHook[];
   readonly #externalRegistrationManager: RegistrationManager | undefined;
   readonly #externalOpenAuthHandler: OpenAuthHandler | undefined;
+  readonly #externalServerDialect: Dialect | undefined;
+  readonly #skipServerMigrations: boolean;
+  readonly #externalEventBus: EventBus | undefined;
+  readonly #registerProcessHandlers: boolean;
   readonly #localNodePairingManager: LocalNodePairingManager;
 
   /**
@@ -154,6 +260,10 @@ export class DwnServer {
     this.#externalHooks = options.messageProcessedHooks ?? [];
     this.#externalRegistrationManager = options.registrationManager;
     this.#externalOpenAuthHandler = options.openAuthHandler;
+    this.#externalServerDialect = options.serverDialect;
+    this.#skipServerMigrations = options.skipServerMigrations ?? false;
+    this.#externalEventBus = options.eventBus;
+    this.#registerProcessHandlers = options.registerProcessHandlers ?? true;
     this.#localNodePairingManager = options.localNodePairingManager ?? new InMemoryLocalNodePairingManager();
 
     log.setLevel(this.config.logLevel as log.LogLevelDesc);
@@ -171,8 +281,15 @@ export class DwnServer {
       assertLocalNodeBindHostname(this.config.hostname);
     }
 
-    await this.#setupServer();
-    this.processHandlers = setProcessHandlers(this);
+    try {
+      await this.#setupServer();
+    } catch (error) {
+      await this.#destroyOwnedServerDialect().catch((): void => {});
+      throw error;
+    }
+    if (this.#registerProcessHandlers) {
+      this.processHandlers = setProcessHandlers(this);
+    }
     this.serverState = DwnServerState.Started;
   }
 
@@ -182,12 +299,31 @@ export class DwnServer {
    */
   async #setupServer(): Promise<void> {
 
-    // Run server migrations (admin stores, registration, TTL cache) FIRST,
-    // before creating any stores that depend on the server schema. The
-    // returned dialect is reused for the TTL cache and admin stores so that
-    // in-memory SQLite shares a single database instance across migrations
-    // and stores.
-    const serverDialect = await runServerMigrationsIfNeeded(this.config);
+    // Resolve and validate the shared SQL dialect FIRST (including ensuring
+    // registrationStoreUrl and ttlCacheUrl do not point at two separate SQL
+    // databases even when `skipServerMigrations` is `true`). Wrap it as a
+    // borrowed dialect so startup migrations, admin stores, and ConnectServer
+    // share one Driver and store.close() never destroys or double-ends the pool.
+    // Internally resolved dialects are owned per-server and released via their
+    // lease on stop() (keeping each server's PostgreSQL pool isolated from other
+    // servers and DWN stores in the same process); externally injected dialects
+    // remain caller-owned.
+    const ownedLease = this.#externalServerDialect === undefined
+      ? acquireServerDatabaseDialect(this.config)
+      : undefined;
+    const rawServerDialect = this.#externalServerDialect ?? ownedLease?.dialect;
+    const borrowedServerDialect = rawServerDialect === undefined ? undefined : createBorrowedDialect(rawServerDialect);
+    const serverDialect = borrowedServerDialect?.dialect;
+    this.#ownedServerDialectDestroy = ownedLease === undefined
+      ? undefined
+      : (): Promise<void> => ownedLease.release(borrowedServerDialect?.destroy);
+    if (!this.#skipServerMigrations && serverDialect !== undefined) {
+      const migrationDb = new Kysely<Record<string, unknown>>({ dialect: serverDialect });
+      const applied = await runServerMigrations(migrationDb, serverDialect);
+      if (applied.length > 0) {
+        log.info(`Server migrations applied: ${applied.join(', ')}`);
+      }
+    }
 
     const registrationManager = await this.#createDwnAndRegistrationManager();
 
@@ -221,6 +357,7 @@ export class DwnServer {
         messageProcessedHooks, openAuthHandler, sessionManager,
         localNodePairingManager : this.#localNodePairingManager,
         ttlCacheDialect         : serverDialect,
+        eventBus                : this.#eventBus,
       },
     );
 
@@ -256,8 +393,10 @@ export class DwnServer {
     if (!this.dwn) {
       // No pre-built DWN — create everything from scratch including registration.
       registrationManager = await this.#createRegistrationManager();
-      const eventBus = await this.#createEventBus();
+      const ownsEventBus = this.#externalEventBus === undefined;
+      const eventBus = this.#externalEventBus ?? await this.#createEventBus();
       this.#eventBus = eventBus;
+      this.#ownsEventBus = ownsEventBus;
 
       try {
         // Use an in-memory DID resolver cache for the server. The Dwn class now
@@ -277,15 +416,24 @@ export class DwnServer {
         });
         this.dwn = await Dwn.create(dwnConfig);
       } catch (error) {
-        await eventBus.close();
+        if (ownsEventBus) {
+          await eventBus.close();
+        }
         this.#eventBus = undefined;
+        this.#ownsEventBus = false;
         throw error;
       }
-    } else if (this.#externalRegistrationManager) {
-      // Pre-built DWN with an externally-provided RegistrationManager.
-      // The caller is responsible for passing this RegistrationManager as the
-      // TenantGate when creating the DWN instance.
-      registrationManager = this.#externalRegistrationManager;
+    } else {
+      if (this.#externalEventBus !== undefined) {
+        this.#eventBus = this.#externalEventBus;
+        this.#ownsEventBus = false;
+      }
+      if (this.#externalRegistrationManager) {
+        // Pre-built DWN with an externally-provided RegistrationManager.
+        // The caller is responsible for passing this RegistrationManager as the
+        // TenantGate when creating the DWN instance.
+        registrationManager = this.#externalRegistrationManager;
+      }
     }
 
     return registrationManager;
@@ -557,15 +705,31 @@ export class DwnServer {
     await this.dwn.close();
 
     if (this.#eventBus !== undefined) {
-      await this.#eventBus.close();
+      if (this.#ownsEventBus) {
+        await this.#eventBus.close();
+      }
       this.#eventBus = undefined;
+      this.#ownsEventBus = false;
     }
 
     await this.#httpApi.close();
+    await this.#destroyOwnedServerDialect();
 
-    removeProcessHandlers(this.processHandlers);
+    if (this.processHandlers !== undefined) {
+      removeProcessHandlers(this.processHandlers);
+      this.processHandlers = undefined;
+    }
 
     this.serverState = DwnServerState.Stopped;
+  }
+
+  async #destroyOwnedServerDialect(): Promise<void> {
+    if (this.#ownedServerDialectDestroy === undefined) {
+      return;
+    }
+    const destroyServerDialect = this.#ownedServerDialectDestroy;
+    this.#ownedServerDialectDestroy = undefined;
+    await destroyServerDialect();
   }
 
   get httpServer(): Server<WsData> {

@@ -9,6 +9,7 @@ import type { AdminSessionManager } from './admin/admin-session.js';
 import type { AdminStore } from './admin/admin-store.js';
 import type { DwnServerConfig } from './config.js';
 import type { DwnServerError } from './dwn-error.js';
+import type { EventBus } from './event-bus.js';
 import type { LocalNodePairingManager } from './local-node-pairing.js';
 import type { MessageProcessedHook } from './message-processed-hook.js';
 import type { OpenAuthHandler } from './registration/open-auth-handler.js';
@@ -31,7 +32,7 @@ import {
   normalizeReadableStream,
   parseHttpDwnRpcRequestBody,
 } from '@enbox/dwn-clients';
-import { DateSort, type Dwn, ModulesQuery, RecordsQuery, RecordsRead, type RecordsReadReply } from '@enbox/dwn-sdk-js';
+import { DateSort, type Dwn, DwnInterfaceName, DwnMethodName, ModulesQuery, RecordsQuery, RecordsRead, type RecordsReadReply } from '@enbox/dwn-sdk-js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -94,6 +95,7 @@ export class HttpApi {
   #openAuthHandler: OpenAuthHandler | undefined;
   #sessionManager: AdminSessionManager | undefined;
   #adminUiPath: string | undefined;
+  #eventBus: EventBus | undefined;
   #localNodePairingManager: LocalNodePairingManager;
   connectServer: ConnectServer;
   registrationManager: RegistrationManager;
@@ -117,6 +119,7 @@ export class HttpApi {
       sessionManager? : AdminSessionManager;
       ttlCacheDialect? : Dialect;
       localNodePairingManager?: LocalNodePairingManager;
+      eventBus? : EventBus;
     },
   ): Promise<HttpApi> {
     const httpApi = new HttpApi();
@@ -157,6 +160,7 @@ export class HttpApi {
     httpApi.#openAuthHandler = options?.openAuthHandler;
     httpApi.#sessionManager = options?.sessionManager;
     httpApi.#adminUiPath = resolvedAdminUiPath;
+    httpApi.#eventBus = options?.eventBus;
     httpApi.#localNodePairingManager = options?.localNodePairingManager ?? new InMemoryLocalNodePairingManager();
 
     if (registrationManager !== undefined) {
@@ -899,6 +903,40 @@ export class HttpApi {
     }
   }
 
+  /**
+   * Returns `true` when an HTTP JSON-RPC request can publish wake events
+   * (mutating writes or replicated message applies) so read-only queries do not
+   * wait on concurrent publish flushes.
+   */
+  static #shouldFlushEventBus(dwnRpcRequest: JsonRpcRequest): boolean {
+    if (dwnRpcRequest.method === 'dwn.applyReplicatedMessage') {
+      return true;
+    }
+    if (dwnRpcRequest.method !== 'dwn.processMessage') {
+      return false;
+    }
+    const descriptor = (dwnRpcRequest.params as {
+      message?: { descriptor?: { interface?: unknown; method?: unknown } };
+    } | undefined)?.message?.descriptor;
+    if (!descriptor) {
+      return false;
+    }
+    return (descriptor.interface === DwnInterfaceName.Records && descriptor.method === DwnMethodName.Write)
+      || (descriptor.interface === DwnInterfaceName.Records && descriptor.method === DwnMethodName.Delete)
+      || (descriptor.interface === DwnInterfaceName.Modules && descriptor.method === DwnMethodName.Configure);
+  }
+
+  async #flushEventBusBestEffort(): Promise<void> {
+    if (this.#eventBus?.flush === undefined) {
+      return;
+    }
+    try {
+      await this.#eventBus.flush();
+    } catch (error) {
+      log.warn('EventBus flush failed before HTTP response:', error);
+    }
+  }
+
   async #handleJsonRpcPost(req: Request, isLocalNodeAuthenticated: boolean): Promise<Response> {
     const decoded = await this.#decodeJsonRpcPost(req);
     if ('errorResponse' in decoded) {
@@ -930,9 +968,16 @@ export class HttpApi {
       });
     }
     const { jsonRpcResponse, dataStream: responseDataStream } = routerResult;
+    const shouldFlushEventBus = this.#eventBus?.flush !== undefined && HttpApi.#shouldFlushEventBus(dwnRpcRequest);
 
     if (jsonRpcResponse.error) {
       requestCounter.inc({ method: dwnRpcRequest.method, error: 1 });
+
+      // Flush pending wakes if an unexpected internal error happened after a
+      // mutating write already committed to the message store.
+      if (shouldFlushEventBus && jsonRpcResponse.error.code === JsonRpcErrorCodes.InternalError) {
+        await this.#flushEventBusBestEffort();
+      }
 
       // Return HTTP 429 with Retry-After header for rate-limit rejections.
       if (jsonRpcResponse.error.code === JsonRpcErrorCodes.TooManyRequests) {
@@ -950,6 +995,10 @@ export class HttpApi {
       method : dwnRpcRequest.method,
       status : jsonRpcResponse?.result?.reply?.status?.code || 0,
     });
+
+    if (shouldFlushEventBus) {
+      await this.#flushEventBusBestEffort();
+    }
 
     if (responseDataStream) {
       return new Response(responseDataStream, {

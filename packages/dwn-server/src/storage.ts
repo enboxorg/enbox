@@ -130,6 +130,30 @@ function loadPostgresDependencies(): PostgresDependencies {
  */
 const postgresDialectCache: Map<string, Dialect> = new Map();
 
+function createPostgresPoolAndDialect(
+  connectionUrl: URL,
+  config: DwnServerConfig,
+  onFirstEnd?: () => void,
+): { dialect: Dialect; pool: PgPool } {
+  const { Cursor, pg } = loadPostgresDependencies();
+
+  // Create a single pg.Pool instance with configurable sizing.
+  const pool = new pg.Pool({
+    connectionString  : connectionUrl.toString(),
+    min               : config.pgPoolMin,
+    max               : config.pgPoolMax,
+    idleTimeoutMillis : config.pgPoolIdleTimeout,
+  });
+  makePostgresPoolEndIdempotent(pool, onFirstEnd);
+
+  const dialect = new PostgresDialect({
+    pool   : async (): Promise<PgPool> => pool,
+    cursor : Cursor,
+  });
+
+  return { dialect, pool };
+}
+
 function getOrCreateDialect(connectionUrl: URL, config: DwnServerConfig): Dialect {
   const protocol = connectionUrl.protocol.slice(0, -1);
 
@@ -144,22 +168,10 @@ function getOrCreateDialect(connectionUrl: URL, config: DwnServerConfig): Dialec
     return cached;
   }
 
-  const { Cursor, pg } = loadPostgresDependencies();
-
-  // Create a single pg.Pool instance with configurable sizing.
-  const pool = new pg.Pool({
-    connectionString  : connectionUrl.toString(),
-    min               : config.pgPoolMin,
-    max               : config.pgPoolMax,
-    idleTimeoutMillis : config.pgPoolIdleTimeout,
-  });
-  makePostgresPoolEndIdempotent(pool, (): void => {
-    postgresDialectCache.delete(key);
-  });
-
-  const dialect = new PostgresDialect({
-    pool   : async (): Promise<PgPool> => pool,
-    cursor : Cursor,
+  const { dialect } = createPostgresPoolAndDialect(connectionUrl, config, (): void => {
+    if (postgresDialectCache.get(key) === dialect) {
+      postgresDialectCache.delete(key);
+    }
   });
 
   postgresDialectCache.set(key, dialect);
@@ -254,33 +266,24 @@ async function runSqlMigrationsIfNeeded(config: DwnServerConfig): Promise<void> 
   }
 }
 
-/**
- * Runs DWN server schema migrations (admin stores, registration, TTL cache)
- * if the given URL points to a SQL backend. Uses the `registrationStoreUrl`
- * (or the TTL cache URL) as the target database.
- *
- * Server migrations use a separate tracking table (`dwn_server_migration`)
- * so they do not conflict with the DWN store migrations.
- *
- * Call this once during server startup, before creating admin stores.
- *
- * @returns The dialect used for the target database (so the caller can reuse
- *          it for the TTL cache and admin stores), or `undefined` if no SQL
- *          backend was configured or needed.
- */
-export async function runServerMigrationsIfNeeded(config: DwnServerConfig): Promise<Dialect | undefined> {
+export type ServerDatabaseDialectLease = {
+  dialect: Dialect;
+  /**
+   * Releases this server's dedicated dialect and tears down its underlying
+   * connection/pool without affecting any other server or DWN store.
+   */
+  release: (destroyBorrowedDriver?: () => Promise<void>) => Promise<void>;
+};
+
+function resolveServerDatabaseUrl(config: DwnServerConfig): URL | undefined {
   const sqlBackends = new Set<string>([BackendTypes.SQLITE, BackendTypes.MYSQL, BackendTypes.POSTGRES]);
 
-  // Determine the target URL for server migrations. Prefer registrationStoreUrl
+  // Determine the target URL for server tables. Prefer registrationStoreUrl
   // since admin stores and the TTL cache share that database. Fall back to
   // ttlCacheUrl when no registration store is configured (the cacheEntries
   // table still needs a schema).
   const targetUrl = config.registrationStoreUrl ?? config.ttlCacheUrl;
-  if (!targetUrl) {
-    return undefined;
-  }
-
-  if (isFilePath(targetUrl)) {
+  if (!targetUrl || isFilePath(targetUrl)) {
     return undefined;
   }
 
@@ -320,27 +323,118 @@ export async function runServerMigrationsIfNeeded(config: DwnServerConfig): Prom
     }
   }
 
-  const dialect = getOrCreateDialect(parsedUrl, config);
-  const db = new Kysely<Record<string, unknown>>({ dialect });
+  return parsedUrl;
+}
+
+/**
+ * Validates that `registrationStoreUrl` and `ttlCacheUrl` do not point at two
+ * different SQL databases (since `cacheEntries` is managed by the server
+ * migration system alongside the registration/admin tables) and returns a
+ * dialect for the server SQL database, or `undefined` when no SQL backend is
+ * configured.
+ *
+ * For PostgreSQL, returns an independent dedicated `pg.Pool` (separate from
+ * `postgresDialectCache` used by DWN record stores) so a caller passing the
+ * returned dialect into `DwnServer` as `serverDialect` is never closed when
+ * the server's DWN stores shut down.
+ */
+export function resolveServerDatabaseDialect(config: DwnServerConfig): Dialect | undefined {
+  const parsedUrl = resolveServerDatabaseUrl(config);
+  if (parsedUrl === undefined) {
+    return undefined;
+  }
+
+  const protocol = parsedUrl.protocol.slice(0, -1);
+  if (protocol === BackendTypes.POSTGRES) {
+    return createPostgresPoolAndDialect(parsedUrl, config).dialect;
+  }
+
+  return getDialectFromUrl(parsedUrl);
+}
+
+/**
+ * Resolves and validates the server SQL database dialect and creates an owned
+ * lease for one `DwnServer` instance.
+ *
+ * For PostgreSQL, each internally-resolved server gets its own dedicated
+ * `pg.Pool` (separate from the shared `postgresDialectCache` used by DWN
+ * record stores and `runServerMigrationsIfNeeded()`), so stopping one server
+ * cleanly closes its own connections without tearing down another server's
+ * pool or DWN store pool in the same process.
+ */
+export function acquireServerDatabaseDialect(config: DwnServerConfig): ServerDatabaseDialectLease | undefined {
+  const parsedUrl = resolveServerDatabaseUrl(config);
+  if (parsedUrl === undefined) {
+    return undefined;
+  }
+
+  const protocol = parsedUrl.protocol.slice(0, -1);
+  if (protocol === BackendTypes.POSTGRES) {
+    const { dialect, pool } = createPostgresPoolAndDialect(parsedUrl, config);
+    let released = false;
+    return {
+      dialect,
+      release: async (destroyBorrowedDriver?: () => Promise<void>): Promise<void> => {
+        if (released) {
+          return;
+        }
+        released = true;
+        await destroyBorrowedDriver?.();
+        await pool.end();
+      },
+    };
+  }
+
+  const dialect = getDialectFromUrl(parsedUrl);
+  let released = false;
+  return {
+    dialect,
+    release: async (destroyBorrowedDriver?: () => Promise<void>): Promise<void> => {
+      if (released) {
+        return;
+      }
+      released = true;
+      await destroyBorrowedDriver?.();
+    },
+  };
+}
+
+/**
+ * Runs DWN server schema migrations (admin stores, registration, TTL cache)
+ * if the given URL points to a SQL backend. Uses the `registrationStoreUrl`
+ * (or the TTL cache URL) as the target database.
+ *
+ * Server migrations use a separate tracking table (`dwn_server_migration`)
+ * so they do not conflict with the DWN store migrations.
+ *
+ * Call this once during server startup, before creating admin stores.
+ *
+ * @returns The dialect used for the target database (so the caller can reuse
+ *          it for the TTL cache and admin stores), or `undefined` if no SQL
+ *          backend was configured or needed.
+ */
+export async function runServerMigrationsIfNeeded(config: DwnServerConfig): Promise<Dialect | undefined> {
+  const lease = acquireServerDatabaseDialect(config);
+  if (lease === undefined) {
+    return undefined;
+  }
+
+  const db = new Kysely<Record<string, unknown>>({ dialect: lease.dialect });
   try {
-    const applied = await runServerMigrations(db, dialect);
+    const applied = await runServerMigrations(db, lease.dialect);
     if (applied.length > 0) {
       console.log(`Server migrations applied: ${applied.join(', ')}`);
     }
-  } finally {
-    // For Postgres, don't destroy — the pool is cached in sharedDialectCache.
-    // For SQLite/MySQL, we also keep the Kysely instance alive so the caller
-    // can reuse the same dialect (critical for in-memory SQLite).
-    if (protocol === BackendTypes.POSTGRES) {
-      // Pool stays alive via sharedDialectCache.
-    }
-    // NOTE: We intentionally do NOT destroy the Kysely instance for any
-    // backend. The dialect is returned to the caller for reuse (e.g. by the
-    // TTL cache and admin stores). For in-memory SQLite, destroying would
-    // lose the database.
+  } catch (error) {
+    // Migration failed before the caller received the dialect handle — close
+    // the dedicated pool/connection so repeated failures do not leak connections.
+    await lease.release((): Promise<void> => db.destroy()).catch((): void => {});
+    throw error;
   }
 
-  return dialect;
+  // NOTE: On success we intentionally do NOT destroy the Kysely instance — the
+  // dialect is returned to the caller for reuse (e.g. TTL cache / admin stores).
+  return lease.dialect;
 }
 
 function getLevelStore(
