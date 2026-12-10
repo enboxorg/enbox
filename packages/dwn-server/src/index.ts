@@ -7,9 +7,11 @@ export type {
   AdminTenantDetail,
   AdminTenantSummary,
 } from './admin/index.js';
-export { config as defaultDwnServerConfig, DwnServerConfig } from './config.js';
+export { config as defaultDwnServerConfig } from './config.js';
+export type { DwnServerConfig } from './config.js';
 export { DeliveryService } from './delivery-service.js';
-export { DwnServer, DwnServerOptions } from './dwn-server.js';
+export { DwnServer } from './dwn-server.js';
+export type { DwnServerOptions } from './dwn-server.js';
 export { InMemoryEventBus } from './event-bus.js';
 export type { EventBus } from './event-bus.js';
 export { HttpApi } from './http-api.js';
@@ -26,5 +28,7 @@ export type {
 export type { MessageProcessedContext, MessageProcessedHook } from './message-processed-hook.js';
 export { OpenAuthHandler } from './registration/open-auth-handler.js';
 export { RegistrationManager } from './registration/registration-manager.js';
-export { getDwnConfig, StoreType, BackendTypes, DwnStore } from './storage.js';
+export { runServerMigrations } from './server-migration-runner.js';
+export { BackendTypes, getDwnConfig, runServerMigrationsIfNeeded, StoreType } from './storage.js';
+export type { DwnStore } from './storage.js';
 export { WsApi } from './ws-api.js';

@@ -24,12 +24,14 @@ import { HttpApi } from './http-api.js';
 import { InMemoryEventBus } from './event-bus.js';
 import { LocalNodePairingManager as InMemoryLocalNodePairingManager } from './local-node-pairing.js';
 import { JwtProviderAuthPlugin } from './registration/jwt-provider-auth-plugin.js';
+import { Kysely } from 'kysely';
 import { loadProviderAuthPlugin } from './registration/provider-auth-plugin.js';
 import log from 'loglevel';
 import { OpenAuthHandler } from './registration/open-auth-handler.js';
 import { PluginLoader } from './plugin-loader.js';
 import { RateLimiter } from './rate-limiter.js';
 import { RegistrationManager } from './registration/registration-manager.js';
+import { runServerMigrations } from './server-migration-runner.js';
 import { WebhookManager } from './admin/webhook-manager.js';
 import { WsApi } from './ws-api.js';
 import { DidDht, DidJwk, DidKey, DidResolverCacheMemory, DidWeb, UniversalResolver } from '@enbox/dids';
@@ -80,6 +82,27 @@ export type DwnServerOptions = {
    * Shell-specific wrappers use this to approve or deny pairing requests.
    */
   localNodePairingManager?: LocalNodePairingManager;
+
+  /**
+   * Optional pre-configured SQL dialect reused by ConnectServer (`SqlTtlCache`)
+   * and admin stores so serverless deployments share one connection pool instead
+   * of opening duplicate pools.
+   */
+  serverDialect?: Dialect;
+
+  /**
+   * When `true`, skips running server schema migrations on startup. Useful for
+   * serverless HTTP runtimes where schema migrations execute in a dedicated
+   * migration job prior to rollout. Defaults to `false`.
+   */
+  skipServerMigrations?: boolean;
+
+  /**
+   * Optional externally managed EventBus. When supplied, `HttpApi` awaits
+   * `eventBus.flush?.()` before flushing JSON-RPC POST responses, and the
+   * caller retains ownership of its `open()`/`close()` lifecycle.
+   */
+  eventBus?: EventBus;
 };
 
 /**
@@ -136,9 +159,13 @@ export class DwnServer {
   #passkeyStore: AdminPasskeyStore | undefined;
   #sessionManager: AdminSessionManager | undefined;
   #eventBus: EventBus | undefined;
+  #ownsEventBus: boolean = false;
   readonly #externalHooks: MessageProcessedHook[];
   readonly #externalRegistrationManager: RegistrationManager | undefined;
   readonly #externalOpenAuthHandler: OpenAuthHandler | undefined;
+  readonly #externalServerDialect: Dialect | undefined;
+  readonly #skipServerMigrations: boolean;
+  readonly #externalEventBus: EventBus | undefined;
   readonly #localNodePairingManager: LocalNodePairingManager;
 
   /**
@@ -154,6 +181,9 @@ export class DwnServer {
     this.#externalHooks = options.messageProcessedHooks ?? [];
     this.#externalRegistrationManager = options.registrationManager;
     this.#externalOpenAuthHandler = options.openAuthHandler;
+    this.#externalServerDialect = options.serverDialect;
+    this.#skipServerMigrations = options.skipServerMigrations ?? false;
+    this.#externalEventBus = options.eventBus;
     this.#localNodePairingManager = options.localNodePairingManager ?? new InMemoryLocalNodePairingManager();
 
     log.setLevel(this.config.logLevel as log.LogLevelDesc);
@@ -183,11 +213,19 @@ export class DwnServer {
   async #setupServer(): Promise<void> {
 
     // Run server migrations (admin stores, registration, TTL cache) FIRST,
-    // before creating any stores that depend on the server schema. The
-    // returned dialect is reused for the TTL cache and admin stores so that
-    // in-memory SQLite shares a single database instance across migrations
-    // and stores.
-    const serverDialect = await runServerMigrationsIfNeeded(this.config);
+    // before creating any stores that depend on the server schema, unless the
+    // caller explicitly opted out (`skipServerMigrations`). The dialect is
+    // reused for the TTL cache and admin stores so that in-memory SQLite shares
+    // a single database instance and Postgres avoids duplicate pools.
+    let serverDialect: Dialect | undefined = this.#externalServerDialect;
+    if (!this.#skipServerMigrations) {
+      if (serverDialect !== undefined) {
+        const migrationDb = new Kysely<Record<string, unknown>>({ dialect: serverDialect });
+        await runServerMigrations(migrationDb, serverDialect);
+      } else {
+        serverDialect = await runServerMigrationsIfNeeded(this.config);
+      }
+    }
 
     const registrationManager = await this.#createDwnAndRegistrationManager();
 
@@ -221,6 +259,7 @@ export class DwnServer {
         messageProcessedHooks, openAuthHandler, sessionManager,
         localNodePairingManager : this.#localNodePairingManager,
         ttlCacheDialect         : serverDialect,
+        eventBus                : this.#eventBus,
       },
     );
 
@@ -256,8 +295,10 @@ export class DwnServer {
     if (!this.dwn) {
       // No pre-built DWN — create everything from scratch including registration.
       registrationManager = await this.#createRegistrationManager();
-      const eventBus = await this.#createEventBus();
+      const ownsEventBus = this.#externalEventBus === undefined;
+      const eventBus = this.#externalEventBus ?? await this.#createEventBus();
       this.#eventBus = eventBus;
+      this.#ownsEventBus = ownsEventBus;
 
       try {
         // Use an in-memory DID resolver cache for the server. The Dwn class now
@@ -277,15 +318,24 @@ export class DwnServer {
         });
         this.dwn = await Dwn.create(dwnConfig);
       } catch (error) {
-        await eventBus.close();
+        if (ownsEventBus) {
+          await eventBus.close();
+        }
         this.#eventBus = undefined;
+        this.#ownsEventBus = false;
         throw error;
       }
-    } else if (this.#externalRegistrationManager) {
-      // Pre-built DWN with an externally-provided RegistrationManager.
-      // The caller is responsible for passing this RegistrationManager as the
-      // TenantGate when creating the DWN instance.
-      registrationManager = this.#externalRegistrationManager;
+    } else {
+      if (this.#externalEventBus !== undefined) {
+        this.#eventBus = this.#externalEventBus;
+        this.#ownsEventBus = false;
+      }
+      if (this.#externalRegistrationManager) {
+        // Pre-built DWN with an externally-provided RegistrationManager.
+        // The caller is responsible for passing this RegistrationManager as the
+        // TenantGate when creating the DWN instance.
+        registrationManager = this.#externalRegistrationManager;
+      }
     }
 
     return registrationManager;
@@ -557,8 +607,11 @@ export class DwnServer {
     await this.dwn.close();
 
     if (this.#eventBus !== undefined) {
-      await this.#eventBus.close();
+      if (this.#ownsEventBus) {
+        await this.#eventBus.close();
+      }
       this.#eventBus = undefined;
+      this.#ownsEventBus = false;
     }
 
     await this.#httpApi.close();
