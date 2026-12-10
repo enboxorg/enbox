@@ -85,24 +85,36 @@ export type DwnServerOptions = {
 
   /**
    * Optional pre-configured SQL dialect reused by ConnectServer (`SqlTtlCache`)
-   * and admin stores so serverless deployments share one connection pool instead
-   * of opening duplicate pools.
+   * and admin auxiliary stores (`AuditLog`, `WebhookManager`, `AdminPasskeyStore`)
+   * so serverless deployments share one connection pool instead of opening
+   * duplicate pools. (`AdminStore` and internal `RegistrationManager` still
+   * resolve from their configured URLs when enabled.)
    */
   serverDialect?: Dialect;
 
   /**
    * When `true`, skips running server schema migrations on startup. Useful for
    * serverless HTTP runtimes where schema migrations execute in a dedicated
-   * migration job prior to rollout. Defaults to `false`.
+   * migration job prior to rollout. Pair with `serverDialect` in Postgres
+   * deployments so `ConnectServer` does not open a separate default pool.
+   * Defaults to `false`.
    */
   skipServerMigrations?: boolean;
 
   /**
    * Optional externally managed EventBus. When supplied, `HttpApi` awaits
-   * `eventBus.flush?.()` before flushing JSON-RPC POST responses, and the
-   * caller retains ownership of its `open()`/`close()` lifecycle.
+   * `eventBus.flush?.()` after mutating JSON-RPC POST requests before sending
+   * the HTTP response, and the caller retains ownership of its `open()`/`close()`
+   * lifecycle.
    */
   eventBus?: EventBus;
+
+  /**
+   * When `false`, `DwnServer.start()` does not register process-wide `SIGINT` /
+   * `SIGTERM` handlers, allowing embedders to orchestrate ordered graceful
+   * shutdown themselves. Defaults to `true`.
+   */
+  registerProcessHandlers?: boolean;
 };
 
 /**
@@ -141,7 +153,7 @@ enum DwnServerState {
 
 export class DwnServer {
   serverState = DwnServerState.Stopped;
-  processHandlers: ProcessHandlers;
+  processHandlers?: ProcessHandlers;
 
   /**
    * A custom DID resolver to use in the DWN.
@@ -166,6 +178,7 @@ export class DwnServer {
   readonly #externalServerDialect: Dialect | undefined;
   readonly #skipServerMigrations: boolean;
   readonly #externalEventBus: EventBus | undefined;
+  readonly #registerProcessHandlers: boolean;
   readonly #localNodePairingManager: LocalNodePairingManager;
 
   /**
@@ -184,6 +197,7 @@ export class DwnServer {
     this.#externalServerDialect = options.serverDialect;
     this.#skipServerMigrations = options.skipServerMigrations ?? false;
     this.#externalEventBus = options.eventBus;
+    this.#registerProcessHandlers = options.registerProcessHandlers ?? true;
     this.#localNodePairingManager = options.localNodePairingManager ?? new InMemoryLocalNodePairingManager();
 
     log.setLevel(this.config.logLevel as log.LogLevelDesc);
@@ -202,7 +216,9 @@ export class DwnServer {
     }
 
     await this.#setupServer();
-    this.processHandlers = setProcessHandlers(this);
+    if (this.#registerProcessHandlers) {
+      this.processHandlers = setProcessHandlers(this);
+    }
     this.serverState = DwnServerState.Started;
   }
 
@@ -616,7 +632,10 @@ export class DwnServer {
 
     await this.#httpApi.close();
 
-    removeProcessHandlers(this.processHandlers);
+    if (this.processHandlers !== undefined) {
+      removeProcessHandlers(this.processHandlers);
+      this.processHandlers = undefined;
+    }
 
     this.serverState = DwnServerState.Stopped;
   }
