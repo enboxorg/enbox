@@ -3,6 +3,7 @@
  * Public types for the authentication and identity management SDK.
  */
 
+import type { ServerInfo } from '@enbox/dwn-clients';
 import type { AgentSessionIdentity, ConnectionStatus, DwnModuleDefinition, EnboxUserAgent, GetConnectionStatusOptions, HdIdentityVault, LocalDwnStrategy, PortableIdentity, SyncDrainOptions, SyncDrainResult } from '@enbox/agent';
 import type { ConnectClientMetadata, ConnectPermissionRequest, ConnectRequestType, ConnectResult, ConnectVerificationSymbol } from '@enbox/connect';
 import type { DidDhtNetworkConfig, PortableDid } from '@enbox/dids';
@@ -168,6 +169,26 @@ export interface RegistrationTokenData {
   refreshUrl?: string;
 }
 
+/** Parameters passed to a {@link CustomDwnRegistrationHandler}. */
+export type CustomDwnRegistrationParams = {
+  /** The tenant DID being registered. */
+  did: string;
+  /** Normalized DWN endpoint URL. */
+  endpoint: string;
+  /** The advertised requirement name from `serverInfo.registrationRequirements` that matched this handler. */
+  requirement: string;
+  /** Full `/info` document returned by the DWN server, including any custom admission metadata. */
+  serverInfo: ServerInfo;
+  /** AbortSignal tied to the registration operation lifecycle (aborted on vault lock or disconnect). */
+  signal: AbortSignal;
+};
+
+/**
+ * Custom tenant registration handler for non-built-in DWN registration
+ * requirements (for example `'blind-token-v1'`, L402, or custom OIDC flows).
+ */
+export type CustomDwnRegistrationHandler = (params: CustomDwnRegistrationParams) => Promise<void>;
+
 // ─── Options ─────────────────────────────────────────────────────
 
 /** Explicit topology request: every requested DID is registered at every requested endpoint. */
@@ -191,6 +212,12 @@ export type DwnTenantRegistrationResult = {
 export type RegistrationOptions = {
   /** App-owned OAuth UI. Required for provider-only servers without usable saved credentials. */
   onProviderAuthRequired?: (params: ProviderAuthParams) => Promise<ProviderAuthResult>;
+  /**
+   * Custom handlers keyed by requirement name in `serverInfo.registrationRequirements`
+   * (e.g. `'blind-token-v1'`). Checked in advertised requirement order before falling
+   * back to built-in `'provider-auth-v0'` or `'proof-of-work-sha256-v0'` handling.
+   */
+  customRegistrationHandlers?: Record<string, CustomDwnRegistrationHandler>;
   /** Initial credentials for persistTokens:false. Later calls on the same agent use the latest rotated credentials. */
   registrationTokens?: Record<string, RegistrationTokenData>;
   /**

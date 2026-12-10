@@ -168,6 +168,20 @@ function attachRequestBody(fetchOpts: RequestInit, body: BodyInit): boolean {
   return true;
 }
 
+function extractExtraServerInfoFields(results: unknown): Record<string, unknown> {
+  const extraFields: Record<string, unknown> = {};
+  if (results === null || typeof results !== 'object' || Array.isArray(results)) {
+    return extraFields;
+  }
+  for (const [key, value] of Object.entries(results)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      continue;
+    }
+    extraFields[key] = value;
+  }
+  return extraFields;
+}
+
 /**
  * HTTP client that can be used to communicate with Dwn Servers.
  *
@@ -388,8 +402,8 @@ export class HttpDwnRpcClient implements DwnRpc {
       }
       if (response.ok) {
         const results = await response.json() as ServerInfo;
-
         const serverInfo: ServerInfo = {
+          ...extractExtraServerInfoFields(results),
           localNode                : results.localNode,
           localPairing             : results.localPairing,
           maxFileSize              : results.maxFileSize,
