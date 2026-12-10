@@ -79,8 +79,8 @@ describe('storage', () => {
     });
   });
 
-  describe('acquireServerDatabaseDialect()', () => {
-    it('should give each server its own dedicated PostgreSQL pool isolated from other servers and cached DWN/migration dialects', async () => {
+  describe('acquireServerDatabaseDialect() and resolveServerDatabaseDialect()', () => {
+    it('should give each server and migration helper an independent PostgreSQL pool isolated from DWN stores and other servers', async () => {
       const pgUrl = `postgres://user:pass@localhost:5432/isolated_pool_${crypto.randomUUID().replace(/-/g, '')}`;
       const pgConfig = {
         ...defaultConfig,
@@ -88,20 +88,23 @@ describe('storage', () => {
         ttlCacheUrl          : pgUrl,
       };
 
-      // Simulate another server's DWN stores or a `runServerMigrationsIfNeeded()` dialect using the shared cache.
-      const cachedDialect = resolveServerDatabaseDialect(pgConfig);
-      expect(cachedDialect).toBeDefined();
-
-      // Two servers resolving the same URL each get a dedicated dialect/pool distinct from the shared cache and each other.
+      // Each call to resolveServerDatabaseDialect (backing runServerMigrationsIfNeeded) and
+      // acquireServerDatabaseDialect returns an independent dedicated PostgreSQL pool/dialect,
+      // never sharing postgresDialectCache with DWN stores or other servers.
+      const migrationDialect1 = resolveServerDatabaseDialect(pgConfig);
+      const migrationDialect2 = resolveServerDatabaseDialect(pgConfig);
       const lease1 = acquireServerDatabaseDialect(pgConfig);
       const lease2 = acquireServerDatabaseDialect(pgConfig);
+      expect(migrationDialect1).toBeDefined();
+      expect(migrationDialect2).toBeDefined();
       expect(lease1).toBeDefined();
       expect(lease2).toBeDefined();
-      expect(lease1!.dialect).not.toBe(cachedDialect);
-      expect(lease2!.dialect).not.toBe(cachedDialect);
+      expect(migrationDialect1).not.toBe(migrationDialect2);
+      expect(lease1!.dialect).not.toBe(migrationDialect1);
+      expect(lease2!.dialect).not.toBe(migrationDialect1);
       expect(lease1!.dialect).not.toBe(lease2!.dialect);
 
-      // Releasing lease1 closes only lease1's pool (idempotently) without evicting or ending cachedDialect or lease2.
+      // Releasing lease1 closes only lease1's pool (idempotently) without affecting lease2 or migrationDialect1.
       let destroy1Calls = 0;
       await lease1!.release(async (): Promise<void> => {
         destroy1Calls += 1;
@@ -111,19 +114,18 @@ describe('storage', () => {
       });
       expect(destroy1Calls).toBe(1);
 
-      // The shared cache entry used by DWN stores / runServerMigrationsIfNeeded() is still intact and identical.
-      expect(resolveServerDatabaseDialect(pgConfig)).toBe(cachedDialect);
-
-      // Clean up lease2 and the cached test dialect.
       let destroy2Calls = 0;
       await lease2!.release(async (): Promise<void> => {
         destroy2Calls += 1;
       });
       expect(destroy2Calls).toBe(1);
 
-      const cachedDriver = cachedDialect!.createDriver();
-      await cachedDriver.init();
-      await cachedDriver.destroy();
+      // Clean up the dedicated migration pools created in this test.
+      for (const dialect of [migrationDialect1!, migrationDialect2!]) {
+        const driver = dialect.createDriver();
+        await driver.init();
+        await driver.destroy();
+      }
     });
   });
 });

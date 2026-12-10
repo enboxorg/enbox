@@ -329,13 +329,27 @@ function resolveServerDatabaseUrl(config: DwnServerConfig): URL | undefined {
 /**
  * Validates that `registrationStoreUrl` and `ttlCacheUrl` do not point at two
  * different SQL databases (since `cacheEntries` is managed by the server
- * migration system alongside the registration/admin tables) and returns the
- * shared dialect for the server SQL database, or `undefined` when no SQL
- * backend is configured.
+ * migration system alongside the registration/admin tables) and returns a
+ * dialect for the server SQL database, or `undefined` when no SQL backend is
+ * configured.
+ *
+ * For PostgreSQL, returns an independent dedicated `pg.Pool` (separate from
+ * `postgresDialectCache` used by DWN record stores) so a caller passing the
+ * returned dialect into `DwnServer` as `serverDialect` is never closed when
+ * the server's DWN stores shut down.
  */
 export function resolveServerDatabaseDialect(config: DwnServerConfig): Dialect | undefined {
   const parsedUrl = resolveServerDatabaseUrl(config);
-  return parsedUrl === undefined ? undefined : getOrCreateDialect(parsedUrl, config);
+  if (parsedUrl === undefined) {
+    return undefined;
+  }
+
+  const protocol = parsedUrl.protocol.slice(0, -1);
+  if (protocol === BackendTypes.POSTGRES) {
+    return createPostgresPoolAndDialect(parsedUrl, config).dialect;
+  }
+
+  return getDialectFromUrl(parsedUrl);
 }
 
 /**
