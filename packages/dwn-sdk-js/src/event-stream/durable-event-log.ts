@@ -20,6 +20,7 @@ import type {
 } from '../types/subscriptions.js';
 
 import { executeUnlessAborted } from '../utils/abort.js';
+import { FilterUtility } from '../utils/filter.js';
 import { Messages } from '../utils/messages.js';
 import { Records } from '../utils/records.js';
 import { RecordsWrite } from '../interfaces/records-write.js';
@@ -80,6 +81,8 @@ const DRAIN_RETRY_DELAY_MS = 100;
  */
 export class DurableEventLog implements EventLog {
   private readonly subscriptions: Map<string, DurableSubscription> = new Map();
+  private readonly subscriptionsByTenant: Map<string, Set<DurableSubscription>> = new Map();
+  private readonly inFlightLiveReads: Map<string, Promise<EventLogReadResult>> = new Map();
   private readonly readLimit: number;
   private readonly idleRedrainIntervalMs: number;
   private readonly errorHandler: (error: unknown) => void;
@@ -130,6 +133,8 @@ export class DurableEventLog implements EventLog {
       this.closeSubscription(subscription);
     }
     this.subscriptions.clear();
+    this.subscriptionsByTenant.clear();
+    this.inFlightLiveReads.clear();
     this.isOpen = false;
   }
 
@@ -173,6 +178,12 @@ export class DurableEventLog implements EventLog {
       this.closeSubscription(previousSubscription);
     }
     this.subscriptions.set(id, subscription);
+    let tenantSet = this.subscriptionsByTenant.get(tenant);
+    if (tenantSet === undefined) {
+      tenantSet = new Set();
+      this.subscriptionsByTenant.set(tenant, tenantSet);
+    }
+    tenantSet.add(subscription);
     if (signal !== undefined) {
       const onAbort = (): void => this.closeSubscription(subscription);
       signal.addEventListener('abort', onAbort, { once: true });
@@ -219,6 +230,13 @@ export class DurableEventLog implements EventLog {
     if (this.subscriptions.get(subscription.id) === subscription) {
       this.subscriptions.delete(subscription.id);
     }
+    const tenantSet = this.subscriptionsByTenant.get(subscription.tenant);
+    if (tenantSet !== undefined) {
+      tenantSet.delete(subscription);
+      if (tenantSet.size === 0) {
+        this.subscriptionsByTenant.delete(subscription.tenant);
+      }
+    }
   }
 
   private async getInitialCursor(tenant: string, cursor: ProgressToken | undefined, streamId: string): Promise<ProgressToken> {
@@ -231,8 +249,13 @@ export class DurableEventLog implements EventLog {
   }
 
   private handleWake(wake: Wake): void {
-    for (const subscription of this.subscriptions.values()) {
-      if (subscription.tenant !== wake.tenant || subscription.closed) {
+    const tenantSubscriptions = this.subscriptionsByTenant.get(wake.tenant);
+    if (tenantSubscriptions === undefined) {
+      return;
+    }
+
+    for (const subscription of tenantSubscriptions) {
+      if (subscription.closed) {
         continue;
       }
 
@@ -395,17 +418,62 @@ export class DurableEventLog implements EventLog {
   }
 
   /** Read a page and fence any generation change that occurred within the read itself. */
-  private async readSubscriptionPage(subscription: DurableSubscription, cursor: ProgressToken): Promise<EventLogReadResult> {
+  private async readSubscriptionPage(
+    subscription: DurableSubscription,
+    cursor: ProgressToken,
+    coalesceLiveRead = false,
+  ): Promise<EventLogReadResult> {
     const { streamId, epoch } = cursor;
-    const result = await executeUnlessAborted(this.read(subscription.tenant, {
-      cursor,
-      filters : subscription.filters,
-      limit   : this.readLimit,
-    }), subscription.signal);
+    const hasFilters = subscription.filters !== undefined && subscription.filters.length > 0;
+    const tenantSubCount = this.subscriptionsByTenant.get(subscription.tenant)?.size ?? 0;
+
+    let result: EventLogReadResult;
+    if (coalesceLiveRead && (!hasFilters || tenantSubCount > 1)) {
+      const sharedResult = await executeUnlessAborted(
+        this.readCoalescedLivePage(subscription.tenant, cursor),
+        subscription.signal,
+      );
+      result = hasFilters
+        ? {
+          ...sharedResult,
+          events: sharedResult.events.filter((entry): boolean => FilterUtility.matchAnyFilter(entry.indexes, subscription.filters!)),
+        }
+        : sharedResult;
+    } else {
+      result = await executeUnlessAborted(this.read(subscription.tenant, {
+        cursor,
+        filters : subscription.filters,
+        limit   : this.readLimit,
+      }), subscription.signal);
+    }
+
     if (result.cursor !== undefined && (result.cursor.streamId !== streamId || result.cursor.epoch !== epoch)) {
       throw new DwnError(DwnErrorCode.EventLogProgressGap, 'progress token gap: stream domain changed during a subscription read');
     }
     return result;
+  }
+
+  /**
+   * Coalesces concurrent unfiltered live-tail reads targeting the same
+   * `(tenant, streamId, epoch, position)` into a single `store.logRead()` +
+   * `attachInitialWrites()` round-trip so high-fanout tenants do not trigger
+   * O(N) duplicate database queries per committed write.
+   */
+  private readCoalescedLivePage(tenant: string, cursor: ProgressToken): Promise<EventLogReadResult> {
+    const key = `${tenant}\0${cursor.streamId}\0${cursor.epoch}\0${cursor.position}`;
+    const existing = this.inFlightLiveReads.get(key);
+    if (existing !== undefined) {
+      return existing;
+    }
+
+    const request = this.read(tenant, { cursor, limit: this.readLimit });
+    const tracked = request.finally((): void => {
+      if (this.inFlightLiveReads.get(key) === tracked) {
+        this.inFlightLiveReads.delete(key);
+      }
+    });
+    this.inFlightLiveReads.set(key, tracked);
+    return tracked;
   }
 
   private async drainOnce(subscription: DurableSubscription): Promise<void> {
@@ -415,7 +483,7 @@ export class DurableEventLog implements EventLog {
       }
 
       const readCursor = subscription.cursor;
-      const result = await this.readSubscriptionPage(subscription, readCursor);
+      const result = await this.readSubscriptionPage(subscription, readCursor, true);
 
       for (const entry of result.events) {
         const cursor = await this.deliverEntry(subscription, entry, result.cursor ?? readCursor);

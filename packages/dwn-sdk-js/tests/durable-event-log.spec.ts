@@ -1300,6 +1300,106 @@ describe('DurableEventLog', () => {
     await scriptedLog.close();
   });
 
+  it('should coalesce concurrent live wake reads across 100 subscribers on the same tenant into one logRead', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const bob = await TestDataGenerator.generateDidKeyPersona();
+    const localWakePublisher = new EventEmitterWakePublisher();
+
+    const firstRecord = await TestDataGenerator.generateRecordsWrite({
+      author     : alice,
+      module     : 'https://social.example/feed',
+      modulePath : 'post',
+    });
+    const secondRecord = await TestDataGenerator.generateRecordsWrite({
+      author     : alice,
+      module     : 'https://social.example/other',
+      modulePath : 'note',
+    });
+    const entry1: EventLogEntry = {
+      seq        : '1',
+      position   : '1',
+      event      : { message: firstRecord.message },
+      indexes    : await firstRecord.recordsWrite.constructIndexes(true),
+      messageCid : await Message.getCid(firstRecord.message),
+    };
+    const entry2: EventLogEntry = {
+      seq        : '2',
+      position   : '2',
+      event      : { message: secondRecord.message },
+      indexes    : await secondRecord.recordsWrite.constructIndexes(true),
+      messageCid : await Message.getCid(secondRecord.message),
+    };
+
+    const scriptedStore = new ScriptedFeedStore(alice.did, [], localWakePublisher);
+    const scriptedLog = new DurableEventLog(scriptedStore, localWakePublisher, { idleRedrainIntervalMs: 0 });
+    await scriptedLog.open();
+
+    const subscriptions: EventSubscription[] = [];
+    const postReceived: SubscriptionMessage[][] = [];
+    const noteReceived: SubscriptionMessage[][] = [];
+    const allReceived: SubscriptionMessage[][] = [];
+
+    try {
+      for (let i = 0; i < 40; i += 1) {
+        const bucket: SubscriptionMessage[] = [];
+        postReceived.push(bucket);
+        subscriptions.push(await scriptedLog.subscribe(
+          alice.did,
+          `post-sub-${i}`,
+          (msg): void => { bucket.push(msg); },
+          { filters: [{ module: 'https://social.example/feed' }] },
+        ));
+      }
+      for (let i = 0; i < 30; i += 1) {
+        const bucket: SubscriptionMessage[] = [];
+        noteReceived.push(bucket);
+        subscriptions.push(await scriptedLog.subscribe(
+          alice.did,
+          `note-sub-${i}`,
+          (msg): void => { bucket.push(msg); },
+          { filters: [{ module: 'https://social.example/other' }] },
+        ));
+      }
+      for (let i = 0; i < 30; i += 1) {
+        const bucket: SubscriptionMessage[] = [];
+        allReceived.push(bucket);
+        subscriptions.push(await scriptedLog.subscribe(
+          alice.did,
+          `all-sub-${i}`,
+          (msg): void => { bucket.push(msg); },
+        ));
+      }
+
+      // Wakes for an unsubscribed tenant must not trigger any store reads.
+      localWakePublisher.publish({ tenant: bob.did, seq: '1' });
+      await new Promise<void>((resolve): void => { setTimeout(resolve, 10); });
+      expect(scriptedStore.readCount).toBe(0);
+
+      // Commit entry1 (matches feed + unfiltered, not other) -> single coalesced logRead across all 100 subscribers.
+      scriptedStore.append(entry1);
+      localWakePublisher.publish({ tenant: alice.did, seq: '1' });
+      await Poller.pollUntilSuccessOrTimeout(async () => {
+        expect(postReceived.every((bucket): boolean => bucket.length === 1)).toBe(true);
+        expect(allReceived.every((bucket): boolean => bucket.length === 1)).toBe(true);
+      });
+      expect(noteReceived.every((bucket): boolean => bucket.length === 0)).toBe(true);
+      expect(scriptedStore.readCount).toBe(1);
+
+      // Commit entry2 (matches other + unfiltered, not feed) -> single coalesced logRead across all 100 subscribers.
+      scriptedStore.append(entry2);
+      localWakePublisher.publish({ tenant: alice.did, seq: '2' });
+      await Poller.pollUntilSuccessOrTimeout(async () => {
+        expect(noteReceived.every((bucket): boolean => bucket.length === 1)).toBe(true);
+        expect(allReceived.every((bucket): boolean => bucket.length === 2)).toBe(true);
+      });
+      expect(postReceived.every((bucket): boolean => bucket.length === 1)).toBe(true);
+      expect(scriptedStore.readCount).toBe(2);
+    } finally {
+      await Promise.all(subscriptions.map((sub): Promise<void> => sub.close()));
+      await scriptedLog.close();
+    }
+  });
+
   async function storeRecord(author: Persona): Promise<StoredRecord> {
     const record = await TestDataGenerator.generateRecordsWrite({ author });
     const indexes = await record.recordsWrite.constructIndexes(true);
