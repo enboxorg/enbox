@@ -390,7 +390,7 @@ export class HttpDwnRpcClient implements DwnRpc {
         const results = await response.json() as ServerInfo;
 
         const extraFields: Record<string, unknown> = {};
-        if (results !== null && typeof results === 'object') {
+        if (results !== null && typeof results === 'object' && !Array.isArray(results)) {
           for (const [key, value] of Object.entries(results)) {
             if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
               continue;

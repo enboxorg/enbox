@@ -790,6 +790,34 @@ describe('HttpDwnRpcClient', () => {
       expect(serverInfo.blindToken).toEqual(blindTokenMeta);
     });
 
+    it('should ignore array responses and dangerous prototype keys when copying GET /info extension fields', async () => {
+      const cache = new DwnServerInfoCacheMemory();
+      const client = new HttpDwnRpcClient(cache, { maxRetries: 0 });
+      const fetchStub = sinon.stub(globalThis, 'fetch');
+
+      fetchStub.onFirstCall().resolves({
+        ok     : true,
+        status : 200,
+        json   : async (): Promise<unknown> => JSON.parse(
+          '{"url":"https://proto.example","registrationRequirements":[],"version":"1","server":"test","sdkVersion":"1","maxFileSize":10,"webSocketSupport":true,"__proto__":{"polluted":true},"constructor":{"polluted":true},"prototype":{"polluted":true},"customFlag":true}'
+        ),
+      } as Response);
+      const protoInfo = await client.getServerInfo('https://proto.example');
+      expect(protoInfo.customFlag).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(protoInfo, '__proto__')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(protoInfo, 'constructor')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(protoInfo, 'prototype')).toBe(false);
+      expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
+
+      fetchStub.onSecondCall().resolves({
+        ok     : true,
+        status : 200,
+        json   : async (): Promise<unknown> => ['unexpected', 'array'],
+      } as Response);
+      const arrayInfo = await client.getServerInfo('https://array.example');
+      expect(Object.prototype.hasOwnProperty.call(arrayInfo, '0')).toBe(false);
+    });
+
     it('should reject immediately without calling fetch for an already-aborted caller', async () => {
       const fetchStub = sinon.stub(globalThis, 'fetch');
       const bodyClient = new HttpDwnRpcClient(undefined, { maxRetries: 0 });
