@@ -389,7 +389,18 @@ export class HttpDwnRpcClient implements DwnRpc {
       if (response.ok) {
         const results = await response.json() as ServerInfo;
 
+        const extraFields: Record<string, unknown> = {};
+        if (results !== null && typeof results === 'object') {
+          for (const [key, value] of Object.entries(results)) {
+            if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+              continue;
+            }
+            extraFields[key] = value;
+          }
+        }
+
         const serverInfo: ServerInfo = {
+          ...extraFields,
           localNode                : results.localNode,
           localPairing             : results.localPairing,
           maxFileSize              : results.maxFileSize,

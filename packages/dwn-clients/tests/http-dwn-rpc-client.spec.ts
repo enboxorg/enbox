@@ -765,6 +765,31 @@ describe('HttpDwnRpcClient', () => {
       expect(first).toEqual(second);
     });
 
+    it('should preserve custom extension metadata from GET /info', async () => {
+      const infoUrl = 'https://blind-token.example/dwn';
+      const cache = new DwnServerInfoCacheMemory();
+      const client = new HttpDwnRpcClient(cache, { maxRetries: 0 });
+      const blindTokenMeta = {
+        audience        : 'dwn-east',
+        issuerUrls      : ['https://mint.enbox.id'],
+        registrationUrl : `${infoUrl}/registration`,
+      };
+      sinon.stub(globalThis, 'fetch').resolves({
+        ok     : true,
+        status : 200,
+        json   : async (): Promise<ServerInfo> => ({
+          ...testServerInfo(),
+          url                      : infoUrl,
+          registrationRequirements : ['blind-token-v1'],
+          blindToken               : blindTokenMeta,
+        }),
+      } as Response);
+
+      const serverInfo = await client.getServerInfo(infoUrl);
+      expect(serverInfo.registrationRequirements).toEqual(['blind-token-v1']);
+      expect(serverInfo.blindToken).toEqual(blindTokenMeta);
+    });
+
     it('should reject immediately without calling fetch for an already-aborted caller', async () => {
       const fetchStub = sinon.stub(globalThis, 'fetch');
       const bodyClient = new HttpDwnRpcClient(undefined, { maxRetries: 0 });

@@ -477,6 +477,23 @@ async function registerPair(
     if (requirements.length === 0) {
       return { succeeded: true };
     }
+    const customHandlers = registration.customRegistrationHandlers;
+    if (customHandlers !== undefined) {
+      const matchedRequirement = requirements.find(
+        (req): boolean => Object.prototype.hasOwnProperty.call(customHandlers, req) && typeof customHandlers[req] === 'function',
+      );
+      if (matchedRequirement !== undefined) {
+        const customHandler = customHandlers[matchedRequirement];
+        await runRequest(ctx, (): Promise<void> => customHandler({
+          did,
+          endpoint,
+          requirement : matchedRequirement,
+          serverInfo,
+          signal      : ctx.operationSignal,
+        }), did);
+        return { succeeded: true, usedProviderAuth: false };
+      }
+    }
     const hasProviderAuth = requirements.includes('provider-auth-v0') && serverInfo.providerAuth !== undefined;
     const hasProofOfWork = requirements.includes('proof-of-work-sha256-v0');
     const seed = stateFor(ctx.userAgent).credentials.get(endpoint)?.token;

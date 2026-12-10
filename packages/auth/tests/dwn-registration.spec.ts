@@ -1123,4 +1123,92 @@ describe('AuthManager.registerDwnTenants', (): void => {
     });
   }
 
+  test('dispatches matching customRegistrationHandlers for non-built-in requirements such as blind-token-v1', async (): Promise<void> => {
+    const blindTokenMeta = {
+      audience        : 'dwn-east',
+      issuerUrls      : ['https://mint.enbox.id'],
+      registrationUrl : `${endpoint}/registration`,
+    };
+    const serverInfo: ServerInfo = {
+      ...info(['blind-token-v1']),
+      blindToken: blindTokenMeta,
+    };
+    const agent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => serverInfo });
+    const powRegister = sinon.stub(DwnRegistrar, 'registerTenant').resolves();
+    const receivedCalls: Array<{ did: string; endpoint: string; requirement: string; blindToken: unknown; aborted: boolean }> = [];
+    const manager = await managerFor(agent, {
+      customRegistrationHandlers: {
+        'blind-token-v1': async ({ did, endpoint: ep, requirement, serverInfo: si, signal }): Promise<void> => {
+          receivedCalls.push({ did, endpoint: ep, requirement, blindToken: si.blindToken, aborted: signal.aborted });
+        },
+      },
+    });
+
+    const result = await manager.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] });
+
+    expect(result).toEqual({ registered: [{ did: ownerDid, endpoint }], failed: [] });
+    expect(powRegister.called).toBe(false);
+    expect(receivedCalls).toEqual([{
+      did         : ownerDid,
+      endpoint,
+      requirement : 'blind-token-v1',
+      blindToken  : blindTokenMeta,
+      aborted     : false,
+    }]);
+  });
+
+  test('selects the first matching custom handler on dual-running servers and falls back to built-in PoW when unmatched', async (): Promise<void> => {
+    const dualInfo = info(['blind-token-v1', 'oidc-v1', 'proof-of-work-sha256-v0']);
+    const agent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => dualInfo });
+    const powRegister = sinon.stub(DwnRegistrar, 'registerTenant').resolves();
+    const matched: string[] = [];
+
+    const oidcManager = await managerFor(agent, {
+      customRegistrationHandlers: {
+        'oidc-v1': async ({ requirement }): Promise<void> => { matched.push(requirement); },
+      },
+    });
+    await oidcManager.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] });
+    expect(matched).toEqual(['oidc-v1']);
+    expect(powRegister.called).toBe(false);
+
+    const fallbackManager = await managerFor(agent, {
+      customRegistrationHandlers: {
+        'l402-v1': async (): Promise<void> => { throw new Error('must not be called'); },
+      },
+    });
+    await fallbackManager.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] });
+    expect(powRegister.callCount).toBe(1);
+  });
+
+  test('cancels customRegistrationHandlers via signal on vault lock and reports handler errors as pair failures', async (): Promise<void> => {
+    const agent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => info(['blind-token-v1']) });
+    const failingManager = await managerFor(agent, {
+      customRegistrationHandlers: {
+        'blind-token-v1': async (): Promise<void> => { throw new Error('insufficient blind credits'); },
+      },
+    });
+    await expect(failingManager.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] }))
+      .rejects.toThrow(DwnTenantRegistrationError);
+
+    const entered = deferred<void>();
+    let observedSignal: AbortSignal | undefined;
+    const lockManager = await managerFor(agent, {
+      customRegistrationHandlers: {
+        'blind-token-v1': async ({ signal }): Promise<void> => {
+          observedSignal = signal;
+          entered.resolve();
+          await new Promise<void>((_resolve, reject): void => {
+            signal.addEventListener('abort', (): void => reject(new Error('aborted by lock')), { once: true });
+          });
+        },
+      },
+    });
+    const pending = lockManager.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] }).catch((error: unknown) => error);
+    await entered.promise;
+    await lockManager.lock();
+    expect(observedSignal?.aborted).toBe(true);
+    expect((await pending as Error).message).toContain('invalidated');
+  });
+
 });
