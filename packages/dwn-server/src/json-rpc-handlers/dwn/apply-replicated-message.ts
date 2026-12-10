@@ -70,11 +70,6 @@ export const handleDwnApplyReplicatedMessage: JsonRpcHandler = async (
       return rateLimitResult;
     }
 
-    const writePolicyResult = await enforceWritePolicyGate({ context, message, requestId, target });
-    if (writePolicyResult !== undefined) {
-      return writePolicyResult;
-    }
-
     const encodedDataResult = validateEncodedData({ context, encodedData, message, requestId });
     if (encodedDataResult !== undefined) {
       return encodedDataResult;
@@ -103,6 +98,7 @@ export const handleDwnApplyReplicatedMessage: JsonRpcHandler = async (
       hasInboundData,
       storedReplayState,
       message,
+      requestId,
       target,
     });
     if (quotaResult !== undefined) {
@@ -296,16 +292,29 @@ async function enforceApplyReplicatedMessageQuota({
   hasInboundData,
   storedReplayState,
   message,
+  requestId,
   target,
 }: {
   context: Parameters<JsonRpcHandler>[1];
   hasInboundData: boolean;
   storedReplayState: StoredReplayState;
   message: GenericMessage;
+  requestId: Parameters<typeof createJsonRpcErrorResponse>[0];
   target: string;
 }): Promise<ReturnType<typeof validateInboundDwnMessageTransport>> {
   if (storedReplayState === 'stored' || storedReplayState === 'superseded') {
     return undefined;
+  }
+
+  const writePolicyResult = await enforceWritePolicyGate({
+    context,
+    message,
+    requestId,
+    target,
+    declaredDataSizeOverride: hasInboundData ? undefined : 0,
+  });
+  if (writePolicyResult !== undefined) {
+    return writePolicyResult;
   }
 
   if (

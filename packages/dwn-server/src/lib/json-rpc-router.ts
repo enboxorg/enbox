@@ -43,6 +43,8 @@ export type RequestContext = {
 export type HandlerResponse = {
   jsonRpcResponse: JsonRpcResponse;
   dataStream?: ReadableStream<Uint8Array>;
+  /** Optional HTTP status code override when `jsonRpcResponse.error` is returned over HTTP. */
+  httpStatus?: number;
 };
 
 export type JsonRpcHandler = (

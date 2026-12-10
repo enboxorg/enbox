@@ -107,6 +107,7 @@ export class HttpApi {
   #registrationHandler: HttpRouteHandler | undefined;
   #customRouteHandler: HttpRouteHandler | undefined;
   #metricsAuthHandler: MetricsAuthHandler | undefined;
+  #httpIdleTimeoutSeconds: number | undefined;
   #localNodePairingManager: LocalNodePairingManager;
   connectServer: ConnectServer;
   registrationManager: RegistrationManager;
@@ -136,6 +137,7 @@ export class HttpApi {
       registrationHandler? : HttpRouteHandler;
       customRouteHandler? : HttpRouteHandler;
       metricsAuthHandler? : MetricsAuthHandler;
+      httpIdleTimeoutSeconds? : number;
     },
   ): Promise<HttpApi> {
     const httpApi = new HttpApi();
@@ -182,6 +184,7 @@ export class HttpApi {
     httpApi.#registrationHandler = options?.registrationHandler;
     httpApi.#customRouteHandler = options?.customRouteHandler;
     httpApi.#metricsAuthHandler = options?.metricsAuthHandler;
+    httpApi.#httpIdleTimeoutSeconds = options?.httpIdleTimeoutSeconds;
     httpApi.#localNodePairingManager = options?.localNodePairingManager ?? new InMemoryLocalNodePairingManager();
 
     if (registrationManager !== undefined) {
@@ -246,8 +249,10 @@ export class HttpApi {
     }
 
     this.#server = Bun.serve<WsData>({
-      hostname: this.#config.hostname,
+      hostname           : this.#config.hostname,
       port,
+      maxRequestBodySize : Math.max(128 * 1024 * 1024, this.#config.maxRecordDataSize + 2 * 1024 * 1024),
+      ...(this.#httpIdleTimeoutSeconds !== undefined ? { idleTimeout: this.#httpIdleTimeoutSeconds } : {}),
 
       fetch: async (req: Request, server): Promise<Response | undefined> => {
         const startTime = performance.now();
@@ -766,15 +771,26 @@ export class HttpApi {
       return;
     }
 
-    response.headers.set('access-control-allow-origin', allowedOrigin);
-    response.headers.set('access-control-allow-methods', 'GET, POST, OPTIONS');
-    response.headers.set('access-control-allow-headers', this.#config.localNodeProfileEnabled
-      ? 'authorization, content-type'
-      : '*');
-    response.headers.set('access-control-expose-headers', 'dwn-response');
+    const preserveCustomCors = !this.#config.localNodeProfileEnabled;
+    if (!preserveCustomCors || !response.headers.has('access-control-allow-origin')) {
+      response.headers.set('access-control-allow-origin', allowedOrigin);
+    }
+    if (!preserveCustomCors || !response.headers.has('access-control-allow-methods')) {
+      response.headers.set('access-control-allow-methods', 'GET, POST, OPTIONS');
+    }
+    if (!preserveCustomCors || !response.headers.has('access-control-allow-headers')) {
+      response.headers.set('access-control-allow-headers', this.#config.localNodeProfileEnabled
+        ? 'authorization, content-type'
+        : '*');
+    }
+    if (!preserveCustomCors || !response.headers.has('access-control-expose-headers')) {
+      response.headers.set('access-control-expose-headers', 'dwn-response');
+    }
     // Cache preflight responses for 24 hours to reduce OPTIONS round-trips
     // for browser-based DWN clients communicating with a local server.
-    response.headers.set('access-control-max-age', '86400');
+    if (!preserveCustomCors || !response.headers.has('access-control-max-age')) {
+      response.headers.set('access-control-max-age', '86400');
+    }
 
     if (allowedOrigin !== '*') {
       response.headers.set('vary', 'Origin');
@@ -1008,7 +1024,7 @@ export class HttpApi {
         // A handler may still hold a reader lock; it owns cleanup in that case.
       });
     }
-    const { jsonRpcResponse, dataStream: responseDataStream } = routerResult;
+    const { jsonRpcResponse, dataStream: responseDataStream, httpStatus } = routerResult;
     const shouldFlushEventBus = this.#eventBus?.flush !== undefined && HttpApi.#shouldFlushEventBus(dwnRpcRequest);
 
     if (jsonRpcResponse.error) {
@@ -1029,9 +1045,8 @@ export class HttpApi {
         });
       }
 
-      const policyHttpStatus = (jsonRpcResponse.error.data as { httpStatus?: unknown } | undefined)?.httpStatus;
-      if (typeof policyHttpStatus === 'number' && policyHttpStatus >= 400 && policyHttpStatus < 600) {
-        return Response.json(jsonRpcResponse, { status: policyHttpStatus });
+      if (typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus < 600) {
+        return Response.json(jsonRpcResponse, { status: httpStatus });
       }
 
       return Response.json(jsonRpcResponse, { status: 500 });

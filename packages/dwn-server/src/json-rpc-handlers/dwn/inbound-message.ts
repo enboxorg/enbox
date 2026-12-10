@@ -86,13 +86,24 @@ export async function enforceInboundDwnMessageLimits(params: InboundDwnMessagePa
  * messages (`RecordsWrite`, `RecordsDelete`, `ModulesConfigure`) before the
  * message body stream is read or passed to `dwn.processMessage()`.
  */
-export async function enforceWritePolicyGate(params: InboundDwnMessageParams): Promise<HandlerResponse | undefined> {
-  const { context, message, requestId, target } = params;
+export async function enforceWritePolicyGate(
+  params: InboundDwnMessageParams & { declaredDataSizeOverride?: number },
+): Promise<HandlerResponse | undefined> {
+  const { context, declaredDataSizeOverride, message, requestId, target } = params;
   if (context.writePolicyGate === undefined) {
     return undefined;
   }
 
-  const { interface: dwnInterface, method } = message.descriptor;
+  const descriptor = message?.descriptor as {
+    interface?: unknown;
+    method?: unknown;
+    dataSize?: unknown;
+  } | undefined;
+  if (descriptor === undefined || typeof target !== 'string' || target.length === 0) {
+    return undefined;
+  }
+
+  const { interface: dwnInterface, method } = descriptor;
   const isRecordsWrite = dwnInterface === DwnInterfaceName.Records && method === DwnMethodName.Write;
   const isMutatingWrite = isRecordsWrite
     || (dwnInterface === DwnInterfaceName.Records && method === DwnMethodName.Delete)
@@ -101,10 +112,12 @@ export async function enforceWritePolicyGate(params: InboundDwnMessageParams): P
     return undefined;
   }
 
-  const rawDataSize = (message.descriptor as { dataSize?: unknown }).dataSize;
-  const declaredDataSize = isRecordsWrite && typeof rawDataSize === 'number' && Number.isFinite(rawDataSize)
-    ? Math.max(0, rawDataSize)
-    : 0;
+  const rawDataSize = descriptor.dataSize;
+  const declaredDataSize = declaredDataSizeOverride !== undefined
+    ? Math.max(0, declaredDataSizeOverride)
+    : isRecordsWrite && typeof rawDataSize === 'number' && Number.isFinite(rawDataSize)
+      ? Math.max(0, rawDataSize)
+      : 0;
 
   const decision = await context.writePolicyGate({
     tenant    : target,
@@ -117,9 +130,12 @@ export async function enforceWritePolicyGate(params: InboundDwnMessageParams): P
       requestId,
       JsonRpcErrorCodes.InvalidRequest,
       decision.detail,
-      { code: decision.code, httpStatus: decision.status ?? 403 },
+      { code: decision.code },
     );
-    return { jsonRpcResponse };
+    return {
+      jsonRpcResponse,
+      httpStatus: decision.status ?? 403,
+    };
   }
 
   return undefined;
