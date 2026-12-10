@@ -255,23 +255,16 @@ async function runSqlMigrationsIfNeeded(config: DwnServerConfig): Promise<void> 
 }
 
 /**
- * Runs DWN server schema migrations (admin stores, registration, TTL cache)
- * if the given URL points to a SQL backend. Uses the `registrationStoreUrl`
- * (or the TTL cache URL) as the target database.
- *
- * Server migrations use a separate tracking table (`dwn_server_migration`)
- * so they do not conflict with the DWN store migrations.
- *
- * Call this once during server startup, before creating admin stores.
- *
- * @returns The dialect used for the target database (so the caller can reuse
- *          it for the TTL cache and admin stores), or `undefined` if no SQL
- *          backend was configured or needed.
+ * Validates that `registrationStoreUrl` and `ttlCacheUrl` do not point at two
+ * different SQL databases (since `cacheEntries` is managed by the server
+ * migration system alongside the registration/admin tables) and returns the
+ * shared dialect for the server SQL database, or `undefined` when no SQL
+ * backend is configured.
  */
-export async function runServerMigrationsIfNeeded(config: DwnServerConfig): Promise<Dialect | undefined> {
+export function resolveServerDatabaseDialect(config: DwnServerConfig): Dialect | undefined {
   const sqlBackends = new Set<string>([BackendTypes.SQLITE, BackendTypes.MYSQL, BackendTypes.POSTGRES]);
 
-  // Determine the target URL for server migrations. Prefer registrationStoreUrl
+  // Determine the target URL for server tables. Prefer registrationStoreUrl
   // since admin stores and the TTL cache share that database. Fall back to
   // ttlCacheUrl when no registration store is configured (the cacheEntries
   // table still needs a schema).
@@ -320,7 +313,29 @@ export async function runServerMigrationsIfNeeded(config: DwnServerConfig): Prom
     }
   }
 
-  const dialect = getOrCreateDialect(parsedUrl, config);
+  return getOrCreateDialect(parsedUrl, config);
+}
+
+/**
+ * Runs DWN server schema migrations (admin stores, registration, TTL cache)
+ * if the given URL points to a SQL backend. Uses the `registrationStoreUrl`
+ * (or the TTL cache URL) as the target database.
+ *
+ * Server migrations use a separate tracking table (`dwn_server_migration`)
+ * so they do not conflict with the DWN store migrations.
+ *
+ * Call this once during server startup, before creating admin stores.
+ *
+ * @returns The dialect used for the target database (so the caller can reuse
+ *          it for the TTL cache and admin stores), or `undefined` if no SQL
+ *          backend was configured or needed.
+ */
+export async function runServerMigrationsIfNeeded(config: DwnServerConfig): Promise<Dialect | undefined> {
+  const dialect = resolveServerDatabaseDialect(config);
+  if (dialect === undefined) {
+    return undefined;
+  }
+
   const db = new Kysely<Record<string, unknown>>({ dialect });
   try {
     const applied = await runServerMigrations(db, dialect);
@@ -328,12 +343,6 @@ export async function runServerMigrationsIfNeeded(config: DwnServerConfig): Prom
       console.log(`Server migrations applied: ${applied.join(', ')}`);
     }
   } finally {
-    // For Postgres, don't destroy — the pool is cached in sharedDialectCache.
-    // For SQLite/MySQL, we also keep the Kysely instance alive so the caller
-    // can reuse the same dialect (critical for in-memory SQLite).
-    if (protocol === BackendTypes.POSTGRES) {
-      // Pool stays alive via sharedDialectCache.
-    }
     // NOTE: We intentionally do NOT destroy the Kysely instance for any
     // backend. The dialect is returned to the caller for reuse (e.g. by the
     // TTL cache and admin stores). For in-memory SQLite, destroying would
