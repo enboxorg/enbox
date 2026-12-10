@@ -435,6 +435,18 @@ export class HttpApi {
   ): Promise<Response> {
     // --- CORS preflight ---
     if (method === 'OPTIONS') {
+      if ((path === '/registration' || path.startsWith('/registration/')) && this.#registrationHandler !== undefined) {
+        const preflightRes = await this.#registrationHandler(req, url);
+        if (preflightRes !== null) {
+          return preflightRes;
+        }
+      }
+      if (this.#customRouteHandler !== undefined) {
+        const preflightRes = await this.#customRouteHandler(req, url);
+        if (preflightRes !== null) {
+          return preflightRes;
+        }
+      }
       return new Response(null, { status: 204 });
     }
 
@@ -583,7 +595,7 @@ export class HttpApi {
   async #matchAdminRoutes(req: Request, url: URL, path: string, method: string): Promise<Response | null> {
     // --- Admin API routes ---
     if (path.startsWith('/admin/api/') && this.#adminApi) {
-      return this.#adminApi.route(req, url, path, method);
+      return this.#adminApi.route(req, url, path, method, this.#customRouteHandler);
     }
 
     // --- Admin UI static files (only when admin API is enabled) ---
@@ -1026,8 +1038,9 @@ export class HttpApi {
       requestCounter.inc({ method: dwnRpcRequest.method, error: 1 });
 
       // Flush pending wakes if an unexpected internal error happened after a
-      // mutating write already committed to the message store.
-      if (shouldFlushEventBus && jsonRpcResponse.error.code === JsonRpcErrorCodes.InternalError) {
+      // mutating write already committed to the message store (skip pre-write
+      // policy rejections that explicitly override `httpStatus`).
+      if (shouldFlushEventBus && httpStatus === undefined && jsonRpcResponse.error.code === JsonRpcErrorCodes.InternalError) {
         await this.#flushEventBusBestEffort();
       }
 
@@ -1225,7 +1238,11 @@ export class HttpApi {
     req: Request, url: URL, path: string, method: string
   ): Promise<Response | null> {
     if ((path === '/registration' || path.startsWith('/registration/')) && this.#registrationHandler !== undefined) {
-      const customResponse = await this.#registrationHandler(req, url);
+      // Clone requests with a body so an extension hook can inspect the payload
+      // (e.g. `await req.json()`) and still return `null` to fall through cleanly
+      // to built-in registration routes.
+      const handlerReq = req.body !== null ? req.clone() : req;
+      const customResponse = await this.#registrationHandler(handlerReq, url);
       if (customResponse !== null) {
         return customResponse;
       }

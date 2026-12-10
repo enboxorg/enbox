@@ -142,9 +142,10 @@ export type DwnServerOptions = {
   registrationHandler?: HttpRouteHandler;
 
   /**
-   * Optional custom HTTP route handler evaluated after built-in static,
-   * JSON-RPC, admin, provider-auth, registration, and connect routes and before
-   * `/:did` routes. Return `null` to fall through.
+   * Optional custom HTTP route handler evaluated for custom `OPTIONS`
+   * preflights, authenticated unmatched `/admin/api/*` paths (when built-in
+   * `AdminApi` is enabled), and unmatched non-built-in routes before `/:did`
+   * routes. Return `null` to fall through.
    */
   customRouteHandler?: HttpRouteHandler;
 
