@@ -115,6 +115,7 @@ export class Dwn {
   /** Whether the DWN owns the resolver's lifecycle (i.e., created it via defaults). */
   private readonly ownsResolver: boolean;
   private readonly skipResumeOnOpen: boolean;
+  private activeResumeTasks?: Promise<void>;
 
   private constructor(config: DwnConfig) {
     this.didResolver = config.didResolver!;
@@ -221,9 +222,21 @@ export class Dwn {
    * Resumes any pending resumable tasks and waits for them to complete.
    * Called automatically during `open()` unless `skipResumeOnOpen` is `true`,
    * and may be invoked explicitly by background workers in serverless deployments.
+   * Overlapping calls on the same instance share the active recovery promise so
+   * tasks are not double-claimed.
    */
   public async resumeTasks(): Promise<void> {
-    await this.resumableTaskManager.resumeTasksAndWaitForCompletion();
+    if (this.activeResumeTasks !== undefined) {
+      return this.activeResumeTasks;
+    }
+
+    const active = this.resumableTaskManager.resumeTasksAndWaitForCompletion().finally((): void => {
+      if (this.activeResumeTasks === active) {
+        this.activeResumeTasks = undefined;
+      }
+    });
+    this.activeResumeTasks = active;
+    return active;
   }
 
   public async close(): Promise<void> {

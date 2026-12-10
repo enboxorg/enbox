@@ -1383,6 +1383,40 @@ export function testDwnClass(): void {
 
         await customDwn.close();
       });
+
+      it('should coalesce overlapping resumeTasks() calls so concurrent callers do not double-claim tasks', async () => {
+        const messageStoreStub = sinon.createStubInstance(MessageStoreLevel);
+        const dataStoreStub = sinon.createStubInstance(DataStoreLevel);
+        const resumableTaskStoreStub = sinon.createStubInstance(ResumableTaskStoreLevel);
+
+        let releaseGrab!: () => void;
+        const grabGate = new Promise<void>((resolve): void => { releaseGrab = resolve; });
+        resumableTaskStoreStub.grab.callsFake(async () => {
+          await grabGate;
+          return [];
+        });
+
+        const customDwn = await Dwn.create({
+          didResolver,
+          messageStore       : messageStoreStub,
+          dataStore          : dataStoreStub,
+          resumableTaskStore : resumableTaskStoreStub,
+          skipResumeOnOpen   : true,
+        });
+
+        const first = customDwn.resumeTasks();
+        const second = customDwn.resumeTasks();
+        releaseGrab();
+        await Promise.all([first, second]);
+
+        expect(resumableTaskStoreStub.grab.callCount).toBe(1);
+
+        // Once the active pass finishes, a subsequent call runs a fresh recovery pass.
+        await customDwn.resumeTasks();
+        expect(resumableTaskStoreStub.grab.callCount).toBe(2);
+
+        await customDwn.close();
+      });
     });
   });
 }
