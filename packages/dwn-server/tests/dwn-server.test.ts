@@ -2,7 +2,6 @@ import type { Dwn } from '@enbox/dwn-sdk-js';
 import type { EventBus } from '../src/event-bus.js';
 
 import { join } from 'node:path';
-import { SqliteDialect } from '@enbox/dwn-sql-store';
 import { TestDataGenerator } from '@enbox/dwn-sdk-js';
 import { tmpdir } from 'node:os';
 import { WebSocket } from 'ws';
@@ -13,6 +12,7 @@ import { getDialectFromUrl } from '../src/storage.js';
 import { getTestDwn } from './test-dwn.js';
 import { InMemoryEventBus } from '../src/event-bus.js';
 import { LocalNodePairingManager } from '../src/local-node-pairing.js';
+import { createBunSqliteDatabase, SqliteDialect } from '@enbox/dwn-sql-store';
 import { createHttpDwnRpcRequestBody, HTTP_DWN_RPC_MEDIA_TYPE } from '@enbox/dwn-clients';
 import { describe, expect, it } from 'bun:test';
 import { Kysely, sql } from 'kysely';
@@ -389,54 +389,66 @@ describe('DwnServer', () => {
 
         // 2. With adminToken enabled, serverDialect is borrowed: one Driver is shared across
         // migrations + AuditLog + AdminPasskeyStore + ConnectServer and never destroyed by stop().
-        const baseDialect = getDialectFromUrl(new URL(`sqlite://${dbPathA}`));
-        let createDriverCalls = 0;
-        let destroyCalls = 0;
-        const trackedDialect = new Proxy(baseDialect, {
-          get(target, prop): unknown {
-            if (prop === 'createDriver') {
-              return () => {
-                createDriverCalls += 1;
-                const realDriver = target.createDriver();
-                return new Proxy(realDriver, {
-                  get(dTarget, dProp): unknown {
-                    if (dProp === 'destroy') {
-                      return async (): Promise<void> => {
-                        destroyCalls += 1;
-                        return dTarget.destroy();
-                      };
-                    }
-                    const v = Reflect.get(dTarget, dProp, dTarget);
-                    return typeof v === 'function' ? v.bind(dTarget) : v;
-                  },
-                });
-              };
-            }
-            const value = Reflect.get(target, prop, target);
-            return typeof value === 'function' ? value.bind(target) : value;
-          },
+        // Retain a caller Kysely client backed by the SAME underlying handle across server.stop()
+        // and verify queries continue to succeed before, during, and after shutdown.
+        const sharedSqliteDb = createBunSqliteDatabase(dbPathA);
+        const baseDialect = new SqliteDialect({
+          database: async (): Promise<typeof sharedSqliteDb> => sharedSqliteDb,
         });
-
-        const adminServer = new DwnServer({
-          dwn,
-          serverDialect : trackedDialect,
-          config        : {
-            ...dwnServerConfig,
-            adminToken           : 'test-admin-token',
-            registrationStoreUrl : `sqlite://${dbPathA}`,
-            ttlCacheUrl          : `sqlite://${dbPathA}`,
-          },
-        });
-        await adminServer.start();
-        expect(createDriverCalls).toBe(1);
-        await adminServer.stop();
-        expect(destroyCalls).toBe(0);
-
-        // Caller's database handle must still be open and queryable after DwnServer.stop().
         const callerDb = new Kysely<Record<string, unknown>>({ dialect: baseDialect });
         try {
-          const rows = await sql<{ name: string }>`SELECT name FROM sqlite_master WHERE type='table' AND name='adminAuditLog'`.execute(callerDb);
-          expect(rows.rows).toHaveLength(1);
+          const beforeStart = await sql<{ ok: number }>`SELECT 1 AS ok`.execute(callerDb);
+          expect(beforeStart.rows[0].ok).toBe(1);
+
+          let createDriverCalls = 0;
+          let destroyCalls = 0;
+          const trackedDialect = new Proxy(baseDialect, {
+            get(target, prop): unknown {
+              if (prop === 'createDriver') {
+                return () => {
+                  createDriverCalls += 1;
+                  const realDriver = target.createDriver();
+                  return new Proxy(realDriver, {
+                    get(dTarget, dProp): unknown {
+                      if (dProp === 'destroy') {
+                        return async (): Promise<void> => {
+                          destroyCalls += 1;
+                          return dTarget.destroy();
+                        };
+                      }
+                      const v = Reflect.get(dTarget, dProp, dTarget);
+                      return typeof v === 'function' ? v.bind(dTarget) : v;
+                    },
+                  });
+                };
+              }
+              const value = Reflect.get(target, prop, target);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          });
+
+          const adminServer = new DwnServer({
+            dwn,
+            serverDialect : trackedDialect,
+            config        : {
+              ...dwnServerConfig,
+              adminToken           : 'test-admin-token',
+              registrationStoreUrl : `sqlite://${dbPathA}`,
+              ttlCacheUrl          : `sqlite://${dbPathA}`,
+            },
+          });
+          await adminServer.start();
+          expect(createDriverCalls).toBe(1);
+
+          const duringRun = await sql<{ ok: number }>`SELECT 1 AS ok`.execute(callerDb);
+          expect(duringRun.rows[0].ok).toBe(1);
+
+          await adminServer.stop();
+          expect(destroyCalls).toBe(0);
+
+          // The SAME retained caller client must remain open and queryable after DwnServer.stop().
+          const afterStop = await sql<{ name: string }>`SELECT name FROM sqlite_master WHERE type='table' AND name='adminAuditLog'`.execute(callerDb);
+          expect(afterStop.rows).toHaveLength(1);
         } finally {
           await callerDb.destroy();
         }
