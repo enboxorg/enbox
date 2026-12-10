@@ -7,6 +7,7 @@ import type { RateLimiter } from '../rate-limiter.js';
 import type { RegistrationStore } from '../registration/registration-store.js';
 import type { RequestContext } from '../lib/json-rpc-router.js';
 import type { ServerWebSocket } from 'bun';
+import type { WritePolicyGate } from '../extension-hooks.js';
 import type { WsData } from '../http-api.js';
 import type { Dwn, GenericMessage, ProgressToken, SubscriptionListener } from '@enbox/dwn-sdk-js';
 import type { JsonRpcErrorResponse, JsonRpcId, JsonRpcRequest, JsonRpcResponse, JsonRpcSubscription } from '@enbox/dwn-clients';
@@ -70,6 +71,7 @@ export class SocketConnection {
     private readonly serverConfig?: DwnServerConfig,
     private readonly tenantRateLimiter?: RateLimiter,
     private readonly messageProcessedHooks?: MessageProcessedHook[],
+    private readonly writePolicyGate?: WritePolicyGate,
   ){
     // Bun answers peer pings automatically at the module level; this loop
     // originates our own module pings so dead peers are detected even when
@@ -336,6 +338,7 @@ export class SocketConnection {
       config                : this.serverConfig,
       tenantRateLimiter     : this.tenantRateLimiter,
       messageProcessedHooks : this.messageProcessedHooks,
+      writePolicyGate       : this.writePolicyGate,
     };
 
     // methods that expect a long-running subscription begin with `rpc.subscribe.`

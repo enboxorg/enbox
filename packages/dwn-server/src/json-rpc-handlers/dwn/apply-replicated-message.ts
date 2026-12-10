@@ -7,7 +7,7 @@ import { invokeMessageProcessedHooks } from './message-processed-hooks.js';
 import { requestDataBytesTotal } from '../../metrics.js';
 import { createJsonRpcErrorResponse, createJsonRpcSuccessResponse, JsonRpcErrorCodes } from '@enbox/dwn-clients';
 import { DataStream, DwnError, DwnErrorCode, DwnInterfaceName, DwnMethodName, Encoder, Message, Records, RecordsWrite } from '@enbox/dwn-sdk-js';
-import { enforceQuota, enforceTenantRateLimit, validateInboundDwnMessageTransport } from './inbound-message.js';
+import { enforceQuota, enforceTenantRateLimit, enforceWritePolicyGate, validateInboundDwnMessageTransport } from './inbound-message.js';
 
 /** `stored` adds no body bytes; it does not imply that the write is queryable. */
 type StoredReplayState = 'stored' | 'completable' | 'not-stored' | 'superseded';
@@ -68,6 +68,11 @@ export const handleDwnApplyReplicatedMessage: JsonRpcHandler = async (
     const rateLimitResult = enforceTenantRateLimit({ context, message, requestId, target });
     if (rateLimitResult !== undefined) {
       return rateLimitResult;
+    }
+
+    const writePolicyResult = await enforceWritePolicyGate({ context, message, requestId, target });
+    if (writePolicyResult !== undefined) {
+      return writePolicyResult;
     }
 
     const encodedDataResult = validateEncodedData({ context, encodedData, message, requestId });

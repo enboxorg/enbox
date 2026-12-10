@@ -8,6 +8,7 @@ import type { DwnServerConfig } from './config.js';
 import type { MessageProcessedHook } from './message-processed-hook.js';
 import type { RateLimiter } from './rate-limiter.js';
 import type { RegistrationStore } from './registration/registration-store.js';
+import type { WritePolicyGate } from './extension-hooks.js';
 import type { HttpApi, WsData } from './http-api.js';
 
 import { InMemoryConnectionManager } from './connection/connection-manager.js';
@@ -21,6 +22,7 @@ export type WsApiOptions = {
   messageProcessedHooks? : MessageProcessedHook[];
   registrationStore? : RegistrationStore;
   tenantRateLimiter? : RateLimiter;
+  writePolicyGate? : WritePolicyGate;
 };
 
 export class WsApi {
@@ -39,6 +41,7 @@ export class WsApi {
         config,
         options.tenantRateLimiter ?? httpApi.tenantRateLimiter,
         options.messageProcessedHooks ?? httpApi.messageProcessedHooks,
+        options.writePolicyGate ?? httpApi.writePolicyGate,
       );
 
     // Wire up the WebSocket open event from Bun.serve() to the connection manager.
