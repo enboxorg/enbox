@@ -1211,4 +1211,49 @@ describe('AuthManager.registerDwnTenants', (): void => {
     expect((await pending as Error).message).toContain('invalidated');
   });
 
+  test('aborts customRegistrationHandlers signal when another AuthManager locks the shared vault or first session starts', async (): Promise<void> => {
+    // 1. Cross-manager vault lock aborts handler signal on sibling manager sharing the same agent.
+    const sharedAgent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => info(['blind-token-v1']) });
+    const enteredCross = deferred<void>();
+    let crossSignal: AbortSignal | undefined;
+    const managerA = await managerFor(sharedAgent, {
+      customRegistrationHandlers: {
+        'blind-token-v1': async ({ signal }): Promise<void> => {
+          crossSignal = signal;
+          enteredCross.resolve();
+          await new Promise<void>((_resolve, reject): void => {
+            signal.addEventListener('abort', (): void => reject(new Error('aborted by sibling lock')), { once: true });
+          });
+        },
+      },
+    });
+    const managerB = await managerFor(sharedAgent);
+    const crossPending = managerA.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] }).catch((error: unknown) => error);
+    await enteredCross.promise;
+    await managerB.lock();
+    expect(crossSignal?.aborted).toBe(true);
+    expect((await crossPending as Error).message).toMatch(/aborted|locked/i);
+
+    // 2. Establishing the first session while a pre-session registration is pending aborts its signal.
+    const sessionAgent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => info(['blind-token-v1']) });
+    const enteredPreSession = deferred<void>();
+    let preSessionSignal: AbortSignal | undefined;
+    const sessionManager = await managerFor(sessionAgent, {
+      customRegistrationHandlers: {
+        'blind-token-v1': async ({ signal }): Promise<void> => {
+          preSessionSignal = signal;
+          enteredPreSession.resolve();
+          await new Promise<void>((_resolve, reject): void => {
+            signal.addEventListener('abort', (): void => reject(new Error('aborted by first session')), { once: true });
+          });
+        },
+      },
+    });
+    const preSessionPending = sessionManager.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] }).catch((error: unknown) => error);
+    await enteredPreSession.promise;
+    await sessionManager.connectVault({ password: 'test-password', sync: 'off' });
+    expect(preSessionSignal?.aborted).toBe(true);
+    expect((await preSessionPending as Error).message).toContain('invalidated');
+  });
+
 });

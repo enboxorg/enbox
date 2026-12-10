@@ -97,6 +97,19 @@ function stateFor(agent: EnboxUserAgent): RegistrationState {
   return state;
 }
 
+/** Cancel active tenant registrations for an agent without erasing stored credentials (e.g. on vault lock). @internal */
+export function abortPendingRegistrations(agent: EnboxUserAgent): void {
+  const state = registrationStates.get(agent);
+  if (state === undefined) {
+    return;
+  }
+  const controller = state.controller;
+  state.controller = new AbortController();
+  state.pairFlights.clear();
+  state.tokenFlights.clear();
+  controller.abort();
+}
+
 /** Cancel captured requests and erase credentials after preceding writes, retaining consumed seed tracking. @internal */
 export async function clearRegistrationCredentials(agent: EnboxUserAgent, registration?: RegistrationOptions): Promise<void> {
   const state = stateFor(agent);
