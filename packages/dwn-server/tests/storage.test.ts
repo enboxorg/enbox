@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'bun:test';
 
-import { BackendTypes, getDialectFromUrl, makePostgresPoolEndIdempotent } from '../src/storage.js';
+import { config as defaultConfig } from '../src/config.js';
+import {
+  acquireServerDatabaseDialect,
+  BackendTypes,
+  getDialectFromUrl,
+  makePostgresPoolEndIdempotent,
+} from '../src/storage.js';
 
 describe('storage', () => {
   describe('getDialectFromUrl()', () => {
@@ -69,6 +75,59 @@ describe('storage', () => {
       await expect(first).rejects.toBe(failure);
       await expect(fakePool.end()).rejects.toBe(failure);
       expect(order).toEqual(['evict', 'end']);
+    });
+  });
+
+  describe('acquireServerDatabaseDialect()', () => {
+    it('should keep a shared cached PostgreSQL pool alive until its last server lease is released', async () => {
+      const pgUrl = `postgres://user:pass@localhost:5432/refcount_test_${crypto.randomUUID().replace(/-/g, '')}`;
+      const pgConfig = {
+        ...defaultConfig,
+        registrationStoreUrl : pgUrl,
+        ttlCacheUrl          : pgUrl,
+      };
+
+      const lease1 = acquireServerDatabaseDialect(pgConfig);
+      const lease2 = acquireServerDatabaseDialect(pgConfig);
+      expect(lease1).toBeDefined();
+      expect(lease2).toBeDefined();
+      expect(lease1!.dialect).toBe(lease2!.dialect);
+
+      let destroy1Calls = 0;
+      let destroy2Calls = 0;
+
+      // Releasing the first server's lease (even twice) must NOT close or evict the cached pool
+      // while the second server still holds a lease.
+      await lease1!.release(async (): Promise<void> => {
+        destroy1Calls += 1;
+      });
+      await lease1!.release(async (): Promise<void> => {
+        destroy1Calls += 1;
+      });
+      expect(destroy1Calls).toBe(0);
+
+      // A third lease acquired while lease2 is still active reuses the same live cached dialect.
+      const lease3 = acquireServerDatabaseDialect(pgConfig);
+      expect(lease3!.dialect).toBe(lease2!.dialect);
+
+      // Releasing lease2 still leaves lease3 active, so pool must remain open.
+      await lease2!.release(async (): Promise<void> => {
+        destroy2Calls += 1;
+      });
+      expect(destroy2Calls).toBe(0);
+
+      // Releasing the last active lease (lease3) tears down and evicts the cached pool.
+      let destroy3Calls = 0;
+      await lease3!.release(async (): Promise<void> => {
+        destroy3Calls += 1;
+      });
+      expect(destroy3Calls).toBe(1);
+
+      // A subsequent lease gets a brand-new dialect/pool instance.
+      const freshLease = acquireServerDatabaseDialect(pgConfig);
+      expect(freshLease).toBeDefined();
+      expect(freshLease!.dialect).not.toBe(lease2!.dialect);
+      await freshLease!.release();
     });
   });
 });
