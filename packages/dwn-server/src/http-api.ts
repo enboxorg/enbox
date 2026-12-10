@@ -926,6 +926,17 @@ export class HttpApi {
       || (descriptor.interface === DwnInterfaceName.Modules && descriptor.method === DwnMethodName.Configure);
   }
 
+  async #flushEventBusBestEffort(): Promise<void> {
+    if (this.#eventBus?.flush === undefined) {
+      return;
+    }
+    try {
+      await this.#eventBus.flush();
+    } catch (error) {
+      log.warn('EventBus flush failed before HTTP response:', error);
+    }
+  }
+
   async #handleJsonRpcPost(req: Request, isLocalNodeAuthenticated: boolean): Promise<Response> {
     const decoded = await this.#decodeJsonRpcPost(req);
     if ('errorResponse' in decoded) {
@@ -957,9 +968,16 @@ export class HttpApi {
       });
     }
     const { jsonRpcResponse, dataStream: responseDataStream } = routerResult;
+    const shouldFlushEventBus = this.#eventBus?.flush !== undefined && HttpApi.#shouldFlushEventBus(dwnRpcRequest);
 
     if (jsonRpcResponse.error) {
       requestCounter.inc({ method: dwnRpcRequest.method, error: 1 });
+
+      // Flush pending wakes if an unexpected internal error happened after a
+      // mutating write already committed to the message store.
+      if (shouldFlushEventBus && jsonRpcResponse.error.code === JsonRpcErrorCodes.InternalError) {
+        await this.#flushEventBusBestEffort();
+      }
 
       // Return HTTP 429 with Retry-After header for rate-limit rejections.
       if (jsonRpcResponse.error.code === JsonRpcErrorCodes.TooManyRequests) {
@@ -978,12 +996,8 @@ export class HttpApi {
       status : jsonRpcResponse?.result?.reply?.status?.code || 0,
     });
 
-    if (this.#eventBus?.flush !== undefined && HttpApi.#shouldFlushEventBus(dwnRpcRequest)) {
-      try {
-        await this.#eventBus.flush();
-      } catch (error) {
-        log.warn('EventBus flush failed before HTTP response:', error);
-      }
+    if (shouldFlushEventBus) {
+      await this.#flushEventBusBestEffort();
     }
 
     if (responseDataStream) {

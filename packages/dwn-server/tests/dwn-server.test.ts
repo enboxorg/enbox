@@ -332,11 +332,116 @@ describe('DwnServer', () => {
         });
         expect(write2Response.status).toBe(200);
         expect(flushCalls).toBe(2);
+
+        // 4. A post-commit InternalError (HTTP 500) on a mutating request must still flush pending wakes.
+        shouldFailFlush = false;
+        const originalProcessMessage = dwn.processMessage.bind(dwn);
+        dwn.processMessage = (async (...args: Parameters<Dwn['processMessage']>) => {
+          customEventBus.publish({ tenant: args[0], seq: '999' });
+          throw new Error('simulated post-commit failure');
+        }) as Dwn['processMessage'];
+        try {
+          const { message: write3, dataStream: dataStream3 } = await TestDataGenerator.generateRecordsWrite({
+            author : alice,
+            data   : new TextEncoder().encode('post-commit fail'),
+          });
+          const fail500Res = await fetch(`http://127.0.0.1:${server.httpServer.port}/`, {
+            method  : 'POST',
+            headers : { 'content-type': HTTP_DWN_RPC_MEDIA_TYPE, connection: 'close' },
+            body    : createHttpDwnRpcRequestBody({
+              jsonrpc : '2.0',
+              id      : 'flush-write-500',
+              method  : 'dwn.processMessage',
+              params  : { target: alice.did, message: write3 },
+            }, dataStream3) as BodyInit,
+          });
+          expect(fail500Res.status).toBe(500);
+          expect(flushCalls).toBe(3);
+        } finally {
+          dwn.processMessage = originalProcessMessage;
+        }
       } finally {
         await server.stop();
       }
 
       expect(closedByServer).toBe(false);
+    });
+
+    it('should borrow an injected serverDialect without closing it on stop even with AdminApi enabled, and validate split SQL URLs when skipping migrations', async () => {
+      ({ dwn } = await getTestDwn());
+      const tempDir = mkdtempSync(join(tmpdir(), 'dwn-server-dialect-own-'));
+      const dbPathA = join(tempDir, 'a.sqlite');
+      const dbPathB = join(tempDir, 'b.sqlite');
+
+      try {
+        // 1. skipServerMigrations: true must still reject mismatched SQL registrationStoreUrl vs ttlCacheUrl.
+        const splitServer = new DwnServer({
+          dwn,
+          skipServerMigrations : true,
+          config               : {
+            ...dwnServerConfig,
+            registrationStoreUrl : `sqlite://${dbPathA}`,
+            ttlCacheUrl          : `sqlite://${dbPathB}`,
+          },
+        });
+        await expect(splitServer.start()).rejects.toThrow('DWN_TTL_CACHE_URL must point to the same database');
+
+        // 2. With adminToken enabled, serverDialect is borrowed: one Driver is shared across
+        // migrations + AuditLog + AdminPasskeyStore + ConnectServer and never destroyed by stop().
+        const baseDialect = getDialectFromUrl(new URL(`sqlite://${dbPathA}`));
+        let createDriverCalls = 0;
+        let destroyCalls = 0;
+        const trackedDialect = new Proxy(baseDialect, {
+          get(target, prop): unknown {
+            if (prop === 'createDriver') {
+              return () => {
+                createDriverCalls += 1;
+                const realDriver = target.createDriver();
+                return new Proxy(realDriver, {
+                  get(dTarget, dProp): unknown {
+                    if (dProp === 'destroy') {
+                      return async (): Promise<void> => {
+                        destroyCalls += 1;
+                        return dTarget.destroy();
+                      };
+                    }
+                    const v = Reflect.get(dTarget, dProp, dTarget);
+                    return typeof v === 'function' ? v.bind(dTarget) : v;
+                  },
+                });
+              };
+            }
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+
+        const adminServer = new DwnServer({
+          dwn,
+          serverDialect : trackedDialect,
+          config        : {
+            ...dwnServerConfig,
+            adminToken           : 'test-admin-token',
+            registrationStoreUrl : `sqlite://${dbPathA}`,
+            ttlCacheUrl          : `sqlite://${dbPathA}`,
+          },
+        });
+        await adminServer.start();
+        expect(createDriverCalls).toBe(1);
+        await adminServer.stop();
+        expect(destroyCalls).toBe(0);
+
+        // Caller's database handle must still be open and queryable after DwnServer.stop().
+        const callerDb = new Kysely<Record<string, unknown>>({ dialect: baseDialect });
+        try {
+          const rows = await sql<{ name: string }>`SELECT name FROM sqlite_master WHERE type='table' AND name='adminAuditLog'`.execute(callerDb);
+          expect(rows.rows).toHaveLength(1);
+        } finally {
+          await callerDb.destroy();
+        }
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
     });
   });
 });

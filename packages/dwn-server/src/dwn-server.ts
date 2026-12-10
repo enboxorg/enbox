@@ -1,5 +1,6 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
 import type { DidResolver } from '@enbox/dids';
+import type { Driver } from 'kysely';
 import type { DwnServerConfig } from './config.js';
 import type { EventBus } from './event-bus.js';
 import type { LocalNodePairingManager } from './local-node-pairing.js';
@@ -35,7 +36,7 @@ import { runServerMigrations } from './server-migration-runner.js';
 import { WebhookManager } from './admin/webhook-manager.js';
 import { WsApi } from './ws-api.js';
 import { DidDht, DidJwk, DidKey, DidResolverCacheMemory, DidWeb, UniversalResolver } from '@enbox/dids';
-import { getDialectFromUrl, getDwnConfig, runServerMigrationsIfNeeded } from './storage.js';
+import { getDialectFromUrl, getDwnConfig, resolveServerDatabaseDialect } from './storage.js';
 import { removeProcessHandlers, setProcessHandlers } from './process-handlers.js';
 
 /**
@@ -144,6 +145,52 @@ type AdminApiSetupResult = {
 };
 
 /**
+ * Wraps a SQL dialect so server migrations, `ConnectServer`, and admin stores
+ * borrow a single lazily-initialized `Driver` whose `destroy()` is a no-op.
+ *
+ * This prevents `AuditLog.close()` / `AdminPasskeyStore.close()` from closing
+ * or double-ending a shared caller pool/handle, and prevents startup migrations
+ * from opening a separate handle on connection-factory dialects.
+ */
+function createBorrowedDialect(dialect: Dialect): Dialect {
+  let sharedDriver: Driver | undefined;
+  let initPromise: Promise<void> | undefined;
+
+  const getSharedDriver = (): Driver => {
+    sharedDriver ??= dialect.createDriver();
+    return sharedDriver;
+  };
+
+  const borrowedDriver: Driver = {
+    init: (): Promise<void> => {
+      initPromise ??= getSharedDriver().init().catch((error: unknown): never => {
+        initPromise = undefined;
+        throw error;
+      });
+      return initPromise;
+    },
+    acquireConnection   : () => getSharedDriver().acquireConnection(),
+    beginTransaction    : (conn, settings) => getSharedDriver().beginTransaction(conn, settings),
+    commitTransaction   : (conn) => getSharedDriver().commitTransaction(conn),
+    rollbackTransaction : (conn) => getSharedDriver().rollbackTransaction(conn),
+    releaseConnection   : (conn) => getSharedDriver().releaseConnection(conn),
+    destroy             : async (): Promise<void> => {
+      // Borrowed driver: the dialect owner controls connection/pool teardown.
+    },
+  };
+
+  return new Proxy(dialect, {
+    get(target, prop): unknown {
+      if (prop === 'createDriver') {
+        return (): Driver => borrowedDriver;
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+/**
  * State of the DwnServer, either Stopped or Started, to help short-circuit start and stop logic.
  */
 enum DwnServerState {
@@ -228,18 +275,18 @@ export class DwnServer {
    */
   async #setupServer(): Promise<void> {
 
-    // Run server migrations (admin stores, registration, TTL cache) FIRST,
-    // before creating any stores that depend on the server schema, unless the
-    // caller explicitly opted out (`skipServerMigrations`). The dialect is
-    // reused for the TTL cache and admin stores so that in-memory SQLite shares
-    // a single database instance and Postgres avoids duplicate pools.
-    let serverDialect: Dialect | undefined = this.#externalServerDialect;
-    if (!this.#skipServerMigrations) {
-      if (serverDialect !== undefined) {
-        const migrationDb = new Kysely<Record<string, unknown>>({ dialect: serverDialect });
-        await runServerMigrations(migrationDb, serverDialect);
-      } else {
-        serverDialect = await runServerMigrationsIfNeeded(this.config);
+    // Resolve and validate the shared SQL dialect FIRST (including ensuring
+    // registrationStoreUrl and ttlCacheUrl do not point at two separate SQL
+    // databases even when `skipServerMigrations` is `true`). Wrap it as a
+    // borrowed dialect so startup migrations, admin stores, and ConnectServer
+    // share one Driver and store.close() never destroys or double-ends the pool.
+    const rawServerDialect = this.#externalServerDialect ?? resolveServerDatabaseDialect(this.config);
+    const serverDialect = rawServerDialect === undefined ? undefined : createBorrowedDialect(rawServerDialect);
+    if (!this.#skipServerMigrations && serverDialect !== undefined) {
+      const migrationDb = new Kysely<Record<string, unknown>>({ dialect: serverDialect });
+      const applied = await runServerMigrations(migrationDb, serverDialect);
+      if (applied.length > 0) {
+        log.info(`Server migrations applied: ${applied.join(', ')}`);
       }
     }
 
