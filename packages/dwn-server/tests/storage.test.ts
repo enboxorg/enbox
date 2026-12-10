@@ -6,6 +6,7 @@ import {
   BackendTypes,
   getDialectFromUrl,
   makePostgresPoolEndIdempotent,
+  resolveServerDatabaseDialect,
 } from '../src/storage.js';
 
 describe('storage', () => {
@@ -79,55 +80,50 @@ describe('storage', () => {
   });
 
   describe('acquireServerDatabaseDialect()', () => {
-    it('should keep a shared cached PostgreSQL pool alive until its last server lease is released', async () => {
-      const pgUrl = `postgres://user:pass@localhost:5432/refcount_test_${crypto.randomUUID().replace(/-/g, '')}`;
+    it('should give each server its own dedicated PostgreSQL pool isolated from other servers and cached DWN/migration dialects', async () => {
+      const pgUrl = `postgres://user:pass@localhost:5432/isolated_pool_${crypto.randomUUID().replace(/-/g, '')}`;
       const pgConfig = {
         ...defaultConfig,
         registrationStoreUrl : pgUrl,
         ttlCacheUrl          : pgUrl,
       };
 
+      // Simulate another server's DWN stores or a `runServerMigrationsIfNeeded()` dialect using the shared cache.
+      const cachedDialect = resolveServerDatabaseDialect(pgConfig);
+      expect(cachedDialect).toBeDefined();
+
+      // Two servers resolving the same URL each get a dedicated dialect/pool distinct from the shared cache and each other.
       const lease1 = acquireServerDatabaseDialect(pgConfig);
       const lease2 = acquireServerDatabaseDialect(pgConfig);
       expect(lease1).toBeDefined();
       expect(lease2).toBeDefined();
-      expect(lease1!.dialect).toBe(lease2!.dialect);
+      expect(lease1!.dialect).not.toBe(cachedDialect);
+      expect(lease2!.dialect).not.toBe(cachedDialect);
+      expect(lease1!.dialect).not.toBe(lease2!.dialect);
 
+      // Releasing lease1 closes only lease1's pool (idempotently) without evicting or ending cachedDialect or lease2.
       let destroy1Calls = 0;
+      await lease1!.release(async (): Promise<void> => {
+        destroy1Calls += 1;
+      });
+      await lease1!.release(async (): Promise<void> => {
+        destroy1Calls += 1;
+      });
+      expect(destroy1Calls).toBe(1);
+
+      // The shared cache entry used by DWN stores / runServerMigrationsIfNeeded() is still intact and identical.
+      expect(resolveServerDatabaseDialect(pgConfig)).toBe(cachedDialect);
+
+      // Clean up lease2 and the cached test dialect.
       let destroy2Calls = 0;
-
-      // Releasing the first server's lease (even twice) must NOT close or evict the cached pool
-      // while the second server still holds a lease.
-      await lease1!.release(async (): Promise<void> => {
-        destroy1Calls += 1;
-      });
-      await lease1!.release(async (): Promise<void> => {
-        destroy1Calls += 1;
-      });
-      expect(destroy1Calls).toBe(0);
-
-      // A third lease acquired while lease2 is still active reuses the same live cached dialect.
-      const lease3 = acquireServerDatabaseDialect(pgConfig);
-      expect(lease3!.dialect).toBe(lease2!.dialect);
-
-      // Releasing lease2 still leaves lease3 active, so pool must remain open.
       await lease2!.release(async (): Promise<void> => {
         destroy2Calls += 1;
       });
-      expect(destroy2Calls).toBe(0);
+      expect(destroy2Calls).toBe(1);
 
-      // Releasing the last active lease (lease3) tears down and evicts the cached pool.
-      let destroy3Calls = 0;
-      await lease3!.release(async (): Promise<void> => {
-        destroy3Calls += 1;
-      });
-      expect(destroy3Calls).toBe(1);
-
-      // A subsequent lease gets a brand-new dialect/pool instance.
-      const freshLease = acquireServerDatabaseDialect(pgConfig);
-      expect(freshLease).toBeDefined();
-      expect(freshLease!.dialect).not.toBe(lease2!.dialect);
-      await freshLease!.release();
+      const cachedDriver = cachedDialect!.createDriver();
+      await cachedDriver.init();
+      await cachedDriver.destroy();
     });
   });
 });

@@ -304,9 +304,10 @@ export class DwnServer {
     // databases even when `skipServerMigrations` is `true`). Wrap it as a
     // borrowed dialect so startup migrations, admin stores, and ConnectServer
     // share one Driver and store.close() never destroys or double-ends the pool.
-    // Internally resolved dialects are released through their ownership lease
-    // (closing a shared cached PostgreSQL pool only when its last server stops);
-    // externally injected dialects remain caller-owned.
+    // Internally resolved dialects are owned per-server and released via their
+    // lease on stop() (keeping each server's PostgreSQL pool isolated from other
+    // servers and DWN stores in the same process); externally injected dialects
+    // remain caller-owned.
     const ownedLease = this.#externalServerDialect === undefined
       ? acquireServerDatabaseDialect(this.config)
       : undefined;

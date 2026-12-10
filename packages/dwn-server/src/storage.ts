@@ -128,21 +128,13 @@ function loadPostgresDependencies(): PostgresDependencies {
  * multiple DWN stores sharing the same Postgres URL reuse a single
  * `pg.Pool`, reducing connection count from 4 × pool_max to 1 × pool_max.
  */
-type CachedPostgresDialect = {
-  dialect: Dialect;
-  pool: PgPool;
-  refs: number;
-};
+const postgresDialectCache: Map<string, Dialect> = new Map();
 
-const postgresDialectCache: Map<string, CachedPostgresDialect> = new Map();
-
-function getOrCreatePostgresDialectEntry(connectionUrl: URL, config: DwnServerConfig): CachedPostgresDialect {
-  const key = connectionUrl.toString();
-  const cached = postgresDialectCache.get(key);
-  if (cached !== undefined) {
-    return cached;
-  }
-
+function createPostgresPoolAndDialect(
+  connectionUrl: URL,
+  config: DwnServerConfig,
+  onFirstEnd?: () => void,
+): { dialect: Dialect; pool: PgPool } {
   const { Cursor, pg } = loadPostgresDependencies();
 
   // Create a single pg.Pool instance with configurable sizing.
@@ -152,21 +144,14 @@ function getOrCreatePostgresDialectEntry(connectionUrl: URL, config: DwnServerCo
     max               : config.pgPoolMax,
     idleTimeoutMillis : config.pgPoolIdleTimeout,
   });
+  makePostgresPoolEndIdempotent(pool, onFirstEnd);
 
   const dialect = new PostgresDialect({
     pool   : async (): Promise<PgPool> => pool,
     cursor : Cursor,
   });
 
-  const entry: CachedPostgresDialect = { dialect, pool, refs: 0 };
-  makePostgresPoolEndIdempotent(pool, (): void => {
-    if (postgresDialectCache.get(key) === entry) {
-      postgresDialectCache.delete(key);
-    }
-  });
-
-  postgresDialectCache.set(key, entry);
-  return entry;
+  return { dialect, pool };
 }
 
 function getOrCreateDialect(connectionUrl: URL, config: DwnServerConfig): Dialect {
@@ -177,7 +162,20 @@ function getOrCreateDialect(connectionUrl: URL, config: DwnServerConfig): Dialec
     return getDialectFromUrl(connectionUrl);
   }
 
-  return getOrCreatePostgresDialectEntry(connectionUrl, config).dialect;
+  const key = connectionUrl.toString();
+  const cached = postgresDialectCache.get(key);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const { dialect } = createPostgresPoolAndDialect(connectionUrl, config, (): void => {
+    if (postgresDialectCache.get(key) === dialect) {
+      postgresDialectCache.delete(key);
+    }
+  });
+
+  postgresDialectCache.set(key, dialect);
+  return dialect;
 }
 
 /**
@@ -271,9 +269,8 @@ async function runSqlMigrationsIfNeeded(config: DwnServerConfig): Promise<void> 
 export type ServerDatabaseDialectLease = {
   dialect: Dialect;
   /**
-   * Releases this server's ownership lease on the resolved dialect.
-   * For shared cached PostgreSQL pools, destroys the underlying pool only once
-   * the last active server borrower releases its lease.
+   * Releases this server's dedicated dialect and tears down its underlying
+   * connection/pool without affecting any other server or DWN store.
    */
   release: (destroyBorrowedDriver?: () => Promise<void>) => Promise<void>;
 };
@@ -342,10 +339,14 @@ export function resolveServerDatabaseDialect(config: DwnServerConfig): Dialect |
 }
 
 /**
- * Resolves and validates the server SQL database dialect and acquires an
- * ownership lease for one `DwnServer` instance. Multiple servers sharing the
- * same PostgreSQL URL share the cached pool and only close it when the last
- * active server releases its lease.
+ * Resolves and validates the server SQL database dialect and creates an owned
+ * lease for one `DwnServer` instance.
+ *
+ * For PostgreSQL, each internally-resolved server gets its own dedicated
+ * `pg.Pool` (separate from the shared `postgresDialectCache` used by DWN
+ * record stores and `runServerMigrationsIfNeeded()`), so stopping one server
+ * cleanly closes its own connections without tearing down another server's
+ * pool or DWN store pool in the same process.
  */
 export function acquireServerDatabaseDialect(config: DwnServerConfig): ServerDatabaseDialectLease | undefined {
   const parsedUrl = resolveServerDatabaseUrl(config);
@@ -354,8 +355,8 @@ export function acquireServerDatabaseDialect(config: DwnServerConfig): ServerDat
   }
 
   const protocol = parsedUrl.protocol.slice(0, -1);
-  if (protocol !== BackendTypes.POSTGRES) {
-    const dialect = getDialectFromUrl(parsedUrl);
+  if (protocol === BackendTypes.POSTGRES) {
+    const { dialect, pool } = createPostgresPoolAndDialect(parsedUrl, config);
     let released = false;
     return {
       dialect,
@@ -365,25 +366,21 @@ export function acquireServerDatabaseDialect(config: DwnServerConfig): ServerDat
         }
         released = true;
         await destroyBorrowedDriver?.();
+        await pool.end();
       },
     };
   }
 
-  const entry = getOrCreatePostgresDialectEntry(parsedUrl, config);
-  entry.refs += 1;
+  const dialect = getDialectFromUrl(parsedUrl);
   let released = false;
   return {
-    dialect : entry.dialect,
-    release : async (destroyBorrowedDriver?: () => Promise<void>): Promise<void> => {
+    dialect,
+    release: async (destroyBorrowedDriver?: () => Promise<void>): Promise<void> => {
       if (released) {
         return;
       }
       released = true;
-      entry.refs = Math.max(0, entry.refs - 1);
-      if (entry.refs === 0) {
-        await destroyBorrowedDriver?.();
-        await entry.pool.end();
-      }
+      await destroyBorrowedDriver?.();
     },
   };
 }
