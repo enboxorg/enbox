@@ -357,6 +357,7 @@ export class DwnServer {
         registrationHandler     : this.#registrationHandler,
         customRouteHandler      : this.#customRouteHandler,
         metricsAuthHandler      : this.#metricsAuthHandler,
+        httpIdleTimeoutSeconds  : this.#httpIdleTimeoutSeconds,
       },
     );
 
