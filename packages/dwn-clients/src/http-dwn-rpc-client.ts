@@ -169,12 +169,14 @@ function attachRequestBody(fetchOpts: RequestInit, body: BodyInit): boolean {
 }
 
 function parseServerInfo(results: unknown): ServerInfo {
+  if (results === null || typeof results !== 'object' || Array.isArray(results)) {
+    throw new Error('Invalid server info response: expected a JSON object.');
+  }
+
   const info: Record<string, unknown> = {};
-  if (results !== null && typeof results === 'object' && !Array.isArray(results)) {
-    for (const [key, value] of Object.entries(results)) {
-      if (key !== '__proto__' && key !== 'constructor' && key !== 'prototype') {
-        info[key] = value;
-      }
+  for (const [key, value] of Object.entries(results)) {
+    if (key !== '__proto__' && key !== 'constructor' && key !== 'prototype') {
+      info[key] = value;
     }
   }
   return info as ServerInfo;
