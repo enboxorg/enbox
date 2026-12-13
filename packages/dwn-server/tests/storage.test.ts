@@ -1,13 +1,16 @@
+import { join } from 'node:path';
 import pg from 'pg';
-import { describe, expect, it } from 'bun:test';
+import { tmpdir } from 'node:os';
+import { describe, expect, it, spyOn } from 'bun:test';
+import { Kysely, sql, SqliteDriver } from 'kysely';
+import { mkdtempSync, rmSync } from 'node:fs';
 
 import { config as defaultConfig } from '../src/config.js';
 import {
-  acquireServerDatabaseDialect,
   BackendTypes,
+  createServerDatabase,
   getDialectFromUrl,
   makePostgresPoolEndIdempotent,
-  resolveServerDatabaseDialect,
   runServerMigrationsIfNeeded,
 } from '../src/storage.js';
 
@@ -81,8 +84,8 @@ describe('storage', () => {
     });
   });
 
-  describe('acquireServerDatabaseDialect() and resolveServerDatabaseDialect()', () => {
-    it('should give each server and migration helper an independent PostgreSQL pool isolated from DWN stores and other servers', async () => {
+  describe('createServerDatabase() and runServerMigrationsIfNeeded()', () => {
+    it('should give each createServerDatabase() call an independent PostgreSQL pool', async () => {
       const pgUrl = `postgres://user:pass@localhost:5432/isolated_pool_${crypto.randomUUID().replace(/-/g, '')}`;
       const pgConfig = {
         ...defaultConfig,
@@ -90,53 +93,52 @@ describe('storage', () => {
         ttlCacheUrl          : pgUrl,
       };
 
-      // Each call to resolveServerDatabaseDialect (backing runServerMigrationsIfNeeded) and
-      // acquireServerDatabaseDialect returns an independent dedicated PostgreSQL pool/dialect,
-      // never sharing postgresDialectCache with DWN stores or other servers.
-      const migrationDialect1 = resolveServerDatabaseDialect(pgConfig);
-      const migrationDialect2 = resolveServerDatabaseDialect(pgConfig);
-      const lease1 = acquireServerDatabaseDialect(pgConfig);
-      const lease2 = acquireServerDatabaseDialect(pgConfig);
-      expect(migrationDialect1).toBeDefined();
-      expect(migrationDialect2).toBeDefined();
-      expect(lease1).toBeDefined();
-      expect(lease2).toBeDefined();
-      expect(migrationDialect1).not.toBe(migrationDialect2);
-      expect(lease1!.dialect).not.toBe(migrationDialect1);
-      expect(lease2!.dialect).not.toBe(migrationDialect1);
-      expect(lease1!.dialect).not.toBe(lease2!.dialect);
+      const serverDb1 = createServerDatabase(pgConfig);
+      const serverDb2 = createServerDatabase(pgConfig);
+      expect(serverDb1).toBeDefined();
+      expect(serverDb2).toBeDefined();
+      expect(serverDb1!.dialect).not.toBe(serverDb2!.dialect);
+      expect(serverDb1!.db).not.toBe(serverDb2!.db);
 
-      // Releasing lease1 closes only lease1's pool (idempotently) without affecting lease2 or migrationDialect1.
-      let destroy1Calls = 0;
-      await lease1!.release(async (): Promise<void> => {
-        destroy1Calls += 1;
-      });
-      await lease1!.release(async (): Promise<void> => {
-        destroy1Calls += 1;
-      });
-      expect(destroy1Calls).toBe(1);
+      await serverDb1!.db.destroy();
+      await serverDb2!.db.destroy();
+    });
 
-      let destroy2Calls = 0;
-      await lease2!.release(async (): Promise<void> => {
-        destroy2Calls += 1;
-      });
-      expect(destroy2Calls).toBe(1);
+    it('should close the migration driver on file-backed SQLite while returning a usable dialect', async () => {
+      const tempDir = mkdtempSync(join(tmpdir(), 'dwn-storage-mig-sqlite-'));
+      const dbPath = join(tempDir, 'server.sqlite');
+      const initSpy = spyOn(SqliteDriver.prototype, 'init');
+      const destroySpy = spyOn(SqliteDriver.prototype, 'destroy');
 
-      // Clean up the dedicated migration pools created in this test.
-      for (const dialect of [migrationDialect1!, migrationDialect2!]) {
-        const driver = dialect.createDriver();
-        await driver.init();
-        await driver.destroy();
+      try {
+        const dialect = await runServerMigrationsIfNeeded({
+          ...defaultConfig,
+          registrationStoreUrl : `sqlite://${dbPath}`,
+          ttlCacheUrl          : `sqlite://${dbPath}`,
+        });
+        expect(dialect).toBeDefined();
+        expect(initSpy).toHaveBeenCalledTimes(1);
+        expect(destroySpy).toHaveBeenCalledTimes(1);
+
+        // The returned dialect can still open a fresh caller-owned connection.
+        const callerDb = new Kysely<Record<string, unknown>>({ dialect: dialect! });
+        try {
+          const result = await sql<{ name: string }>`SELECT name FROM sqlite_master WHERE type='table' AND name='cacheEntries'`.execute(callerDb);
+          expect(result.rows).toHaveLength(1);
+        } finally {
+          await callerDb.destroy();
+        }
+        expect(initSpy).toHaveBeenCalledTimes(2);
+        expect(destroySpy).toHaveBeenCalledTimes(2);
+      } finally {
+        initSpy.mockRestore();
+        destroySpy.mockRestore();
+        rmSync(tempDir, { recursive: true, force: true });
       }
     });
 
     it('should close the dedicated PostgreSQL pool if runServerMigrationsIfNeeded() fails', async () => {
-      let poolEndCalls = 0;
-      const originalEnd = pg.Pool.prototype.end;
-      pg.Pool.prototype.end = function wrappedEnd(this: pg.Pool, ...args: unknown[]): Promise<void> {
-        poolEndCalls += 1;
-        return (originalEnd as (...a: unknown[]) => Promise<void>).apply(this, args);
-      } as typeof pg.Pool.prototype.end;
+      const endSpy = spyOn(pg.Pool.prototype, 'end');
 
       try {
         const failingPgUrl = `postgres://user:pass@127.0.0.1:1/fail_mig_${crypto.randomUUID().replace(/-/g, '')}`;
@@ -145,9 +147,9 @@ describe('storage', () => {
           registrationStoreUrl : failingPgUrl,
           ttlCacheUrl          : failingPgUrl,
         })).rejects.toThrow();
-        expect(poolEndCalls).toBe(1);
+        expect(endSpy).toHaveBeenCalledTimes(1);
       } finally {
-        pg.Pool.prototype.end = originalEnd;
+        endSpy.mockRestore();
       }
     });
   });

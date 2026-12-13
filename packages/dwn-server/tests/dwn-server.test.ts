@@ -1,3 +1,4 @@
+import type { Dialect } from '@enbox/dwn-sql-store';
 import type { Dwn } from '@enbox/dwn-sdk-js';
 import type { EventBus } from '../src/event-bus.js';
 
@@ -14,10 +15,10 @@ import { InMemoryEventBus } from '../src/event-bus.js';
 import { LocalNodePairingManager } from '../src/local-node-pairing.js';
 import { createBunSqliteDatabase, SqliteDialect } from '@enbox/dwn-sql-store';
 import { createHttpDwnRpcRequestBody, HTTP_DWN_RPC_MEDIA_TYPE } from '@enbox/dwn-clients';
-import { describe, expect, it } from 'bun:test';
-import { Kysely, sql } from 'kysely';
+import { createServerDatabase, runServerMigrations, runServerMigrationsIfNeeded } from '../src/index.js';
+import { describe, expect, it, spyOn } from 'bun:test';
+import { Kysely, sql, SqliteDriver } from 'kysely';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { runServerMigrations, runServerMigrationsIfNeeded } from '../src/index.js';
 
 async function waitForWebSocketOpen(socket: WebSocket): Promise<void> {
   if (socket.readyState === WebSocket.OPEN) {
@@ -181,8 +182,9 @@ describe('DwnServer', () => {
     });
   });
 
-  describe('serverless lifecycle hooks (migrations, shared dialect, process handlers, and EventBus flush)', () => {
-    it('should export runServerMigrations and runServerMigrationsIfNeeded from the package entrypoint', () => {
+  describe('serverless lifecycle hooks (migrations, shared database, process handlers, and EventBus flush)', () => {
+    it('should export server database and migration helpers from the package entrypoint', () => {
+      expect(typeof createServerDatabase).toBe('function');
       expect(typeof runServerMigrations).toBe('function');
       expect(typeof runServerMigrationsIfNeeded).toBe('function');
     });
@@ -210,7 +212,7 @@ describe('DwnServer', () => {
       expect(process.listenerCount('SIGINT')).toBe(sigintBefore);
     });
 
-    it('should skip startup server migrations when skipServerMigrations is true and reuse an injected serverDialect', async () => {
+    it('should skip startup server migrations when skipServerMigrations is true and reuse an injected serverDatabase', async () => {
       ({ dwn } = await getTestDwn());
       const tempDir = mkdtempSync(join(tmpdir(), 'dwn-server-skip-mig-'));
       const dbPath = join(tempDir, 'server.sqlite');
@@ -219,7 +221,7 @@ describe('DwnServer', () => {
 
       const unmigratedServer = new DwnServer({
         dwn,
-        serverDialect        : sharedDialect,
+        serverDatabase       : { db, dialect: sharedDialect },
         skipServerMigrations : true,
         config               : {
           ...dwnServerConfig,
@@ -234,7 +236,7 @@ describe('DwnServer', () => {
         const before = await sql<{ name: string }>`SELECT name FROM sqlite_master WHERE type='table' AND name='dwn_server_migration'`.execute(db);
         expect(before.rows).toHaveLength(0);
 
-        // Once the external migration job applies migrations to the shared dialect, startup succeeds.
+        // Once the external migration job applies migrations to the shared database, startup succeeds.
         const applied = await runServerMigrations(db, sharedDialect);
         expect(applied.length).toBeGreaterThan(0);
 
@@ -247,24 +249,54 @@ describe('DwnServer', () => {
       }
     });
 
-    it('should await eventBus.flush() only on mutating POST / requests, tolerate flush errors, and leave close to caller', async () => {
+    it('should await eventBus.flush() before responding on mutating HTTP RPCs (including subscribe & HTTP 500), tolerate flush errors, and leave close to caller', async () => {
       ({ dwn } = await getTestDwn({ withEvents: true }));
       let flushCalls = 0;
       let shouldFailFlush = false;
       let closedByServer = false;
+      let activeFlushBarrier: { markStarted: () => void; release: Promise<void> } | undefined;
+
+      const armFlushBarrier = (): { started: Promise<void>; release: () => void } => {
+        let markStarted!: () => void;
+        let release!: () => void;
+        const started = new Promise<void>((resolve): void => {
+          markStarted = resolve;
+        });
+        const releasePromise = new Promise<void>((resolve): void => {
+          release = resolve;
+        });
+        activeFlushBarrier = { markStarted, release: releasePromise };
+        return { started, release };
+      };
+
+      const isStillPending = async (promise: Promise<unknown>): Promise<boolean> => {
+        const sentinel = Symbol('pending');
+        const winner = await Promise.race([
+          promise,
+          new Promise<symbol>((resolve): void => {
+            setTimeout((): void => resolve(sentinel), 30);
+          }),
+        ]);
+        return winner === sentinel;
+      };
+
       const baseBus = new InMemoryEventBus();
       const customEventBus: EventBus = {
         open  : async (): Promise<void> => baseBus.open(),
         close : async (): Promise<void> => {
-          closedByServer = true; await baseBus.close();
+          closedByServer = true;
+          await baseBus.close();
         },
         publish   : (wake): void => baseBus.publish(wake),
         subscribe : (listener): (() => void) => baseBus.subscribe(listener),
         flush     : async (): Promise<void> => {
           flushCalls += 1;
-          await new Promise<void>((resolve): void => {
-            setTimeout(resolve, 5);
-          });
+          const barrier = activeFlushBarrier;
+          activeFlushBarrier = undefined;
+          if (barrier !== undefined) {
+            barrier.markStarted();
+            await barrier.release;
+          }
           if (shouldFailFlush) {
             throw new Error('simulated pubsub flush timeout');
           }
@@ -279,62 +311,72 @@ describe('DwnServer', () => {
 
       try {
         await server.start();
+        const url = `http://127.0.0.1:${server.httpServer.port}/`;
         const alice = await TestDataGenerator.generateDidKeyPersona();
         await TestDataGenerator.installDefaultTestModule(dwn, alice);
 
-        // 1. Read-only RecordsQuery must NOT wait on eventBus.flush().
-        const { message: queryMessage } = await TestDataGenerator.generateRecordsQuery({ author: alice });
-        const queryResponse = await fetch(`http://127.0.0.1:${server.httpServer.port}/`, {
+        const postRpc = (
+          method: string,
+          id: string,
+          message: unknown,
+          dataStream?: ReadableStream<Uint8Array>,
+          extraHeaders?: Record<string, string>,
+        ): Promise<Response> => fetch(url, {
           method  : 'POST',
-          headers : { 'content-type': HTTP_DWN_RPC_MEDIA_TYPE },
+          headers : { 'content-type': HTTP_DWN_RPC_MEDIA_TYPE, ...extraHeaders },
           body    : createHttpDwnRpcRequestBody({
             jsonrpc : '2.0',
-            id      : 'flush-query-1',
-            method  : 'dwn.processMessage',
-            params  : { target: alice.did, message: queryMessage },
-          }) as BodyInit,
+            id,
+            method,
+            params  : { target: alice.did, message },
+          }, dataStream) as BodyInit,
         });
+
+        // 1. Read-only RecordsQuery must NOT call eventBus.flush().
+        const { message: queryMessage } = await TestDataGenerator.generateRecordsQuery({ author: alice });
+        const queryResponse = await postRpc('dwn.processMessage', 'flush-query-1', queryMessage);
         expect(queryResponse.status).toBe(200);
         expect(flushCalls).toBe(0);
 
-        // 2. Mutating RecordsWrite must await eventBus.flush() before responding.
+        // 2. Mutating dwn.processMessage must AWAIT flush() before responding.
+        const write1Barrier = armFlushBarrier();
         const { message: writeMessage, dataStream } = await TestDataGenerator.generateRecordsWrite({
           author : alice,
           data   : new TextEncoder().encode('hello flush'),
         });
-        const writeResponse = await fetch(`http://127.0.0.1:${server.httpServer.port}/`, {
-          method  : 'POST',
-          headers : { 'content-type': HTTP_DWN_RPC_MEDIA_TYPE },
-          body    : createHttpDwnRpcRequestBody({
-            jsonrpc : '2.0',
-            id      : 'flush-write-1',
-            method  : 'dwn.processMessage',
-            params  : { target: alice.did, message: writeMessage },
-          }, dataStream) as BodyInit,
-        });
-        expect(writeResponse.status).toBe(200);
+        const write1Promise = postRpc('dwn.processMessage', 'flush-write-1', writeMessage, dataStream);
+        await write1Barrier.started;
+        expect(await isStillPending(write1Promise)).toBe(true);
+        write1Barrier.release();
+        const write1Response = await write1Promise;
+        expect(write1Response.status).toBe(200);
         expect(flushCalls).toBe(1);
 
-        // 3. A best-effort flush rejection must not fail an already-committed HTTP write.
+        // 3. Mutating rpc.subscribe.dwn.processMessage must ALSO await flush() before responding.
+        const subWriteBarrier = armFlushBarrier();
+        const { message: subWriteMessage, dataStream: subDataStream } = await TestDataGenerator.generateRecordsWrite({
+          author : alice,
+          data   : new TextEncoder().encode('hello subscribe flush'),
+        });
+        const subWritePromise = postRpc('rpc.subscribe.dwn.processMessage', 'flush-sub-write-1', subWriteMessage, subDataStream);
+        await subWriteBarrier.started;
+        expect(await isStillPending(subWritePromise)).toBe(true);
+        subWriteBarrier.release();
+        const subWriteResponse = await subWritePromise;
+        expect(subWriteResponse.status).toBe(200);
+        expect(flushCalls).toBe(2);
+
+        // 4. A best-effort flush rejection must not fail an already-committed HTTP write.
         shouldFailFlush = true;
         const { message: write2, dataStream: dataStream2 } = await TestDataGenerator.generateRecordsWrite({
           author : alice,
           data   : new TextEncoder().encode('hello flush error'),
         });
-        const write2Response = await fetch(`http://127.0.0.1:${server.httpServer.port}/`, {
-          method  : 'POST',
-          headers : { 'content-type': HTTP_DWN_RPC_MEDIA_TYPE },
-          body    : createHttpDwnRpcRequestBody({
-            jsonrpc : '2.0',
-            id      : 'flush-write-2',
-            method  : 'dwn.processMessage',
-            params  : { target: alice.did, message: write2 },
-          }, dataStream2) as BodyInit,
-        });
+        const write2Response = await postRpc('dwn.processMessage', 'flush-write-2', write2, dataStream2);
         expect(write2Response.status).toBe(200);
-        expect(flushCalls).toBe(2);
+        expect(flushCalls).toBe(3);
 
-        // 4. A post-commit InternalError (HTTP 500) on a mutating request must still flush pending wakes.
+        // 5. A post-commit InternalError (HTTP 500) on a mutating request must await flush() before returning 500.
         shouldFailFlush = false;
         const originalProcessMessage = dwn.processMessage.bind(dwn);
         dwn.processMessage = (async (...args: Parameters<Dwn['processMessage']>) => {
@@ -342,22 +384,18 @@ describe('DwnServer', () => {
           throw new Error('simulated post-commit failure');
         }) as Dwn['processMessage'];
         try {
+          const fail500Barrier = armFlushBarrier();
           const { message: write3, dataStream: dataStream3 } = await TestDataGenerator.generateRecordsWrite({
             author : alice,
             data   : new TextEncoder().encode('post-commit fail'),
           });
-          const fail500Res = await fetch(`http://127.0.0.1:${server.httpServer.port}/`, {
-            method  : 'POST',
-            headers : { 'content-type': HTTP_DWN_RPC_MEDIA_TYPE, connection: 'close' },
-            body    : createHttpDwnRpcRequestBody({
-              jsonrpc : '2.0',
-              id      : 'flush-write-500',
-              method  : 'dwn.processMessage',
-              params  : { target: alice.did, message: write3 },
-            }, dataStream3) as BodyInit,
-          });
+          const fail500Promise = postRpc('dwn.processMessage', 'flush-write-500', write3, dataStream3, { connection: 'close' });
+          await fail500Barrier.started;
+          expect(await isStillPending(fail500Promise)).toBe(true);
+          fail500Barrier.release();
+          const fail500Res = await fail500Promise;
           expect(fail500Res.status).toBe(500);
-          expect(flushCalls).toBe(3);
+          expect(flushCalls).toBe(4);
         } finally {
           dwn.processMessage = originalProcessMessage;
         }
@@ -368,15 +406,16 @@ describe('DwnServer', () => {
       expect(closedByServer).toBe(false);
     });
 
-    it('should borrow an injected serverDialect without closing it on stop even with AdminApi enabled, and validate split SQL URLs when skipping migrations', async () => {
+    it('should reject conflicting SQL URLs even when skipServerMigrations is true or serverDatabase is injected', async () => {
       ({ dwn } = await getTestDwn());
-      const tempDir = mkdtempSync(join(tmpdir(), 'dwn-server-dialect-own-'));
+      const tempDir = mkdtempSync(join(tmpdir(), 'dwn-server-split-url-'));
       const dbPathA = join(tempDir, 'a.sqlite');
       const dbPathB = join(tempDir, 'b.sqlite');
+      const dialect = getDialectFromUrl(new URL(`sqlite://${dbPathA}`));
+      const db = new Kysely<Record<string, unknown>>({ dialect });
 
       try {
-        // 1. skipServerMigrations: true must still reject mismatched SQL registrationStoreUrl vs ttlCacheUrl.
-        const splitServer = new DwnServer({
+        const splitSkipServer = new DwnServer({
           dwn,
           skipServerMigrations : true,
           config               : {
@@ -385,52 +424,76 @@ describe('DwnServer', () => {
             ttlCacheUrl          : `sqlite://${dbPathB}`,
           },
         });
-        await expect(splitServer.start()).rejects.toThrow('DWN_TTL_CACHE_URL must point to the same database');
+        await expect(splitSkipServer.start()).rejects.toThrow('DWN_TTL_CACHE_URL must point to the same database');
 
-        // 2. With adminToken enabled, serverDialect is borrowed: one Driver is shared across
-        // migrations + AuditLog + AdminPasskeyStore + ConnectServer and never destroyed by stop().
-        // Retain a caller Kysely client backed by the SAME underlying handle across server.stop()
-        // and verify queries continue to succeed before, during, and after shutdown.
-        const sharedSqliteDb = createBunSqliteDatabase(dbPathA);
-        const baseDialect = new SqliteDialect({
-          database: async (): Promise<typeof sharedSqliteDb> => sharedSqliteDb,
+        const splitInjectedServer = new DwnServer({
+          dwn,
+          serverDatabase : { db, dialect },
+          config         : {
+            ...dwnServerConfig,
+            registrationStoreUrl : `sqlite://${dbPathA}`,
+            ttlCacheUrl          : `sqlite://${dbPathB}`,
+          },
         });
-        const callerDb = new Kysely<Record<string, unknown>>({ dialect: baseDialect });
+        await expect(splitInjectedServer.start()).rejects.toThrow('DWN_TTL_CACHE_URL must point to the same database');
+      } finally {
+        await db.destroy();
+        await dwn.close();
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('should borrow a caller-owned factory-backed serverDatabase with zero extra drivers and close only server-owned databases on stop', async () => {
+      const tempDir = mkdtempSync(join(tmpdir(), 'dwn-server-db-own-'));
+      const dbPathA = join(tempDir, 'borrowed.sqlite');
+      const dbPathOwned = join(tempDir, 'owned.sqlite');
+
+      try {
+        // 1. Caller-owned factory-backed SQLite dialect (each driver opens its own file handle).
+        // Passing serverDatabase to DwnServer with adminToken must create 0 extra drivers and
+        // leave the caller's Kysely handle open and queryable after server.stop().
+        ({ dwn } = await getTestDwn());
+        let driversInitialized = 0;
+        let driversDestroyed = 0;
+        const rawFactoryDialect = new SqliteDialect({
+          database: async (): Promise<ReturnType<typeof createBunSqliteDatabase>> => createBunSqliteDatabase(dbPathA),
+        });
+        const countingDialect: Dialect = Object.assign(
+          Object.create(Object.getPrototypeOf(rawFactoryDialect)),
+          rawFactoryDialect,
+          {
+            createDriver(): ReturnType<Dialect['createDriver']> {
+              const inner = rawFactoryDialect.createDriver();
+              return {
+                init: async (): Promise<void> => {
+                  driversInitialized += 1;
+                  await inner.init();
+                },
+                acquireConnection   : () => inner.acquireConnection(),
+                beginTransaction    : (conn, settings) => inner.beginTransaction(conn, settings),
+                commitTransaction   : (conn) => inner.commitTransaction(conn),
+                rollbackTransaction : (conn) => inner.rollbackTransaction(conn),
+                releaseConnection   : (conn) => inner.releaseConnection(conn),
+                destroy             : async (): Promise<void> => {
+                  driversDestroyed += 1;
+                  await inner.destroy();
+                },
+              };
+            },
+          },
+        );
+
+        const callerDb = new Kysely<Record<string, unknown>>({ dialect: countingDialect });
         try {
           const beforeStart = await sql<{ ok: number }>`SELECT 1 AS ok`.execute(callerDb);
           expect(beforeStart.rows[0].ok).toBe(1);
-
-          let createDriverCalls = 0;
-          let destroyCalls = 0;
-          const trackedDialect = new Proxy(baseDialect, {
-            get(target, prop): unknown {
-              if (prop === 'createDriver') {
-                return () => {
-                  createDriverCalls += 1;
-                  const realDriver = target.createDriver();
-                  return new Proxy(realDriver, {
-                    get(dTarget, dProp): unknown {
-                      if (dProp === 'destroy') {
-                        return async (): Promise<void> => {
-                          destroyCalls += 1;
-                          return dTarget.destroy();
-                        };
-                      }
-                      const v = Reflect.get(dTarget, dProp, dTarget);
-                      return typeof v === 'function' ? v.bind(dTarget) : v;
-                    },
-                  });
-                };
-              }
-              const value = Reflect.get(target, prop, target);
-              return typeof value === 'function' ? value.bind(target) : value;
-            },
-          });
+          expect(driversInitialized).toBe(1);
+          expect(driversDestroyed).toBe(0);
 
           const adminServer = new DwnServer({
             dwn,
-            serverDialect : trackedDialect,
-            config        : {
+            serverDatabase : { db: callerDb, dialect: countingDialect },
+            config         : {
               ...dwnServerConfig,
               adminToken           : 'test-admin-token',
               registrationStoreUrl : `sqlite://${dbPathA}`,
@@ -438,47 +501,40 @@ describe('DwnServer', () => {
             },
           });
           await adminServer.start();
-          expect(createDriverCalls).toBe(1);
+          // Migrations + AuditLog + WebhookManager + AdminPasskeyStore + SqlTtlCache all borrowed callerDb.
+          expect(driversInitialized).toBe(1);
+          expect(driversDestroyed).toBe(0);
 
           const duringRun = await sql<{ ok: number }>`SELECT 1 AS ok`.execute(callerDb);
           expect(duringRun.rows[0].ok).toBe(1);
 
           await adminServer.stop();
-          expect(destroyCalls).toBe(0);
+          expect(driversInitialized).toBe(1);
+          expect(driversDestroyed).toBe(0);
 
-          // The SAME retained caller client must remain open and queryable after DwnServer.stop().
-          const afterStop = await sql<{ name: string }>`SELECT name FROM sqlite_master WHERE type='table' AND name='adminAuditLog'`.execute(callerDb);
-          expect(afterStop.rows).toHaveLength(1);
+          // Caller handle remains open and queryable after DwnServer.stop().
+          const afterStop = await sql<{ action: string }>`SELECT action FROM adminAuditLog ORDER BY id ASC`.execute(callerDb);
+          expect(afterStop.rows.map((r): string => r.action)).toEqual(['server.start', 'server.stop']);
         } finally {
           await callerDb.destroy();
         }
+        expect(driversDestroyed).toBe(1);
 
-        // 3. When NO external serverDialect is injected, DwnServer owns the internally
-        // resolved dialect and must destroy its shared Driver exactly once on stop().
-        const dbPathOwned = join(tempDir, 'owned.sqlite');
+        // 2. When NO external serverDatabase is injected, DwnServer owns one SQL database
+        // handle shared across migrations/admin/TTL cache and destroys it once on stop().
         const { dwn: ownedTestDwn } = await getTestDwn();
-        let ownedCreateDriverCalls = 0;
-        let ownedDestroyCalls = 0;
-        const originalCreateDriver = SqliteDialect.prototype.createDriver;
-        SqliteDialect.prototype.createDriver = function wrappedCreateDriver(
-          this: SqliteDialect,
-          ...args: Parameters<SqliteDialect['createDriver']>
-        ): ReturnType<SqliteDialect['createDriver']> {
-          ownedCreateDriverCalls += 1;
-          const realDriver = originalCreateDriver.apply(this, args);
-          return new Proxy(realDriver, {
-            get(dTarget, dProp): unknown {
-              if (dProp === 'destroy') {
-                return async (): Promise<void> => {
-                  ownedDestroyCalls += 1;
-                  return dTarget.destroy();
-                };
-              }
-              const v = Reflect.get(dTarget, dProp, dTarget);
-              return typeof v === 'function' ? v.bind(dTarget) : v;
-            },
-          });
-        };
+        const initializedDrivers = new Set<SqliteDriver>();
+        const destroyedDrivers = new Set<SqliteDriver>();
+        const realInit = SqliteDriver.prototype.init;
+        const realDestroy = SqliteDriver.prototype.destroy;
+        const initSpy = spyOn(SqliteDriver.prototype, 'init').mockImplementation(function (this: SqliteDriver): Promise<void> {
+          initializedDrivers.add(this);
+          return realInit.call(this);
+        });
+        const destroySpy = spyOn(SqliteDriver.prototype, 'destroy').mockImplementation(function (this: SqliteDriver): Promise<void> {
+          destroyedDrivers.add(this);
+          return realDestroy.call(this);
+        });
         try {
           const ownedServer = new DwnServer({
             dwn    : ownedTestDwn,
@@ -490,14 +546,85 @@ describe('DwnServer', () => {
             },
           });
           await ownedServer.start();
-          expect(ownedCreateDriverCalls).toBe(1);
-          expect(ownedDestroyCalls).toBe(0);
+          expect(initializedDrivers.size).toBe(1);
+          const [ownedDriver] = initializedDrivers;
+          expect(destroyedDrivers.has(ownedDriver)).toBe(false);
           await ownedServer.stop();
-          expect(ownedDestroyCalls).toBe(1);
+          expect(destroyedDrivers.has(ownedDriver)).toBe(true);
         } finally {
-          SqliteDialect.prototype.createDriver = originalCreateDriver;
+          initSpy.mockRestore();
+          destroySpy.mockRestore();
         }
       } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('should unwind all initialized timers and close the server-owned database when HTTP bind fails', async () => {
+      ({ dwn } = await getTestDwn());
+      const tempDir = mkdtempSync(join(tmpdir(), 'dwn-server-unwind-'));
+      const dbPath = join(tempDir, 'unwind.sqlite');
+
+      // Occupy an ephemeral loopback port so HttpApi.start() fails after services & timers initialize.
+      const blocker = Bun.serve({
+        hostname : '127.0.0.1',
+        port     : 0,
+        fetch    : (): Response => new Response('occupied'),
+      });
+
+      const createdTimers: ReturnType<typeof setInterval>[] = [];
+      const activeTimers = new Set<ReturnType<typeof setInterval>>();
+      const realSetInterval = globalThis.setInterval.bind(globalThis);
+      const realClearInterval = globalThis.clearInterval.bind(globalThis);
+      const setIntervalSpy = spyOn(globalThis, 'setInterval').mockImplementation(((...args: Parameters<typeof setInterval>) => {
+        const handle = realSetInterval(...args);
+        createdTimers.push(handle);
+        activeTimers.add(handle);
+        return handle;
+      }) as typeof setInterval);
+      const clearIntervalSpy = spyOn(globalThis, 'clearInterval').mockImplementation(((handle?: ReturnType<typeof setInterval>) => {
+        if (handle !== undefined) {
+          activeTimers.delete(handle);
+        }
+        return realClearInterval(handle);
+      }) as typeof clearInterval);
+      const destroySpy = spyOn(SqliteDriver.prototype, 'destroy');
+
+      try {
+        const failingServer = new DwnServer({
+          dwn,
+          registerProcessHandlers : false,
+          config                  : {
+            ...dwnServerConfig,
+            hostname                         : '127.0.0.1',
+            port                             : blocker.port,
+            adminToken                       : 'test-admin-token',
+            auditLogMaxAgeDays               : 7,
+            rateLimitRequestsPerSecond       : 10,
+            rateLimitBurst                   : 20,
+            rateLimitTenantRequestsPerSecond : 10,
+            rateLimitTenantBurst             : 20,
+            registrationStoreUrl             : `sqlite://${dbPath}`,
+            ttlCacheUrl                      : `sqlite://${dbPath}`,
+          },
+        });
+
+        await expect(failingServer.start()).rejects.toThrow();
+
+        // At least 4 interval timers were created (IP limiter, tenant limiter, AuditLog retention, SqlTtlCache cleanup)
+        // and EVERY one was cleared during startup-failure unwind before the owned database was destroyed.
+        expect(createdTimers.length).toBeGreaterThanOrEqual(4);
+        expect(activeTimers.size).toBe(0);
+        expect(destroySpy).toHaveBeenCalledTimes(1);
+      } finally {
+        for (const handle of activeTimers) {
+          realClearInterval(handle);
+        }
+        setIntervalSpy.mockRestore();
+        clearIntervalSpy.mockRestore();
+        destroySpy.mockRestore();
+        blocker.stop(true);
+        await dwn.close();
         rmSync(tempDir, { recursive: true, force: true });
       }
     });

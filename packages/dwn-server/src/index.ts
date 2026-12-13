@@ -29,6 +29,6 @@ export type { MessageProcessedContext, MessageProcessedHook } from './message-pr
 export { OpenAuthHandler } from './registration/open-auth-handler.js';
 export { RegistrationManager } from './registration/registration-manager.js';
 export { runServerMigrations } from './server-migration-runner.js';
-export { BackendTypes, getDwnConfig, runServerMigrationsIfNeeded, StoreType } from './storage.js';
-export type { DwnStore } from './storage.js';
+export { BackendTypes, createServerDatabase, getDwnConfig, runServerMigrationsIfNeeded, StoreType } from './storage.js';
+export type { DwnStore, ServerDatabase } from './storage.js';
 export { WsApi } from './ws-api.js';

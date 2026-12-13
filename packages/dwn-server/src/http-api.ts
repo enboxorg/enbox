@@ -2,6 +2,7 @@ import type { JsonRpcId, JsonRpcRequest, ServerInfo } from '@enbox/dwn-clients';
 import type { Server, ServerWebSocket } from 'bun';
 
 import type { Dialect } from '@enbox/dwn-sql-store';
+import type { Kysely } from 'kysely';
 
 import type { ActivityLog } from './admin/activity-log.js';
 import type { AdminApi } from './admin/admin-api.js';
@@ -32,13 +33,14 @@ import {
   normalizeReadableStream,
   parseHttpDwnRpcRequestBody,
 } from '@enbox/dwn-clients';
-import { DateSort, type Dwn, DwnInterfaceName, DwnMethodName, ModulesQuery, RecordsQuery, RecordsRead, type RecordsReadReply } from '@enbox/dwn-sdk-js';
+import { DateSort, type Dwn, ModulesQuery, RecordsQuery, RecordsRead, type RecordsReadReply } from '@enbox/dwn-sdk-js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { ConnectServer } from './connect/connect-server.js';
 import { getDialectFromUrl } from './storage.js';
 import { LocalNodePairingManager as InMemoryLocalNodePairingManager } from './local-node-pairing.js';
+import { isMutatingDwnMessage } from './json-rpc-handlers/dwn/inbound-message.js';
 import { jsonRpcRouter } from './json-rpc-api.js';
 import { validateAdminAuth } from './admin/admin-auth.js';
 import { assertLocalNodeBindHostname, isLocalNodeHostHeaderAllowed } from './local-node-profile.js';
@@ -117,7 +119,7 @@ export class HttpApi {
       messageProcessedHooks? : MessageProcessedHook[];
       openAuthHandler? : OpenAuthHandler;
       sessionManager? : AdminSessionManager;
-      ttlCacheDialect? : Dialect;
+      ttlCacheDialect? : Dialect | Kysely<any>;
       localNodePairingManager?: LocalNodePairingManager;
       eventBus? : EventBus;
     },
@@ -912,18 +914,11 @@ export class HttpApi {
     if (dwnRpcRequest.method === 'dwn.applyReplicatedMessage') {
       return true;
     }
-    if (dwnRpcRequest.method !== 'dwn.processMessage') {
+    if (dwnRpcRequest.method !== 'dwn.processMessage' && dwnRpcRequest.method !== 'rpc.subscribe.dwn.processMessage') {
       return false;
     }
-    const descriptor = (dwnRpcRequest.params as {
-      message?: { descriptor?: { interface?: unknown; method?: unknown } };
-    } | undefined)?.message?.descriptor;
-    if (!descriptor) {
-      return false;
-    }
-    return (descriptor.interface === DwnInterfaceName.Records && descriptor.method === DwnMethodName.Write)
-      || (descriptor.interface === DwnInterfaceName.Records && descriptor.method === DwnMethodName.Delete)
-      || (descriptor.interface === DwnInterfaceName.Modules && descriptor.method === DwnMethodName.Configure);
+    const message = (dwnRpcRequest.params as { message?: unknown } | undefined)?.message;
+    return isMutatingDwnMessage(message);
   }
 
   async #flushEventBusBestEffort(): Promise<void> {

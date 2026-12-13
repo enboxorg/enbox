@@ -37,15 +37,17 @@ export class WebhookManager {
 
   readonly #db: Kysely<WebhookDatabase>;
 
-  private constructor(dialect: Dialect) {
-    this.#db = new Kysely<WebhookDatabase>({ dialect });
+  private constructor(dialectOrDb: Dialect | Kysely<any>) {
+    this.#db = dialectOrDb instanceof Kysely
+      ? dialectOrDb as Kysely<WebhookDatabase>
+      : new Kysely<WebhookDatabase>({ dialect: dialectOrDb });
   }
 
   /**
    * Creates and initializes a `WebhookManager` instance.
    */
-  public static async create(dialect: Dialect): Promise<WebhookManager> {
-    const manager = new WebhookManager(dialect);
+  public static async create(dialectOrDb: Dialect | Kysely<any>): Promise<WebhookManager> {
+    const manager = new WebhookManager(dialectOrDb);
     await manager.#initialize();
     return manager;
   }

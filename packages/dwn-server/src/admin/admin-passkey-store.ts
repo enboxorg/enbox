@@ -35,17 +35,25 @@ export class AdminPasskeyStore {
   static readonly #tableName = 'adminPasskeys';
 
   readonly #db: Kysely<PasskeyDatabase>;
+  readonly #ownsDb: boolean;
 
-  private constructor(dialect: Dialect) {
-    this.#db = new Kysely<PasskeyDatabase>({ dialect });
+  private constructor(dialectOrDb: Dialect | Kysely<any>) {
+    if (dialectOrDb instanceof Kysely) {
+      this.#db = dialectOrDb as Kysely<PasskeyDatabase>;
+      this.#ownsDb = false;
+    } else {
+      this.#db = new Kysely<PasskeyDatabase>({ dialect: dialectOrDb });
+      this.#ownsDb = true;
+    }
   }
 
   /**
    * Creates and initializes an `AdminPasskeyStore` instance.
    * Creates the `adminPasskeys` table if it does not already exist.
+   * When a `Kysely` instance is supplied, it is borrowed and not destroyed on `close()`.
    */
-  public static async create(dialect: Dialect): Promise<AdminPasskeyStore> {
-    const store = new AdminPasskeyStore(dialect);
+  public static async create(dialectOrDb: Dialect | Kysely<any>): Promise<AdminPasskeyStore> {
+    const store = new AdminPasskeyStore(dialectOrDb);
     await store.#initialize();
     return store;
   }
@@ -155,7 +163,9 @@ export class AdminPasskeyStore {
    * Closes the underlying database connection.
    */
   public async close(): Promise<void> {
-    await this.#db.destroy();
+    if (this.#ownsDb) {
+      await this.#db.destroy();
+    }
   }
 
   #toRecord(row: PasskeyRow): AdminPasskeyRecord {

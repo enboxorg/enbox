@@ -71,20 +71,28 @@ export class AuditLog {
   static readonly #CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 
   readonly #db: Kysely<AuditDatabase>;
+  readonly #ownsDb: boolean;
   #retentionConfig: AuditRetentionConfig | undefined;
   #cleanupInterval: ReturnType<typeof setInterval> | undefined;
 
-  private constructor(dialect: Dialect) {
-    this.#db = new Kysely<AuditDatabase>({ dialect });
+  private constructor(dialectOrDb: Dialect | Kysely<any>) {
+    if (dialectOrDb instanceof Kysely) {
+      this.#db = dialectOrDb as Kysely<AuditDatabase>;
+      this.#ownsDb = false;
+    } else {
+      this.#db = new Kysely<AuditDatabase>({ dialect: dialectOrDb });
+      this.#ownsDb = true;
+    }
   }
 
   /**
    * Creates and initializes an `AuditLog` instance.
    * Creates the `adminAuditLog` table if it does not already exist.
    * If `retentionConfig` is provided, starts periodic cleanup.
+   * When a `Kysely` instance is supplied, it is borrowed and not destroyed on `close()`.
    */
-  public static async create(dialect: Dialect, retentionConfig?: AuditRetentionConfig): Promise<AuditLog> {
-    const auditLog = new AuditLog(dialect);
+  public static async create(dialectOrDb: Dialect | Kysely<any>, retentionConfig?: AuditRetentionConfig): Promise<AuditLog> {
+    const auditLog = new AuditLog(dialectOrDb);
     await auditLog.#initialize();
 
     if (retentionConfig && (retentionConfig.maxAgeDays > 0 || retentionConfig.maxRows > 0)) {
@@ -268,7 +276,9 @@ export class AuditLog {
       clearInterval(this.#cleanupInterval);
       this.#cleanupInterval = undefined;
     }
-    await this.#db.destroy();
+    if (this.#ownsDb) {
+      await this.#db.destroy();
+    }
   }
 }
 

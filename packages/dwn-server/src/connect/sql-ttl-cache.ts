@@ -39,15 +39,17 @@ export class SqlTtlCache {
   private readonly db: Kysely<CacheDatabase>;
   private cleanupTimer: NodeJS.Timeout;
 
-  private constructor(sqlDialect: Dialect) {
-    this.db = new Kysely<CacheDatabase>({ dialect: sqlDialect });
+  private constructor(sqlDialectOrDb: Dialect | Kysely<any>) {
+    this.db = sqlDialectOrDb instanceof Kysely
+      ? sqlDialectOrDb as Kysely<CacheDatabase>
+      : new Kysely<CacheDatabase>({ dialect: sqlDialectOrDb });
   }
 
   /**
    * Creates a new SqlTtlCache instance.
    */
-  public static async create(sqlDialect: Dialect): Promise<SqlTtlCache> {
-    const cacheManager = new SqlTtlCache(sqlDialect);
+  public static async create(sqlDialectOrDb: Dialect | Kysely<any>): Promise<SqlTtlCache> {
+    const cacheManager = new SqlTtlCache(sqlDialectOrDb);
 
     await cacheManager.initialize();
 

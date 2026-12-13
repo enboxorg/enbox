@@ -1,14 +1,15 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
 import type { DidResolver } from '@enbox/dids';
-import type { Driver } from 'kysely';
 import type { DwnServerConfig } from './config.js';
 import type { EventBus } from './event-bus.js';
+import type { Kysely } from 'kysely';
 import type { LocalNodePairingManager } from './local-node-pairing.js';
 import type { MessageProcessedHook } from './message-processed-hook.js';
 import type { ProcessHandlers } from './process-handlers.js';
 import type { ProviderAuthPlugin } from './registration/provider-auth-plugin.js';
 import type { RegistrationStore } from './registration/registration-store.js';
 import type { Server } from 'bun';
+import type { ServerDatabase } from './storage.js';
 import type { WsData } from './http-api.js';
 
 import { ActivityLog } from './admin/activity-log.js';
@@ -25,7 +26,6 @@ import { HttpApi } from './http-api.js';
 import { InMemoryEventBus } from './event-bus.js';
 import { LocalNodePairingManager as InMemoryLocalNodePairingManager } from './local-node-pairing.js';
 import { JwtProviderAuthPlugin } from './registration/jwt-provider-auth-plugin.js';
-import { Kysely } from 'kysely';
 import { loadProviderAuthPlugin } from './registration/provider-auth-plugin.js';
 import log from 'loglevel';
 import { OpenAuthHandler } from './registration/open-auth-handler.js';
@@ -35,7 +35,7 @@ import { RegistrationManager } from './registration/registration-manager.js';
 import { runServerMigrations } from './server-migration-runner.js';
 import { WebhookManager } from './admin/webhook-manager.js';
 import { WsApi } from './ws-api.js';
-import { acquireServerDatabaseDialect, getDialectFromUrl, getDwnConfig } from './storage.js';
+import { createServerDatabase, getDialectFromUrl, getDwnConfig, validateServerDatabaseUrl } from './storage.js';
 import { DidDht, DidJwk, DidKey, DidResolverCacheMemory, DidWeb, UniversalResolver } from '@enbox/dids';
 import { removeProcessHandlers, setProcessHandlers } from './process-handlers.js';
 
@@ -85,18 +85,18 @@ export type DwnServerOptions = {
   localNodePairingManager?: LocalNodePairingManager;
 
   /**
-   * Optional pre-configured SQL dialect reused by ConnectServer (`SqlTtlCache`)
-   * and admin auxiliary stores (`AuditLog`, `WebhookManager`, `AdminPasskeyStore`)
-   * so serverless deployments share one connection pool instead of opening
-   * duplicate pools. (`AdminStore` and internal `RegistrationManager` still
-   * resolve from their configured URLs when enabled.)
+   * Optional caller-owned SQL database handle (`{ db, dialect }`) borrowed by
+   * startup migrations, `ConnectServer` (`SqlTtlCache`), and admin auxiliary
+   * stores (`AuditLog`, `WebhookManager`, `AdminPasskeyStore`) so embedders
+   * share one connection/pool without duplicate drivers. `DwnServer` never
+   * calls `db.destroy()` on `stop()`; the caller retains sole ownership.
    */
-  serverDialect?: Dialect;
+  serverDatabase?: ServerDatabase;
 
   /**
    * When `true`, skips running server schema migrations on startup. Useful for
    * serverless HTTP runtimes where schema migrations execute in a dedicated
-   * migration job prior to rollout. Pair with `serverDialect` in Postgres
+   * migration job prior to rollout. Pair with `serverDatabase` in Postgres
    * deployments so `ConnectServer` does not open a separate default pool.
    * Defaults to `false`.
    */
@@ -124,7 +124,7 @@ export type DwnServerOptions = {
  * bootstrap logic can be isolated into its own method.
  */
 type AdminApiSetupParams = {
-  serverDialect: Dialect | undefined;
+  serverDb: Kysely<any> | undefined;
   registrationManager: RegistrationManager | undefined;
   registrationStore: RegistrationStore | undefined;
   ipRateLimiter: RateLimiter | undefined;
@@ -143,70 +143,6 @@ type AdminApiSetupResult = {
   passkeyStore: AdminPasskeyStore | undefined;
   sessionManager: AdminSessionManager | undefined;
 };
-
-type BorrowedDialectHandle = {
-  dialect: Dialect;
-  destroy: () => Promise<void>;
-};
-
-/**
- * Wraps a SQL dialect so server migrations, `ConnectServer`, and admin stores
- * borrow a single lazily-initialized `Driver` whose `destroy()` is a no-op.
- *
- * This prevents `AuditLog.close()` / `AdminPasskeyStore.close()` from closing
- * or double-ending a shared pool/handle, and prevents startup migrations from
- * opening a separate handle on connection-factory dialects. The caller that
- * owns the dialect (`DwnServer` for internally resolved dialects, or the
- * embedder for an injected `serverDialect`) calls `destroy()` once on teardown.
- */
-function createBorrowedDialect(dialect: Dialect): BorrowedDialectHandle {
-  let sharedDriver: Driver | undefined;
-  let initPromise: Promise<void> | undefined;
-  let destroyPromise: Promise<void> | undefined;
-
-  const getSharedDriver = (): Driver => {
-    sharedDriver ??= dialect.createDriver();
-    return sharedDriver;
-  };
-
-  const borrowedDriver: Driver = {
-    init: (): Promise<void> => {
-      initPromise ??= getSharedDriver().init().catch((error: unknown): never => {
-        initPromise = undefined;
-        throw error;
-      });
-      return initPromise;
-    },
-    acquireConnection   : () => getSharedDriver().acquireConnection(),
-    beginTransaction    : (conn, settings) => getSharedDriver().beginTransaction(conn, settings),
-    commitTransaction   : (conn) => getSharedDriver().commitTransaction(conn),
-    rollbackTransaction : (conn) => getSharedDriver().rollbackTransaction(conn),
-    releaseConnection   : (conn) => getSharedDriver().releaseConnection(conn),
-    destroy             : async (): Promise<void> => {
-      // Borrowed driver: the dialect owner controls connection/pool teardown.
-    },
-  };
-
-  const borrowedDialect = new Proxy(dialect, {
-    get(target, prop): unknown {
-      if (prop === 'createDriver') {
-        return (): Driver => borrowedDriver;
-      }
-      const value = Reflect.get(target, prop, target);
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-  });
-
-  const destroy = async (): Promise<void> => {
-    if (sharedDriver === undefined) {
-      return;
-    }
-    destroyPromise ??= sharedDriver.destroy();
-    await destroyPromise;
-  };
-
-  return { dialect: borrowedDialect, destroy };
-}
 
 /**
  * State of the DwnServer, either Stopped or Started, to help short-circuit start and stop logic.
@@ -227,8 +163,8 @@ export class DwnServer {
   didResolver?: DidResolver;
   dwn?: Dwn;
   config: DwnServerConfig;
-  #httpApi: HttpApi;
-  #wsApi: WsApi;
+  #httpApi: HttpApi | undefined;
+  #wsApi: WsApi | undefined;
   #adminApi: AdminApi | undefined;
   #ipRateLimiter: RateLimiter | undefined;
   #tenantRateLimiter: RateLimiter | undefined;
@@ -237,11 +173,13 @@ export class DwnServer {
   #sessionManager: AdminSessionManager | undefined;
   #eventBus: EventBus | undefined;
   #ownsEventBus: boolean = false;
-  #ownedServerDialectDestroy: (() => Promise<void>) | undefined;
+  #ownedServerDb: Kysely<any> | undefined;
+  #ownedOpenAuthHandler: OpenAuthHandler | undefined;
+  readonly #ownsDwn: boolean;
   readonly #externalHooks: MessageProcessedHook[];
   readonly #externalRegistrationManager: RegistrationManager | undefined;
   readonly #externalOpenAuthHandler: OpenAuthHandler | undefined;
-  readonly #externalServerDialect: Dialect | undefined;
+  readonly #externalServerDatabase: ServerDatabase | undefined;
   readonly #skipServerMigrations: boolean;
   readonly #externalEventBus: EventBus | undefined;
   readonly #registerProcessHandlers: boolean;
@@ -257,10 +195,11 @@ export class DwnServer {
 
     this.didResolver = options.didResolver;
     this.dwn = options.dwn;
+    this.#ownsDwn = options.dwn === undefined;
     this.#externalHooks = options.messageProcessedHooks ?? [];
     this.#externalRegistrationManager = options.registrationManager;
     this.#externalOpenAuthHandler = options.openAuthHandler;
-    this.#externalServerDialect = options.serverDialect;
+    this.#externalServerDatabase = options.serverDatabase;
     this.#skipServerMigrations = options.skipServerMigrations ?? false;
     this.#externalEventBus = options.eventBus;
     this.#registerProcessHandlers = options.registerProcessHandlers ?? true;
@@ -284,7 +223,11 @@ export class DwnServer {
     try {
       await this.#setupServer();
     } catch (error) {
-      await this.#destroyOwnedServerDialect().catch((): void => {});
+      await this.#cleanupResources({
+        recordAuditStop : false,
+        closeDwn        : this.#ownsDwn,
+        bestEffort      : true,
+      });
       throw error;
     }
     if (this.#registerProcessHandlers) {
@@ -299,27 +242,27 @@ export class DwnServer {
    */
   async #setupServer(): Promise<void> {
 
-    // Resolve and validate the shared SQL dialect FIRST (including ensuring
-    // registrationStoreUrl and ttlCacheUrl do not point at two separate SQL
-    // databases even when `skipServerMigrations` is `true`). Wrap it as a
-    // borrowed dialect so startup migrations, admin stores, and ConnectServer
-    // share one Driver and store.close() never destroys or double-ends the pool.
-    // Internally resolved dialects are owned per-server and released via their
-    // lease on stop() (keeping each server's PostgreSQL pool isolated from other
-    // servers and DWN stores in the same process); externally injected dialects
-    // remain caller-owned.
-    const ownedLease = this.#externalServerDialect === undefined
-      ? acquireServerDatabaseDialect(this.config)
-      : undefined;
-    const rawServerDialect = this.#externalServerDialect ?? ownedLease?.dialect;
-    const borrowedServerDialect = rawServerDialect === undefined ? undefined : createBorrowedDialect(rawServerDialect);
-    const serverDialect = borrowedServerDialect?.dialect;
-    this.#ownedServerDialectDestroy = ownedLease === undefined
-      ? undefined
-      : (): Promise<void> => ownedLease.release(borrowedServerDialect?.destroy);
-    if (!this.#skipServerMigrations && serverDialect !== undefined) {
-      const migrationDb = new Kysely<Record<string, unknown>>({ dialect: serverDialect });
-      const applied = await runServerMigrations(migrationDb, serverDialect);
+    // Always validate that registrationStoreUrl and ttlCacheUrl do not point
+    // at two different SQL databases — even when `skipServerMigrations` is
+    // `true` or `serverDatabase` is externally supplied.
+    validateServerDatabaseUrl(this.config);
+
+    let serverDb: Kysely<any> | undefined;
+    let serverDialect: Dialect | undefined;
+    if (this.#externalServerDatabase !== undefined) {
+      serverDb = this.#externalServerDatabase.db;
+      serverDialect = this.#externalServerDatabase.dialect;
+    } else {
+      const owned = createServerDatabase(this.config);
+      if (owned !== undefined) {
+        this.#ownedServerDb = owned.db;
+        serverDb = owned.db;
+        serverDialect = owned.dialect;
+      }
+    }
+
+    if (!this.#skipServerMigrations && serverDb !== undefined && serverDialect !== undefined) {
+      const applied = await runServerMigrations(serverDb, serverDialect);
       if (applied.length > 0) {
         log.info(`Server migrations applied: ${applied.join(', ')}`);
       }
@@ -330,33 +273,27 @@ export class DwnServer {
     // Assemble message-processed hooks.
     const messageProcessedHooks = this.#buildMessageProcessedHooks();
 
-    // Create rate limiters when configured.
+    // Create rate limiters when configured (store immediately so startup-failure unwind stops their timers).
     const { ipRateLimiter, tenantRateLimiter } = this.#createRateLimiters();
+    this.#ipRateLimiter = ipRateLimiter;
+    this.#tenantRateLimiter = tenantRateLimiter;
 
     const registrationStore = registrationManager?.getRegistrationStore();
 
     // Initialize admin API if an admin token is configured.
     const {
-      adminApi, activityLog, adminStore, auditLog, passkeyStore, sessionManager,
-    } = await this.#setupAdminApi({ serverDialect, registrationManager, registrationStore, ipRateLimiter, tenantRateLimiter });
-
-    // Store references for cleanup in stop().
-    this.#adminApi = adminApi;
-    this.#ipRateLimiter = ipRateLimiter;
-    this.#tenantRateLimiter = tenantRateLimiter;
-    this.#auditLog = auditLog;
-    this.#passkeyStore = passkeyStore;
-    this.#sessionManager = sessionManager;
+      adminApi, activityLog, adminStore, sessionManager,
+    } = await this.#setupAdminApi({ serverDb, registrationManager, registrationStore, ipRateLimiter, tenantRateLimiter });
 
     const openAuthHandler = this.#createOpenAuthHandler();
 
     this.#httpApi = await HttpApi.create(
-      this.config, this.dwn, registrationManager, adminApi, activityLog,
+      this.config, this.dwn!, registrationManager, adminApi, activityLog,
       {
         adminStore, registrationStore, ipRateLimiter, tenantRateLimiter,
         messageProcessedHooks, openAuthHandler, sessionManager,
         localNodePairingManager : this.#localNodePairingManager,
-        ttlCacheDialect         : serverDialect,
+        ttlCacheDialect         : serverDb,
         eventBus                : this.#eventBus,
       },
     );
@@ -365,7 +302,7 @@ export class DwnServer {
     log.info(`HttpServer listening on port ${this.config.port}`);
 
     if (this.config.webSocketSupport) {
-      this.#wsApi = new WsApi(this.#httpApi, this.dwn, { activityLog });
+      this.#wsApi = new WsApi(this.#httpApi, this.dwn!, { activityLog });
       this.#wsApi.start();
       log.info('WebSocketServer ready...');
 
@@ -497,7 +434,7 @@ export class DwnServer {
    * sequence readable.
    */
   async #setupAdminApi(params: AdminApiSetupParams): Promise<AdminApiSetupResult> {
-    const { serverDialect, registrationManager, registrationStore, ipRateLimiter, tenantRateLimiter } = params;
+    const { serverDb, registrationManager, registrationStore, ipRateLimiter, tenantRateLimiter } = params;
 
     let adminApi: AdminApi | undefined;
     let activityLog: ActivityLog | undefined;
@@ -512,24 +449,23 @@ export class DwnServer {
       adminStore = AdminStore.create(storageUrl);
       activityLog = new ActivityLog(this.config.adminActivityLogCapacity);
 
-      // Reuse the dialect returned by server migrations when available — this
-      // is critical for in-memory SQLite where every `getDialectFromUrl` call
-      // creates a separate database. For Postgres, `serverDialect` points at
-      // the same shared pool, so reusing it also avoids pool proliferation.
+      // Borrow the shared server Kysely database when available so admin stores
+      // do not open separate connections/pools or destroy the shared database.
       if (this.config.registrationStoreUrl) {
-        const adminDialect = serverDialect ?? getDialectFromUrl(new URL(this.config.registrationStoreUrl));
+        const adminTarget = serverDb ?? getDialectFromUrl(new URL(this.config.registrationStoreUrl));
 
         try {
-          auditLog = await AuditLog.create(adminDialect, {
+          auditLog = await AuditLog.create(adminTarget, {
             maxAgeDays : this.config.auditLogMaxAgeDays,
             maxRows    : this.config.auditLogMaxRows,
           });
+          this.#auditLog = auditLog;
         } catch (err) {
           log.warn('Failed to create audit log:', err);
         }
 
         try {
-          webhookManager = await WebhookManager.create(adminDialect);
+          webhookManager = await WebhookManager.create(adminTarget);
         } catch (err) {
           log.warn('Failed to create webhook manager:', err);
         }
@@ -537,8 +473,10 @@ export class DwnServer {
         // Create passkey store and session manager for WebAuthn admin auth.
         // @see https://github.com/enboxorg/enbox/issues/546
         try {
-          passkeyStore = await AdminPasskeyStore.create(adminDialect);
+          passkeyStore = await AdminPasskeyStore.create(adminTarget);
+          this.#passkeyStore = passkeyStore;
           sessionManager = new AdminSessionManager(this.config.adminSessionTtlSeconds);
+          this.#sessionManager = sessionManager;
           log.info('Admin passkey authentication enabled');
         } catch (err) {
           log.warn('Failed to create passkey store:', err);
@@ -547,7 +485,7 @@ export class DwnServer {
 
       adminApi = AdminApi.create({
         config : this.config,
-        dwn    : this.dwn,
+        dwn    : this.dwn!,
         adminStore,
         registrationManager,
         registrationStore,
@@ -559,6 +497,7 @@ export class DwnServer {
         passkeyStore,
         sessionManager,
       });
+      this.#adminApi = adminApi;
 
       // Record server start event in audit log.
       if (auditLog) {
@@ -586,6 +525,7 @@ export class DwnServer {
         this.config.providerAuthJwtSecret,
         this.config.baseUrl,
       );
+      this.#ownedOpenAuthHandler = openAuthHandler;
       log.info('Built-in open-auth endpoints enabled');
     }
 
@@ -672,68 +612,115 @@ export class DwnServer {
       return;
     }
 
-    // Stop admin metrics updater and record shutdown audit event.
-    if (this.#adminApi) {
-      this.#adminApi.stopMetricsUpdater();
-    }
-    if (this.#auditLog) {
-      await this.#auditLog.record({ actor: 'system', action: 'server.stop' });
-      await this.#auditLog.close();
-    }
-
-    // Clean up passkey store and session manager.
-    if (this.#passkeyStore) {
-      await this.#passkeyStore.close();
-    }
-    if (this.#sessionManager) {
-      this.#sessionManager.destroy();
-    }
-
-    // Clean up rate limiters (stops their interval timers).
-    if (this.#ipRateLimiter) {
-      this.#ipRateLimiter.destroy();
-    }
-    if (this.#tenantRateLimiter) {
-      this.#tenantRateLimiter.destroy();
-    }
-
-    // Close WebSocket server if it was initialized.
-    if (this.#wsApi !== undefined) {
-      await this.#wsApi.close();
-    }
-
-    await this.dwn.close();
-
-    if (this.#eventBus !== undefined) {
-      if (this.#ownsEventBus) {
-        await this.#eventBus.close();
-      }
-      this.#eventBus = undefined;
-      this.#ownsEventBus = false;
-    }
-
-    await this.#httpApi.close();
-    await this.#destroyOwnedServerDialect();
-
-    if (this.processHandlers !== undefined) {
-      removeProcessHandlers(this.processHandlers);
-      this.processHandlers = undefined;
-    }
+    await this.#cleanupResources({
+      recordAuditStop : true,
+      closeDwn        : true,
+      bestEffort      : false,
+    });
 
     this.serverState = DwnServerState.Stopped;
   }
 
-  async #destroyOwnedServerDialect(): Promise<void> {
-    if (this.#ownedServerDialectDestroy === undefined) {
+  async #runCleanupStep(bestEffort: boolean, step: () => Promise<void> | void): Promise<void> {
+    if (!bestEffort) {
+      await step();
       return;
     }
-    const destroyServerDialect = this.#ownedServerDialectDestroy;
-    this.#ownedServerDialectDestroy = undefined;
-    await destroyServerDialect();
+    try {
+      await step();
+    } catch (error) {
+      log.warn('Error unwinding partially initialized DwnServer resource:', error);
+    }
+  }
+
+  /**
+   * Tears down all initialized services, timers, servers, and the server-owned
+   * SQL database (if any) in safe order. Shared by `stop()` and `start()`'s
+   * startup-failure unwind so partially initialized timers never fire against a
+   * closed database.
+   */
+  async #cleanupResources(options: {
+    recordAuditStop: boolean;
+    closeDwn: boolean;
+    bestEffort: boolean;
+  }): Promise<void> {
+    const adminApi = this.#adminApi;
+    const auditLog = this.#auditLog;
+    const passkeyStore = this.#passkeyStore;
+    const sessionManager = this.#sessionManager;
+    const ipRateLimiter = this.#ipRateLimiter;
+    const tenantRateLimiter = this.#tenantRateLimiter;
+    const wsApi = this.#wsApi;
+    const dwnToClose = options.closeDwn ? this.dwn : undefined;
+    const eventBusToClose = this.#ownsEventBus ? this.#eventBus : undefined;
+    const httpApi = this.#httpApi;
+    const ownedOpenAuthHandler = this.#ownedOpenAuthHandler;
+    const ownedServerDb = this.#ownedServerDb;
+    const processHandlers = this.processHandlers;
+
+    this.#adminApi = undefined;
+    this.#auditLog = undefined;
+    this.#passkeyStore = undefined;
+    this.#sessionManager = undefined;
+    this.#ipRateLimiter = undefined;
+    this.#tenantRateLimiter = undefined;
+    this.#wsApi = undefined;
+    if (options.closeDwn && this.#ownsDwn) {
+      this.dwn = undefined;
+    }
+    this.#eventBus = undefined;
+    this.#ownsEventBus = false;
+    this.#httpApi = undefined;
+    this.#ownedOpenAuthHandler = undefined;
+    this.#ownedServerDb = undefined;
+    this.processHandlers = undefined;
+
+    const steps: Array<() => Promise<void> | void> = [
+      (): void => adminApi?.stopMetricsUpdater(),
+      async (): Promise<void> => {
+        if (auditLog && options.recordAuditStop) {
+          await auditLog.record({ actor: 'system', action: 'server.stop' });
+        }
+        await auditLog?.close();
+      },
+      async (): Promise<void> => {
+        await passkeyStore?.close();
+      },
+      (): void => sessionManager?.destroy(),
+      (): void => ipRateLimiter?.destroy(),
+      (): void => tenantRateLimiter?.destroy(),
+      async (): Promise<void> => {
+        await wsApi?.close();
+      },
+      async (): Promise<void> => {
+        await dwnToClose?.close();
+      },
+      async (): Promise<void> => {
+        await eventBusToClose?.close();
+      },
+      async (): Promise<void> => {
+        if (httpApi !== undefined) {
+          await httpApi.close();
+        } else {
+          ownedOpenAuthHandler?.destroy();
+        }
+      },
+      async (): Promise<void> => {
+        await ownedServerDb?.destroy();
+      },
+    ];
+
+    for (const step of steps) {
+      await this.#runCleanupStep(options.bestEffort, step);
+    }
+
+    if (processHandlers !== undefined) {
+      removeProcessHandlers(processHandlers);
+    }
   }
 
   get httpServer(): Server<WsData> {
-    return this.#httpApi.server;
+    return this.#httpApi!.server;
   }
 
   get localNodePairingManager(): LocalNodePairingManager {
@@ -760,6 +747,6 @@ export class DwnServer {
    * Gets the RegistrationManager for testing purposes.
    */
   get registrationManager(): RegistrationManager {
-    return this.#httpApi.registrationManager;
+    return this.#httpApi!.registrationManager;
   }
 }

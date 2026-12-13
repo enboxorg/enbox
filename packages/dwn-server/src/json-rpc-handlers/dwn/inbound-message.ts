@@ -22,6 +22,20 @@ type QuotaOptions = {
   skipMessageCount?: boolean;
 };
 
+/**
+ * Returns `true` when the given DWN message mutates tenant state (and may
+ * publish wake events or require write-policy checks).
+ */
+export function isMutatingDwnMessage(message: unknown): boolean {
+  const descriptor = (message as { descriptor?: { interface?: unknown; method?: unknown } } | undefined)?.descriptor;
+  if (!descriptor) {
+    return false;
+  }
+  return (descriptor.interface === DwnInterfaceName.Records && descriptor.method === DwnMethodName.Write)
+    || (descriptor.interface === DwnInterfaceName.Records && descriptor.method === DwnMethodName.Delete)
+    || (descriptor.interface === DwnInterfaceName.Modules && descriptor.method === DwnMethodName.Configure);
+}
+
 export function validateInboundDwnMessageTransport(params: InboundDwnMessageParams): HandlerResponse | undefined {
   const {
     allowDatalessRecordsWriteOverNonHttp,
