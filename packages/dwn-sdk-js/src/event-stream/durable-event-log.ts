@@ -90,6 +90,7 @@ export class DurableEventLog implements EventLog {
   private idleRedrainTimer?: ReturnType<typeof setInterval>;
   private isOpen: boolean = false;
   private closeGeneration: number = 0;
+  private nextWakeGeneration: number = 0;
 
   public constructor(
     private readonly store: DurableEventLogStore,
@@ -236,7 +237,7 @@ export class DurableEventLog implements EventLog {
   }
 
   private bumpWakeGeneration(tenant: string): void {
-    this.wakeGenerationByTenant.set(tenant, (this.wakeGenerationByTenant.get(tenant) ?? 0) + 1);
+    this.wakeGenerationByTenant.set(tenant, ++this.nextWakeGeneration);
   }
 
   private handleWake(wake: Wake): void {
@@ -426,6 +427,9 @@ export class DurableEventLog implements EventLog {
     if (tenantSet === undefined) {
       tenantSet = new Set();
       this.subscriptionsByTenant.set(subscription.tenant, tenantSet);
+      // Assign a fresh monotonic generation so reconnecting after a full tenant
+      // disconnect can never collide with a lingering in-flight read.
+      this.bumpWakeGeneration(subscription.tenant);
     }
     tenantSet.add(subscription);
 

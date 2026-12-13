@@ -1678,18 +1678,16 @@ describe('DurableEventLog', () => {
     }
   });
 
-  it('should not let a subscriber woken by a new commit coalesce onto an older in-flight snapshot', async () => {
-    const alice = await TestDataGenerator.generateDidKeyPersona();
-    const wakes = new EventEmitterWakePublisher();
-    const entry1 = await createLogEntry(alice, '1');
-    const entry2 = await createLogEntry(alice, '2');
-
-    const baseStore = new ScriptedFeedStore(alice.did, [entry1], wakes);
+  function createDeferredFirstReadStore(baseStore: ScriptedFeedStore): {
+    store: DurableEventLogStore;
+    firstReadStarted: ReturnType<typeof createDeliveryGate>;
+    releaseFirstRead: ReturnType<typeof createDeliveryGate>;
+  } {
     const firstReadStarted = createDeliveryGate();
     const releaseFirstRead = createDeliveryGate();
     let deferFirstRead = true;
 
-    const deferredStore: DurableEventLogStore = {
+    const store: DurableEventLogStore = {
       epoch       : (): Promise<string> => baseStore.epoch(),
       fingerprint : (tenant, scopes): Promise<string> => baseStore.fingerprint(tenant, scopes),
       query       : (tenant, filters): Promise<{ messages: GenericMessage[] }> => baseStore.query(tenant, filters),
@@ -1704,6 +1702,18 @@ describe('DurableEventLog', () => {
         return snapshot;
       },
     };
+
+    return { store, firstReadStarted, releaseFirstRead };
+  }
+
+  it('should not let a subscriber woken by a new commit coalesce onto an older in-flight snapshot', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const wakes = new EventEmitterWakePublisher();
+    const entry1 = await createLogEntry(alice, '1');
+    const entry2 = await createLogEntry(alice, '2');
+
+    const baseStore = new ScriptedFeedStore(alice.did, [entry1], wakes);
+    const { store: deferredStore, firstReadStarted, releaseFirstRead } = createDeferredFirstReadStore(baseStore);
 
     const log = new DurableEventLog(deferredStore, wakes, { idleRedrainIntervalMs: 0 });
     await log.open();
@@ -1738,6 +1748,51 @@ describe('DurableEventLog', () => {
     } finally {
       releaseFirstRead.resolve();
       await Promise.all(subs.map((sub): Promise<void> => sub.close()));
+      await log.close();
+    }
+  });
+
+  it('should not reuse an older in-flight snapshot after all subscribers for a tenant disconnect and reconnect', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const wakes = new EventEmitterWakePublisher();
+    const entry1 = await createLogEntry(alice, '1');
+    const entry2 = await createLogEntry(alice, '2');
+
+    const baseStore = new ScriptedFeedStore(alice.did, [entry1], wakes);
+    const { store: deferredStore, firstReadStarted, releaseFirstRead } = createDeferredFirstReadStore(baseStore);
+
+    const log = new DurableEventLog(deferredStore, wakes, { idleRedrainIntervalMs: 0 });
+    await log.open();
+
+    const receivedC: SubscriptionMessage[] = [];
+    const receivedD: SubscriptionMessage[] = [];
+    const activeSubs: EventSubscription[] = [];
+
+    try {
+      // 1. A and B start a deferred live read at position 1.
+      const subA = await log.subscribe(alice.did, 'sub-a', (): void => {});
+      const subB = await log.subscribe(alice.did, 'sub-b', (): void => {});
+      wakes.publish({ tenant: alice.did, seq: '1' });
+      await firstReadStarted.promise;
+
+      // 2. Both disconnect while their in-flight read is still pending, clearing tenant map state.
+      await subA.close();
+      await subB.close();
+
+      // 3. C and D subscribe at position 1, then position 2 commits and publishes a wake.
+      activeSubs.push(await log.subscribe(alice.did, 'sub-c', (msg): void => { receivedC.push(msg); }));
+      activeSubs.push(await log.subscribe(alice.did, 'sub-d', (msg): void => { receivedD.push(msg); }));
+      baseStore.append(entry2);
+      wakes.publish({ tenant: alice.did, seq: '2' });
+
+      // 4. C and D must both receive position 2 without reusing A/B's stale read.
+      await Poller.pollUntilSuccessOrTimeout(async () => {
+        expect(receivedC.map((m): string => m.cursor.position)).toEqual(['2']);
+        expect(receivedD.map((m): string => m.cursor.position)).toEqual(['2']);
+      });
+    } finally {
+      releaseFirstRead.resolve();
+      await Promise.all(activeSubs.map((sub): Promise<void> => sub.close()));
       await log.close();
     }
   });
