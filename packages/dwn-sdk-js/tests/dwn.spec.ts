@@ -1345,75 +1345,64 @@ export function testDwnClass(): void {
     });
 
     describe('open() and resumeTasks()', () => {
+      function createStubStores(): {
+        messageStore: sinon.SinonStubbedInstance<MessageStoreLevel>;
+        dataStore: sinon.SinonStubbedInstance<DataStoreLevel>;
+        resumableTaskStore: sinon.SinonStubbedInstance<ResumableTaskStoreLevel>;
+        } {
+        const resumableTaskStore = sinon.createStubInstance(ResumableTaskStoreLevel);
+        resumableTaskStore.grab.resolves([]);
+        return {
+          messageStore : sinon.createStubInstance(MessageStoreLevel),
+          dataStore    : sinon.createStubInstance(DataStoreLevel),
+          resumableTaskStore,
+        };
+      }
+
       it('should resume pending tasks on open() by default', async () => {
-        const messageStoreStub = sinon.createStubInstance(MessageStoreLevel);
-        const dataStoreStub = sinon.createStubInstance(DataStoreLevel);
-        const resumableTaskStoreStub = sinon.createStubInstance(ResumableTaskStoreLevel);
-        resumableTaskStoreStub.grab.resolves([]);
+        const stores = createStubStores();
+        const customDwn = await Dwn.create({ didResolver, ...stores });
 
-        const customDwn = await Dwn.create({
-          didResolver,
-          messageStore       : messageStoreStub,
-          dataStore          : dataStoreStub,
-          resumableTaskStore : resumableTaskStoreStub,
-        });
-
-        expect(resumableTaskStoreStub.grab.calledOnce).toBe(true);
+        expect(stores.resumableTaskStore.grab.calledOnce).toBe(true);
         await customDwn.close();
       });
 
       it('should skip task resumption on open() when skipResumeOnOpen is true and allow manual resumeTasks()', async () => {
-        const messageStoreStub = sinon.createStubInstance(MessageStoreLevel);
-        const dataStoreStub = sinon.createStubInstance(DataStoreLevel);
-        const resumableTaskStoreStub = sinon.createStubInstance(ResumableTaskStoreLevel);
-        resumableTaskStoreStub.grab.resolves([]);
+        const stores = createStubStores();
+        const customDwn = await Dwn.create({ didResolver, ...stores, skipResumeOnOpen: true });
 
-        const customDwn = await Dwn.create({
-          didResolver,
-          messageStore       : messageStoreStub,
-          dataStore          : dataStoreStub,
-          resumableTaskStore : resumableTaskStoreStub,
-          skipResumeOnOpen   : true,
-        });
-
-        expect(resumableTaskStoreStub.grab.called).toBe(false);
+        expect(stores.resumableTaskStore.grab.called).toBe(false);
 
         await customDwn.resumeTasks();
-        expect(resumableTaskStoreStub.grab.calledOnce).toBe(true);
+        expect(stores.resumableTaskStore.grab.calledOnce).toBe(true);
 
         await customDwn.close();
       });
 
       it('should coalesce overlapping resumeTasks() calls so concurrent callers do not double-claim tasks', async () => {
-        const messageStoreStub = sinon.createStubInstance(MessageStoreLevel);
-        const dataStoreStub = sinon.createStubInstance(DataStoreLevel);
-        const resumableTaskStoreStub = sinon.createStubInstance(ResumableTaskStoreLevel);
+        const stores = createStubStores();
 
         let releaseGrab!: () => void;
-        const grabGate = new Promise<void>((resolve): void => { releaseGrab = resolve; });
-        resumableTaskStoreStub.grab.callsFake(async () => {
+        const grabGate = new Promise<void>((resolve): void => {
+          releaseGrab = resolve;
+        });
+        stores.resumableTaskStore.grab.callsFake(async () => {
           await grabGate;
           return [];
         });
 
-        const customDwn = await Dwn.create({
-          didResolver,
-          messageStore       : messageStoreStub,
-          dataStore          : dataStoreStub,
-          resumableTaskStore : resumableTaskStoreStub,
-          skipResumeOnOpen   : true,
-        });
+        const customDwn = await Dwn.create({ didResolver, ...stores, skipResumeOnOpen: true });
 
         const first = customDwn.resumeTasks();
         const second = customDwn.resumeTasks();
         releaseGrab();
         await Promise.all([first, second]);
 
-        expect(resumableTaskStoreStub.grab.callCount).toBe(1);
+        expect(stores.resumableTaskStore.grab.callCount).toBe(1);
 
         // Once the active pass finishes, a subsequent call runs a fresh recovery pass.
         await customDwn.resumeTasks();
-        expect(resumableTaskStoreStub.grab.callCount).toBe(2);
+        expect(stores.resumableTaskStore.grab.callCount).toBe(2);
 
         await customDwn.close();
       });
