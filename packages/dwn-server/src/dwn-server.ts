@@ -710,9 +710,10 @@ export class DwnServer {
       },
     ];
 
-    for (const step of steps) {
-      await this.#runCleanupStep(options.bestEffort, step);
-    }
+    await steps.reduce<Promise<void>>(
+      (chain, step): Promise<void> => chain.then((): Promise<void> => this.#runCleanupStep(options.bestEffort, step)),
+      Promise.resolve(),
+    );
 
     if (processHandlers !== undefined) {
       removeProcessHandlers(processHandlers);

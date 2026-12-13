@@ -142,12 +142,12 @@ function createPostgresPoolFactoryDialect(
   const { Cursor, pg } = loadPostgresDependencies();
 
   return new PostgresDialect({
-    pool: async (): Promise<PgPool> => new pg.Pool({
+    pool: (): Promise<PgPool> => Promise.resolve(new pg.Pool({
       connectionString  : connectionUrl.toString(),
       min               : config.pgPoolMin,
       max               : config.pgPoolMax,
       idleTimeoutMillis : config.pgPoolIdleTimeout,
-    }),
+    })),
     cursor: Cursor,
   });
 }
