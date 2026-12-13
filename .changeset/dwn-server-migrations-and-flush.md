@@ -2,4 +2,4 @@
 "@enbox/dwn-server": patch
 ---
 
-feat(dwn-server): export server migrations, accept shared `serverDialect` and `skipServerMigrations`, and await `eventBus.flush()` before HTTP responses
+feat(dwn-server): export `createServerDatabase` and server migrations, accept shared `serverDatabase`, `skipServerMigrations`, `eventBus`, and `registerProcessHandlers`, and await `eventBus.flush()` before HTTP responses

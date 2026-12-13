@@ -2,6 +2,7 @@ import type { Dialect } from '@enbox/dwn-sql-store';
 import type { Dwn } from '@enbox/dwn-sdk-js';
 import type { EventBus } from '../src/event-bus.js';
 
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { TestDataGenerator } from '@enbox/dwn-sdk-js';
 import { tmpdir } from 'node:os';
@@ -13,6 +14,7 @@ import { getDialectFromUrl } from '../src/storage.js';
 import { getTestDwn } from './test-dwn.js';
 import { InMemoryEventBus } from '../src/event-bus.js';
 import { LocalNodePairingManager } from '../src/local-node-pairing.js';
+import { WebhookManager } from '../src/admin/webhook-manager.js';
 import { createBunSqliteDatabase, SqliteDialect } from '@enbox/dwn-sql-store';
 import { createHttpDwnRpcRequestBody, HTTP_DWN_RPC_MEDIA_TYPE } from '@enbox/dwn-clients';
 import { createServerDatabase, runServerMigrations, runServerMigrationsIfNeeded } from '../src/index.js';
@@ -625,6 +627,104 @@ describe('DwnServer', () => {
         destroySpy.mockRestore();
         blocker.stop(true);
         await dwn.close();
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('should still stop HTTP and destroy the server-owned database when dwn.close() throws during stop()', async () => {
+      ({ dwn } = await getTestDwn());
+      const tempDir = mkdtempSync(join(tmpdir(), 'dwn-server-stop-err-'));
+      const dbPath = join(tempDir, 'stop-err.sqlite');
+      const initializedDrivers = new Set<SqliteDriver>();
+      const destroyedDrivers = new Set<SqliteDriver>();
+      const realInit = SqliteDriver.prototype.init;
+      const realDestroy = SqliteDriver.prototype.destroy;
+      const initSpy = spyOn(SqliteDriver.prototype, 'init').mockImplementation(function (this: SqliteDriver): Promise<void> {
+        initializedDrivers.add(this);
+        return realInit.call(this);
+      });
+      const destroySpy = spyOn(SqliteDriver.prototype, 'destroy').mockImplementation(function (this: SqliteDriver): Promise<void> {
+        destroyedDrivers.add(this);
+        return realDestroy.call(this);
+      });
+
+      const originalClose = dwn.close.bind(dwn);
+      try {
+        const server = new DwnServer({
+          dwn,
+          registerProcessHandlers : false,
+          config                  : {
+            ...dwnServerConfig,
+            hostname             : '127.0.0.1',
+            registrationStoreUrl : `sqlite://${dbPath}`,
+            ttlCacheUrl          : `sqlite://${dbPath}`,
+          },
+        });
+        await server.start();
+        const port = server.httpServer.port!;
+        expect(initializedDrivers.size).toBe(1);
+        const [ownedDriver] = initializedDrivers;
+        expect((await fetch(`http://127.0.0.1:${port}/health`)).status).toBe(200);
+
+        dwn.close = async (): Promise<void> => {
+          throw new Error('transient dwn close error');
+        };
+
+        await expect(server.stop()).rejects.toThrow('transient dwn close error');
+
+        // HTTP listener and server-owned database must both be torn down despite dwn.close() throwing.
+        await expect(fetch(`http://127.0.0.1:${port}/health`)).rejects.toThrow();
+        expect(destroyedDrivers.has(ownedDriver)).toBe(true);
+      } finally {
+        initSpy.mockRestore();
+        destroySpy.mockRestore();
+        dwn.close = originalClose;
+        await originalClose();
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('should borrow a cross-module (CJS) Kysely instance cleanly and preserve it across WebhookManager.close()', async () => {
+      ({ dwn } = await getTestDwn());
+      const tempDir = mkdtempSync(join(tmpdir(), 'dwn-server-cjs-kysely-'));
+      const dbPath = join(tempDir, 'cjs.sqlite');
+      const require = createRequire(import.meta.url);
+      const { Kysely: CjsKysely } = require('kysely') as { Kysely: typeof Kysely };
+
+      const dialect = new SqliteDialect({
+        database: async (): Promise<ReturnType<typeof createBunSqliteDatabase>> => createBunSqliteDatabase(dbPath),
+      });
+      const cjsDb = new CjsKysely<Record<string, unknown>>({ dialect });
+
+      try {
+        // Confirm distinct module identity so this test exercises the cross-module path.
+        expect(cjsDb instanceof Kysely).toBe(false);
+
+        const server = new DwnServer({
+          dwn,
+          registerProcessHandlers : false,
+          serverDatabase          : { db: cjsDb, dialect },
+          config                  : {
+            ...dwnServerConfig,
+            adminToken           : 'test-admin-token',
+            registrationStoreUrl : `sqlite://${dbPath}`,
+            ttlCacheUrl          : `sqlite://${dbPath}`,
+          },
+        });
+        await server.start();
+        await server.stop();
+
+        // WebhookManager.close() must NOT destroy a borrowed Kysely instance.
+        const borrowedWebhooks = await WebhookManager.create(cjsDb);
+        await borrowedWebhooks.close();
+        const afterBorrowedClose = await sql<{ ok: number }>`SELECT 1 AS ok`.execute(cjsDb);
+        expect(afterBorrowedClose.rows[0].ok).toBe(1);
+
+        // WebhookManager.close() MUST destroy its own Kysely when constructed from a Dialect.
+        const ownedWebhooks = await WebhookManager.create(dialect);
+        await ownedWebhooks.close();
+      } finally {
+        await cjsDb.destroy();
         rmSync(tempDir, { recursive: true, force: true });
       }
     });

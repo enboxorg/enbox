@@ -612,24 +612,40 @@ export class DwnServer {
       return;
     }
 
-    await this.#cleanupResources({
-      recordAuditStop : true,
-      closeDwn        : true,
-      bestEffort      : false,
-    });
-
-    this.serverState = DwnServerState.Stopped;
+    try {
+      await this.#cleanupResources({
+        recordAuditStop : true,
+        closeDwn        : true,
+        bestEffort      : false,
+      });
+    } finally {
+      this.serverState = DwnServerState.Stopped;
+    }
   }
 
-  async #runCleanupStep(bestEffort: boolean, step: () => Promise<void> | void): Promise<void> {
-    if (!bestEffort) {
-      await step();
-      return;
+  async #executeCleanupSteps(steps: Array<() => Promise<void> | void>, bestEffort: boolean): Promise<void> {
+    const errors: unknown[] = [];
+    for (const step of steps) {
+      try {
+        await step(); // NOSONAR: S9382 — teardown order is intentionally sequential
+      } catch (error) {
+        if (bestEffort) {
+          log.warn('Error unwinding partially initialized DwnServer resource:', error);
+        } else {
+          errors.push(error);
+        }
+      }
     }
-    try {
-      await step();
-    } catch (error) {
-      log.warn('Error unwinding partially initialized DwnServer resource:', error);
+
+    if (errors.length === 1) {
+      throw errors[0];
+    }
+    if (errors.length > 1) {
+      const details = errors.map((err): string => (err instanceof Error ? err.message : String(err))).join('; ');
+      throw Object.assign(
+        new Error(`DwnServer.stop() encountered multiple teardown errors: ${details}`),
+        { errors },
+      );
     }
   }
 
@@ -637,7 +653,7 @@ export class DwnServer {
    * Tears down all initialized services, timers, servers, and the server-owned
    * SQL database (if any) in safe order. Shared by `stop()` and `start()`'s
    * startup-failure unwind so partially initialized timers never fire against a
-   * closed database.
+   * closed database and a single failing teardown step never strands later ones.
    */
   async #cleanupResources(options: {
     recordAuditStop: boolean;
@@ -681,6 +697,8 @@ export class DwnServer {
         if (auditLog && options.recordAuditStop) {
           await auditLog.record({ actor: 'system', action: 'server.stop' });
         }
+      },
+      async (): Promise<void> => {
         await auditLog?.close();
       },
       async (): Promise<void> => {
@@ -708,16 +726,14 @@ export class DwnServer {
       async (): Promise<void> => {
         await ownedServerDb?.destroy();
       },
+      (): void => {
+        if (processHandlers !== undefined) {
+          removeProcessHandlers(processHandlers);
+        }
+      },
     ];
 
-    await steps.reduce<Promise<void>>(
-      (chain, step): Promise<void> => chain.then((): Promise<void> => this.#runCleanupStep(options.bestEffort, step)),
-      Promise.resolve(),
-    );
-
-    if (processHandlers !== undefined) {
-      removeProcessHandlers(processHandlers);
-    }
+    await this.#executeCleanupSteps(steps, options.bestEffort);
   }
 
   get httpServer(): Server<WsData> {

@@ -1,9 +1,10 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
+import type { Kysely } from 'kysely';
 
 import log from 'loglevel';
-import { Kysely, sql } from 'kysely';
+import { sql } from 'kysely';
 
-import { escapeLikeWildcards } from '../lib/sql-utils.js';
+import { escapeLikeWildcards, resolveSqlDatabase } from '../lib/sql-utils.js';
 
 /**
  * Input for recording a new audit event.
@@ -76,13 +77,9 @@ export class AuditLog {
   #cleanupInterval: ReturnType<typeof setInterval> | undefined;
 
   private constructor(dialectOrDb: Dialect | Kysely<any>) {
-    if (dialectOrDb instanceof Kysely) {
-      this.#db = dialectOrDb as Kysely<AuditDatabase>;
-      this.#ownsDb = false;
-    } else {
-      this.#db = new Kysely<AuditDatabase>({ dialect: dialectOrDb });
-      this.#ownsDb = true;
-    }
+    const { db, ownsDb } = resolveSqlDatabase<AuditDatabase>(dialectOrDb);
+    this.#db = db;
+    this.#ownsDb = ownsDb;
   }
 
   /**

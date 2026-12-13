@@ -1,5 +1,9 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
-import { Kysely, sql } from 'kysely';
+import type { Kysely } from 'kysely';
+
+import { sql } from 'kysely';
+
+import { resolveSqlDatabase } from '../lib/sql-utils.js';
 
 /**
  * Detects whether an error is a primary-key or unique constraint violation
@@ -40,9 +44,7 @@ export class SqlTtlCache {
   private cleanupTimer: NodeJS.Timeout;
 
   private constructor(sqlDialectOrDb: Dialect | Kysely<any>) {
-    this.db = sqlDialectOrDb instanceof Kysely
-      ? sqlDialectOrDb as Kysely<CacheDatabase>
-      : new Kysely<CacheDatabase>({ dialect: sqlDialectOrDb });
+    this.db = resolveSqlDatabase<CacheDatabase>(sqlDialectOrDb).db;
   }
 
   /**

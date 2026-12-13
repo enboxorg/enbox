@@ -1,6 +1,9 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
+import type { Kysely } from 'kysely';
 
-import { Kysely, sql } from 'kysely';
+import { sql } from 'kysely';
+
+import { resolveSqlDatabase } from '../lib/sql-utils.js';
 
 /**
  * A registered WebAuthn credential (passkey) for admin access.
@@ -38,13 +41,9 @@ export class AdminPasskeyStore {
   readonly #ownsDb: boolean;
 
   private constructor(dialectOrDb: Dialect | Kysely<any>) {
-    if (dialectOrDb instanceof Kysely) {
-      this.#db = dialectOrDb as Kysely<PasskeyDatabase>;
-      this.#ownsDb = false;
-    } else {
-      this.#db = new Kysely<PasskeyDatabase>({ dialect: dialectOrDb });
-      this.#ownsDb = true;
-    }
+    const { db, ownsDb } = resolveSqlDatabase<PasskeyDatabase>(dialectOrDb);
+    this.#db = db;
+    this.#ownsDb = ownsDb;
   }
 
   /**
