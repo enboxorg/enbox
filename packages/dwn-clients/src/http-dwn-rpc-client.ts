@@ -168,18 +168,16 @@ function attachRequestBody(fetchOpts: RequestInit, body: BodyInit): boolean {
   return true;
 }
 
-function extractExtraServerInfoFields(results: unknown): Record<string, unknown> {
-  const extraFields: Record<string, unknown> = {};
-  if (results === null || typeof results !== 'object' || Array.isArray(results)) {
-    return extraFields;
-  }
-  for (const [key, value] of Object.entries(results)) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
-      continue;
+function parseServerInfo(results: unknown): ServerInfo {
+  const info: Record<string, unknown> = {};
+  if (results !== null && typeof results === 'object' && !Array.isArray(results)) {
+    for (const [key, value] of Object.entries(results)) {
+      if (key !== '__proto__' && key !== 'constructor' && key !== 'prototype') {
+        info[key] = value;
+      }
     }
-    extraFields[key] = value;
   }
-  return extraFields;
+  return info as ServerInfo;
 }
 
 /**
@@ -401,21 +399,7 @@ export class HttpDwnRpcClient implements DwnRpc {
         throw new RateLimitError(retryAfterSeconds(response));
       }
       if (response.ok) {
-        const results = await response.json() as ServerInfo;
-        const serverInfo: ServerInfo = {
-          ...extractExtraServerInfoFields(results),
-          localNode                : results.localNode,
-          localPairing             : results.localPairing,
-          maxFileSize              : results.maxFileSize,
-          maxInFlight              : results.maxInFlight,
-          providerAuth             : results.providerAuth,
-          registrationRequirements : results.registrationRequirements,
-          server                   : results.server,
-          sdkVersion               : results.sdkVersion,
-          url                      : results.url,
-          version                  : results.version,
-          webSocketSupport         : results.webSocketSupport,
-        };
+        const serverInfo = parseServerInfo(await response.json());
         await this.serverInfoCache.set(dwnUrl, serverInfo);
 
         return serverInfo;

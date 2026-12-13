@@ -1157,19 +1157,22 @@ describe('AuthManager.registerDwnTenants', (): void => {
     }]);
   });
 
-  test('selects the first matching custom handler on dual-running servers and falls back to built-in PoW when unmatched', async (): Promise<void> => {
+  test('selects the first advertised matching custom handler regardless of handler map order and falls back to PoW when unmatched', async (): Promise<void> => {
     const dualInfo = info(['blind-token-v1', 'oidc-v1', 'proof-of-work-sha256-v0']);
     const agent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => dualInfo });
     const powRegister = sinon.stub(DwnRegistrar, 'registerTenant').resolves();
     const matched: string[] = [];
 
-    const oidcManager = await managerFor(agent, {
+    // Register two matching handlers in reverse insertion order relative to serverInfo.registrationRequirements
+    // to prove advertised requirement order takes precedence over map insertion order (and rejects findLast).
+    const dualManager = await managerFor(agent, {
       customRegistrationHandlers: {
-        'oidc-v1': async ({ requirement }): Promise<void> => { matched.push(requirement); },
+        'oidc-v1'        : async ({ requirement }): Promise<void> => { matched.push(requirement); },
+        'blind-token-v1' : async ({ requirement }): Promise<void> => { matched.push(requirement); },
       },
     });
-    await oidcManager.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] });
-    expect(matched).toEqual(['oidc-v1']);
+    await dualManager.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] });
+    expect(matched).toEqual(['blind-token-v1']);
     expect(powRegister.called).toBe(false);
 
     const fallbackManager = await managerFor(agent, {
@@ -1181,7 +1184,7 @@ describe('AuthManager.registerDwnTenants', (): void => {
     expect(powRegister.callCount).toBe(1);
   });
 
-  test('cancels customRegistrationHandlers via signal on vault lock and reports handler errors as pair failures', async (): Promise<void> => {
+  test('reports customRegistrationHandlers errors as pair failures', async (): Promise<void> => {
     const agent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => info(['blind-token-v1']) });
     const failingManager = await managerFor(agent, {
       customRegistrationHandlers: {
@@ -1190,124 +1193,89 @@ describe('AuthManager.registerDwnTenants', (): void => {
     });
     await expect(failingManager.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] }))
       .rejects.toThrow(DwnTenantRegistrationError);
+  });
 
+  test.each([
+    {
+      name          : 'own lock()',
+      expectedError : /invalidated/i,
+      trigger       : async (primary: AuthManager): Promise<void> => { await primary.lock(); },
+    },
+    {
+      name          : 'first session transition via connectVault()',
+      expectedError : /invalidated/i,
+      trigger       : async (primary: AuthManager): Promise<void> => {
+        await primary.connectVault({ password: 'test-password', sync: 'off' });
+      },
+    },
+    {
+      name          : 'sibling lock() on shared agent',
+      expectedError : /aborted|locked/i,
+      trigger       : async (_primary: AuthManager, sibling: AuthManager): Promise<void> => { await sibling.lock(); },
+    },
+    {
+      name          : 'sibling shutdown() on shared agent',
+      expectedError : /aborted|locked/i,
+      trigger       : async (_primary: AuthManager, sibling: AuthManager): Promise<void> => { await sibling.shutdown(); },
+    },
+  ])('aborts customRegistrationHandlers signal on $name', async ({ expectedError, trigger }): Promise<void> => {
+    const agent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => info(['blind-token-v1']) });
     const entered = deferred<void>();
     let observedSignal: AbortSignal | undefined;
-    const lockManager = await managerFor(agent, {
+    const primary = await managerFor(agent, {
       customRegistrationHandlers: {
         'blind-token-v1': async ({ signal }): Promise<void> => {
           observedSignal = signal;
           entered.resolve();
           await new Promise<void>((_resolve, reject): void => {
-            signal.addEventListener('abort', (): void => reject(new Error('aborted by lock')), { once: true });
+            signal.addEventListener('abort', (): void => reject(new Error('handler aborted')), { once: true });
           });
         },
       },
     });
-    const pending = lockManager.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] }).catch((error: unknown) => error);
+    const sibling = await managerFor(agent);
+
+    const pending = primary.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] }).catch((error: unknown) => error);
     await entered.promise;
-    await lockManager.lock();
+    await trigger(primary, sibling);
+
     expect(observedSignal?.aborted).toBe(true);
-    expect((await pending as Error).message).toContain('invalidated');
+    expect((await pending as Error).message).toMatch(expectedError);
   });
 
-  test('aborts customRegistrationHandlers signal when another AuthManager locks the shared vault or first session starts', async (): Promise<void> => {
-    // 1. Cross-manager vault lock aborts handler signal on sibling manager sharing the same agent.
-    const sharedAgent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => info(['blind-token-v1']) });
-    const enteredCross = deferred<void>();
-    let crossSignal: AbortSignal | undefined;
-    const managerA = await managerFor(sharedAgent, {
-      customRegistrationHandlers: {
-        'blind-token-v1': async ({ signal }): Promise<void> => {
-          crossSignal = signal;
-          enteredCross.resolve();
-          await new Promise<void>((_resolve, reject): void => {
-            signal.addEventListener('abort', (): void => reject(new Error('aborted by sibling lock')), { once: true });
-          });
-        },
-      },
-    });
-    const managerB = await managerFor(sharedAgent);
-    const crossPending = managerA.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] }).catch((error: unknown) => error);
-    await enteredCross.promise;
-    await managerB.lock();
-    expect(crossSignal?.aborted).toBe(true);
-    expect((await crossPending as Error).message).toMatch(/aborted|locked/i);
-
-    // 2. Establishing the first session while a pre-session registration is pending aborts its signal.
-    const sessionAgent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => info(['blind-token-v1']) });
-    const enteredPreSession = deferred<void>();
-    let preSessionSignal: AbortSignal | undefined;
-    const sessionManager = await managerFor(sessionAgent, {
-      customRegistrationHandlers: {
-        'blind-token-v1': async ({ signal }): Promise<void> => {
-          preSessionSignal = signal;
-          enteredPreSession.resolve();
-          await new Promise<void>((_resolve, reject): void => {
-            signal.addEventListener('abort', (): void => reject(new Error('aborted by first session')), { once: true });
-          });
-        },
-      },
-    });
-    const preSessionPending = sessionManager.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] }).catch((error: unknown) => error);
-    await enteredPreSession.promise;
-    await sessionManager.connectVault({ password: 'test-password', sync: 'off' });
-    expect(preSessionSignal?.aborted).toBe(true);
-    expect((await preSessionPending as Error).message).toContain('invalidated');
-
-    // 3. Registration started on managerA while sibling managerB.lock() is awaiting stopSync()
-    //    must still have its signal aborted once vault.lock() finishes.
-    const raceAgent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => info(['blind-token-v1']) });
+  test('aborts customRegistrationHandlers signal started while sibling lock() is awaiting stopSync()', async (): Promise<void> => {
+    const agent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => info(['blind-token-v1']) });
     const stopSyncEntered = deferred<void>();
     const releaseStopSync = deferred<void>();
-    sinon.stub(raceAgent.sync, 'stopSync').callsFake(async (): Promise<void> => {
+    sinon.stub(agent.sync, 'stopSync').callsFake(async (): Promise<void> => {
       stopSyncEntered.resolve();
       await releaseStopSync.promise;
     });
-    const enteredDuringStopSync = deferred<void>();
-    let duringStopSyncSignal: AbortSignal | undefined;
-    const raceManagerA = await managerFor(raceAgent, {
+
+    const entered = deferred<void>();
+    let observedSignal: AbortSignal | undefined;
+    const primary = await managerFor(agent, {
       customRegistrationHandlers: {
         'blind-token-v1': async ({ signal }): Promise<void> => {
-          duringStopSyncSignal = signal;
-          enteredDuringStopSync.resolve();
+          observedSignal = signal;
+          entered.resolve();
           await new Promise<void>((_resolve, reject): void => {
             signal.addEventListener('abort', (): void => reject(new Error('aborted after stopSync lock')), { once: true });
           });
         },
       },
     });
-    const raceManagerB = await managerFor(raceAgent);
-    const lockPromise = raceManagerB.lock();
+    const sibling = await managerFor(agent);
+
+    const lockPromise = sibling.lock();
     await stopSyncEntered.promise;
-    const raceRegPending = raceManagerA.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] }).catch((error: unknown) => error);
-    await enteredDuringStopSync.promise;
+    const pending = primary.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] }).catch((error: unknown) => error);
+    await entered.promise;
     releaseStopSync.resolve();
     await lockPromise;
-    expect(duringStopSyncSignal?.aborted).toBe(true);
-    expect((await raceRegPending as Error).message).toMatch(/aborted|locked/i);
 
-    // 4. Sibling AuthManager.shutdown() must abort an already-running handler's signal.
-    const shutdownAgent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => info(['blind-token-v1']) });
-    const enteredShutdown = deferred<void>();
-    let shutdownSignal: AbortSignal | undefined;
-    const shutdownManagerA = await managerFor(shutdownAgent, {
-      customRegistrationHandlers: {
-        'blind-token-v1': async ({ signal }): Promise<void> => {
-          shutdownSignal = signal;
-          enteredShutdown.resolve();
-          await new Promise<void>((_resolve, reject): void => {
-            signal.addEventListener('abort', (): void => reject(new Error('aborted by sibling shutdown')), { once: true });
-          });
-        },
-      },
-    });
-    const shutdownManagerB = await managerFor(shutdownAgent);
-    const shutdownRegPending = shutdownManagerA.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] }).catch((error: unknown) => error);
-    await enteredShutdown.promise;
-    await shutdownManagerB.shutdown();
-    expect(shutdownSignal?.aborted).toBe(true);
-    expect((await shutdownRegPending as Error).message).toMatch(/aborted|locked/i);
+    expect(observedSignal?.aborted).toBe(true);
+    expect((await pending as Error).message).toMatch(/aborted|locked/i);
   });
 
 });
