@@ -10,7 +10,13 @@ export type WritePolicyContext = {
   tenant: string;
   /** The incoming DWN message being evaluated. */
   message: GenericMessage;
-  /** Declared payload size in bytes (`descriptor.dataSize` for `RecordsWrite`, otherwise `0`). */
+  /**
+   * Declared inbound payload size in bytes (`descriptor.dataSize` for
+   * `RecordsWrite`, otherwise `0`). Replicated ancestry-only writes
+   * (`dwn.applyReplicatedMessage` with `ancestryOnly: true`) intentionally
+   * report `0` even when `message.descriptor.dataSize` is non-zero because no
+   * blob bytes are transmitted or stored.
+   */
   declaredDataSize: number;
   /** Transport over which the message arrived. */
   transport: 'http' | 'ws';

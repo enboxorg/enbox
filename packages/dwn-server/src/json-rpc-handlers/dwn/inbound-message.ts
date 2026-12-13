@@ -108,24 +108,16 @@ export async function enforceWritePolicyGate(
     return undefined;
   }
 
-  const descriptor = message?.descriptor as {
+  if (!isMutatingDwnMessage(message) || typeof target !== 'string' || target.length === 0) {
+    return undefined;
+  }
+
+  const descriptor = message.descriptor as {
     interface?: unknown;
     method?: unknown;
     dataSize?: unknown;
-  } | undefined;
-  if (descriptor === undefined || typeof target !== 'string' || target.length === 0) {
-    return undefined;
-  }
-
-  const { interface: dwnInterface, method } = descriptor;
-  const isRecordsWrite = dwnInterface === DwnInterfaceName.Records && method === DwnMethodName.Write;
-  const isMutatingWrite = isRecordsWrite
-    || (dwnInterface === DwnInterfaceName.Records && method === DwnMethodName.Delete)
-    || (dwnInterface === DwnInterfaceName.Modules && method === DwnMethodName.Configure);
-  if (!isMutatingWrite) {
-    return undefined;
-  }
-
+  };
+  const isRecordsWrite = descriptor.interface === DwnInterfaceName.Records && descriptor.method === DwnMethodName.Write;
   const declaredDataSize = resolveDeclaredDataSize(isRecordsWrite, descriptor.dataSize, declaredDataSizeOverride);
 
   const decision = await context.writePolicyGate({
