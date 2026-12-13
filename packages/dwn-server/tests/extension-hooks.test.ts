@@ -1,7 +1,7 @@
 import type { Dwn } from '@enbox/dwn-sdk-js';
 import type { WritePolicyContext, WritePolicyDecision } from '../src/extension-hooks.js';
 
-import { createConnection } from 'node:net';
+import { request as httpRequest } from 'node:http';
 import { TestDataGenerator } from '@enbox/dwn-sdk-js';
 import { WebSocket } from 'ws';
 
@@ -62,9 +62,9 @@ async function postDwnRpc(
 }
 
 /**
- * Sends ONLY the framed JSON-RPC envelope chunk over HTTP/1.1 chunked transfer
- * encoding and intentionally withholds the record payload and final chunk so we
- * can prove the server responds before any payload bytes arrive.
+ * Sends ONLY the framed JSON-RPC envelope chunk via `node:http` and intentionally
+ * leaves the request stream unfinished (never calling `req.end()` or writing payload
+ * bytes) so we prove the server rejects before any record payload arrives.
  */
 async function sendFramedEnvelopeWithoutPayload(
   port: number,
@@ -84,86 +84,52 @@ async function sendFramedEnvelopeWithoutPayload(
   await reader.cancel();
 
   return new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject): void => {
-    const socket = createConnection({ host: '127.0.0.1', port });
-    const chunks: Buffer[] = [];
     let settled = false;
+    const req = httpRequest({
+      hostname : '127.0.0.1',
+      port,
+      path     : '/',
+      method   : 'POST',
+      headers  : {
+        'content-type' : HTTP_DWN_RPC_MEDIA_TYPE,
+        connection     : 'close',
+      },
+    }, (res): void => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer): void => {
+        chunks.push(chunk);
+      });
+      res.on('end', (): void => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          req.destroy();
+          resolve({
+            status : res.statusCode ?? 0,
+            body   : JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>,
+          });
+        }
+      });
+    });
+
     const timer = setTimeout((): void => {
       if (!settled) {
         settled = true;
-        socket.destroy();
+        req.destroy();
         reject(new Error('Timed out waiting for pre-payload HTTP rejection'));
       }
     }, 3000);
 
-    const tryParseResponse = (): void => {
-      const raw = Buffer.concat(chunks).toString('utf8');
-      const headerEnd = raw.indexOf('\r\n\r\n');
-      if (headerEnd === -1) {
-        return;
-      }
-      const headerBlock = raw.slice(0, headerEnd);
-      const rest = raw.slice(headerEnd + 4);
-      const statusMatch = /^HTTP\/1\.\d\s+(\d+)/.exec(headerBlock);
-      const lengthMatch = /content-length:\s*(\d+)/i.exec(headerBlock);
-      if (!statusMatch || !lengthMatch) {
-        return;
-      }
-      const expectedLength = Number(lengthMatch[1]);
-      if (Buffer.byteLength(rest, 'utf8') < expectedLength) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      socket.destroy();
-      resolve({
-        status : Number(statusMatch[1]),
-        body   : JSON.parse(rest.slice(0, expectedLength)) as Record<string, unknown>,
-      });
-    };
-
-    socket.on('connect', (): void => {
-      const headers = [
-        'POST / HTTP/1.1',
-        `Host: 127.0.0.1:${port}`,
-        `Content-Type: ${HTTP_DWN_RPC_MEDIA_TYPE}`,
-        'Transfer-Encoding: chunked',
-        'Connection: close',
-        '',
-        '',
-      ].join('\r\n');
-      const chunkHex = envelopeChunk.byteLength.toString(16);
-      socket.write(Buffer.concat([
-        Buffer.from(`${headers}${chunkHex}\r\n`, 'utf8'),
-        Buffer.from(envelopeChunk),
-        Buffer.from('\r\n', 'utf8'),
-      ]));
-    });
-
-    socket.on('data', (chunk: Buffer): void => {
-      chunks.push(chunk);
-      if (!settled) {
-        tryParseResponse();
-      }
-    });
-
-    socket.on('end', (): void => {
-      if (!settled) {
-        tryParseResponse();
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          reject(new Error('Socket closed before a complete HTTP response was received'));
-        }
-      }
-    });
-
-    socket.on('error', (err): void => {
+    req.on('error', (err): void => {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
         reject(err);
       }
     });
+
+    // Flush ONLY the framed envelope chunk; do NOT send payload bytes or call req.end().
+    req.write(Buffer.from(envelopeChunk));
   });
 }
 
