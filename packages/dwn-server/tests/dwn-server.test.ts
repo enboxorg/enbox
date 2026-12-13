@@ -698,7 +698,7 @@ describe('DwnServer', () => {
 
       try {
         // Confirm distinct module identity so this test exercises the cross-module path.
-        expect(cjsDb instanceof Kysely).toBe(false);
+        expect(cjsDb).not.toBeInstanceOf(Kysely);
 
         const server = new DwnServer({
           dwn,
