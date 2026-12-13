@@ -68,11 +68,6 @@ type CatchUpPageState = {
   reachedFrozenPosition : boolean;
 };
 
-type CoalescedLivePage = {
-  result: EventLogReadResult;
-  initialWrites: Map<string, Promise<RecordsWriteMessage | undefined>>;
-};
-
 const DEFAULT_READ_LIMIT = 100;
 const DEFAULT_IDLE_REDRAIN_INTERVAL_MS = 30_000;
 const DRAIN_RETRY_DELAY_MS = 100;
@@ -86,7 +81,8 @@ const DRAIN_RETRY_DELAY_MS = 100;
 export class DurableEventLog implements EventLog {
   private readonly subscriptions: Map<string, DurableSubscription> = new Map();
   private readonly subscriptionsByTenant: Map<string, Set<DurableSubscription>> = new Map();
-  private readonly inFlightLiveReads: Map<string, Promise<CoalescedLivePage>> = new Map();
+  private readonly wakeGenerationByTenant: Map<string, number> = new Map();
+  private readonly inFlightLiveReads: Map<string, Promise<EventLogReadResult>> = new Map();
   private readonly readLimit: number;
   private readonly idleRedrainIntervalMs: number;
   private readonly errorHandler: (error: unknown) => void;
@@ -138,6 +134,7 @@ export class DurableEventLog implements EventLog {
     }
     this.subscriptions.clear();
     this.subscriptionsByTenant.clear();
+    this.wakeGenerationByTenant.clear();
     this.inFlightLiveReads.clear();
     this.isOpen = false;
   }
@@ -224,6 +221,7 @@ export class DurableEventLog implements EventLog {
       tenantSet.delete(subscription);
       if (tenantSet.size === 0) {
         this.subscriptionsByTenant.delete(subscription.tenant);
+        this.wakeGenerationByTenant.delete(subscription.tenant);
       }
     }
   }
@@ -237,11 +235,19 @@ export class DurableEventLog implements EventLog {
     return bounds?.latest ?? { streamId, epoch: await this.store.epoch(), position: '0' };
   }
 
+  private bumpWakeGeneration(tenant: string): void {
+    this.wakeGenerationByTenant.set(tenant, (this.wakeGenerationByTenant.get(tenant) ?? 0) + 1);
+  }
+
   private handleWake(wake: Wake): void {
     const tenantSubscriptions = this.subscriptionsByTenant.get(wake.tenant);
     if (tenantSubscriptions === undefined) {
       return;
     }
+
+    // Advance the tenant's wake generation before scheduling drains so no drain
+    // triggered by this wake can coalesce onto an in-flight snapshot taken earlier.
+    this.bumpWakeGeneration(wake.tenant);
 
     for (const subscription of tenantSubscriptions) {
       if (subscription.closed) {
@@ -253,6 +259,9 @@ export class DurableEventLog implements EventLog {
   }
 
   private redrainAll(): void {
+    for (const tenant of this.subscriptionsByTenant.keys()) {
+      this.bumpWakeGeneration(tenant);
+    }
     for (const subscription of this.subscriptions.values()) {
       if (subscription.closed) {
         continue;
@@ -439,19 +448,16 @@ export class DurableEventLog implements EventLog {
 
     let result: EventLogReadResult;
     if (coalesceLiveRead && tenantSubCount > 1) {
-      const sharedPage = await executeUnlessAborted(
+      const sharedResult = await executeUnlessAborted(
         this.readCoalescedLivePage(subscription.tenant, cursor, subscription.filters),
         subscription.signal,
       );
-      const events = sharedPage.result.events.length > 0
-        ? await executeUnlessAborted(
-          this.attachInitialWrites(subscription.tenant, sharedPage.result.events, sharedPage.initialWrites, true),
-          subscription.signal,
-        )
-        : sharedPage.result.events;
       result = {
-        ...sharedPage.result,
-        events,
+        ...sharedResult,
+        events: sharedResult.events.map((entry): EventLogEntry => ({
+          ...entry,
+          event: structuredClone(entry.event),
+        })),
       };
     } else {
       result = await executeUnlessAborted(this.read(subscription.tenant, {
@@ -482,51 +488,48 @@ export class DurableEventLog implements EventLog {
 
   private static canonicalizeJson(value: unknown): string {
     if (Array.isArray(value)) {
-      return `[${value.map((item): string => DurableEventLog.canonicalizeJson(item)).join(',')}]`;
+      const items = value.map((item): string => DurableEventLog.canonicalizeJson(item));
+      return '[' + items.join(',') + ']';
     }
     if (value !== null && typeof value === 'object') {
-      const entries = Object.entries(value as Record<string, unknown>)
+      const pairs = Object.entries(value as Record<string, unknown>)
         .filter(([, entryValue]): boolean => entryValue !== undefined)
-        .sort(([a], [b]): number => a.localeCompare(b));
-      return `{${entries.map(([k, v]): string => `${JSON.stringify(k)}:${DurableEventLog.canonicalizeJson(v)}`).join(',')}}`;
+        .sort(([a], [b]): number => a.localeCompare(b))
+        .map(([k, v]): string => JSON.stringify(k) + ':' + DurableEventLog.canonicalizeJson(v));
+      return '{' + pairs.join(',') + '}';
     }
     return JSON.stringify(value);
   }
 
   /**
-   * Coalesces concurrent live-tail `store.logRead()` calls targeting the same
-   * `(tenant, streamId, epoch, position, messageCid, canonicalFilters)` into
-   * one DB query while keeping native store filter semantics intact.
+   * Coalesces concurrent live-tail `read()` calls targeting the same
+   * `(tenant, wakeGeneration, streamId, epoch, position, messageCid, canonicalFilters)`
+   * into one native `store.logRead()` + `attachInitialWrites()` pass while
+   * keeping native store filter semantics intact.
    *
-   * Initial-write lookups are shared via `page.initialWrites` across all
-   * subscribers sharing that page, and each subscriber receives an isolated
-   * cloned `MessageEvent`. Including `cursor.messageCid` ensures a subscriber
-   * with a mismatched CID cannot poison healthy subscribers or bypass
-   * `message_mismatch` detection.
+   * Scoping by `wakeGeneration` guarantees that an in-flight snapshot started
+   * before a wake can never satisfy a drain triggered by that wake, and
+   * including `cursor.messageCid` ensures a mismatched subscriber cannot
+   * poison healthy subscribers or bypass `message_mismatch` detection.
    */
   private readCoalescedLivePage(
     tenant: string,
     cursor: ProgressToken,
     filters?: Filter[],
-  ): Promise<CoalescedLivePage> {
+  ): Promise<EventLogReadResult> {
+    const wakeGeneration = this.wakeGenerationByTenant.get(tenant) ?? 0;
     const filterKey = DurableEventLog.canonicalizeFilters(filters);
-    const key = `${tenant}\0${cursor.streamId}\0${cursor.epoch}\0${cursor.position}\0${cursor.messageCid ?? ''}\0${filterKey}`;
+    const key = `${tenant}\0${wakeGeneration}\0${cursor.streamId}\0${cursor.epoch}\0${cursor.position}\0${cursor.messageCid ?? ''}\0${filterKey}`;
     const existing = this.inFlightLiveReads.get(key);
     if (existing !== undefined) {
       return existing;
     }
 
-    const request = this.store.logRead(tenant, {
+    const request = this.read(tenant, {
       cursor,
       filters : filters !== undefined && filters.length > 0 ? filters : undefined,
       limit   : this.readLimit,
-    }).then((rawResult): CoalescedLivePage => ({
-      result: {
-        ...rawResult,
-        events: DurableEventLog.detachEntryEncodedData(rawResult.events),
-      },
-      initialWrites: new Map(),
-    }));
+    });
     const tracked = request.finally((): void => {
       if (this.inFlightLiveReads.get(key) === tracked) {
         this.inFlightLiveReads.delete(key);
@@ -603,26 +606,14 @@ export class DurableEventLog implements EventLog {
     }
   }
 
-  private async attachInitialWrites(
-    tenant: string,
-    entries: EventLogEntry[],
-    sharedInitialWrites?: Map<string, Promise<RecordsWriteMessage | undefined>>,
-    cloneEvents = false,
-  ): Promise<EventLogEntry[]> {
-    return Promise.all(entries.map(async (entry): Promise<EventLogEntry> => {
-      const attachedEvent = await this.attachInitialWrite(tenant, entry.event, sharedInitialWrites);
-      return {
-        ...entry,
-        event: cloneEvents ? structuredClone(attachedEvent) : attachedEvent,
-      };
-    }));
+  private async attachInitialWrites(tenant: string, entries: EventLogEntry[]): Promise<EventLogEntry[]> {
+    return Promise.all(entries.map(async (entry): Promise<EventLogEntry> => ({
+      ...entry,
+      event: await this.attachInitialWrite(tenant, entry.event),
+    })));
   }
 
-  private async attachInitialWrite(
-    tenant: string,
-    event: MessageEvent,
-    sharedInitialWrites?: Map<string, Promise<RecordsWriteMessage | undefined>>,
-  ): Promise<MessageEvent> {
+  private async attachInitialWrite(tenant: string, event: MessageEvent): Promise<MessageEvent> {
     if (event.initialWrite !== undefined || !await DurableEventLog.needsInitialWrite(event.message)) {
       return event;
     }
@@ -632,45 +623,14 @@ export class DurableEventLog implements EventLog {
       return event;
     }
 
-    const initialWrite = await this.lookupInitialWrite(tenant, recordId, sharedInitialWrites);
+    const { messages } = await this.store.query(tenant, [{ entryId: recordId }]);
+    const initialWrite = messages[0] as RecordsWriteMessage | undefined;
     if (initialWrite === undefined) {
       return event;
     }
 
-    return { ...event, initialWrite };
-  }
-
-  private lookupInitialWrite(
-    tenant: string,
-    recordId: string,
-    sharedInitialWrites?: Map<string, Promise<RecordsWriteMessage | undefined>>,
-  ): Promise<RecordsWriteMessage | undefined> {
-    const existing = sharedInitialWrites?.get(recordId);
-    if (existing !== undefined) {
-      return existing;
-    }
-
-    const lookup = this.store.query(tenant, [{ entryId: recordId }]).then(({ messages }): RecordsWriteMessage | undefined => {
-      const initialWrite = messages[0] as RecordsWriteMessage | undefined;
-      if (initialWrite === undefined) {
-        return undefined;
-      }
-      const { message } = Messages.detachEncodedData(initialWrite);
-      return message as RecordsWriteMessage;
-    });
-
-    if (sharedInitialWrites !== undefined) {
-      const tracked = lookup.catch((error): never => {
-        if (sharedInitialWrites.get(recordId) === tracked) {
-          sharedInitialWrites.delete(recordId);
-        }
-        throw error;
-      });
-      sharedInitialWrites.set(recordId, tracked);
-      return tracked;
-    }
-
-    return lookup;
+    const { message } = Messages.detachEncodedData(initialWrite);
+    return { ...event, initialWrite: message as RecordsWriteMessage };
   }
 
   private static async needsInitialWrite(message: GenericMessage): Promise<boolean> {

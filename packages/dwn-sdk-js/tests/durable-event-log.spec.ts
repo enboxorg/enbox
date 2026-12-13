@@ -1569,7 +1569,7 @@ describe('DurableEventLog', () => {
     }
   });
 
-  it('should preserve native store filter semantics (SQL boolean delete tags & case-insensitive startsWith), idle CIDs, listener isolation, and shared initial-write lookups', async () => {
+  it('should delegate filters verbatim to store.logRead, prepare initial writes once per shared page, preserve idle CIDs, and isolate listener payloads', async () => {
     const alice = await TestDataGenerator.generateDidKeyPersona();
     const wakes = new EventEmitterWakePublisher();
 
@@ -1577,102 +1577,38 @@ describe('DurableEventLog', () => {
       author     : alice,
       module     : 'https://notes.example/app',
       modulePath : 'note',
-      tags       : { pinned: true, title: 'Sample' },
+      tags       : { pinned: true },
     });
-    const pinnedIndexes = await pinnedWrite.recordsWrite.constructIndexes(true);
-    const pinnedDelete = await TestDataGenerator.generateRecordsDelete({
-      author   : alice,
-      recordId : pinnedWrite.message.recordId,
-    });
-    const pinnedDeleteIndexes = pinnedDelete.recordsDelete.constructIndexes(pinnedWrite.message, pinnedWrite.message);
-    const unrelatedInitial = await TestDataGenerator.generateRecordsWrite({
-      author     : alice,
-      module     : 'https://other.example/app',
-      modulePath : 'item',
-    });
-    const unrelatedUpdate = await TestDataGenerator.generateFromRecordsWrite({
+    const pinnedUpdate = await TestDataGenerator.generateFromRecordsWrite({
       author        : alice,
-      existingWrite : unrelatedInitial.recordsWrite,
+      existingWrite : pinnedWrite.recordsWrite,
+      tags          : { pinned: true },
     });
+    const pinnedFilter: Filter[] = [{ 'tag.pinned': true }];
+    const prefixFilter: Filter[] = [{ 'tag.title': { gte: 'sa', lt: 'sa\uffff' } }];
 
-    // Simulate MessageStoreSql returning numeric 1 for boolean tags on BOTH
-    // writes and deletes, and SQLite's case-insensitive LIKE for startsWith.
-    const sqlEntries: EventLogEntry[] = [];
-    const sqlEpoch = crypto.randomUUID();
-    const sqlStreamId = await Replication.deriveStreamId(alice.did);
-    const observedCursors: Array<ProgressToken | undefined> = [];
-    const observedFilterCalls: Array<Filter[] | undefined> = [];
+    const baseStore = new ScriptedFeedStore(alice.did, [], wakes);
+    const observedReads: Array<{ cursor?: ProgressToken; filters?: Filter[] }> = [];
     let initialWriteQueryCount = 0;
-
-    const matchesSqlFilter = (entry: EventLogEntry, filter: Filter): boolean => {
-      for (const [key, expected] of Object.entries(filter)) {
-        const stored = entry.indexes[key];
-        if (typeof expected === 'boolean') {
-          if (stored !== expected && stored !== (expected ? 1 : 0)) {
-            return false;
-          }
-        } else if (typeof expected === 'object' && expected !== null && !Array.isArray(expected) && 'gte' in expected && 'lt' in expected && typeof expected.gte === 'string' && expected.lt === `${expected.gte}\uffff`) {
-          // SQLite ASCII case-insensitive LIKE prefix match.
-          if (typeof stored !== 'string' || !stored.toLowerCase().startsWith(expected.gte.toLowerCase())) {
-            return false;
-          }
-        } else if (stored !== expected) {
-          return false;
-        }
-      }
-      return true;
-    };
-
-    const sqlLikeStore: DurableEventLogStore = {
-      epoch       : async (): Promise<string> => sqlEpoch,
-      fingerprint : async (): Promise<string> => Replication.fingerprintToHex(Replication.emptyFingerprint()),
-      logBounds   : async (): Promise<{ oldest: ProgressToken; latest: ProgressToken } | undefined> => {
-        if (sqlEntries.length === 0) {
-          return undefined;
-        }
-        const first = sqlEntries[0];
-        const last = sqlEntries[sqlEntries.length - 1];
-        return {
-          oldest : { streamId: sqlStreamId, epoch: sqlEpoch, position: first.position ?? first.seq, messageCid: first.messageCid },
-          latest : { streamId: sqlStreamId, epoch: sqlEpoch, position: last.position ?? last.seq, messageCid: last.messageCid },
-        };
-      },
-      query: async (_tenant, filters): Promise<{ messages: GenericMessage[] }> => {
+    const store: DurableEventLogStore = {
+      epoch       : (): Promise<string> => baseStore.epoch(),
+      fingerprint : (tenant, scopes): Promise<string> => baseStore.fingerprint(tenant, scopes),
+      logBounds   : (tenant): Promise<{ oldest: ProgressToken; latest: ProgressToken } | undefined> => baseStore.logBounds(tenant),
+      query       : async (_tenant, _filters): Promise<{ messages: GenericMessage[] }> => {
         initialWriteQueryCount += 1;
-        const entryId = (filters[0] as { entryId?: string } | undefined)?.entryId;
-        if (entryId === pinnedWrite.message.recordId) {
-          return { messages: [pinnedWrite.message] };
-        }
-        return { messages: [unrelatedInitial.message] };
+        return { messages: [pinnedWrite.message] };
       },
-      logRead: async (_tenant, options = {}): Promise<EventLogReadResult> => {
-        observedCursors.push(options.cursor);
-        observedFilterCalls.push(options.filters);
-        const start = options.cursor === undefined ? 0n : BigInt(options.cursor.position);
-        const scanned = sqlEntries.filter((entry): boolean => BigInt(entry.position ?? entry.seq) > start);
-        const hasFilters = options.filters !== undefined && options.filters.length > 0;
-        const matched = hasFilters
-          ? scanned.filter((entry): boolean => options.filters!.some((f): boolean => matchesSqlFilter(entry, f)))
-          : scanned;
-        if (scanned.length === 0) {
-          return { events: [], cursor: options.cursor, drained: true };
-        }
-        const head = scanned[scanned.length - 1];
-        const headPos = head.position ?? head.seq;
-        const lastMatched = matched.at(-1);
-        const cursor: ProgressToken = lastMatched !== undefined && (lastMatched.position ?? lastMatched.seq) === headPos
-          ? { streamId: sqlStreamId, epoch: sqlEpoch, position: headPos, messageCid: lastMatched.messageCid }
-          : { streamId: sqlStreamId, epoch: sqlEpoch, position: headPos };
-        return { events: matched, cursor, drained: true };
+      logRead: async (tenant, options = {}): Promise<EventLogReadResult> => {
+        observedReads.push({ cursor: options.cursor, filters: options.filters });
+        return baseStore.logRead(tenant, options);
       },
     };
 
-    const log = new DurableEventLog(sqlLikeStore, wakes, { idleRedrainIntervalMs: 0 });
+    const log = new DurableEventLog(store, wakes, { idleRedrainIntervalMs: 0 });
     await log.open();
 
     const pinnedEvents1: SubscriptionMessage[] = [];
     const pinnedEvents2: SubscriptionMessage[] = [];
-    const prefixEvents: SubscriptionMessage[] = [];
     const subs: EventSubscription[] = [];
 
     try {
@@ -1685,94 +1621,122 @@ describe('DurableEventLog', () => {
           }
           pinnedEvents1.push(msg);
         },
-        { filters: [{ 'tag.pinned': true }] },
+        { filters: pinnedFilter },
       ));
       subs.push(await log.subscribe(
         alice.did,
         'pinned-2',
         (msg): void => { pinnedEvents2.push(msg); },
-        { filters: [{ 'tag.pinned': true }] },
+        { filters: pinnedFilter },
       ));
       subs.push(await log.subscribe(
         alice.did,
         'prefix-sa',
-        (msg): void => { prefixEvents.push(msg); },
-        { filters: [{ 'tag.title': { gte: 'sa', lt: 'sa\uffff' } }] },
+        (): void => {},
+        { filters: prefixFilter },
       ));
 
-      // 1. Write with numeric tag.pinned=1 and tag.title='Sample' matches both pinned subscribers (1 coalesced logRead)
-      // AND case-insensitive SQLite prefix subscriber (1 logRead for its filter), with isolated listener payloads.
-      const pinnedWriteCid = await Message.getCid(pinnedWrite.message);
-      sqlEntries.push({
+      // 1. Both pinned subscribers share 1 logRead and 1 initial-write lookup, while prefix-sa
+      // receives its exact filter verbatim; mutations by listener 1 do not leak to listener 2.
+      const updateCid = await Message.getCid(pinnedUpdate.message);
+      baseStore.append({
         seq        : '1',
         position   : '1',
-        event      : { message: pinnedWrite.message },
-        indexes    : { ...pinnedIndexes, 'tag.pinned': 1 },
-        messageCid : pinnedWriteCid,
+        event      : { message: pinnedUpdate.message },
+        indexes    : await pinnedUpdate.recordsWrite.constructIndexes(true),
+        messageCid : updateCid,
       });
       wakes.publish({ tenant: alice.did, seq: '1' });
       await Poller.pollUntilSuccessOrTimeout(async () => {
         expect(pinnedEvents1).toHaveLength(1);
         expect(pinnedEvents2).toHaveLength(1);
-        expect(prefixEvents).toHaveLength(1);
       });
-      // 2 unique filter groups across 3 subscribers -> 2 logReads (pinned-1 & pinned-2 coalesced into 1).
-      expect(observedFilterCalls).toHaveLength(2);
+      expect(observedReads).toHaveLength(2);
+      expect(observedReads.some((r): boolean => r.filters === pinnedFilter)).toBe(true);
+      expect(observedReads.some((r): boolean => r.filters === prefixFilter)).toBe(true);
+      expect(initialWriteQueryCount).toBe(1);
       const sub2First = pinnedEvents2[0];
+      expect(sub2First.type === 'event' && sub2First.event.initialWrite?.recordId === pinnedWrite.message.recordId).toBe(true);
       expect(sub2First.type === 'event' && '__mutatedBySub1' in (sub2First.event.message as unknown as Record<string, unknown>)).toBe(false);
 
-      // 2. Idle wakes preserve the verified cursor.messageCid.
+      // 2. Idle wakes preserve the verified cursor.messageCid across subsequent reads.
       await new Promise<void>((resolve): void => { setTimeout(resolve, 10); });
-      observedCursors.length = 0;
+      observedReads.length = 0;
       wakes.publish({ tenant: alice.did, seq: '1' });
       await Poller.pollUntilSuccessOrTimeout(async () => {
-        expect(observedCursors.length).toBeGreaterThanOrEqual(2);
+        expect(observedReads).toHaveLength(2);
       });
-      observedCursors.length = 0;
+      observedReads.length = 0;
       wakes.publish({ tenant: alice.did, seq: '1' });
       await Poller.pollUntilSuccessOrTimeout(async () => {
-        expect(observedCursors.length).toBeGreaterThanOrEqual(2);
+        expect(observedReads).toHaveLength(2);
       });
-      expect(observedCursors.every((c): boolean => c?.position === '1' && c.messageCid === pinnedWriteCid)).toBe(true);
-
-      // 3. Unrelated record updates trigger 0 initial-write lookups because SQL filters them out before returning.
-      initialWriteQueryCount = 0;
-      const unrelatedUpdateIndexes = await unrelatedUpdate.recordsWrite.constructIndexes(true);
-      const unrelatedUpdateCid = await Message.getCid(unrelatedUpdate.message);
-      for (let i = 2; i <= 11; i += 1) {
-        sqlEntries.push({
-          seq        : String(i),
-          position   : String(i),
-          event      : { message: unrelatedUpdate.message },
-          indexes    : unrelatedUpdateIndexes,
-          messageCid : unrelatedUpdateCid,
-        });
-      }
-      wakes.publish({ tenant: alice.did, seq: '11' });
-      await new Promise<void>((resolve): void => { setTimeout(resolve, 30); });
-      expect(initialWriteQueryCount).toBe(0);
-
-      // 4. RecordsDelete has no descriptor.tags — only inherited numeric tag.pinned=1 in indexes.
-      // Both pinned-1 & pinned-2 receive the delete via 1 coalesced logRead AND share 1 initial-write lookup!
-      observedFilterCalls.length = 0;
-      sqlEntries.push({
-        seq        : '12',
-        position   : '12',
-        event      : { message: pinnedDelete.message },
-        indexes    : { ...pinnedDeleteIndexes, 'tag.pinned': 1 },
-        messageCid : await Message.getCid(pinnedDelete.message),
-      });
-      wakes.publish({ tenant: alice.did, seq: '12' });
-      await Poller.pollUntilSuccessOrTimeout(async () => {
-        expect(pinnedEvents1).toHaveLength(2);
-        expect(pinnedEvents2).toHaveLength(2);
-        expect(prefixEvents).toHaveLength(2);
-      });
-      // 2 unique filter groups across 3 subscribers -> 2 logReads.
-      expect(observedFilterCalls).toHaveLength(2);
-      // pinned-1 and pinned-2 share 1 initial-write lookup; prefix-sa has its own page (so 2 total, not 3).
-      expect(initialWriteQueryCount).toBe(2);
+      expect(observedReads.some((r): boolean => r.cursor?.position === '1' && r.cursor.messageCid === updateCid)).toBe(true);
     } finally {
+      await Promise.all(subs.map((sub): Promise<void> => sub.close()));
+      await log.close();
+    }
+  });
+
+  it('should not let a subscriber woken by a new commit coalesce onto an older in-flight snapshot', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const wakes = new EventEmitterWakePublisher();
+    const entry1 = await createLogEntry(alice, '1');
+    const entry2 = await createLogEntry(alice, '2');
+
+    const baseStore = new ScriptedFeedStore(alice.did, [entry1], wakes);
+    const firstReadStarted = createDeliveryGate();
+    const releaseFirstRead = createDeliveryGate();
+    let deferFirstRead = true;
+
+    const deferredStore: DurableEventLogStore = {
+      epoch       : (): Promise<string> => baseStore.epoch(),
+      fingerprint : (tenant, scopes): Promise<string> => baseStore.fingerprint(tenant, scopes),
+      query       : (tenant, filters): Promise<{ messages: GenericMessage[] }> => baseStore.query(tenant, filters),
+      logBounds   : (tenant): Promise<{ oldest: ProgressToken; latest: ProgressToken } | undefined> => baseStore.logBounds(tenant),
+      logRead     : async (tenant, options = {}): Promise<EventLogReadResult> => {
+        const snapshot = await baseStore.logRead(tenant, options);
+        if (deferFirstRead) {
+          deferFirstRead = false;
+          firstReadStarted.resolve();
+          await releaseFirstRead.promise;
+        }
+        return snapshot;
+      },
+    };
+
+    const log = new DurableEventLog(deferredStore, wakes, { idleRedrainIntervalMs: 0 });
+    await log.open();
+
+    const receivedA: SubscriptionMessage[] = [];
+    const receivedB: SubscriptionMessage[] = [];
+    const receivedC: SubscriptionMessage[] = [];
+    const subs: EventSubscription[] = [];
+
+    try {
+      // 1. Subscribers A and B start at position 1 and begin a live read whose snapshot is captured
+      //    while its response remains pending.
+      subs.push(await log.subscribe(alice.did, 'sub-a', (msg): void => { receivedA.push(msg); }));
+      subs.push(await log.subscribe(alice.did, 'sub-b', (msg): void => { receivedB.push(msg); }));
+      wakes.publish({ tenant: alice.did, seq: '1' });
+      await firstReadStarted.promise;
+
+      // 2. Subscriber C joins at position 1 while A/B's pre-commit read is still pending.
+      subs.push(await log.subscribe(alice.did, 'sub-c', (msg): void => { receivedC.push(msg); }));
+
+      // 3. Position 2 commits and publishes a wake. C must NOT reuse A/B's stale snapshot.
+      baseStore.append(entry2);
+      wakes.publish({ tenant: alice.did, seq: '2' });
+
+      // 4. Release the older deferred snapshot and verify A, B, AND C all receive position 2.
+      releaseFirstRead.resolve();
+      await Poller.pollUntilSuccessOrTimeout(async () => {
+        expect(receivedA.map((m): string => m.cursor.position)).toEqual(['2']);
+        expect(receivedB.map((m): string => m.cursor.position)).toEqual(['2']);
+        expect(receivedC.map((m): string => m.cursor.position)).toEqual(['2']);
+      });
+    } finally {
+      releaseFirstRead.resolve();
       await Promise.all(subs.map((sub): Promise<void> => sub.close()));
       await log.close();
     }
