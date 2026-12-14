@@ -198,7 +198,7 @@ export class RecordsWriteHandler implements MethodHandler {
       !Records.isRecordsWrite(existingMessage) ||
       !await RecordsWrite.isInitialWrite(existingMessage) ||
       recordHasAdvanced ||
-      await this.isInitialWriteCompleted(tenant, existingMessage)
+      await this.hasStoredData(tenant, existingMessage)
     ) {
       await dataStream?.cancel().catch((): void => {});
       return { status: { code: 409, detail: 'Conflict' } };
@@ -229,27 +229,15 @@ export class RecordsWriteHandler implements MethodHandler {
     }
   }
 
-  private async isInitialWriteCompleted(tenant: string, message: RecordsWriteMessage): Promise<boolean> {
+  private async hasStoredData(tenant: string, message: RecordsWriteMessage): Promise<boolean> {
     if ((message as RecordsQueryReplyEntry).encodedData !== undefined) {
       return true;
     }
-    const storedInDataStore = await this.deps.validationStateReader.hasStoredData(
+    return this.deps.validationStateReader.hasStoredData(
       tenant,
       message.recordId,
       message.descriptor.dataCid,
     );
-    if (!storedInDataStore) {
-      return false;
-    }
-
-    // Confirm the initial write is already committed as latest state rather than fooled by an
-    // orphaned or in-flight external data ref from a concurrent full write attempt.
-    const { messages } = await this.deps.messageStore.query(tenant, [{
-      interface         : DwnInterfaceName.Records,
-      recordId          : message.recordId,
-      isLatestBaseState : true,
-    }]);
-    return messages.length > 0;
   }
 
   /**

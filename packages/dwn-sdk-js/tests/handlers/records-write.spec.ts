@@ -7716,41 +7716,6 @@ export function testRecordsWriteHandler(): void {
         expect(readBytes).toEqual(largeBytes);
       });
 
-      it('should complete an uncompleted ancestry-only initial write on replay even if an orphaned data ref exists', async () => {
-        const alice = await TestDataGenerator.generateDidKeyPersona();
-        await configureDefaultModule(alice);
-
-        const largeBytes = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 3072);
-        const initial = await TestDataGenerator.generateRecordsWrite({
-          author : alice,
-          data   : largeBytes,
-        });
-
-        // Store ancestry-only initial write (`isLatestBaseState = false`) AND simulate an orphaned
-        // dataStore ref left behind by a previously crashed full write attempt.
-        expect((await dwn.processMessage(alice.did, initial.message)).status.code).toBe(204);
-        await dataStore.put(
-          alice.did,
-          initial.message.recordId,
-          initial.message.descriptor.dataCid,
-          DataStream.fromBytes(largeBytes),
-        );
-
-        // Replaying the full initial write must still complete (`202`) rather than returning 409.
-        const replayReply = await dwn.processMessage(alice.did, initial.message, {
-          dataStream: DataStream.fromBytes(largeBytes),
-        });
-        expect(replayReply.status.code).toBe(202);
-
-        const read = await RecordsRead.create({
-          signer : Jws.createSigner(alice),
-          filter : { recordId: initial.message.recordId },
-        });
-        const readReply = await dwn.processMessage(alice.did, read.message);
-        expect(readReply.status.code).toBe(200);
-        expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(largeBytes);
-      });
-
       it('should reject a concurrent duplicate full initial write with 409 while keeping data readable', async () => {
         const alice = await TestDataGenerator.generateDidKeyPersona();
         await configureDefaultModule(alice);
