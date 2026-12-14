@@ -43,7 +43,7 @@ export { RecordsCount } from './interfaces/records-count.js';
 export type { RecordsCountOptions } from './interfaces/records-count.js';
 export { RecordsQuery } from './interfaces/records-query.js';
 export type { RecordsQueryOptions } from './interfaces/records-query.js';
-export type { DataStore, DataStorePutResult, DataStoreGetResult } from './types/data-store.js';
+export type { DataStore, DataStoreDeleteOptions, DataStoreGetResult, DataStorePutOptions, DataStorePutResult } from './types/data-store.js';
 export type { ResumableTaskStore, ManagedResumableTask } from './types/resumable-task-store.js';
 export { DataStream } from './utils/data-stream.js';
 export { getGrantKeyDeliveryScopes, grantKeyScopeCoversDeliveredScope, isGrantKeyEligibleRecordsScope, isGrantKeyRecordsScope } from './utils/grant-key-coverage.js';

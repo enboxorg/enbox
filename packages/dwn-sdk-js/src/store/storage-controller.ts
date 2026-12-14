@@ -202,8 +202,16 @@ export class StorageController {
   }
 
   /**
-   * Deletes the data referenced by the given message if needed.
-   * @param message The message to check if the data it references should be deleted.
+   * Deletes the data referenced by the given displaced message if needed.
+   *
+   * When the `DataStore` supports version-owned references (`associate`), each committed
+   * `RecordsWrite` owns its own reference keyed by `ownerId = messageCid`, so cleanup
+   * removes ONLY the displaced message's owner reference — never colliding with a newer
+   * version (even if that newer version reuses the exact same `dataCid` in an A → B → A
+   * sequence). Legacy stores without `associate` fall back to skipping deletes when the
+   * newest message shares the same `dataCid`.
+   *
+   * @param message The displaced message whose data reference should be released.
    */
   private static async deleteFromDataStoreIfNeeded(
     dataStore: DataStore,
@@ -223,12 +231,20 @@ export class StorageController {
       return;
     }
 
-    // We must still keep the data if the newest message still references the same data.
+    const supportsOwnerRefs = typeof dataStore.associate === 'function';
+    if (supportsOwnerRefs) {
+      const displacedMessageCid = await Message.getCid(recordsWriteMessage);
+      await dataStore.delete(tenant, recordsWriteMessage.recordId, recordsWriteMessage.descriptor.dataCid, {
+        ownerId: displacedMessageCid,
+      });
+      return;
+    }
+
+    // Legacy unscoped DataStore fallback: keep the shared tuple if the newest message still references the same data.
     if (recordsWriteMessage.descriptor.dataCid === (newestMessage as RecordsWriteMessage).descriptor.dataCid) {
       return;
     }
 
-    // Else we delete the data from the data store.
     await dataStore.delete(tenant, recordsWriteMessage.recordId, recordsWriteMessage.descriptor.dataCid);
   }
 
@@ -306,9 +322,18 @@ export class StorageController {
     //          a. sync has yet to write the latest `RecordsWrite`; or
     //          b. `recordMessages` maybe an incomplete page of results if the caller uses the paging in its query
     // Calling dataStore.delete() is a no-op if the data is not found, so we are safe to call it redundantly.
-    const recordsWrites = recordMessages.filter((message) => message.descriptor.method === DwnMethodName.Write);
-    const newestRecordsWrite = (await Message.getNewestMessage(recordsWrites)) as RecordsWriteMessage;
-    await dataStore.delete(tenant, newestRecordsWrite.recordId, newestRecordsWrite.descriptor.dataCid);
+    const recordsWrites = recordMessages.filter((message) => message.descriptor.method === DwnMethodName.Write) as RecordsWriteMessage[];
+    if (typeof dataStore.associate === 'function') {
+      for (const write of recordsWrites) {
+        if (write.descriptor.dataSize > DwnConstant.maxDataSizeAllowedToBeEncoded) {
+          const writeCid = await Message.getCid(write);
+          await dataStore.delete(tenant, write.recordId, write.descriptor.dataCid, { ownerId: writeCid });
+        }
+      }
+    } else if (recordsWrites.length > 0) {
+      const newestRecordsWrite = (await Message.getNewestMessage(recordsWrites)) as RecordsWriteMessage;
+      await dataStore.delete(tenant, newestRecordsWrite.recordId, newestRecordsWrite.descriptor.dataCid);
+    }
 
     const messageCids = await Promise.all(recordMessages.map((message) => Message.getCid(message)));
 

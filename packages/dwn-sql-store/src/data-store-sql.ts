@@ -1,7 +1,13 @@
 import type { Dialect } from './dialect/dialect.js';
 import type { DwnDatabaseType } from './types.js';
 import type { ImportResult } from 'ipfs-unixfs-importer';
-import type { DataStore, DataStoreGetResult, DataStorePutResult } from '@enbox/dwn-sdk-js';
+import type {
+  DataStore,
+  DataStoreDeleteOptions,
+  DataStoreGetResult,
+  DataStorePutOptions,
+  DataStorePutResult,
+} from '@enbox/dwn-sdk-js';
 
 import * as DataRefs from './utils/data-refs.js';
 import { BlockstoreSql } from './blockstore-sql.js';
@@ -10,6 +16,7 @@ import { DataStream } from '@enbox/dwn-sdk-js';
 import { drainReadableStream } from './utils/stream.js';
 import { exporter } from 'ipfs-unixfs-exporter';
 import { importer } from 'ipfs-unixfs-importer';
+import { isDuplicateKeyError } from './utils/duplicate-key-error.js';
 import { Kysely, sql } from 'kysely';
 
 /**
@@ -81,10 +88,17 @@ export class DataStoreSql implements DataStore {
     recordId: string,
     dataCid: string,
     dataStream: ReadableStream<Uint8Array>,
+    options?: DataStorePutOptions,
   ): Promise<DataStorePutResult> {
     const db = this.#getDb('put');
 
-    const existingDataSize = await DataRefs.getDataRefSize(db, { tenant, recordId, dataCid });
+    if (options?.staged === true) {
+      return this.#putStaged(db, tenant, recordId, dataCid, dataStream);
+    }
+
+    const ownerId = options?.ownerId ?? '';
+
+    const existingDataSize = await DataRefs.getDataRefSize(db, { tenant, recordId, dataCid, ownerId });
     if (existingDataSize !== undefined) {
       // Drain the stream — caller expects it to be consumed.
       await drainReadableStream(dataStream);
@@ -129,7 +143,23 @@ export class DataStoreSql implements DataStore {
       dataSize = Number(dataDagRoot.unixfs?.fileSize() ?? dataDagRoot.size);
     }
 
-    dataSize = await DataRefs.insertDataRef(db, { tenant, recordId, dataCid }, dataSize);
+    dataSize = await DataRefs.insertDataRef(db, { tenant, recordId, dataCid, ownerId }, dataSize);
+    return { dataSize };
+  }
+
+  public async associate(
+    tenant: string,
+    recordId: string,
+    dataCid: string,
+    ownerId: string,
+  ): Promise<DataStorePutResult | undefined> {
+    const db = this.#getDb('associate');
+    const existingSize = await DataRefs.getDataRefSize(db, { tenant, recordId, dataCid });
+    if (existingSize === undefined) {
+      return undefined;
+    }
+
+    const dataSize = await DataRefs.insertDataRef(db, { tenant, recordId, dataCid, ownerId }, existingSize);
     return { dataSize };
   }
 
@@ -137,10 +167,11 @@ export class DataStoreSql implements DataStore {
     tenant: string,
     recordId: string,
     dataCid: string,
+    options?: DataStoreDeleteOptions,
   ): Promise<void> {
     const db = this.#getDb('delete');
 
-    await DataRefs.deleteDataRef(db, { tenant, recordId, dataCid });
+    await DataRefs.deleteDataRef(db, { tenant, recordId, dataCid, ownerId: options?.ownerId });
 
     // Garbage-collect blocks if no more refs point to this dataCid.
     if (!await DataRefs.hasAnyDataRef(db, dataCid)) {
@@ -159,6 +190,84 @@ export class DataStoreSql implements DataStore {
   }
 
   // ─── Private helpers ────────────────────────────────────────────────
+
+  /**
+   * Stages an unverified upload into an isolated `stagingRootCid` (`stg:<32 hex>`, <= 60 chars)
+   * so corrupt or mismatched uploads never overwrite live `dataBlocks` or touch `dataRefs`.
+   */
+  async #putStaged(
+    db: Kysely<DwnDatabaseType>,
+    tenant: string,
+    recordId: string,
+    dataCid: string,
+    dataStream: ReadableStream<Uint8Array>,
+  ): Promise<DataStorePutResult> {
+    const stagingRootCid = `stg:${crypto.randomUUID().replace(/-/g, '')}`;
+    const stagingBlockstore = new BlockstoreSql(db, stagingRootCid);
+
+    let dataSize: number;
+    try {
+      const asyncDataBlocks = importer(
+        [{ content: DataStream.asAsyncIterable(dataStream) }],
+        stagingBlockstore,
+        { cidVersion: 1 },
+      );
+
+      let dataDagRoot!: ImportResult;
+      for await (dataDagRoot of asyncDataBlocks) { ; }
+
+      dataSize = Number(dataDagRoot.unixfs?.fileSize() ?? dataDagRoot.size);
+    } catch (error) {
+      await stagingBlockstore.clear().catch((): void => {});
+      throw error;
+    }
+
+    let finalized = false;
+    return {
+      dataSize,
+      commit: async (commitOwnerId: string): Promise<void> => {
+        if (finalized) {
+          return;
+        }
+        finalized = true;
+        try {
+          const stagedBlocks = await db
+            .selectFrom('dataBlocks')
+            .select(['blockCid', 'data'])
+            .where('rootDataCid', '=', stagingRootCid)
+            .execute();
+
+          for (const blockRow of stagedBlocks) {
+            try {
+              await db
+                .insertInto('dataBlocks')
+                .values({
+                  rootDataCid : dataCid,
+                  blockCid    : blockRow.blockCid,
+                  data        : blockRow.data,
+                })
+                .execute();
+            } catch (error: unknown) {
+              if (!isDuplicateKeyError(error)) {
+                throw error;
+              }
+            }
+          }
+
+          await DataRefs.insertDataRef(db, { tenant, recordId, dataCid, ownerId: commitOwnerId }, dataSize);
+        } finally {
+          await stagingBlockstore.clear().catch((): void => {});
+        }
+      },
+      abort: async (): Promise<void> => {
+        if (finalized) {
+          return;
+        }
+        finalized = true;
+        await stagingBlockstore.clear();
+      },
+    };
+  }
 
   /**
    * Returns the open database instance, or throws if not yet opened.

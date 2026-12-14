@@ -7,19 +7,25 @@ export type DataRefKey = {
   tenant: string;
   recordId: string;
   dataCid: string;
+  ownerId?: string;
 };
 
 export async function getDataRefSize(
   db: Kysely<DwnDatabaseType>,
-  { tenant, recordId, dataCid }: DataRefKey,
+  { tenant, recordId, dataCid, ownerId }: DataRefKey,
 ): Promise<number | undefined> {
-  const ref = await db
+  let query = db
     .selectFrom('dataRefs')
     .select('dataSize')
     .where('tenant', '=', tenant)
     .where('recordId', '=', recordId)
-    .where('dataCid', '=', dataCid)
-    .executeTakeFirst();
+    .where('dataCid', '=', dataCid);
+
+  if (ownerId !== undefined) {
+    query = query.where('ownerId', '=', ownerId);
+  }
+
+  const ref = await query.executeTakeFirst();
 
   return ref === undefined ? undefined : Number(ref.dataSize);
 }
@@ -42,10 +48,17 @@ export async function insertDataRef(
   key: DataRefKey,
   dataSize: number,
 ): Promise<number> {
+  const ownerId = key.ownerId ?? '';
   try {
     await db
       .insertInto('dataRefs')
-      .values({ ...key, dataSize })
+      .values({
+        tenant   : key.tenant,
+        recordId : key.recordId,
+        dataCid  : key.dataCid,
+        ownerId,
+        dataSize,
+      })
       .execute();
 
     return dataSize;
@@ -54,7 +67,7 @@ export async function insertDataRef(
       throw error;
     }
 
-    const racedDataSize = await getDataRefSize(db, key);
+    const racedDataSize = await getDataRefSize(db, { ...key, ownerId });
     if (racedDataSize === undefined) {
       throw error;
     }
@@ -65,14 +78,19 @@ export async function insertDataRef(
 
 export async function deleteDataRef(
   db: Kysely<DwnDatabaseType>,
-  { tenant, recordId, dataCid }: DataRefKey,
+  { tenant, recordId, dataCid, ownerId }: DataRefKey,
 ): Promise<void> {
-  await db
+  let query = db
     .deleteFrom('dataRefs')
     .where('tenant', '=', tenant)
     .where('recordId', '=', recordId)
-    .where('dataCid', '=', dataCid)
-    .execute();
+    .where('dataCid', '=', dataCid);
+
+  if (ownerId !== undefined) {
+    query = query.where('ownerId', '=', ownerId);
+  }
+
+  await query.execute();
 }
 
 export async function hasAnyDataRef(

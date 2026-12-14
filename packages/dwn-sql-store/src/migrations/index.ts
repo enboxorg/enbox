@@ -1,6 +1,7 @@
 import type { DwnMigrationFactory } from '../migration-provider.js';
 
 import { migration001InitialSchema } from './001-initial-schema.js';
+import { migration002DataRefsOwner } from './002-data-refs-owner.js';
 
 /**
  * All DWN store migrations in sequential order.
@@ -16,4 +17,5 @@ import { migration001InitialSchema } from './001-initial-schema.js';
  */
 export const allDwnMigrations: ReadonlyArray<readonly [name: string, factory: DwnMigrationFactory]> = [
   ['001-initial-schema', migration001InitialSchema],
+  ['002-data-refs-owner', migration002DataRefsOwner],
 ];

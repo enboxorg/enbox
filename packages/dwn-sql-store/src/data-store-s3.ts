@@ -2,7 +2,13 @@ import type * as AwsClientS3 from '@aws-sdk/client-s3';
 import type * as AwsLibStorage from '@aws-sdk/lib-storage';
 import type { Dialect } from './dialect/dialect.js';
 import type { DwnDatabaseType } from './types.js';
-import type { DataStore, DataStoreGetResult, DataStorePutResult } from '@enbox/dwn-sdk-js';
+import type {
+  DataStore,
+  DataStoreDeleteOptions,
+  DataStoreGetResult,
+  DataStorePutOptions,
+  DataStorePutResult,
+} from '@enbox/dwn-sdk-js';
 
 import * as DataRefs from './utils/data-refs.js';
 import { createRequire } from 'node:module';
@@ -16,6 +22,7 @@ const DEFAULT_QUEUE_SIZE = 4;
 const require = createRequire(import.meta.url);
 
 type AwsS3Modules = {
+  CopyObjectCommand : typeof AwsClientS3.CopyObjectCommand;
   DeleteObjectCommand : typeof AwsClientS3.DeleteObjectCommand;
   DeleteObjectsCommand : typeof AwsClientS3.DeleteObjectsCommand;
   GetObjectCommand : typeof AwsClientS3.GetObjectCommand;
@@ -36,6 +43,7 @@ function loadAwsS3Modules(): AwsS3Modules {
     const libStorage = require('@aws-sdk/lib-storage') as typeof AwsLibStorage;
 
     awsS3Modules = {
+      CopyObjectCommand    : clientS3.CopyObjectCommand,
       DeleteObjectCommand  : clientS3.DeleteObjectCommand,
       DeleteObjectsCommand : clientS3.DeleteObjectsCommand,
       GetObjectCommand     : clientS3.GetObjectCommand,
@@ -146,10 +154,64 @@ export class DataStoreS3 implements DataStore {
     recordId: string,
     dataCid: string,
     dataStream: ReadableStream<Uint8Array>,
+    options?: DataStorePutOptions,
   ): Promise<DataStorePutResult> {
     const db = this.#getDb('put');
 
-    const existingDataSize = await DataRefs.getDataRefSize(db, { tenant, recordId, dataCid });
+    if (options?.staged === true) {
+      const stagingKey = `staging/${dataCid}/${crypto.randomUUID()}`;
+      let dataSize: number;
+      try {
+        dataSize = await this.#uploadToS3(stagingKey, dataStream);
+      } catch (error) {
+        await this.#s3.send(new this.#aws.DeleteObjectCommand({
+          Bucket : this.#bucket,
+          Key    : stagingKey,
+        })).catch((): void => {});
+        throw error;
+      }
+
+      let finalized = false;
+      return {
+        dataSize,
+        commit: async (commitOwnerId: string): Promise<void> => {
+          if (finalized) {
+            return;
+          }
+          finalized = true;
+          try {
+            const alreadyStored = await DataRefs.hasAnyDataRef(db, dataCid);
+            if (!alreadyStored) {
+              await this.#s3.send(new this.#aws.CopyObjectCommand({
+                Bucket     : this.#bucket,
+                Key        : dataCid,
+                CopySource : `${this.#bucket}/${stagingKey}`,
+              }));
+            }
+            await DataRefs.insertDataRef(db, { tenant, recordId, dataCid, ownerId: commitOwnerId }, dataSize);
+          } finally {
+            await this.#s3.send(new this.#aws.DeleteObjectCommand({
+              Bucket : this.#bucket,
+              Key    : stagingKey,
+            })).catch((): void => {});
+          }
+        },
+        abort: async (): Promise<void> => {
+          if (finalized) {
+            return;
+          }
+          finalized = true;
+          await this.#s3.send(new this.#aws.DeleteObjectCommand({
+            Bucket : this.#bucket,
+            Key    : stagingKey,
+          })).catch((): void => {});
+        },
+      };
+    }
+
+    const ownerId = options?.ownerId ?? '';
+
+    const existingDataSize = await DataRefs.getDataRefSize(db, { tenant, recordId, dataCid, ownerId });
     if (existingDataSize !== undefined) {
       await drainReadableStream(dataStream);
       return { dataSize: existingDataSize };
@@ -169,7 +231,22 @@ export class DataStoreS3 implements DataStore {
       dataSize = otherDataSize;
     }
 
-    dataSize = await DataRefs.insertDataRef(db, { tenant, recordId, dataCid }, dataSize);
+    dataSize = await DataRefs.insertDataRef(db, { tenant, recordId, dataCid, ownerId }, dataSize);
+    return { dataSize };
+  }
+
+  public async associate(
+    tenant: string,
+    recordId: string,
+    dataCid: string,
+    ownerId: string,
+  ): Promise<DataStorePutResult | undefined> {
+    const db = this.#getDb('associate');
+    const existingSize = await DataRefs.getDataRefSize(db, { tenant, recordId, dataCid });
+    if (existingSize === undefined) {
+      return undefined;
+    }
+    const dataSize = await DataRefs.insertDataRef(db, { tenant, recordId, dataCid, ownerId }, existingSize);
     return { dataSize };
   }
 
@@ -177,10 +254,11 @@ export class DataStoreS3 implements DataStore {
     tenant: string,
     recordId: string,
     dataCid: string,
+    options?: DataStoreDeleteOptions,
   ): Promise<void> {
     const db = this.#getDb('delete');
 
-    await DataRefs.deleteDataRef(db, { tenant, recordId, dataCid });
+    await DataRefs.deleteDataRef(db, { tenant, recordId, dataCid, ownerId: options?.ownerId });
 
     // Garbage-collect the S3 object if no more refs point to this dataCid.
     if (!await DataRefs.hasAnyDataRef(db, dataCid)) {
