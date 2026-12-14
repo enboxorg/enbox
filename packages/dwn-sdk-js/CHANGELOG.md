@@ -1,5 +1,13 @@
 # @enbox/dwn-sdk-js
 
+## 0.4.35
+
+### Patch Changes
+
+- [#1920](https://github.com/enboxorg/enbox/pull/1920) [`3565251`](https://github.com/enboxorg/enbox/commit/3565251a7401b282178f9a71851ca5182683bcea) Thanks [@LiranCohen](https://github.com/LiranCohen)! - perf(dwn-sdk-js): index `DurableEventLog` subscriptions by tenant and coalesce concurrent live wake reads
+
+- [#1919](https://github.com/enboxorg/enbox/pull/1919) [`a82e113`](https://github.com/enboxorg/enbox/commit/a82e113bf85bf1e0ed8c998ae7d71b42922fe746) Thanks [@LiranCohen](https://github.com/LiranCohen)! - feat(dwn-sdk-js): expose public `Dwn.resumeTasks()`, `skipResumeOnOpen`, and optional `WakePublisher.flush()`
+
 ## 0.4.34
 
 ### Patch Changes

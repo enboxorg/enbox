@@ -1,5 +1,13 @@
 # @enbox/dwn-clients
 
+## 0.4.43
+
+### Patch Changes
+
+- [#1921](https://github.com/enboxorg/enbox/pull/1921) [`0ae95f0`](https://github.com/enboxorg/enbox/commit/0ae95f0cefebab4a9ac591da16dcaf4453bab198) Thanks [@LiranCohen](https://github.com/LiranCohen)! - feat(dwn-clients,auth): preserve extensible `ServerInfo` metadata and support `customRegistrationHandlers` on `RegistrationOptions`
+- Updated dependencies [[`3565251`](https://github.com/enboxorg/enbox/commit/3565251a7401b282178f9a71851ca5182683bcea), [`a82e113`](https://github.com/enboxorg/enbox/commit/a82e113bf85bf1e0ed8c998ae7d71b42922fe746)]:
+  - @enbox/dwn-sdk-js@0.4.35
+
 ## 0.4.42
 
 ### Patch Changes
