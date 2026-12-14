@@ -80,6 +80,9 @@ const DRAIN_RETRY_DELAY_MS = 100;
  */
 export class DurableEventLog implements EventLog {
   private readonly subscriptions: Map<string, DurableSubscription> = new Map();
+  private readonly subscriptionsByTenant: Map<string, Set<DurableSubscription>> = new Map();
+  private readonly wakeGenerationByTenant: Map<string, number> = new Map();
+  private readonly inFlightLiveReads: Map<string, Promise<EventLogReadResult>> = new Map();
   private readonly readLimit: number;
   private readonly idleRedrainIntervalMs: number;
   private readonly errorHandler: (error: unknown) => void;
@@ -87,6 +90,7 @@ export class DurableEventLog implements EventLog {
   private idleRedrainTimer?: ReturnType<typeof setInterval>;
   private isOpen: boolean = false;
   private closeGeneration: number = 0;
+  private nextWakeGeneration: number = 0;
 
   public constructor(
     private readonly store: DurableEventLogStore,
@@ -130,6 +134,9 @@ export class DurableEventLog implements EventLog {
       this.closeSubscription(subscription);
     }
     this.subscriptions.clear();
+    this.subscriptionsByTenant.clear();
+    this.wakeGenerationByTenant.clear();
+    this.inFlightLiveReads.clear();
     this.isOpen = false;
   }
 
@@ -168,16 +175,7 @@ export class DurableEventLog implements EventLog {
       liveReady        : options.cursor === undefined,
       redrainRequested : false,
     };
-    const previousSubscription = this.subscriptions.get(id);
-    if (previousSubscription !== undefined) {
-      this.closeSubscription(previousSubscription);
-    }
-    this.subscriptions.set(id, subscription);
-    if (signal !== undefined) {
-      const onAbort = (): void => this.closeSubscription(subscription);
-      signal.addEventListener('abort', onAbort, { once: true });
-      subscription.unsubscribeAbort = (): void => signal.removeEventListener('abort', onAbort);
-    }
+    this.registerSubscription(subscription);
 
     if (options.cursor !== undefined) {
       try {
@@ -219,6 +217,14 @@ export class DurableEventLog implements EventLog {
     if (this.subscriptions.get(subscription.id) === subscription) {
       this.subscriptions.delete(subscription.id);
     }
+    const tenantSet = this.subscriptionsByTenant.get(subscription.tenant);
+    if (tenantSet !== undefined) {
+      tenantSet.delete(subscription);
+      if (tenantSet.size === 0) {
+        this.subscriptionsByTenant.delete(subscription.tenant);
+        this.wakeGenerationByTenant.delete(subscription.tenant);
+      }
+    }
   }
 
   private async getInitialCursor(tenant: string, cursor: ProgressToken | undefined, streamId: string): Promise<ProgressToken> {
@@ -230,9 +236,22 @@ export class DurableEventLog implements EventLog {
     return bounds?.latest ?? { streamId, epoch: await this.store.epoch(), position: '0' };
   }
 
+  private bumpWakeGeneration(tenant: string): void {
+    this.wakeGenerationByTenant.set(tenant, ++this.nextWakeGeneration);
+  }
+
   private handleWake(wake: Wake): void {
-    for (const subscription of this.subscriptions.values()) {
-      if (subscription.tenant !== wake.tenant || subscription.closed) {
+    const tenantSubscriptions = this.subscriptionsByTenant.get(wake.tenant);
+    if (tenantSubscriptions === undefined) {
+      return;
+    }
+
+    // Advance the tenant's wake generation before scheduling drains so no drain
+    // triggered by this wake can coalesce onto an in-flight snapshot taken earlier.
+    this.bumpWakeGeneration(wake.tenant);
+
+    for (const subscription of tenantSubscriptions) {
+      if (subscription.closed) {
         continue;
       }
 
@@ -241,6 +260,9 @@ export class DurableEventLog implements EventLog {
   }
 
   private redrainAll(): void {
+    for (const tenant of this.subscriptionsByTenant.keys()) {
+      this.bumpWakeGeneration(tenant);
+    }
     for (const subscription of this.subscriptions.values()) {
       if (subscription.closed) {
         continue;
@@ -394,18 +416,131 @@ export class DurableEventLog implements EventLog {
     }
   }
 
+  private registerSubscription(subscription: DurableSubscription): void {
+    const previousSubscription = this.subscriptions.get(subscription.id);
+    if (previousSubscription !== undefined) {
+      this.closeSubscription(previousSubscription);
+    }
+    this.subscriptions.set(subscription.id, subscription);
+
+    let tenantSet = this.subscriptionsByTenant.get(subscription.tenant);
+    if (tenantSet === undefined) {
+      tenantSet = new Set();
+      this.subscriptionsByTenant.set(subscription.tenant, tenantSet);
+      // Assign a fresh monotonic generation so reconnecting after a full tenant
+      // disconnect can never collide with a lingering in-flight read.
+      this.bumpWakeGeneration(subscription.tenant);
+    }
+    tenantSet.add(subscription);
+
+    const { signal } = subscription;
+    if (signal !== undefined) {
+      const onAbort = (): void => this.closeSubscription(subscription);
+      signal.addEventListener('abort', onAbort, { once: true });
+      subscription.unsubscribeAbort = (): void => signal.removeEventListener('abort', onAbort);
+    }
+  }
+
   /** Read a page and fence any generation change that occurred within the read itself. */
-  private async readSubscriptionPage(subscription: DurableSubscription, cursor: ProgressToken): Promise<EventLogReadResult> {
+  private async readSubscriptionPage(
+    subscription: DurableSubscription,
+    cursor: ProgressToken,
+    coalesceLiveRead = false,
+  ): Promise<EventLogReadResult> {
     const { streamId, epoch } = cursor;
-    const result = await executeUnlessAborted(this.read(subscription.tenant, {
-      cursor,
-      filters : subscription.filters,
-      limit   : this.readLimit,
-    }), subscription.signal);
+    const tenantSubCount = this.subscriptionsByTenant.get(subscription.tenant)?.size ?? 0;
+
+    let result: EventLogReadResult;
+    if (coalesceLiveRead && tenantSubCount > 1) {
+      const sharedResult = await executeUnlessAborted(
+        this.readCoalescedLivePage(subscription.tenant, cursor, subscription.filters),
+        subscription.signal,
+      );
+      result = {
+        ...sharedResult,
+        events: sharedResult.events.map((entry): EventLogEntry => ({
+          ...entry,
+          event: structuredClone(entry.event),
+        })),
+      };
+    } else {
+      result = await executeUnlessAborted(this.read(subscription.tenant, {
+        cursor,
+        filters : subscription.filters,
+        limit   : this.readLimit,
+      }), subscription.signal);
+    }
+
     if (result.cursor !== undefined && (result.cursor.streamId !== streamId || result.cursor.epoch !== epoch)) {
       throw new DwnError(DwnErrorCode.EventLogProgressGap, 'progress token gap: stream domain changed during a subscription read');
     }
     return result;
+  }
+
+  /**
+   * Produces a deterministic cache key for a subscription's filter list so
+   * equivalent filters (regardless of object property insertion order) coalesce
+   * onto the same native `store.logRead()` query without changing store filter
+   * semantics.
+   */
+  private static canonicalizeFilters(filters?: Filter[]): string {
+    if (filters === undefined || filters.length === 0) {
+      return '';
+    }
+    return DurableEventLog.canonicalizeJson(filters);
+  }
+
+  private static canonicalizeJson(value: unknown): string {
+    if (Array.isArray(value)) {
+      const items = value.map((item): string => DurableEventLog.canonicalizeJson(item));
+      return '[' + items.join(',') + ']';
+    }
+    if (value !== null && typeof value === 'object') {
+      const pairs = Object.entries(value as Record<string, unknown>)
+        .filter(([, entryValue]): boolean => entryValue !== undefined)
+        .sort(([a], [b]): number => a.localeCompare(b))
+        .map(([k, v]): string => JSON.stringify(k) + ':' + DurableEventLog.canonicalizeJson(v));
+      return '{' + pairs.join(',') + '}';
+    }
+    return JSON.stringify(value);
+  }
+
+  /**
+   * Coalesces concurrent live-tail `read()` calls targeting the same
+   * `(tenant, wakeGeneration, streamId, epoch, position, messageCid, canonicalFilters)`
+   * into one native `store.logRead()` + `attachInitialWrites()` pass while
+   * keeping native store filter semantics intact.
+   *
+   * Scoping by `wakeGeneration` guarantees that an in-flight snapshot started
+   * before a wake can never satisfy a drain triggered by that wake, and
+   * including `cursor.messageCid` ensures a mismatched subscriber cannot
+   * poison healthy subscribers or bypass `message_mismatch` detection.
+   */
+  private readCoalescedLivePage(
+    tenant: string,
+    cursor: ProgressToken,
+    filters?: Filter[],
+  ): Promise<EventLogReadResult> {
+    const wakeGeneration = this.wakeGenerationByTenant.get(tenant) ?? 0;
+    const filterKey = DurableEventLog.canonicalizeFilters(filters);
+    const key = `${tenant}\0${wakeGeneration}\0${cursor.streamId}\0${cursor.epoch}\0${cursor.position}\0${cursor.messageCid ?? ''}\0${filterKey}`;
+    const existing = this.inFlightLiveReads.get(key);
+    if (existing !== undefined) {
+      return existing;
+    }
+
+    const request = this.read(tenant, {
+      cursor,
+      filters : filters !== undefined && filters.length > 0 ? filters : undefined,
+      limit   : this.readLimit,
+    });
+    const tracked = request.finally((): void => {
+      if (this.inFlightLiveReads.get(key) === tracked) {
+        this.inFlightLiveReads.delete(key);
+      }
+    });
+    this.inFlightLiveReads.set(key, tracked);
+    return tracked;
   }
 
   private async drainOnce(subscription: DurableSubscription): Promise<void> {
@@ -415,7 +550,7 @@ export class DurableEventLog implements EventLog {
       }
 
       const readCursor = subscription.cursor;
-      const result = await this.readSubscriptionPage(subscription, readCursor);
+      const result = await this.readSubscriptionPage(subscription, readCursor, true);
 
       for (const entry of result.events) {
         const cursor = await this.deliverEntry(subscription, entry, result.cursor ?? readCursor);
@@ -476,15 +611,10 @@ export class DurableEventLog implements EventLog {
   }
 
   private async attachInitialWrites(tenant: string, entries: EventLogEntry[]): Promise<EventLogEntry[]> {
-    const result: EventLogEntry[] = [];
-    for (const entry of entries) {
-      result.push({
-        ...entry,
-        event: await this.attachInitialWrite(tenant, entry.event),
-      });
-    }
-
-    return result;
+    return Promise.all(entries.map(async (entry): Promise<EventLogEntry> => ({
+      ...entry,
+      event: await this.attachInitialWrite(tenant, entry.event),
+    })));
   }
 
   private async attachInitialWrite(tenant: string, event: MessageEvent): Promise<MessageEvent> {

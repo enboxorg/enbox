@@ -25,6 +25,7 @@ import { MessageStoreLevel } from '../src/store/message-store-level.js';
 import { Poller } from './utils/poller.js';
 import { Replication } from '../src/utils/replication.js';
 import { TestDataGenerator } from './utils/test-data-generator.js';
+import { assertValidSubtreeFilters, FilterUtility } from '../src/utils/filter.js';
 import { DwnError, DwnErrorCode } from '../src/core/dwn-error.js';
 
 type StoredRecord = GenerateRecordsWriteOutput & {
@@ -114,14 +115,32 @@ class ScriptedFeedStore implements DurableEventLogStore {
       this.wakePublisher.publish({ tenant: this.tenant, seq: ScriptedFeedStore.getPosition(entry) });
     }
 
-    const events = this.entries
-      .filter(entry => BigInt(ScriptedFeedStore.getPosition(entry)) > cursorPosition)
-      .slice(0, limit);
+    const hasFilters = options.filters !== undefined && options.filters.length > 0;
+    if (hasFilters) {
+      assertValidSubtreeFilters(options.filters!);
+    }
+
+    const scanned = this.entries
+      .filter(entry => BigInt(ScriptedFeedStore.getPosition(entry)) > cursorPosition);
+    const allMatched = hasFilters
+      ? scanned.filter(entry => FilterUtility.matchAnyFilter(entry.indexes, options.filters!))
+      : scanned;
+    const events = allMatched.slice(0, limit);
     const lastEvent = events.at(-1);
-    const resultCursor = lastEvent === undefined
-      ? options.cursor
-      : await this.createToken(ScriptedFeedStore.getPosition(lastEvent), lastEvent.messageCid);
-    const drained = BigInt(resultCursor?.position ?? options.cursor?.position ?? '0') >= this.getHeadPosition();
+    const currentHead = this.getHeadPosition();
+    let resultCursor: ProgressToken | undefined;
+    if (scanned.length === 0) {
+      resultCursor = options.cursor;
+    } else if (allMatched.length > limit && lastEvent !== undefined) {
+      resultCursor = await this.createToken(ScriptedFeedStore.getPosition(lastEvent), lastEvent.messageCid);
+    } else {
+      const headStr = currentHead.toString();
+      const headCid = lastEvent !== undefined && ScriptedFeedStore.getPosition(lastEvent) === headStr
+        ? lastEvent.messageCid
+        : undefined;
+      resultCursor = await this.createToken(headStr, headCid);
+    }
+    const drained = BigInt(resultCursor?.position ?? options.cursor?.position ?? '0') >= currentHead;
 
     return { events, cursor: resultCursor, drained };
   }
@@ -1298,6 +1317,484 @@ describe('DurableEventLog', () => {
     expect(result.events[0].event.message).toEqual(update.message);
     expect(result.events[0].event.initialWrite).toBeUndefined();
     await scriptedLog.close();
+  });
+
+  it('should coalesce concurrent live wake reads across 100 subscribers by canonical filter into O(unique filters) logReads', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const bob = await TestDataGenerator.generateDidKeyPersona();
+    const localWakePublisher = new EventEmitterWakePublisher();
+
+    const firstRecord = await TestDataGenerator.generateRecordsWrite({
+      author     : alice,
+      module     : 'https://social.example/feed',
+      modulePath : 'post',
+    });
+    const secondRecord = await TestDataGenerator.generateRecordsWrite({
+      author     : alice,
+      module     : 'https://social.example/other',
+      modulePath : 'note',
+    });
+    const entry1: EventLogEntry = {
+      seq        : '1',
+      position   : '1',
+      event      : { message: firstRecord.message },
+      indexes    : await firstRecord.recordsWrite.constructIndexes(true),
+      messageCid : await Message.getCid(firstRecord.message),
+    };
+    const entry2: EventLogEntry = {
+      seq        : '2',
+      position   : '2',
+      event      : { message: secondRecord.message },
+      indexes    : await secondRecord.recordsWrite.constructIndexes(true),
+      messageCid : await Message.getCid(secondRecord.message),
+    };
+
+    const scriptedStore = new ScriptedFeedStore(alice.did, [], localWakePublisher);
+    const scriptedLog = new DurableEventLog(scriptedStore, localWakePublisher, { idleRedrainIntervalMs: 0 });
+    await scriptedLog.open();
+
+    const subscriptions: EventSubscription[] = [];
+    const postReceived: SubscriptionMessage[][] = [];
+    const noteReceived: SubscriptionMessage[][] = [];
+    const allReceived: SubscriptionMessage[][] = [];
+
+    try {
+      for (let i = 0; i < 40; i += 1) {
+        const bucket: SubscriptionMessage[] = [];
+        postReceived.push(bucket);
+        // Alternate key insertion order to verify canonical filter coalescing.
+        const filter = i % 2 === 0
+          ? { module: 'https://social.example/feed', modulePath: 'post' }
+          : { modulePath: 'post', module: 'https://social.example/feed' };
+        subscriptions.push(await scriptedLog.subscribe(
+          alice.did,
+          `post-sub-${i}`,
+          (msg): void => { bucket.push(msg); },
+          { filters: [filter] },
+        ));
+      }
+      for (let i = 0; i < 30; i += 1) {
+        const bucket: SubscriptionMessage[] = [];
+        noteReceived.push(bucket);
+        subscriptions.push(await scriptedLog.subscribe(
+          alice.did,
+          `note-sub-${i}`,
+          (msg): void => { bucket.push(msg); },
+          { filters: [{ module: 'https://social.example/other' }] },
+        ));
+      }
+      for (let i = 0; i < 30; i += 1) {
+        const bucket: SubscriptionMessage[] = [];
+        allReceived.push(bucket);
+        subscriptions.push(await scriptedLog.subscribe(
+          alice.did,
+          `all-sub-${i}`,
+          (msg): void => { bucket.push(msg); },
+        ));
+      }
+
+      // Wakes for an unsubscribed tenant must not trigger any store reads.
+      localWakePublisher.publish({ tenant: bob.did, seq: '1' });
+      await new Promise<void>((resolve): void => { setTimeout(resolve, 10); });
+      expect(scriptedStore.readCount).toBe(0);
+
+      // Commit entry1 -> 3 coalesced logReads across 100 subscribers (1 per unique filter group: feed, other, unfiltered).
+      scriptedStore.append(entry1);
+      localWakePublisher.publish({ tenant: alice.did, seq: '1' });
+      await Poller.pollUntilSuccessOrTimeout(async () => {
+        expect(postReceived.every((bucket): boolean => bucket.length === 1)).toBe(true);
+        expect(allReceived.every((bucket): boolean => bucket.length === 1)).toBe(true);
+      });
+      expect(noteReceived.every((bucket): boolean => bucket.length === 0)).toBe(true);
+      expect(scriptedStore.readCount).toBe(3);
+
+      // Commit entry2 -> 3 more coalesced logReads (6 total across 200 subscriber wakes).
+      scriptedStore.append(entry2);
+      localWakePublisher.publish({ tenant: alice.did, seq: '2' });
+      await Poller.pollUntilSuccessOrTimeout(async () => {
+        expect(noteReceived.every((bucket): boolean => bucket.length === 1)).toBe(true);
+        expect(allReceived.every((bucket): boolean => bucket.length === 2)).toBe(true);
+      });
+      expect(postReceived.every((bucket): boolean => bucket.length === 1)).toBe(true);
+      expect(scriptedStore.readCount).toBe(6);
+    } finally {
+      await Promise.all(subscriptions.map((sub): Promise<void> => sub.close()));
+      await scriptedLog.close();
+    }
+  });
+
+  it('should isolate coalesced reads by cursor.messageCid, strip unmatched CIDs, and validate subtree filters', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const localWakePublisher = new EventEmitterWakePublisher();
+
+    const feedRecord = await TestDataGenerator.generateRecordsWrite({
+      author     : alice,
+      module     : 'https://social.example/feed',
+      modulePath : 'post',
+    });
+    const otherRecord = await TestDataGenerator.generateRecordsWrite({
+      author     : alice,
+      module     : 'https://social.example/other',
+      modulePath : 'note',
+    });
+    const entry1: EventLogEntry = {
+      seq        : '1',
+      position   : '1',
+      event      : { message: feedRecord.message },
+      indexes    : await feedRecord.recordsWrite.constructIndexes(true),
+      messageCid : await Message.getCid(feedRecord.message),
+    };
+    const entry2: EventLogEntry = {
+      seq        : '2',
+      position   : '2',
+      event      : { message: otherRecord.message },
+      indexes    : await otherRecord.recordsWrite.constructIndexes(true),
+      messageCid : await Message.getCid(otherRecord.message),
+    };
+
+    const baseStore = new ScriptedFeedStore(alice.did, [entry1], localWakePublisher);
+    let boundsOverrideCid: string | undefined;
+    let rejectCid: string | undefined;
+    const validatingStore: DurableEventLogStore = {
+      epoch       : (): Promise<string> => baseStore.epoch(),
+      fingerprint : (tenant, scopes): Promise<string> => baseStore.fingerprint(tenant, scopes),
+      query       : (tenant, filters): Promise<{ messages: GenericMessage[] }> => baseStore.query(tenant, filters),
+      logBounds   : async (tenant): Promise<{ oldest: ProgressToken; latest: ProgressToken } | undefined> => {
+        const bounds = await baseStore.logBounds(tenant);
+        if (bounds !== undefined && boundsOverrideCid !== undefined) {
+          return { ...bounds, latest: { ...bounds.latest, messageCid: boundsOverrideCid } };
+        }
+        return bounds;
+      },
+      logRead: async (tenant, options = {}): Promise<EventLogReadResult> => {
+        if (rejectCid !== undefined && options.cursor?.messageCid === rejectCid) {
+          throw new DwnError(DwnErrorCode.EventLogProgressGap, 'progress token gap: message_mismatch');
+        }
+        return baseStore.logRead(tenant, options);
+      },
+    };
+
+    const drainErrors: unknown[] = [];
+    const scriptedLog = new DurableEventLog(validatingStore, localWakePublisher, {
+      idleRedrainIntervalMs : 0,
+      errorHandler          : (err): void => { drainErrors.push(err); },
+    });
+    await scriptedLog.open();
+
+    const healthyEvents: SubscriptionMessage[] = [];
+    const mismatchedEvents: SubscriptionMessage[] = [];
+    const badFilterEvents: SubscriptionMessage[] = [];
+    const subscriptions: EventSubscription[] = [];
+
+    try {
+      // 1. Filtered subscriber that does not match entry1 must not copy entry1.messageCid into its cursor.
+      const stripWakes = new EventEmitterWakePublisher();
+      const emptyBaseStore = new ScriptedFeedStore(alice.did, [], stripWakes);
+      const secondWakeCursors: Array<ProgressToken | undefined> = [];
+      const stripTestStore: DurableEventLogStore = {
+        epoch       : (): Promise<string> => emptyBaseStore.epoch(),
+        fingerprint : (tenant, scopes): Promise<string> => emptyBaseStore.fingerprint(tenant, scopes),
+        query       : (tenant, filters): Promise<{ messages: GenericMessage[] }> => emptyBaseStore.query(tenant, filters),
+        logBounds   : (tenant): Promise<{ oldest: ProgressToken; latest: ProgressToken } | undefined> => emptyBaseStore.logBounds(tenant),
+        logRead     : async (tenant, options = {}): Promise<EventLogReadResult> => {
+          secondWakeCursors.push(options.cursor);
+          return emptyBaseStore.logRead(tenant, options);
+        },
+      };
+      const stripLog = new DurableEventLog(stripTestStore, stripWakes, { idleRedrainIntervalMs: 0 });
+      await stripLog.open();
+      try {
+        const subBEvents: SubscriptionMessage[] = [];
+        const subA = await stripLog.subscribe(alice.did, 'sub-a', (): void => {}, { filters: [{ module: 'https://social.example/other' }] });
+        const subB = await stripLog.subscribe(alice.did, 'sub-b', (msg): void => { subBEvents.push(msg); });
+        emptyBaseStore.append(entry1);
+        stripWakes.publish({ tenant: alice.did, seq: '1' });
+        await Poller.pollUntilSuccessOrTimeout(async () => {
+          expect(subBEvents).toHaveLength(1);
+        });
+        await new Promise<void>((resolve): void => { setTimeout(resolve, 10); });
+        secondWakeCursors.length = 0;
+
+        emptyBaseStore.append(entry2);
+        stripWakes.publish({ tenant: alice.did, seq: '2' });
+        await Poller.pollUntilSuccessOrTimeout(async () => {
+          expect(subBEvents).toHaveLength(2);
+          expect(secondWakeCursors).toHaveLength(2);
+        });
+        // sub-a did not match entry1, so its cursor at position 1 must omit entry1.messageCid.
+        expect(secondWakeCursors.some((c): boolean => c?.position === '1' && c.messageCid === undefined)).toBe(true);
+        expect(secondWakeCursors.some((c): boolean => c?.position === '1' && c.messageCid === entry1.messageCid)).toBe(true);
+        await subA.close();
+        await subB.close();
+      } finally {
+        await stripLog.close();
+      }
+
+      // 2. Register mismatched-cid BEFORE healthy-live so mismatched-cid initiates its read first;
+      // its message_mismatch ProgressGap must fail ONLY mismatched-cid, never poisoning healthy-live.
+      boundsOverrideCid = 'cid-stale-divergent';
+      subscriptions.push(await scriptedLog.subscribe(
+        alice.did,
+        'mismatched-cid',
+        (msg): void => { mismatchedEvents.push(msg); },
+      ));
+      boundsOverrideCid = undefined;
+      subscriptions.push(await scriptedLog.subscribe(
+        alice.did,
+        'healthy-live',
+        (msg): void => { healthyEvents.push(msg); },
+      ));
+      // 3. Invalid subtree filter must still reject with TypeError on coalesced multi-subscriber reads.
+      subscriptions.push(await scriptedLog.subscribe(
+        alice.did,
+        'bad-subtree-filter',
+        (msg): void => { badFilterEvents.push(msg); },
+        { filters: [{ author: { subtree: 'invalid' } as never }] },
+      ));
+
+      rejectCid = 'cid-stale-divergent';
+      baseStore.append(entry2);
+      localWakePublisher.publish({ tenant: alice.did, seq: '2' });
+
+      await Poller.pollUntilSuccessOrTimeout(async () => {
+        expect(healthyEvents.some((m): boolean => m.type === 'event' && m.messageCid === entry2.messageCid)).toBe(true);
+        expect(mismatchedEvents.some((m): boolean => m.type === 'error' && m.error.code === 'ProgressGap')).toBe(true);
+        expect(drainErrors.some((err): boolean => err instanceof TypeError)).toBe(true);
+      });
+      expect(healthyEvents.some((m): boolean => m.type === 'error')).toBe(false);
+      expect(badFilterEvents).toHaveLength(0);
+    } finally {
+      await Promise.all(subscriptions.map((sub): Promise<void> => sub.close()));
+      await scriptedLog.close();
+    }
+  });
+
+  it('should delegate filters verbatim to store.logRead, prepare initial writes once per shared page, preserve idle CIDs, and isolate listener payloads', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const wakes = new EventEmitterWakePublisher();
+
+    const pinnedWrite = await TestDataGenerator.generateRecordsWrite({
+      author     : alice,
+      module     : 'https://notes.example/app',
+      modulePath : 'note',
+      tags       : { pinned: true },
+    });
+    const pinnedUpdate = await TestDataGenerator.generateFromRecordsWrite({
+      author        : alice,
+      existingWrite : pinnedWrite.recordsWrite,
+      tags          : { pinned: true },
+    });
+    const pinnedFilter: Filter[] = [{ 'tag.pinned': true }];
+    const prefixFilter: Filter[] = [{ 'tag.title': { gte: 'sa', lt: 'sa\uffff' } }];
+
+    const baseStore = new ScriptedFeedStore(alice.did, [], wakes);
+    const observedReads: Array<{ cursor?: ProgressToken; filters?: Filter[] }> = [];
+    let initialWriteQueryCount = 0;
+    const store: DurableEventLogStore = {
+      epoch       : (): Promise<string> => baseStore.epoch(),
+      fingerprint : (tenant, scopes): Promise<string> => baseStore.fingerprint(tenant, scopes),
+      logBounds   : (tenant): Promise<{ oldest: ProgressToken; latest: ProgressToken } | undefined> => baseStore.logBounds(tenant),
+      query       : async (_tenant, _filters): Promise<{ messages: GenericMessage[] }> => {
+        initialWriteQueryCount += 1;
+        return { messages: [pinnedWrite.message] };
+      },
+      logRead: async (tenant, options = {}): Promise<EventLogReadResult> => {
+        observedReads.push({ cursor: options.cursor, filters: options.filters });
+        return baseStore.logRead(tenant, options);
+      },
+    };
+
+    const log = new DurableEventLog(store, wakes, { idleRedrainIntervalMs: 0 });
+    await log.open();
+
+    const pinnedEvents1: SubscriptionMessage[] = [];
+    const pinnedEvents2: SubscriptionMessage[] = [];
+    const subs: EventSubscription[] = [];
+
+    try {
+      subs.push(await log.subscribe(
+        alice.did,
+        'pinned-1',
+        (msg): void => {
+          if (msg.type === 'event') {
+            (msg.event.message as unknown as Record<string, unknown>).__mutatedBySub1 = true;
+          }
+          pinnedEvents1.push(msg);
+        },
+        { filters: pinnedFilter },
+      ));
+      subs.push(await log.subscribe(
+        alice.did,
+        'pinned-2',
+        (msg): void => { pinnedEvents2.push(msg); },
+        { filters: pinnedFilter },
+      ));
+      subs.push(await log.subscribe(
+        alice.did,
+        'prefix-sa',
+        (): void => {},
+        { filters: prefixFilter },
+      ));
+
+      // 1. Both pinned subscribers share 1 logRead and 1 initial-write lookup, while prefix-sa
+      // receives its exact filter verbatim; mutations by listener 1 do not leak to listener 2.
+      const updateCid = await Message.getCid(pinnedUpdate.message);
+      baseStore.append({
+        seq        : '1',
+        position   : '1',
+        event      : { message: pinnedUpdate.message },
+        indexes    : await pinnedUpdate.recordsWrite.constructIndexes(true),
+        messageCid : updateCid,
+      });
+      wakes.publish({ tenant: alice.did, seq: '1' });
+      await Poller.pollUntilSuccessOrTimeout(async () => {
+        expect(pinnedEvents1).toHaveLength(1);
+        expect(pinnedEvents2).toHaveLength(1);
+      });
+      expect(observedReads).toHaveLength(2);
+      expect(observedReads.some((r): boolean => r.filters === pinnedFilter)).toBe(true);
+      expect(observedReads.some((r): boolean => r.filters === prefixFilter)).toBe(true);
+      expect(initialWriteQueryCount).toBe(1);
+      const sub2First = pinnedEvents2[0];
+      expect(sub2First.type === 'event' && sub2First.event.initialWrite?.recordId === pinnedWrite.message.recordId).toBe(true);
+      expect(sub2First.type === 'event' && '__mutatedBySub1' in (sub2First.event.message as unknown as Record<string, unknown>)).toBe(false);
+
+      // 2. Idle wakes preserve the verified cursor.messageCid across subsequent reads.
+      await new Promise<void>((resolve): void => { setTimeout(resolve, 10); });
+      observedReads.length = 0;
+      wakes.publish({ tenant: alice.did, seq: '1' });
+      await Poller.pollUntilSuccessOrTimeout(async () => {
+        expect(observedReads).toHaveLength(2);
+      });
+      observedReads.length = 0;
+      wakes.publish({ tenant: alice.did, seq: '1' });
+      await Poller.pollUntilSuccessOrTimeout(async () => {
+        expect(observedReads).toHaveLength(2);
+      });
+      expect(observedReads.some((r): boolean => r.cursor?.position === '1' && r.cursor.messageCid === updateCid)).toBe(true);
+    } finally {
+      await Promise.all(subs.map((sub): Promise<void> => sub.close()));
+      await log.close();
+    }
+  });
+
+  function createDeferredFirstReadStore(baseStore: ScriptedFeedStore): {
+    store: DurableEventLogStore;
+    firstReadStarted: ReturnType<typeof createDeliveryGate>;
+    releaseFirstRead: ReturnType<typeof createDeliveryGate>;
+  } {
+    const firstReadStarted = createDeliveryGate();
+    const releaseFirstRead = createDeliveryGate();
+    let deferFirstRead = true;
+
+    const store: DurableEventLogStore = {
+      epoch       : (): Promise<string> => baseStore.epoch(),
+      fingerprint : (tenant, scopes): Promise<string> => baseStore.fingerprint(tenant, scopes),
+      query       : (tenant, filters): Promise<{ messages: GenericMessage[] }> => baseStore.query(tenant, filters),
+      logBounds   : (tenant): Promise<{ oldest: ProgressToken; latest: ProgressToken } | undefined> => baseStore.logBounds(tenant),
+      logRead     : async (tenant, options = {}): Promise<EventLogReadResult> => {
+        const snapshot = await baseStore.logRead(tenant, options);
+        if (deferFirstRead) {
+          deferFirstRead = false;
+          firstReadStarted.resolve();
+          await releaseFirstRead.promise;
+        }
+        return snapshot;
+      },
+    };
+
+    return { store, firstReadStarted, releaseFirstRead };
+  }
+
+  it('should not let a subscriber woken by a new commit coalesce onto an older in-flight snapshot', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const wakes = new EventEmitterWakePublisher();
+    const entry1 = await createLogEntry(alice, '1');
+    const entry2 = await createLogEntry(alice, '2');
+
+    const baseStore = new ScriptedFeedStore(alice.did, [entry1], wakes);
+    const { store: deferredStore, firstReadStarted, releaseFirstRead } = createDeferredFirstReadStore(baseStore);
+
+    const log = new DurableEventLog(deferredStore, wakes, { idleRedrainIntervalMs: 0 });
+    await log.open();
+
+    const receivedA: SubscriptionMessage[] = [];
+    const receivedB: SubscriptionMessage[] = [];
+    const receivedC: SubscriptionMessage[] = [];
+    const subs: EventSubscription[] = [];
+
+    try {
+      // 1. Subscribers A and B start at position 1 and begin a live read whose snapshot is captured
+      //    while its response remains pending.
+      subs.push(await log.subscribe(alice.did, 'sub-a', (msg): void => { receivedA.push(msg); }));
+      subs.push(await log.subscribe(alice.did, 'sub-b', (msg): void => { receivedB.push(msg); }));
+      wakes.publish({ tenant: alice.did, seq: '1' });
+      await firstReadStarted.promise;
+
+      // 2. Subscriber C joins at position 1 while A/B's pre-commit read is still pending.
+      subs.push(await log.subscribe(alice.did, 'sub-c', (msg): void => { receivedC.push(msg); }));
+
+      // 3. Position 2 commits and publishes a wake. C must NOT reuse A/B's stale snapshot.
+      baseStore.append(entry2);
+      wakes.publish({ tenant: alice.did, seq: '2' });
+
+      // 4. Release the older deferred snapshot and verify A, B, AND C all receive position 2.
+      releaseFirstRead.resolve();
+      await Poller.pollUntilSuccessOrTimeout(async () => {
+        expect(receivedA.map((m): string => m.cursor.position)).toEqual(['2']);
+        expect(receivedB.map((m): string => m.cursor.position)).toEqual(['2']);
+        expect(receivedC.map((m): string => m.cursor.position)).toEqual(['2']);
+      });
+    } finally {
+      releaseFirstRead.resolve();
+      await Promise.all(subs.map((sub): Promise<void> => sub.close()));
+      await log.close();
+    }
+  });
+
+  it('should not reuse an older in-flight snapshot after all subscribers for a tenant disconnect and reconnect', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const wakes = new EventEmitterWakePublisher();
+    const entry1 = await createLogEntry(alice, '1');
+    const entry2 = await createLogEntry(alice, '2');
+
+    const baseStore = new ScriptedFeedStore(alice.did, [entry1], wakes);
+    const { store: deferredStore, firstReadStarted, releaseFirstRead } = createDeferredFirstReadStore(baseStore);
+
+    const log = new DurableEventLog(deferredStore, wakes, { idleRedrainIntervalMs: 0 });
+    await log.open();
+
+    const receivedC: SubscriptionMessage[] = [];
+    const receivedD: SubscriptionMessage[] = [];
+    const activeSubs: EventSubscription[] = [];
+
+    try {
+      // 1. A and B start a deferred live read at position 1.
+      const subA = await log.subscribe(alice.did, 'sub-a', (): void => {});
+      const subB = await log.subscribe(alice.did, 'sub-b', (): void => {});
+      wakes.publish({ tenant: alice.did, seq: '1' });
+      await firstReadStarted.promise;
+
+      // 2. Both disconnect while their in-flight read is still pending, clearing tenant map state.
+      await subA.close();
+      await subB.close();
+
+      // 3. C and D subscribe at position 1, then position 2 commits and publishes a wake.
+      activeSubs.push(await log.subscribe(alice.did, 'sub-c', (msg): void => { receivedC.push(msg); }));
+      activeSubs.push(await log.subscribe(alice.did, 'sub-d', (msg): void => { receivedD.push(msg); }));
+      baseStore.append(entry2);
+      wakes.publish({ tenant: alice.did, seq: '2' });
+
+      // 4. C and D must both receive position 2 without reusing A/B's stale read.
+      await Poller.pollUntilSuccessOrTimeout(async () => {
+        expect(receivedC.map((m): string => m.cursor.position)).toEqual(['2']);
+        expect(receivedD.map((m): string => m.cursor.position)).toEqual(['2']);
+      });
+    } finally {
+      releaseFirstRead.resolve();
+      await Promise.all(activeSubs.map((sub): Promise<void> => sub.close()));
+      await log.close();
+    }
   });
 
   async function storeRecord(author: Persona): Promise<StoredRecord> {
