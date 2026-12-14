@@ -1,5 +1,17 @@
 # @enbox/browser
 
+## 0.3.96
+
+### Patch Changes
+
+- Updated dependencies [[`0ae95f0`](https://github.com/enboxorg/enbox/commit/0ae95f0cefebab4a9ac591da16dcaf4453bab198), [`3565251`](https://github.com/enboxorg/enbox/commit/3565251a7401b282178f9a71851ca5182683bcea), [`a82e113`](https://github.com/enboxorg/enbox/commit/a82e113bf85bf1e0ed8c998ae7d71b42922fe746)]:
+  - @enbox/auth@0.6.105
+  - @enbox/dwn-sdk-js@0.4.35
+  - @enbox/agent@0.8.57
+  - @enbox/api@0.6.101
+  - @enbox/connect@0.1.32
+  - @enbox/modules@0.2.129
+
 ## 0.3.95
 
 ### Patch Changes

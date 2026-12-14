@@ -1,5 +1,12 @@
 # @enbox/connect
 
+## 0.1.32
+
+### Patch Changes
+
+- Updated dependencies [[`3565251`](https://github.com/enboxorg/enbox/commit/3565251a7401b282178f9a71851ca5182683bcea), [`a82e113`](https://github.com/enboxorg/enbox/commit/a82e113bf85bf1e0ed8c998ae7d71b42922fe746)]:
+  - @enbox/dwn-sdk-js@0.4.35
+
 ## 0.1.31
 
 ### Patch Changes

@@ -1,5 +1,17 @@
 # @enbox/dwn-server
 
+## 0.1.51
+
+### Patch Changes
+
+- [#1922](https://github.com/enboxorg/enbox/pull/1922) [`9c10851`](https://github.com/enboxorg/enbox/commit/9c1085116469c7d6f1db2eae9f3c739373e20305) Thanks [@LiranCohen](https://github.com/LiranCohen)! - feat(dwn-server): export `createServerDatabase` and server migrations, accept shared `serverDatabase`, `skipServerMigrations`, `eventBus`, and `registerProcessHandlers`, and await `eventBus.flush()` before HTTP responses
+
+- [#1923](https://github.com/enboxorg/enbox/pull/1923) [`d0083fc`](https://github.com/enboxorg/enbox/commit/d0083fcfcf7e233d04165081b87d0bbc2f8380b7) Thanks [@LiranCohen](https://github.com/LiranCohen)! - feat(dwn-server): add native `writePolicyGate`, `serverInfoAugmenter`, `registrationHandler`, `customRouteHandler`, and `metricsAuthHandler` extension hooks
+- Updated dependencies [[`0ae95f0`](https://github.com/enboxorg/enbox/commit/0ae95f0cefebab4a9ac591da16dcaf4453bab198), [`3565251`](https://github.com/enboxorg/enbox/commit/3565251a7401b282178f9a71851ca5182683bcea), [`a82e113`](https://github.com/enboxorg/enbox/commit/a82e113bf85bf1e0ed8c998ae7d71b42922fe746)]:
+  - @enbox/dwn-clients@0.4.43
+  - @enbox/dwn-sdk-js@0.4.35
+  - @enbox/dwn-sql-store@0.0.60
+
 ## 0.1.50
 
 ### Patch Changes

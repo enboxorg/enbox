@@ -1,5 +1,13 @@
 # @enbox/local-node
 
+## 0.0.43
+
+### Patch Changes
+
+- Updated dependencies [[`9c10851`](https://github.com/enboxorg/enbox/commit/9c1085116469c7d6f1db2eae9f3c739373e20305), [`d0083fc`](https://github.com/enboxorg/enbox/commit/d0083fcfcf7e233d04165081b87d0bbc2f8380b7)]:
+  - @enbox/dwn-server@0.1.51
+  - @enbox/agent@0.8.57
+
 ## 0.0.42
 
 ### Patch Changes
