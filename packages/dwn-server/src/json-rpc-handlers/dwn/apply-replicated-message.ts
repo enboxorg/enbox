@@ -7,7 +7,7 @@ import { invokeMessageProcessedHooks } from './message-processed-hooks.js';
 import { requestDataBytesTotal } from '../../metrics.js';
 import { createJsonRpcErrorResponse, createJsonRpcSuccessResponse, JsonRpcErrorCodes } from '@enbox/dwn-clients';
 import { DataStream, DwnError, DwnErrorCode, DwnInterfaceName, DwnMethodName, Encoder, Message, Records, RecordsWrite } from '@enbox/dwn-sdk-js';
-import { enforceQuota, enforceTenantRateLimit, validateInboundDwnMessageTransport } from './inbound-message.js';
+import { enforceQuota, enforceTenantRateLimit, enforceWritePolicyGate, validateInboundDwnMessageTransport } from './inbound-message.js';
 
 /** `stored` adds no body bytes; it does not imply that the write is queryable. */
 type StoredReplayState = 'stored' | 'completable' | 'not-stored' | 'superseded';
@@ -98,6 +98,7 @@ export const handleDwnApplyReplicatedMessage: JsonRpcHandler = async (
       hasInboundData,
       storedReplayState,
       message,
+      requestId,
       target,
     });
     if (quotaResult !== undefined) {
@@ -291,16 +292,29 @@ async function enforceApplyReplicatedMessageQuota({
   hasInboundData,
   storedReplayState,
   message,
+  requestId,
   target,
 }: {
   context: Parameters<JsonRpcHandler>[1];
   hasInboundData: boolean;
   storedReplayState: StoredReplayState;
   message: GenericMessage;
+  requestId: Parameters<typeof createJsonRpcErrorResponse>[0];
   target: string;
 }): Promise<ReturnType<typeof validateInboundDwnMessageTransport>> {
   if (storedReplayState === 'stored' || storedReplayState === 'superseded') {
     return undefined;
+  }
+
+  const writePolicyResult = await enforceWritePolicyGate({
+    context,
+    message,
+    requestId,
+    target,
+    declaredDataSizeOverride: hasInboundData ? undefined : 0,
+  });
+  if (writePolicyResult !== undefined) {
+    return writePolicyResult;
   }
 
   if (
