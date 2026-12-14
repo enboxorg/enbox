@@ -93,6 +93,8 @@ export type {
   ConnectionState,
   ConnectionStatus,
   ConnectionStatusGrant,
+  CustomDwnRegistrationHandler,
+  CustomDwnRegistrationParams,
   DisconnectOptions,
   DwnTenantRegistrationFailure,
   DwnTenantRegistrationOptions,

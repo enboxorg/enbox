@@ -67,6 +67,7 @@ import { STORAGE_KEYS } from './types.js';
 import { validateConnectResultGrants } from './connect/validate-grants.js';
 import { vaultConnect } from './connect/vault.js';
 import { walletConnect } from './connect/wallet.js';
+import { abortPendingRegistrations, clearRegistrationCredentials, registerDwnTenants } from './registration.js';
 import { applyIdentitySyncScope, deriveActiveSyncScope, ensureVaultReady, finalizeDelegateSession, finalizeSession, getOwnerSyncModuleRootsForSession, importDelegateAndSetupSync, processDelegateGrantsForExistingIdentity, resolveIdentityDids, resolvePassword, runAuthSessionLifecycle, startSyncInBackgroundIfEnabled } from './connect/lifecycle.js';
 import {
   clearLocalDwnEjection,
@@ -77,7 +78,6 @@ import {
   readLocalDwnEjectionRecordForPairing,
   requestLocalDwnPairing,
 } from './discovery.js';
-import { clearRegistrationCredentials, registerDwnTenants } from './registration.js';
 import { createEmptySyncRemoteGrantsResult, syncRemoteDelegateGrants } from './connect/remote-grants.js';
 import {
   disconnectPersistedSessionWithinLifecycle,
@@ -173,6 +173,7 @@ export class AuthManager {
   private _connectionMonitor?: ConnectionMonitorState;
   private _sessionLifetime?: AbortController;
   private _lifecycleController = new AbortController();
+  private _preSessionController?: AbortController;
   private _lifecycleCommitTail: Promise<void> = Promise.resolve();
   private _shutdownPromise?: Promise<void>;
   private _remoteGrantSync?: { session: AgentSession; promise: Promise<SyncRemoteGrantsResult> };
@@ -758,6 +759,7 @@ export class AuthManager {
 
     this._invalidateConnectionAttempts();
     this._abortSessionLifetime();
+    abortPendingRegistrations(this._userAgent);
     this.stopConnectionMonitor();
     const releaseCommit = await this._acquireLifecycleCommit();
     try {
@@ -789,8 +791,13 @@ export class AuthManager {
     // 2. Clear the session (but keep the stored session for restore).
     this._session = undefined;
 
-    // 3. Lock the vault.
-    await this._userAgent.vault.lock();
+    // 3. Lock the vault and abort any sibling registrations started while
+    //    sync was stopping or the vault was locking.
+    try {
+      await this._userAgent.vault.lock();
+    } finally {
+      abortPendingRegistrations(this._userAgent);
+    }
     this._emitter.emit('vault-locked', {});
 
     // 4. Transition state.
@@ -975,6 +982,7 @@ export class AuthManager {
     this._isShuttingDown = true;
     this._invalidateConnectionAttempts();
     this._abortSessionLifetime();
+    abortPendingRegistrations(this._userAgent);
     this.stopConnectionMonitor();
     this._shutdownPromise = this._runShutdown(options);
     return this._shutdownPromise;
@@ -1010,6 +1018,8 @@ export class AuthManager {
       this._emitter.emit('vault-locked', {});
     } catch {
       // Best-effort — don't block shutdown on teardown errors.
+    } finally {
+      abortPendingRegistrations(this._userAgent);
     }
 
     // 2. Clear the active session.
@@ -1135,11 +1145,18 @@ export class AuthManager {
         throw new Error('[@enbox/auth] DWN tenant registration requires an unlocked vault.');
       }
     };
+    let operationSignal: AbortSignal;
+    if (lifetime === undefined) {
+      this._preSessionController ??= new AbortController();
+      operationSignal = AbortSignal.any([lifecycleSignal, this._preSessionController.signal]);
+    } else {
+      operationSignal = AbortSignal.any([lifecycleSignal, lifetime.signal]);
+    }
     return registerDwnTenants({
-      userAgent       : this._userAgent,
-      operationSignal : lifetime === undefined ? lifecycleSignal : AbortSignal.any([lifecycleSignal, lifetime.signal]),
+      userAgent   : this._userAgent,
+      operationSignal,
       assertActive,
-      runMutation     : async <T>(operation: () => Promise<T>): Promise<T> => {
+      runMutation : async <T>(operation: () => Promise<T>): Promise<T> => {
         const release = await this._acquireLifecycleCommit();
         try {
           assertActive();
@@ -1900,6 +1917,8 @@ export class AuthManager {
   private _abortSessionLifetime(): void {
     this._sessionLifetime?.abort();
     this._sessionLifetime = undefined;
+    this._preSessionController?.abort();
+    this._preSessionController = undefined;
     this._remoteGrantSync = undefined;
     this._lastRemoteGrantSync = undefined;
   }

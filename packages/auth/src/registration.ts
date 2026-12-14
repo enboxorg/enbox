@@ -97,6 +97,19 @@ function stateFor(agent: EnboxUserAgent): RegistrationState {
   return state;
 }
 
+/** Cancel active tenant registrations for an agent without erasing stored credentials (e.g. on vault lock). @internal */
+export function abortPendingRegistrations(agent: EnboxUserAgent): void {
+  const state = registrationStates.get(agent);
+  if (state === undefined) {
+    return;
+  }
+  const controller = state.controller;
+  state.controller = new AbortController();
+  state.pairFlights.clear();
+  state.tokenFlights.clear();
+  controller.abort();
+}
+
 /** Cancel captured requests and erase credentials after preceding writes, retaining consumed seed tracking. @internal */
 export async function clearRegistrationCredentials(agent: EnboxUserAgent, registration?: RegistrationOptions): Promise<void> {
   const state = stateFor(agent);
@@ -476,6 +489,23 @@ async function registerPair(
     const requirements = serverInfo.registrationRequirements;
     if (requirements.length === 0) {
       return { succeeded: true };
+    }
+    const customHandlers = registration.customRegistrationHandlers;
+    if (customHandlers !== undefined) {
+      const matchedRequirement = requirements.find(
+        (req): boolean => Object.hasOwn(customHandlers, req) && typeof customHandlers[req] === 'function',
+      );
+      if (matchedRequirement !== undefined) {
+        const customHandler = customHandlers[matchedRequirement];
+        await runRequest(ctx, (): Promise<void> => customHandler({
+          did,
+          endpoint,
+          requirement : matchedRequirement,
+          serverInfo,
+          signal      : ctx.operationSignal,
+        }), did);
+        return { succeeded: true, usedProviderAuth: false };
+      }
     }
     const hasProviderAuth = requirements.includes('provider-auth-v0') && serverInfo.providerAuth !== undefined;
     const hasProofOfWork = requirements.includes('proof-of-work-sha256-v0');

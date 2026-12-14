@@ -66,6 +66,11 @@ export type ServerInfo = {
   version: string,
   /** whether web socket support is enabled on this server */
   webSocketSupport: boolean,
+  /**
+   * Optional extension metadata advertised by custom registration or admission
+   * plugins on `GET /info` (e.g. `blindToken` configuration).
+   */
+  [extension: string]: unknown,
 };
 
 export interface DwnServerInfoCache extends KeyValueStore<string, ServerInfo| undefined> {}

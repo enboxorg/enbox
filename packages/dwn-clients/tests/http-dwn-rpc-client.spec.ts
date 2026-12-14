@@ -765,6 +765,81 @@ describe('HttpDwnRpcClient', () => {
       expect(first).toEqual(second);
     });
 
+    it('should preserve custom extension metadata from GET /info', async () => {
+      const infoUrl = 'https://blind-token.example/dwn';
+      const cache = new DwnServerInfoCacheMemory();
+      const client = new HttpDwnRpcClient(cache, { maxRetries: 0 });
+      const blindTokenMeta = {
+        audience        : 'dwn-east',
+        issuerUrls      : ['https://mint.enbox.id'],
+        registrationUrl : `${infoUrl}/registration`,
+      };
+      sinon.stub(globalThis, 'fetch').resolves({
+        ok     : true,
+        status : 200,
+        json   : async (): Promise<ServerInfo> => ({
+          ...testServerInfo(),
+          url                      : infoUrl,
+          registrationRequirements : ['blind-token-v1'],
+          blindToken               : blindTokenMeta,
+        }),
+      } as Response);
+
+      const serverInfo = await client.getServerInfo(infoUrl);
+      expect(serverInfo.registrationRequirements).toEqual(['blind-token-v1']);
+      expect(serverInfo.blindToken).toEqual(blindTokenMeta);
+    });
+
+    it('should reject malformed non-object GET /info responses without caching them and strip dangerous prototype keys', async () => {
+      const cache = new DwnServerInfoCacheMemory();
+      const client = new HttpDwnRpcClient(cache, { maxRetries: 0 });
+      const fetchStub = sinon.stub(globalThis, 'fetch');
+
+      fetchStub.onFirstCall().resolves({
+        ok     : true,
+        status : 200,
+        json   : async (): Promise<unknown> => JSON.parse(
+          '{"url":"https://proto.example","registrationRequirements":[],"version":"1","server":"test","sdkVersion":"1","maxFileSize":10,"webSocketSupport":true,"__proto__":{"polluted":true},"constructor":{"polluted":true},"prototype":{"polluted":true},"customFlag":true}'
+        ),
+      } as Response);
+      const protoInfo = await client.getServerInfo('https://proto.example');
+      expect(protoInfo.customFlag).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(protoInfo, '__proto__')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(protoInfo, 'constructor')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(protoInfo, 'prototype')).toBe(false);
+      expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
+
+      // Array top-level response must reject rather than caching `{}`.
+      fetchStub.onSecondCall().resolves({
+        ok     : true,
+        status : 200,
+        json   : async (): Promise<unknown> => ['unexpected', 'array'],
+      } as Response);
+      await expect(client.getServerInfo('https://array.example')).rejects.toThrow('Invalid server info response');
+      expect(await cache.get('https://array.example')).toBeUndefined();
+
+      // `null` top-level response must reject without caching so a subsequent valid response succeeds.
+      fetchStub.onThirdCall().resolves({
+        ok     : true,
+        status : 200,
+        json   : async (): Promise<unknown> => null,
+      } as Response);
+      fetchStub.onCall(3).resolves({
+        ok     : true,
+        status : 200,
+        json   : async (): Promise<ServerInfo> => ({
+          ...testServerInfo(),
+          url: 'https://null-then-valid.example',
+        }),
+      } as Response);
+      await expect(client.getServerInfo('https://null-then-valid.example')).rejects.toThrow('Invalid server info response');
+      expect(await cache.get('https://null-then-valid.example')).toBeUndefined();
+
+      const recovered = await client.getServerInfo('https://null-then-valid.example');
+      expect(recovered.url).toBe('https://null-then-valid.example');
+      expect(fetchStub.callCount).toBe(4);
+    });
+
     it('should reject immediately without calling fetch for an already-aborted caller', async () => {
       const fetchStub = sinon.stub(globalThis, 'fetch');
       const bodyClient = new HttpDwnRpcClient(undefined, { maxRetries: 0 });
