@@ -338,12 +338,15 @@ export class DataStoreLevel implements DataStore {
       return JSON.parse(textDecoder.decode(unscoped)) as { dataSize: number };
     }
 
+    let found: { dataSize: number } | undefined;
     const prefix = `${dataCid}\0`;
     for await (const [, value] of refsPartition.db.iterator({ gte: prefix, lt: `${dataCid}\x01`, limit: 1 })) {
-      return JSON.parse(textDecoder.decode(value)) as { dataSize: number };
+      if (found === undefined) {
+        found = JSON.parse(textDecoder.decode(value)) as { dataSize: number };
+      }
     }
 
-    return undefined;
+    return found;
   }
 
   private async listScopedRefKeys(
