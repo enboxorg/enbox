@@ -114,10 +114,13 @@ export class Dwn {
 
   /** Whether the DWN owns the resolver's lifecycle (i.e., created it via defaults). */
   private readonly ownsResolver: boolean;
+  private readonly skipResumeOnOpen: boolean;
+  private activeResumeTasks?: Promise<void>;
 
   private constructor(config: DwnConfig) {
     this.didResolver = config.didResolver!;
     this.ownsResolver = config.ownsResolver ?? false;
+    this.skipResumeOnOpen = config.skipResumeOnOpen ?? false;
     this.tenantGate = config.tenantGate!;
     this.messageStore = config.messageStore;
     this.dataStore = config.dataStore;
@@ -210,7 +213,30 @@ export class Dwn {
     await this.resumableTaskStore.open();
     await this.eventLog?.open();
 
-    await this.resumableTaskManager.resumeTasksAndWaitForCompletion();
+    if (!this.skipResumeOnOpen) {
+      await this.resumeTasks();
+    }
+  }
+
+  /**
+   * Resumes any pending resumable tasks and waits for them to complete.
+   * Called automatically during `open()` unless `skipResumeOnOpen` is `true`,
+   * and may be invoked explicitly by background workers in serverless deployments.
+   * Overlapping calls on the same instance share the active recovery promise so
+   * tasks are not double-claimed.
+   */
+  public async resumeTasks(): Promise<void> {
+    if (this.activeResumeTasks !== undefined) {
+      return this.activeResumeTasks;
+    }
+
+    const active = this.resumableTaskManager.resumeTasksAndWaitForCompletion().finally((): void => {
+      if (this.activeResumeTasks === active) {
+        this.activeResumeTasks = undefined;
+      }
+    });
+    this.activeResumeTasks = active;
+    return active;
   }
 
   public async close(): Promise<void> {
@@ -779,6 +805,14 @@ export type DwnConfig = {
    * Optional — if not provided, subscriptions will not be supported.
    */
   eventLog?: EventLog;
+
+  /**
+   * When `true`, `open()` does not automatically run `resumeTasks()`.
+   * Useful for short-lived serverless HTTP workers that delegate task recovery
+   * to a dedicated always-on background worker calling `dwn.resumeTasks()`.
+   * Defaults to `false`.
+   */
+  skipResumeOnOpen?: boolean;
 
   /**
    * Instrumentation seam: wraps the internally constructed `ValidationStateReader` before it is

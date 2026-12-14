@@ -289,6 +289,13 @@ export type Wake = {
 
 export interface WakePublisher {
   publish(wake: Wake): void;
+
+  /**
+   * Optional barrier that waits for any in-flight asynchronous wake publications
+   * (e.g. cloud Pub/Sub or message broker publishes) to settle before a
+   * request-scoped serverless runtime freezes CPU.
+   */
+  flush?(timeoutMs?: number): Promise<void>;
 }
 
 export interface WakeSubscriber {
