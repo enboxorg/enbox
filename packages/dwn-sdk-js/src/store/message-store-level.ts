@@ -704,6 +704,12 @@ export class MessageStoreLevel implements MessageStore {
       });
     }
     const deleteCids = (transition.deletes ?? []).map((cidString): string => CID.parse(cidString).toString());
+    const expectedRecordState = transition.expectedRecordState === undefined
+      ? undefined
+      : {
+        recordId    : transition.expectedRecordState.recordId,
+        messageCids : new Set(transition.expectedRecordState.messageCids.map((cidString): string => Cid.parseCid(cidString).toString())),
+      };
 
     return this.withTenantWriteLock(tenant, async () => {
       options?.signal?.throwIfAborted();
@@ -711,6 +717,21 @@ export class MessageStoreLevel implements MessageStore {
       const tenantBlocks = await partitions.blocks.partition(tenant);
       const tenantLog = await partitions.log.partition(tenant);
       const tenantCidToSeq = await partitions.cidToSeq.partition(tenant);
+
+      if (expectedRecordState !== undefined) {
+        const storedRecordItems = await index.query(tenant, [{
+          interface : DwnInterfaceName.Records,
+          recordId  : expectedRecordState.recordId,
+        }], { sortProperty: 'messageTimestamp' }, options);
+
+        const storedCids = new Set(storedRecordItems.map((item): string => item.messageCid));
+        if (!MessageStoreLevel.areCidSetsEqual(storedCids, expectedRecordState.messageCids)) {
+          throw new DwnError(
+            DwnErrorCode.MessageStoreLatestStateConflict,
+            `record ${expectedRecordState.recordId} changed concurrently before latest-state commit`
+          );
+        }
+      }
 
       const operations: LevelWrapperBatchOperation<string>[] = [];
       const fingerprintFolds: { messageCid: string, scopes: string[] }[] = [];
@@ -1390,6 +1411,20 @@ export class MessageStoreLevel implements MessageStore {
     } catch {
       // A lost wake only delays delivery; consumers' idle re-drain bounds the latency.
     }
+  }
+
+  private static areCidSetsEqual(actual: Set<string>, expected: Set<string>): boolean {
+    if (actual.size !== expected.size) {
+      return false;
+    }
+
+    for (const cid of expected) {
+      if (!actual.has(cid)) {
+        return false;
+      }
+    }
+
+    return true;
   }
 }
 

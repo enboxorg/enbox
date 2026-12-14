@@ -7407,6 +7407,262 @@ export function testRecordsWriteHandler(): void {
       });
     });
 
+    describe('concurrent latest-state transitions', () => {
+      beforeAll(async () => {
+        didResolver = new UniversalResolver({ didResolvers: [DidKey] });
+
+        const stores = TestStores.get();
+        messageStore = stores.messageStore;
+        dataStore = stores.dataStore;
+        resumableTaskStore = stores.resumableTaskStore;
+        eventLog = TestEventLog.get();
+
+        dwn = await Dwn.create({ didResolver, messageStore, dataStore, eventLog, resumableTaskStore });
+      });
+
+      beforeEach(async () => {
+        await messageStore.clear();
+        await dataStore.clear();
+        await resumableTaskStore.clear();
+      });
+
+      afterAll(async () => {
+        await dwn.close();
+      });
+
+      async function configureDefaultModule(author: Persona): Promise<void> {
+        const config = await TestDataGenerator.generateModulesConfigure({
+          author,
+          moduleDefinition: defaultTestModuleDefinition,
+        });
+        expect((await dwn.processMessage(author.did, config.message)).status.code).toBe(202);
+      }
+
+      it('should reject a stale older update with 409 and keep exactly one latest row when a newer update commits first', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        await configureDefaultModule(alice);
+        const initialBytes = TestDataGenerator.randomBytes(45_000);
+        const initial = await TestDataGenerator.generateRecordsWrite({ author: alice, data: initialBytes });
+        const initialReply = await dwn.processMessage(alice.did, initial.message, { dataStream: initial.dataStream });
+        expect(initialReply.status.code).toBe(202);
+
+        await Time.minimalSleep();
+        const olderUpdateBytes = TestDataGenerator.randomBytes(45_000);
+        const olderUpdate = await TestDataGenerator.generateFromRecordsWrite({
+          author        : alice,
+          existingWrite : initial.recordsWrite,
+          data          : olderUpdateBytes,
+        });
+        const olderUpdateCid = await Message.getCid(olderUpdate.message);
+
+        await Time.minimalSleep();
+        const newerUpdateBytes = TestDataGenerator.randomBytes(45_000);
+        const newerUpdate = await TestDataGenerator.generateFromRecordsWrite({
+          author        : alice,
+          existingWrite : initial.recordsWrite,
+          data          : newerUpdateBytes,
+        });
+        const newerUpdateCid = await Message.getCid(newerUpdate.message);
+
+        let releaseOlder!: () => void;
+        let olderPaused!: () => void;
+        const olderGate = new Promise<void>((resolve) => { releaseOlder = resolve; });
+        const olderReachedCommit = new Promise<void>((resolve) => { olderPaused = resolve; });
+
+        const originalCommit = messageStore.commitLatestState.bind(messageStore);
+        let pausedOnce = false;
+        sinon.stub(messageStore, 'commitLatestState').callsFake(async (tenant, transition, options) => {
+          const putCid = await Message.getCid(transition.put.message);
+          if (!pausedOnce && putCid === olderUpdateCid) {
+            pausedOnce = true;
+            olderPaused();
+            await olderGate;
+          }
+          return originalCommit(tenant, transition, options);
+        });
+
+        const olderPromise = dwn.processMessage(alice.did, olderUpdate.message, { dataStream: olderUpdate.dataStream });
+        await olderReachedCommit;
+
+        const newerReply = await dwn.processMessage(alice.did, newerUpdate.message, { dataStream: newerUpdate.dataStream });
+        expect(newerReply.status.code).toBe(202);
+
+        releaseOlder();
+        const olderReply = await olderPromise;
+        expect(olderReply.status.code).toBe(409);
+
+        const { messages: latestRows } = await messageStore.query(alice.did, [{
+          interface         : DwnInterfaceName.Records,
+          recordId          : initial.message.recordId,
+          isLatestBaseState : true,
+        }]);
+        expect(latestRows).toHaveLength(1);
+        expect(await Message.getCid(latestRows[0])).toBe(newerUpdateCid);
+
+        const read = await RecordsRead.create({
+          signer : Jws.createSigner(alice),
+          filter : { recordId: initial.message.recordId },
+        });
+        const readReply = await dwn.processMessage(alice.did, read.message);
+        expect(readReply.status.code).toBe(200);
+        expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(newerUpdateBytes);
+      });
+
+      it('should retry and commit a newer update when an older update commits while the newer update is in flight', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        await configureDefaultModule(alice);
+        const initial = await TestDataGenerator.generateRecordsWrite({
+          author : alice,
+          data   : TestDataGenerator.randomBytes(45_000),
+        });
+        expect((await dwn.processMessage(alice.did, initial.message, { dataStream: initial.dataStream })).status.code).toBe(202);
+
+        await Time.minimalSleep();
+        const olderUpdate = await TestDataGenerator.generateFromRecordsWrite({
+          author        : alice,
+          existingWrite : initial.recordsWrite,
+          data          : TestDataGenerator.randomBytes(45_000),
+        });
+        const olderUpdateCid = await Message.getCid(olderUpdate.message);
+
+        await Time.minimalSleep();
+        const newerUpdateBytes = TestDataGenerator.randomBytes(45_000);
+        const newerUpdate = await TestDataGenerator.generateFromRecordsWrite({
+          author        : alice,
+          existingWrite : initial.recordsWrite,
+          data          : newerUpdateBytes,
+        });
+        const newerUpdateCid = await Message.getCid(newerUpdate.message);
+
+        let releaseNewer!: () => void;
+        let newerPaused!: () => void;
+        const newerGate = new Promise<void>((resolve) => { releaseNewer = resolve; });
+        const newerReachedCommit = new Promise<void>((resolve) => { newerPaused = resolve; });
+
+        const originalCommit = messageStore.commitLatestState.bind(messageStore);
+        let pausedOnce = false;
+        sinon.stub(messageStore, 'commitLatestState').callsFake(async (tenant, transition, options) => {
+          const putCid = await Message.getCid(transition.put.message);
+          if (!pausedOnce && putCid === newerUpdateCid) {
+            pausedOnce = true;
+            newerPaused();
+            await newerGate;
+          }
+          return originalCommit(tenant, transition, options);
+        });
+
+        const newerPromise = dwn.processMessage(alice.did, newerUpdate.message, { dataStream: newerUpdate.dataStream });
+        await newerReachedCommit;
+
+        const olderReply = await dwn.processMessage(alice.did, olderUpdate.message, { dataStream: olderUpdate.dataStream });
+        expect(olderReply.status.code).toBe(202);
+
+        releaseNewer();
+        const newerReply = await newerPromise;
+        expect(newerReply.status.code).toBe(202);
+
+        const { messages: latestRows } = await messageStore.query(alice.did, [{
+          interface         : DwnInterfaceName.Records,
+          recordId          : initial.message.recordId,
+          isLatestBaseState : true,
+        }]);
+        expect(latestRows).toHaveLength(1);
+        expect(await Message.getCid(latestRows[0])).toBe(newerUpdateCid);
+        expect(await messageStore.get(alice.did, olderUpdateCid)).toBeUndefined();
+      });
+
+      it('should converge to one latest tombstone when a RecordsWrite and RecordsDelete race in either order', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        await configureDefaultModule(alice);
+
+        // Case 1: RecordsWrite paused before commit, RecordsDelete commits first -> Write returns 400
+        const initial1 = await TestDataGenerator.generateRecordsWrite({ author: alice });
+        expect((await dwn.processMessage(alice.did, initial1.message, { dataStream: initial1.dataStream })).status.code).toBe(202);
+        await Time.minimalSleep();
+
+        const update1 = await TestDataGenerator.generateFromRecordsWrite({ author: alice, existingWrite: initial1.recordsWrite });
+        const update1Cid = await Message.getCid(update1.message);
+        const del1 = await TestDataGenerator.generateRecordsDelete({ author: alice, recordId: initial1.message.recordId });
+        const del1Cid = await Message.getCid(del1.message);
+
+        let releaseWrite!: () => void;
+        let writePaused!: () => void;
+        const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+        const writeReachedCommit = new Promise<void>((resolve) => { writePaused = resolve; });
+
+        const originalCommit1 = messageStore.commitLatestState.bind(messageStore);
+        let pausedWrite = false;
+        const stub1 = sinon.stub(messageStore, 'commitLatestState').callsFake(async (tenant, transition, options) => {
+          const putCid = await Message.getCid(transition.put.message);
+          if (!pausedWrite && putCid === update1Cid) {
+            pausedWrite = true;
+            writePaused();
+            await writeGate;
+          }
+          return originalCommit1(tenant, transition, options);
+        });
+
+        const writePromise = dwn.processMessage(alice.did, update1.message, { dataStream: update1.dataStream });
+        await writeReachedCommit;
+        expect((await dwn.processMessage(alice.did, del1.message)).status.code).toBe(202);
+
+        releaseWrite();
+        const writeReply = await writePromise;
+        expect(writeReply.status.code).toBe(400);
+        expect(writeReply.status.detail).toContain(DwnErrorCode.RecordsWriteNotAllowedAfterDelete);
+        stub1.restore();
+
+        const { messages: latestAfterCase1 } = await messageStore.query(alice.did, [{
+          interface         : DwnInterfaceName.Records,
+          recordId          : initial1.message.recordId,
+          isLatestBaseState : true,
+        }]);
+        expect(latestAfterCase1).toHaveLength(1);
+        expect(await Message.getCid(latestAfterCase1[0])).toBe(del1Cid);
+
+        // Case 2: RecordsDelete paused before commit, RecordsWrite commits first -> Delete retries and wins
+        const initial2 = await TestDataGenerator.generateRecordsWrite({ author: alice });
+        expect((await dwn.processMessage(alice.did, initial2.message, { dataStream: initial2.dataStream })).status.code).toBe(202);
+        await Time.minimalSleep();
+
+        const update2 = await TestDataGenerator.generateFromRecordsWrite({ author: alice, existingWrite: initial2.recordsWrite });
+        const del2 = await TestDataGenerator.generateRecordsDelete({ author: alice, recordId: initial2.message.recordId });
+        const del2Cid = await Message.getCid(del2.message);
+
+        let releaseDelete!: () => void;
+        let deletePaused!: () => void;
+        const deleteGate = new Promise<void>((resolve) => { releaseDelete = resolve; });
+        const deleteReachedCommit = new Promise<void>((resolve) => { deletePaused = resolve; });
+
+        const originalCommit2 = messageStore.commitLatestState.bind(messageStore);
+        let pausedDelete = false;
+        sinon.stub(messageStore, 'commitLatestState').callsFake(async (tenant, transition, options) => {
+          const putCid = await Message.getCid(transition.put.message);
+          if (!pausedDelete && putCid === del2Cid) {
+            pausedDelete = true;
+            deletePaused();
+            await deleteGate;
+          }
+          return originalCommit2(tenant, transition, options);
+        });
+
+        const deletePromise = dwn.processMessage(alice.did, del2.message);
+        await deleteReachedCommit;
+        expect((await dwn.processMessage(alice.did, update2.message, { dataStream: update2.dataStream })).status.code).toBe(202);
+
+        releaseDelete();
+        expect((await deletePromise).status.code).toBe(202);
+
+        const { messages: latestAfterCase2 } = await messageStore.query(alice.did, [{
+          interface         : DwnInterfaceName.Records,
+          recordId          : initial2.message.recordId,
+          isLatestBaseState : true,
+        }]);
+        expect(latestAfterCase2).toHaveLength(1);
+        expect(await Message.getCid(latestAfterCase2[0])).toBe(del2Cid);
+      });
+    });
+
     describe('attestation validation tests', () => {
       it('should fail with 400 if `attestation` payload contains properties other than `descriptorCid`', async () => {
         const { author, message, recordsWrite, dataStream } = await TestDataGenerator.generateRecordsWrite();

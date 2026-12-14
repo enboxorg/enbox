@@ -10,7 +10,10 @@ import { Message } from '../core/message.js';
 import { Records } from '../utils/records.js';
 import { RecordsDelete } from '../interfaces/records-delete.js';
 import { RecordsWrite } from '../interfaces/records-write.js';
+import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
+
+const MAX_LATEST_STATE_COMMIT_RETRIES = 16;
 
 
 export type ResumableRecordsDeleteData = {
@@ -25,6 +28,8 @@ export type ResumableRecordsSquashData = {
 
 export type RecordsDeleteTaskResult = {
   position?: ProgressToken;
+  /** `true` when the delete lost to a competing tombstone (or exact duplicate) before commit. */
+  beaten?: boolean;
 };
 
 /**
@@ -45,46 +50,63 @@ export class StorageController {
   }
 
   public async performRecordsDelete({ tenant, message }: ResumableRecordsDeleteData): Promise<RecordsDeleteTaskResult> {
-    // get existing records matching the `recordId`
     const query = {
       interface : DwnInterfaceName.Records,
       recordId  : message.descriptor.recordId
     };
-    const { messages: existingMessages } = await this.messageStore.query(tenant, [ query ]);
-
-    // find which message is the newest, and if the incoming message is the newest
-    const newestExistingMessage = await Message.getNewestMessage(existingMessages);
-
-    if (newestExistingMessage === undefined) {
-      return {};
-    }
-
-    // Same tombstone-lattice gate as the RecordsDelete handler: state can advance between
-    // acceptance and task replay, and a beaten delete accepted earlier must not displace the
-    // tombstone that has since become the record's canonical winner.
-    if (await Records.isDeleteBeatenByExistingTombstone(message, newestExistingMessage)) {
-      return {};
-    }
-
-    // NOTE: code above is duplicated from `RecordsDeleteHandler` and is already performed if this was invoked by the `RecordsDeleteHandler`,
-    // But we repeat the logic for the code path when the ResumableTaskManager resumes the task.
-    // We make the two different code paths to share this same method to reduce code duplication, there might be a better way to refactor this.
-
     const recordsDelete = await RecordsDelete.parse(message);
-    const initialWrite = await RecordsWrite.getInitialWrite(existingMessages);
-    const newestPreDeleteWrite = await Records.getNewestRecordsWrite(existingMessages) ?? initialWrite;
 
-    // Tombstone mutable query-visibility facts (`tag.*`, `published`, `datePublished`) come from
-    // the newest retained RecordsWrite. This remains true when replacing an existing tombstone:
-    // tombstones carry no visibility facts in their descriptors, so the retained write is the
-    // durable source of truth for later prune/replay/replication index reconstruction.
-    const indexes = recordsDelete.constructIndexes(initialWrite, newestPreDeleteWrite);
+    let position: ProgressToken | undefined;
+    for (let attempt = 0; ; attempt += 1) {
+      // get existing records matching the `recordId`
+      const { messages: existingMessages } = await this.messageStore.query(tenant, [ query ]);
 
-    // store the tombstone and displace every other message for this record in one atomic commit,
-    // retaining the writes needed for replay and future tombstone visibility
-    const { position } = await StorageController.commitLatestStateTransition(
-      tenant, existingMessages, { message, indexes }, [newestPreDeleteWrite], this.messageStore, this.dataStore
-    );
+      // find which message is the newest, and if the incoming message is the newest
+      const newestExistingMessage = await Message.getNewestMessage(existingMessages);
+
+      if (newestExistingMessage === undefined) {
+        return {};
+      }
+
+      // Same tombstone-lattice gate as the RecordsDelete handler: state can advance between
+      // acceptance and task replay, and a beaten delete accepted earlier must not displace the
+      // tombstone that has since become the record's canonical winner.
+      if (await Records.isDeleteBeatenByExistingTombstone(message, newestExistingMessage)) {
+        return { beaten: true };
+      }
+
+      // NOTE: code above is duplicated from `RecordsDeleteHandler` and is already performed if this was invoked by the `RecordsDeleteHandler`,
+      // But we repeat the logic for the code path when the ResumableTaskManager resumes the task.
+      // We make the two different code paths to share this same method to reduce code duplication, there might be a better way to refactor this.
+
+      const initialWrite = await RecordsWrite.getInitialWrite(existingMessages);
+      const newestPreDeleteWrite = await Records.getNewestRecordsWrite(existingMessages) ?? initialWrite;
+
+      // Tombstone mutable query-visibility facts (`tag.*`, `published`, `datePublished`) come from
+      // the newest retained RecordsWrite. This remains true when replacing an existing tombstone:
+      // tombstones carry no visibility facts in their descriptors, so the retained write is the
+      // durable source of truth for later prune/replay/replication index reconstruction.
+      const indexes = recordsDelete.constructIndexes(initialWrite, newestPreDeleteWrite);
+
+      // store the tombstone and displace every other message for this record in one atomic commit,
+      // retaining the writes needed for replay and future tombstone visibility
+      try {
+        const result = await StorageController.commitLatestStateTransition(
+          tenant, existingMessages, { message, indexes }, [newestPreDeleteWrite], this.messageStore, this.dataStore
+        );
+        position = result.position;
+        break;
+      } catch (error: unknown) {
+        if (
+          error instanceof DwnError &&
+          error.code === DwnErrorCode.MessageStoreLatestStateConflict &&
+          attempt < MAX_LATEST_STATE_COMMIT_RETRIES
+        ) {
+          continue;
+        }
+        throw error;
+      }
+    }
 
     if (message.descriptor.prune) {
       // purge/hard-delete all descendant records. Cascade is intentionally module-agnostic:
@@ -326,8 +348,10 @@ export class StorageController {
     const retains: { messageCid: string, message: GenericMessage, indexes: KeyValues }[] = [];
     const deletes: string[] = [];
     const displacedMessages: GenericMessage[] = [];
+    const existingMessageCids: string[] = [];
     for (const message of existingMessages) {
       const messageCid = await Message.getCid(message);
+      existingMessageCids.push(messageCid);
       const messageIsDisplaced = messageCid !== newMessageCid;
       if (!messageIsDisplaced) {
         continue;
@@ -351,13 +375,33 @@ export class StorageController {
       }
     }
 
-    const putResult = await messageStore.commitLatestState(tenant, { put: newMessage, retains, deletes });
+    const recordId = StorageController.getRecordId(newMessage.message);
+    const expectedRecordState = recordId === undefined
+      ? undefined
+      : { recordId, messageCids: existingMessageCids };
+
+    const putResult = await messageStore.commitLatestState(tenant, {
+      put: newMessage,
+      retains,
+      deletes,
+      expectedRecordState,
+    });
 
     for (const message of displacedMessages) {
       await StorageController.deleteFromDataStoreIfNeeded(dataStore, tenant, message, newMessage.message);
     }
 
     return putResult;
+  }
+
+  private static getRecordId(message: GenericMessage): string | undefined {
+    if (Records.isRecordsWrite(message)) {
+      return message.recordId;
+    }
+    if (message.descriptor.interface === DwnInterfaceName.Records && message.descriptor.method === DwnMethodName.Delete) {
+      return (message as RecordsDeleteMessage).descriptor.recordId;
+    }
+    return undefined;
   }
 
   private static stripInlineData(message: RecordsWriteMessage): RecordsWriteMessage {

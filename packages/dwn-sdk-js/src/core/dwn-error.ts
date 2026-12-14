@@ -101,6 +101,7 @@ export enum DwnErrorCode {
   MessageStoreCompleteDataInvalidTarget = 'MessageStoreCompleteDataInvalidTarget',
   MessageStoreDeleteLogEntryMissing = 'MessageStoreDeleteLogEntryMissing',
   MessageStoreFingerprintScopeMutation = 'MessageStoreFingerprintScopeMutation',
+  MessageStoreLatestStateConflict = 'MessageStoreLatestStateConflict',
   MessageStoreReplicationPositionOverflow = 'MessageStoreReplicationPositionOverflow',
   MessageStoreUpdateMessageAndIndexesCidMismatch = 'MessageStoreUpdateMessageAndIndexesCidMismatch',
   MessageStoreUpdateMessageAndIndexesMessageNotFound = 'MessageStoreUpdateMessageAndIndexesMessageNotFound',

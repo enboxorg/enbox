@@ -58,6 +58,25 @@ export type MessageStoreCompleteDataResult =
   | { status: 'duplicate' | 'superseded' };
 
 /**
+ * Optimistic concurrency guard for {@link MessageStore.commitLatestState}.
+ *
+ * Verified atomically under the store's per-tenant write lock before any row is
+ * inserted, updated, or deleted: the currently stored Records message CIDs for
+ * `(tenant, recordId)` must match `messageCids` as a set, otherwise the store
+ * throws {@link DwnErrorCode.MessageStoreLatestStateConflict} without mutating state.
+ */
+export type MessageStoreExpectedRecordState = {
+  /** Logical `recordId` being transitioned. */
+  recordId: string;
+
+  /**
+   * Exact set of message CIDs observed for `(tenant, interface='Records', recordId)`
+   * when the caller computed `put`, `retains`, and `deletes`.
+   */
+  messageCids: string[];
+};
+
+/**
  * A latest-state transition applied by {@link MessageStore.commitLatestState}: the insert of a new
  * message together with the displacement of the messages it supersedes.
  */
@@ -77,6 +96,13 @@ export type MessageStoreLatestStateTransition = {
    * Message CIDs of displaced messages that are not retained, deleted with the insert.
    */
   deletes?: string[];
+
+  /**
+   * Optional expected record-state guard. When supplied, the store verifies under its
+   * per-tenant write lock that the stored message CIDs for `recordId` still match
+   * `messageCids` before applying the transition.
+   */
+  expectedRecordState?: MessageStoreExpectedRecordState;
 };
 
 /** Durable message storage together with its ordered replication feed. */
