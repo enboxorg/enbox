@@ -1,4 +1,5 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
+import type { Kysely } from 'kysely';
 
 import { CryptoUtils } from '@enbox/crypto';
 
@@ -37,7 +38,7 @@ export class ConnectServer {
    */
   public static async create({ baseUrl, sqlDialect }: {
     baseUrl: string;
-    sqlDialect: Dialect;
+    sqlDialect: Dialect | Kysely<any>;
   }): Promise<ConnectServer> {
     const connectServer = new ConnectServer({ baseUrl });
 

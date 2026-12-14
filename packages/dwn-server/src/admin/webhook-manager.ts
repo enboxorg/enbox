@@ -1,10 +1,13 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
+import type { Kysely } from 'kysely';
 import type { AdminWebhook, AdminWebhookInput } from './types.js';
 
 import { createHmac } from 'node:crypto';
 import log from 'loglevel';
 import { sleep } from '@enbox/common';
-import { Kysely, sql } from 'kysely';
+import { sql } from 'kysely';
+
+import { resolveSqlDatabase } from '../lib/sql-utils.js';
 
 /**
  * Payload delivered to webhook endpoints.
@@ -36,16 +39,19 @@ export class WebhookManager {
   static readonly #retryDelaysMs = [1000, 5000, 15000];
 
   readonly #db: Kysely<WebhookDatabase>;
+  readonly #ownsDb: boolean;
 
-  private constructor(dialect: Dialect) {
-    this.#db = new Kysely<WebhookDatabase>({ dialect });
+  private constructor(dialectOrDb: Dialect | Kysely<any>) {
+    const { db, ownsDb } = resolveSqlDatabase<WebhookDatabase>(dialectOrDb);
+    this.#db = db;
+    this.#ownsDb = ownsDb;
   }
 
   /**
    * Creates and initializes a `WebhookManager` instance.
    */
-  public static async create(dialect: Dialect): Promise<WebhookManager> {
-    const manager = new WebhookManager(dialect);
+  public static async create(dialectOrDb: Dialect | Kysely<any>): Promise<WebhookManager> {
+    const manager = new WebhookManager(dialectOrDb);
     await manager.#initialize();
     return manager;
   }
@@ -221,10 +227,12 @@ export class WebhookManager {
   }
 
   /**
-   * Closes the underlying database connection.
+   * Closes the underlying database connection if owned by this instance.
    */
   public async close(): Promise<void> {
-    await this.#db.destroy();
+    if (this.#ownsDb) {
+      await this.#db.destroy();
+    }
   }
 }
 

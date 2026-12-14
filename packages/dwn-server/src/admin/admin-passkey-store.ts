@@ -1,6 +1,9 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
+import type { Kysely } from 'kysely';
 
-import { Kysely, sql } from 'kysely';
+import { sql } from 'kysely';
+
+import { resolveSqlDatabase } from '../lib/sql-utils.js';
 
 /**
  * A registered WebAuthn credential (passkey) for admin access.
@@ -35,17 +38,21 @@ export class AdminPasskeyStore {
   static readonly #tableName = 'adminPasskeys';
 
   readonly #db: Kysely<PasskeyDatabase>;
+  readonly #ownsDb: boolean;
 
-  private constructor(dialect: Dialect) {
-    this.#db = new Kysely<PasskeyDatabase>({ dialect });
+  private constructor(dialectOrDb: Dialect | Kysely<any>) {
+    const { db, ownsDb } = resolveSqlDatabase<PasskeyDatabase>(dialectOrDb);
+    this.#db = db;
+    this.#ownsDb = ownsDb;
   }
 
   /**
    * Creates and initializes an `AdminPasskeyStore` instance.
    * Creates the `adminPasskeys` table if it does not already exist.
+   * When a `Kysely` instance is supplied, it is borrowed and not destroyed on `close()`.
    */
-  public static async create(dialect: Dialect): Promise<AdminPasskeyStore> {
-    const store = new AdminPasskeyStore(dialect);
+  public static async create(dialectOrDb: Dialect | Kysely<any>): Promise<AdminPasskeyStore> {
+    const store = new AdminPasskeyStore(dialectOrDb);
     await store.#initialize();
     return store;
   }
@@ -155,7 +162,9 @@ export class AdminPasskeyStore {
    * Closes the underlying database connection.
    */
   public async close(): Promise<void> {
-    await this.#db.destroy();
+    if (this.#ownsDb) {
+      await this.#db.destroy();
+    }
   }
 
   #toRecord(row: PasskeyRow): AdminPasskeyRecord {
