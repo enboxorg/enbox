@@ -198,7 +198,7 @@ export class RecordsWriteHandler implements MethodHandler {
       !Records.isRecordsWrite(existingMessage) ||
       !await RecordsWrite.isInitialWrite(existingMessage) ||
       recordHasAdvanced ||
-      await this.hasStoredData(tenant, existingMessage)
+      await this.isInitialWriteCompleted(tenant, existingMessage)
     ) {
       await dataStream?.cancel().catch((): void => {});
       return { status: { code: 409, detail: 'Conflict' } };
@@ -229,15 +229,27 @@ export class RecordsWriteHandler implements MethodHandler {
     }
   }
 
-  private async hasStoredData(tenant: string, message: RecordsWriteMessage): Promise<boolean> {
+  private async isInitialWriteCompleted(tenant: string, message: RecordsWriteMessage): Promise<boolean> {
     if ((message as RecordsQueryReplyEntry).encodedData !== undefined) {
       return true;
     }
-    return this.deps.validationStateReader.hasStoredData(
+    const storedInDataStore = await this.deps.validationStateReader.hasStoredData(
       tenant,
       message.recordId,
       message.descriptor.dataCid,
     );
+    if (!storedInDataStore) {
+      return false;
+    }
+
+    // Confirm the initial write is already committed as latest state rather than fooled by an
+    // orphaned or in-flight external data ref from a concurrent full write attempt.
+    const { messages } = await this.deps.messageStore.query(tenant, [{
+      interface         : DwnInterfaceName.Records,
+      recordId          : message.recordId,
+      isLatestBaseState : true,
+    }]);
+    return messages.length > 0;
   }
 
   /**
@@ -296,16 +308,74 @@ export class RecordsWriteHandler implements MethodHandler {
     let currentExistingMessages = input.existingMessages;
     let currentNewestMessage = input.newestExistingMessage;
 
-    if (currentNewestMessage?.descriptor.method === DwnMethodName.Delete) {
+    this.assertNotWritingAfterDelete(currentNewestMessage);
+    await this.runWritePreProcessHooks(tenant, message, coreModule, dataStream);
+
+    // Consume `dataStream` once before the optimistic-concurrency retry loop so retries never
+    // attempt to re-read an already-locked or drained stream.
+    const preparedMessageWithData = dataStream !== undefined
+      ? await this.processMessageWithDataStream(tenant, message, dataStream)
+      : undefined;
+
+    for (let attempt = 0; ; attempt += 1) {
+      if (attempt > 0) {
+        const refreshed = await this.refreshStateForWriteRetry({
+          tenant,
+          message,
+          incomingCid,
+          newMessageIsInitialWrite,
+          recordsWrite,
+          preparedMessageWithData,
+        });
+        if (refreshed.action !== 'retry') {
+          return refreshed.result;
+        }
+        currentExistingMessages = refreshed.existingMessages;
+        currentNewestMessage = refreshed.newestExistingMessage;
+      }
+
+      const { messageToCommit, isLatestBaseState } = await this.resolveCommitPayload({
+        tenant,
+        message,
+        newMessageIsInitialWrite,
+        preparedMessageWithData,
+        newestExistingMessage: currentNewestMessage,
+      });
+      const indexes = await recordsWrite.constructIndexes(isLatestBaseState);
+
+      try {
+        const putResult = await StorageController.commitLatestStateTransition(
+          tenant,
+          currentExistingMessages,
+          { message: messageToCommit, indexes },
+          [],
+          this.deps.messageStore,
+          this.deps.dataStore!,
+        );
+        return { status: 'committed', position: putResult.position };
+      } catch (error: unknown) {
+        if (!this.shouldRetryLatestStateConflict(error, attempt)) {
+          throw error;
+        }
+      }
+    }
+  }
+
+  private assertNotWritingAfterDelete(newestExistingMessage: GenericMessage | undefined): void {
+    if (newestExistingMessage?.descriptor.method === DwnMethodName.Delete) {
       throw new DwnError(
         DwnErrorCode.RecordsWriteNotAllowedAfterDelete,
         'RecordsWrite is not allowed after a RecordsDelete.'
       );
     }
+  }
 
-    // Dispatch pre-processing hooks to the core module, if applicable.
-    // This allows core modules to perform cross-record validation before storage
-    // (e.g. ensuring revocation tag consistency with the parent grant's scoped module).
+  private async runWritePreProcessHooks(
+    tenant: string,
+    message: RecordsWriteMessage,
+    coreModule: CoreModule | undefined,
+    dataStream?: ReadableStream<Uint8Array>,
+  ): Promise<void> {
     if (coreModule?.preProcessWrite !== undefined) {
       await coreModule.preProcessWrite(tenant, message, this.deps.validationStateReader);
     }
@@ -318,123 +388,133 @@ export class RecordsWriteHandler implements MethodHandler {
         );
       }
     }
+  }
 
-    // Consume `dataStream` once before the optimistic-concurrency retry loop so retries never
-    // attempt to re-read an already-locked or drained stream.
-    let preparedMessageWithData: RecordsQueryReplyEntry | undefined;
-    if (dataStream !== undefined) {
-      preparedMessageWithData = await this.processMessageWithDataStream(tenant, message, dataStream);
+  private async refreshStateForWriteRetry(input: {
+    tenant: string;
+    message: RecordsWriteMessage;
+    incomingCid: string;
+    newMessageIsInitialWrite: boolean;
+    recordsWrite: RecordsWrite;
+    preparedMessageWithData: RecordsQueryReplyEntry | undefined;
+  }): Promise<
+    | { action: 'retry'; existingMessages: GenericMessage[]; newestExistingMessage: GenericMessage | undefined }
+    | { action: 'done'; result: { status: 'completed'; position?: ProgressToken } | { status: 'conflict' } }
+  > {
+    const { tenant, message, incomingCid, newMessageIsInitialWrite, recordsWrite, preparedMessageWithData } = input;
+    const { messages: existingMessages } = await this.deps.messageStore.query(tenant, [{
+      interface : DwnInterfaceName.Records,
+      recordId  : message.recordId,
+    }]);
+
+    const matchedExisting = await this.findMessageByCid(existingMessages, incomingCid);
+    if (matchedExisting !== undefined) {
+      const result = await this.tryCompleteMatchedInitialWrite({
+        tenant,
+        incomingCid,
+        recordsWrite,
+        matchedExisting,
+        existingCount: existingMessages.length,
+        preparedMessageWithData,
+      });
+      return { action: 'done', result };
     }
 
-    for (let attempt = 0; ; attempt += 1) {
-      if (attempt > 0) {
-        const refreshed = await this.deps.messageStore.query(tenant, [{
-          interface : DwnInterfaceName.Records,
-          recordId  : message.recordId,
-        }]);
-        currentExistingMessages = refreshed.messages;
+    const refreshedInitialWrite = await this.getInitialWrite(existingMessages, newMessageIsInitialWrite);
+    if (refreshedInitialWrite !== undefined) {
+      this.verifyImmutableProperties(refreshedInitialWrite, message);
+    }
 
-        // Check if an identical message landed concurrently.
-        let matchedExisting: GenericMessage | undefined;
-        for (const existing of currentExistingMessages) {
-          if (await Message.getCid(existing) === incomingCid) {
-            matchedExisting = existing;
-            break;
-          }
-        }
-        if (matchedExisting !== undefined) {
-          if (
-            preparedMessageWithData !== undefined &&
-            Records.isRecordsWrite(matchedExisting) &&
-            await RecordsWrite.isInitialWrite(matchedExisting) &&
-            currentExistingMessages.length === 1 &&
-            !(await this.hasStoredData(tenant, matchedExisting))
-          ) {
-            const completionIndexes = await recordsWrite.constructIndexes(true);
-            try {
-              const completionResult = await this.deps.messageStore.completeData(
-                tenant,
-                incomingCid,
-                completionIndexes,
-                preparedMessageWithData.encodedData,
-              );
-              if (completionResult.status === 'completed') {
-                return { status: 'completed', position: completionResult.position };
-              }
-            } catch (error: unknown) {
-              if (error instanceof DwnError && error.code === DwnErrorCode.MessageStoreCompleteDataInvalidTarget) {
-                return { status: 'conflict' };
-              }
-              throw error;
-            }
-          }
-          return { status: 'conflict' };
-        }
+    const newestExistingMessage = await Message.getNewestMessage(existingMessages);
+    this.assertNotWritingAfterDelete(newestExistingMessage);
 
-        const refreshedInitialWrite = await this.getInitialWrite(currentExistingMessages, newMessageIsInitialWrite);
-        if (refreshedInitialWrite !== undefined) {
-          this.verifyImmutableProperties(refreshedInitialWrite, message);
-        }
+    const stillNewest = newestExistingMessage === undefined || await Message.isNewer(message, newestExistingMessage);
+    if (!stillNewest) {
+      return { action: 'done', result: { status: 'conflict' } };
+    }
 
-        currentNewestMessage = await Message.getNewestMessage(currentExistingMessages);
-        if (currentNewestMessage?.descriptor.method === DwnMethodName.Delete) {
-          throw new DwnError(
-            DwnErrorCode.RecordsWriteNotAllowedAfterDelete,
-            'RecordsWrite is not allowed after a RecordsDelete.'
-          );
-        }
+    return { action: 'retry', existingMessages, newestExistingMessage };
+  }
 
-        const stillNewest =
-          currentNewestMessage === undefined || await Message.isNewer(message, currentNewestMessage);
-        if (!stillNewest) {
-          return { status: 'conflict' };
-        }
-      }
-
-      // NOTE: We allow isLatestBaseState to be true ONLY if the incoming message comes with data, or if the incoming message is NOT an initial write
-      // This would allow an initial write to be written to the DB without data, but having it not queryable,
-      // because query implementation filters on `isLatestBaseState` being `true`
-      // thus preventing a user's attempt to gain authorized access to data by referencing the dataCid of a private data in their initial writes,
-      // See: https://github.com/enboxorg/enbox/issues/359 for more info
-      let isLatestBaseState = false;
-      let messageWithOptionalEncodedData = message as RecordsQueryReplyEntry;
-
-      if (preparedMessageWithData !== undefined) {
-        messageWithOptionalEncodedData = preparedMessageWithData;
-        isLatestBaseState = true;
-      } else if (!newMessageIsInitialWrite) {
-        const newestExistingWrite = currentNewestMessage as RecordsQueryReplyEntry;
-        messageWithOptionalEncodedData = await this.processMessageWithoutDataStream(tenant, message, newestExistingWrite);
-        isLatestBaseState = true;
-      }
-
-      const indexes = await recordsWrite.constructIndexes(isLatestBaseState);
-
-      // store the new message and displace every other message for this record in one atomic
-      // commit, retaining only the initial write as non-latest state — readers can never observe
-      // two latest-state rows for the record
-      try {
-        const putResult = await StorageController.commitLatestStateTransition(
-          tenant,
-          currentExistingMessages,
-          { message: messageWithOptionalEncodedData, indexes },
-          [],
-          this.deps.messageStore,
-          this.deps.dataStore!,
-        );
-
-        return { status: 'committed', position: putResult.position };
-      } catch (error: unknown) {
-        if (
-          error instanceof DwnError &&
-          error.code === DwnErrorCode.MessageStoreLatestStateConflict &&
-          attempt < MAX_LATEST_STATE_COMMIT_RETRIES
-        ) {
-          continue;
-        }
-        throw error;
+  private async findMessageByCid(messages: GenericMessage[], targetCid: string): Promise<GenericMessage | undefined> {
+    for (const existing of messages) {
+      if (await Message.getCid(existing) === targetCid) {
+        return existing;
       }
     }
+    return undefined;
+  }
+
+  private async tryCompleteMatchedInitialWrite(input: {
+    tenant: string;
+    incomingCid: string;
+    recordsWrite: RecordsWrite;
+    matchedExisting: GenericMessage;
+    existingCount: number;
+    preparedMessageWithData: RecordsQueryReplyEntry | undefined;
+  }): Promise<{ status: 'completed'; position?: ProgressToken } | { status: 'conflict' }> {
+    const { tenant, incomingCid, recordsWrite, matchedExisting, existingCount, preparedMessageWithData } = input;
+    if (
+      preparedMessageWithData === undefined ||
+      existingCount !== 1 ||
+      !Records.isRecordsWrite(matchedExisting) ||
+      !await RecordsWrite.isInitialWrite(matchedExisting)
+    ) {
+      return { status: 'conflict' };
+    }
+
+    // Do NOT gate on `dataStore.get()` here: this write has already uploaded its own data
+    // before the retry loop, so `messageStore.completeData()` is the atomic source of truth for
+    // whether the sole initial write is still an uncompleted ancestry-only row (`isLatestBaseState = false`).
+    const completionIndexes = await recordsWrite.constructIndexes(true);
+    try {
+      const completionResult = await this.deps.messageStore.completeData(
+        tenant,
+        incomingCid,
+        completionIndexes,
+        preparedMessageWithData.encodedData,
+      );
+      if (completionResult.status === 'completed') {
+        return { status: 'completed', position: completionResult.position };
+      }
+      return { status: 'conflict' };
+    } catch (error: unknown) {
+      if (error instanceof DwnError && error.code === DwnErrorCode.MessageStoreCompleteDataInvalidTarget) {
+        return { status: 'conflict' };
+      }
+      throw error;
+    }
+  }
+
+  private async resolveCommitPayload(input: {
+    tenant: string;
+    message: RecordsWriteMessage;
+    newMessageIsInitialWrite: boolean;
+    preparedMessageWithData: RecordsQueryReplyEntry | undefined;
+    newestExistingMessage: GenericMessage | undefined;
+  }): Promise<{ messageToCommit: RecordsQueryReplyEntry; isLatestBaseState: boolean }> {
+    const { tenant, message, newMessageIsInitialWrite, preparedMessageWithData, newestExistingMessage } = input;
+    if (preparedMessageWithData !== undefined) {
+      return { messageToCommit: preparedMessageWithData, isLatestBaseState: true };
+    }
+
+    if (!newMessageIsInitialWrite) {
+      const messageToCommit = await this.processMessageWithoutDataStream(
+        tenant, message, newestExistingMessage as RecordsQueryReplyEntry
+      );
+      return { messageToCommit, isLatestBaseState: true };
+    }
+
+    // Initial write without data is stored as non-latest ancestry state (`isLatestBaseState = false`).
+    return { messageToCommit: message as RecordsQueryReplyEntry, isLatestBaseState: false };
+  }
+
+  private shouldRetryLatestStateConflict(error: unknown, attempt: number): boolean {
+    return (
+      error instanceof DwnError &&
+      error.code === DwnErrorCode.MessageStoreLatestStateConflict &&
+      attempt < MAX_LATEST_STATE_COMMIT_RETRIES
+    );
   }
 
   /**

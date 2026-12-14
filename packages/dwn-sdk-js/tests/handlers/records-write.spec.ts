@@ -7661,6 +7661,234 @@ export function testRecordsWriteHandler(): void {
         expect(latestAfterCase2).toHaveLength(1);
         expect(await Message.getCid(latestAfterCase2[0])).toBe(del2Cid);
       });
+
+      it('should complete an initial write when ancestry-only and full writes race concurrently', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        await configureDefaultModule(alice);
+
+        const largeBytes = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 4096);
+        const initial = await TestDataGenerator.generateRecordsWrite({
+          author : alice,
+          data   : largeBytes,
+        });
+        const initialCid = await Message.getCid(initial.message);
+
+        // Pause the full write right before commitLatestState (after it has already stored its data
+        // in dataStore), then let the dataless ancestry-only write of the exact same message commit
+        // first (`204`). When the full write resumes and retries, it must complete the record (`202`)
+        // instead of treating its own uploaded dataRef as already-completed.
+        let releaseFull!: () => void;
+        let fullPaused!: () => void;
+        const fullGate = new Promise<void>((resolve) => { releaseFull = resolve; });
+        const fullReachedCommit = new Promise<void>((resolve) => { fullPaused = resolve; });
+
+        const originalCommit = messageStore.commitLatestState.bind(messageStore);
+        let pausedOnce = false;
+        sinon.stub(messageStore, 'commitLatestState').callsFake(async (tenant, transition, options) => {
+          const putCid = await Message.getCid(transition.put.message);
+          if (!pausedOnce && putCid === initialCid && transition.put.indexes.isLatestBaseState === true) {
+            pausedOnce = true;
+            fullPaused();
+            await fullGate;
+          }
+          return originalCommit(tenant, transition, options);
+        });
+
+        const fullPromise = dwn.processMessage(alice.did, initial.message, {
+          dataStream: DataStream.fromBytes(largeBytes),
+        });
+        await fullReachedCommit;
+
+        const ancestryReply = await dwn.processMessage(alice.did, initial.message);
+        expect(ancestryReply.status.code).toBe(204);
+
+        releaseFull();
+        const fullReply = await fullPromise;
+        expect(fullReply.status.code).toBe(202);
+
+        const read = await RecordsRead.create({
+          signer : Jws.createSigner(alice),
+          filter : { recordId: initial.message.recordId },
+        });
+        const readReply = await dwn.processMessage(alice.did, read.message);
+        expect(readReply.status.code).toBe(200);
+        const readBytes = await DataStream.toBytes(readReply.entry!.data!);
+        expect(readBytes).toEqual(largeBytes);
+      });
+
+      it('should complete an uncompleted ancestry-only initial write on replay even if an orphaned data ref exists', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        await configureDefaultModule(alice);
+
+        const largeBytes = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 3072);
+        const initial = await TestDataGenerator.generateRecordsWrite({
+          author : alice,
+          data   : largeBytes,
+        });
+
+        // Store ancestry-only initial write (`isLatestBaseState = false`) AND simulate an orphaned
+        // dataStore ref left behind by a previously crashed full write attempt.
+        expect((await dwn.processMessage(alice.did, initial.message)).status.code).toBe(204);
+        await dataStore.put(
+          alice.did,
+          initial.message.recordId,
+          initial.message.descriptor.dataCid,
+          DataStream.fromBytes(largeBytes),
+        );
+
+        // Replaying the full initial write must still complete (`202`) rather than returning 409.
+        const replayReply = await dwn.processMessage(alice.did, initial.message, {
+          dataStream: DataStream.fromBytes(largeBytes),
+        });
+        expect(replayReply.status.code).toBe(202);
+
+        const read = await RecordsRead.create({
+          signer : Jws.createSigner(alice),
+          filter : { recordId: initial.message.recordId },
+        });
+        const readReply = await dwn.processMessage(alice.did, read.message);
+        expect(readReply.status.code).toBe(200);
+        expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(largeBytes);
+      });
+
+      it('should reject a concurrent duplicate full initial write with 409 while keeping data readable', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        await configureDefaultModule(alice);
+
+        const largeBytes = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 2048);
+        const initial = await TestDataGenerator.generateRecordsWrite({
+          author : alice,
+          data   : largeBytes,
+        });
+        const initialCid = await Message.getCid(initial.message);
+
+        let releaseSecond!: () => void;
+        let secondPaused!: () => void;
+        const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+        const secondReachedCommit = new Promise<void>((resolve) => { secondPaused = resolve; });
+
+        const originalCommit = messageStore.commitLatestState.bind(messageStore);
+        let pausedOnce = false;
+        sinon.stub(messageStore, 'commitLatestState').callsFake(async (tenant, transition, options) => {
+          const putCid = await Message.getCid(transition.put.message);
+          if (!pausedOnce && putCid === initialCid) {
+            pausedOnce = true;
+            secondPaused();
+            await secondGate;
+          }
+          return originalCommit(tenant, transition, options);
+        });
+
+        const secondPromise = dwn.processMessage(alice.did, initial.message, {
+          dataStream: DataStream.fromBytes(largeBytes),
+        });
+        await secondReachedCommit;
+
+        const firstReply = await dwn.processMessage(alice.did, initial.message, {
+          dataStream: DataStream.fromBytes(largeBytes),
+        });
+        expect(firstReply.status.code).toBe(202);
+
+        releaseSecond();
+        const secondReply = await secondPromise;
+        expect(secondReply.status.code).toBe(409);
+
+        const read = await RecordsRead.create({
+          signer : Jws.createSigner(alice),
+          filter : { recordId: initial.message.recordId },
+        });
+        const readReply = await dwn.processMessage(alice.did, read.message);
+        expect(readReply.status.code).toBe(200);
+        expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(largeBytes);
+      });
+
+      it('should keep the current record readable when displaced-data cleanup throws after metadata commit', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        await configureDefaultModule(alice);
+
+        const bytesA = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 1024);
+        const bytesB = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 2048);
+
+        const initial = await TestDataGenerator.generateRecordsWrite({ author: alice, data: bytesA });
+        expect((await dwn.processMessage(alice.did, initial.message, { dataStream: DataStream.fromBytes(bytesA) })).status.code).toBe(202);
+        await Time.minimalSleep();
+
+        const update = await TestDataGenerator.generateFromRecordsWrite({
+          author        : alice,
+          existingWrite : initial.recordsWrite,
+          data          : bytesB,
+        });
+
+        const originalDelete = dataStore.delete.bind(dataStore);
+        sinon.stub(dataStore, 'delete').callsFake(async (tenant, recordId, dataCid) => {
+          if (dataCid === initial.message.descriptor.dataCid) {
+            throw new Error('simulated displaced-data delete failure');
+          }
+          return originalDelete(tenant, recordId, dataCid);
+        });
+
+        const updateReply = await dwn.processMessage(alice.did, update.message, {
+          dataStream: DataStream.fromBytes(bytesB),
+        });
+        expect(updateReply.status.code).toBe(202);
+
+        const read = await RecordsRead.create({
+          signer : Jws.createSigner(alice),
+          filter : { recordId: initial.message.recordId },
+        });
+        const readReply = await dwn.processMessage(alice.did, read.message);
+        expect(readReply.status.code).toBe(200);
+        expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(bytesB);
+      });
+
+      it('should return 409 when a concurrent RecordsDelete is beaten by a stronger tombstone before commit', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        await configureDefaultModule(alice);
+
+        const initial = await TestDataGenerator.generateRecordsWrite({ author: alice });
+        expect((await dwn.processMessage(alice.did, initial.message, { dataStream: initial.dataStream })).status.code).toBe(202);
+        await Time.minimalSleep();
+
+        const plainDelete = await RecordsDelete.create({
+          signer   : Jws.createSigner(alice),
+          recordId : initial.message.recordId,
+          prune    : false,
+        });
+        const plainDeleteCid = await Message.getCid(plainDelete.message);
+
+        const pruneDelete = await RecordsDelete.create({
+          signer   : Jws.createSigner(alice),
+          recordId : initial.message.recordId,
+          prune    : true,
+        });
+
+        let releasePlain!: () => void;
+        let plainPaused!: () => void;
+        const plainGate = new Promise<void>((resolve) => { releasePlain = resolve; });
+        const plainReachedCommit = new Promise<void>((resolve) => { plainPaused = resolve; });
+
+        const originalCommit = messageStore.commitLatestState.bind(messageStore);
+        let pausedOnce = false;
+        sinon.stub(messageStore, 'commitLatestState').callsFake(async (tenant, transition, options) => {
+          const putCid = await Message.getCid(transition.put.message);
+          if (!pausedOnce && putCid === plainDeleteCid) {
+            pausedOnce = true;
+            plainPaused();
+            await plainGate;
+          }
+          return originalCommit(tenant, transition, options);
+        });
+
+        const plainPromise = dwn.processMessage(alice.did, plainDelete.message);
+        await plainReachedCommit;
+
+        const pruneReply = await dwn.processMessage(alice.did, pruneDelete.message);
+        expect(pruneReply.status.code).toBe(202);
+
+        releasePlain();
+        const plainReply = await plainPromise;
+        expect(plainReply.status.code).toBe(409);
+      });
     });
 
     describe('attestation validation tests', () => {

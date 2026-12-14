@@ -387,8 +387,15 @@ export class StorageController {
       expectedRecordState,
     });
 
+    // Best-effort post-commit cleanup: the message-store transition is already committed, so a
+    // transient data-store delete failure must never turn a committed write/delete into an error
+    // or prevent subsequent displaced messages from being cleaned up.
     for (const message of displacedMessages) {
-      await StorageController.deleteFromDataStoreIfNeeded(dataStore, tenant, message, newMessage.message);
+      try {
+        await StorageController.deleteFromDataStoreIfNeeded(dataStore, tenant, message, newMessage.message);
+      } catch {
+        // Leave displaced data for background reconciliation rather than failing a committed transition.
+      }
     }
 
     return putResult;
