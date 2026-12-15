@@ -1,5 +1,17 @@
 # @enbox/dwn-sql-store
 
+## 0.1.0
+
+### Minor Changes
+
+- [#1930](https://github.com/enboxorg/enbox/pull/1930) [`f276e7c`](https://github.com/enboxorg/enbox/commit/f276e7cf51d6ed53237e8794172048fd89b9ec00) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Add version-owned `ownerId` references and staged uploads (`staged: true` with `commit`/`abort` plus `associate()`) across `DataStore`, `DataStoreLevel`, `DataStoreSql`, `DataStoreS3`, `RecordsWriteHandler`, `StorageController`, and `PermissionsModule` (plus SQL migration `002-data-refs-owner`). Prevents delayed displaced-data deletes during A → B → A updates or failed-upload rollbacks from deleting an active record's stored bytes.
+
+### Patch Changes
+
+- [#1929](https://github.com/enboxorg/enbox/pull/1929) [`70a50f9`](https://github.com/enboxorg/enbox/commit/70a50f9aa991e14a73a0d71a51f29871c96d7b68) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Enforce optimistic expected-record-state concurrency checks in `MessageStore.commitLatestState()` and retry/re-evaluate conflicting transitions in `RecordsWriteHandler` and `StorageController.performRecordsDelete()` so concurrent updates or deletes can never leave multiple `isLatestBaseState = true` rows for the same record.
+- Updated dependencies [[`70a50f9`](https://github.com/enboxorg/enbox/commit/70a50f9aa991e14a73a0d71a51f29871c96d7b68), [`f276e7c`](https://github.com/enboxorg/enbox/commit/f276e7cf51d6ed53237e8794172048fd89b9ec00)]:
+  - @enbox/dwn-sdk-js@0.5.0
+
 ## 0.0.60
 
 ### Patch Changes
