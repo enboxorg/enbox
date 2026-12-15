@@ -48,13 +48,14 @@ type MessageStoreRecordsTagsTable = {
 // ─── DataStore tables (content-addressed) ──────────────────────────────────
 
 /**
- * Reference table linking (tenant, recordId) to a content-addressed dataCid.
- * Multiple tenant/record pairs can reference the same dataCid for dedup.
+ * Reference table linking `(tenant, recordId, ownerId)` to a content-addressed `dataCid`.
+ * Multiple tenant/record/version owners can reference the same `dataCid` for dedup.
  */
 type DataRefsTable = {
   tenant: string;
   recordId: string;
   dataCid: string;
+  ownerId: string;
   dataSize: number;
 };
 

@@ -1,11 +1,16 @@
 import type { Dialect } from './dialect/dialect.js';
 import type { DwnDatabaseType } from './types.js';
 import type { ImportResult } from 'ipfs-unixfs-importer';
-import type { DataStore, DataStoreGetResult, DataStorePutResult } from '@enbox/dwn-sdk-js';
+import type {
+  DataStore,
+  DataStoreDeleteOptions,
+  DataStoreGetResult,
+  DataStorePutOptions,
+  DataStorePutResult,
+} from '@enbox/dwn-sdk-js';
 
 import * as DataRefs from './utils/data-refs.js';
 import { BlockstoreSql } from './blockstore-sql.js';
-import { CID } from 'multiformats';
 import { DataStream } from '@enbox/dwn-sdk-js';
 import { drainReadableStream } from './utils/stream.js';
 import { exporter } from 'ipfs-unixfs-exporter';
@@ -81,74 +86,81 @@ export class DataStoreSql implements DataStore {
     recordId: string,
     dataCid: string,
     dataStream: ReadableStream<Uint8Array>,
+    options?: DataStorePutOptions,
   ): Promise<DataStorePutResult> {
     const db = this.#getDb('put');
 
-    const existingDataSize = await DataRefs.getDataRefSize(db, { tenant, recordId, dataCid });
-    if (existingDataSize !== undefined) {
-      // Drain the stream — caller expects it to be consumed.
+    if (options?.staged === true) {
+      return this.#putStaged(db, tenant, recordId, dataCid, dataStream);
+    }
+
+    const ownerId = options?.ownerId ?? '';
+
+    const reusedSize = await DataRefs.withDataCidLock(db, this.#dialect, dataCid, async (tx): Promise<number | undefined> => {
+      return DataRefs.tryReuseExistingDataRef(tx, { tenant, recordId, dataCid, ownerId }, async (): Promise<boolean> => {
+        const rootBlock = await tx
+          .selectFrom('dataBlocks')
+          .select('blockCid')
+          .where('rootDataCid', '=', dataCid)
+          .where('blockCid', '=', dataCid)
+          .executeTakeFirst();
+        return rootBlock !== undefined;
+      });
+    });
+
+    if (reusedSize !== undefined) {
       await drainReadableStream(dataStream);
-      return { dataSize: existingDataSize };
+      return { dataSize: reusedSize };
     }
 
-    // Check if blocks for this dataCid already exist (dedup path).
-    const blockstore = new BlockstoreSql(db, dataCid);
-    const rootCid = CID.parse(dataCid);
-    const blocksExist = await blockstore.has(rootCid);
-
-    let dataSize: number;
-
-    if (blocksExist) {
-      // Blocks already stored by a previous ref with the same dataCid.
-      // Get the data size from that existing ref.
-      const otherDataSize = await DataRefs.getAnyDataRefSize(db, dataCid);
-      if (otherDataSize === undefined) {
-        // Edge case: blocks exist but no ref (interrupted previous put).
-        // Count bytes without full buffering.
-        dataSize = await DataStoreSql.#countStreamBytes(dataStream);
-      } else {
-        dataSize = otherDataSize;
-        // Drain the stream — caller expects it to be consumed.
-        await drainReadableStream(dataStream);
-      }
-    } else {
-      // New data — clean up any partial blocks from interrupted imports,
-      // then chunk the data into DAG-PB blocks via the importer.
-      await blockstore.clear();
-
-      const asyncDataBlocks = importer(
-        [{ content: DataStream.asAsyncIterable(dataStream) }],
-        blockstore,
-        { cidVersion: 1 },
+    // Import into an isolated staging root OUTSIDE the per-CID lock so streaming never
+    // blocks concurrent readers/writers, then publish blocks + ref atomically under lock.
+    const { stagingRootCid, stagingBlockstore, dataSize } = await this.#importToStaging(db, dataStream);
+    try {
+      const committedSize = await this.#publishStagedBlocks(
+        db,
+        stagingRootCid,
+        { tenant, recordId, dataCid, ownerId },
+        dataSize,
       );
-
-      // The last block yielded contains the root CID and file size info.
-      let dataDagRoot!: ImportResult;
-      for await (dataDagRoot of asyncDataBlocks) { ; }
-
-      dataSize = Number(dataDagRoot.unixfs?.fileSize() ?? dataDagRoot.size);
+      return { dataSize: committedSize };
+    } finally {
+      await stagingBlockstore.clear().catch((): void => {});
     }
+  }
 
-    dataSize = await DataRefs.insertDataRef(db, { tenant, recordId, dataCid }, dataSize);
-    return { dataSize };
+  public async associate(
+    tenant: string,
+    recordId: string,
+    dataCid: string,
+    ownerId: string,
+  ): Promise<DataStorePutResult | undefined> {
+    const db = this.#getDb('associate');
+    const dataSize = await DataRefs.associateDataRefLocked(db, this.#dialect, { tenant, recordId, dataCid, ownerId });
+    return dataSize === undefined ? undefined : { dataSize };
   }
 
   public async delete(
     tenant: string,
     recordId: string,
     dataCid: string,
+    options?: DataStoreDeleteOptions,
   ): Promise<void> {
     const db = this.#getDb('delete');
 
-    await DataRefs.deleteDataRef(db, { tenant, recordId, dataCid });
+    await DataRefs.withDataCidLock(db, this.#dialect, dataCid, async (tx): Promise<void> => {
+      await DataRefs.deleteDataRef(tx, { tenant, recordId, dataCid, ownerId: options?.ownerId });
 
-    // Garbage-collect blocks if no more refs point to this dataCid.
-    if (!await DataRefs.hasAnyDataRef(db, dataCid)) {
-      await db
-        .deleteFrom('dataBlocks')
-        .where('rootDataCid', '=', dataCid)
-        .execute();
-    }
+      // Garbage-collect blocks atomically under the same per-CID lock and transaction
+      // so a concurrent `put()` / `commit()` / `associate()` can never have its blocks
+      // deleted after publishing a new reference.
+      if (!await DataRefs.hasAnyDataRef(tx, dataCid)) {
+        await tx
+          .deleteFrom('dataBlocks')
+          .where('rootDataCid', '=', dataCid)
+          .execute();
+      }
+    });
   }
 
   public async clear(): Promise<void> {
@@ -159,6 +171,110 @@ export class DataStoreSql implements DataStore {
   }
 
   // ─── Private helpers ────────────────────────────────────────────────
+
+  async #importToStaging(
+    db: Kysely<DwnDatabaseType>,
+    dataStream: ReadableStream<Uint8Array>,
+  ): Promise<{ stagingRootCid: string; stagingBlockstore: BlockstoreSql; dataSize: number }> {
+    const stagingRootCid = `stg:${crypto.randomUUID().replace(/-/g, '')}`;
+    const stagingBlockstore = new BlockstoreSql(db, stagingRootCid);
+
+    try {
+      const asyncDataBlocks = importer(
+        [{ content: DataStream.asAsyncIterable(dataStream) }],
+        stagingBlockstore,
+        { cidVersion: 1 },
+      );
+
+      let dataDagRoot!: ImportResult;
+      for await (dataDagRoot of asyncDataBlocks) { ; }
+
+      const dataSize = Number(dataDagRoot.unixfs?.fileSize() ?? dataDagRoot.size);
+      return { stagingRootCid, stagingBlockstore, dataSize };
+    } catch (error) {
+      await stagingBlockstore.clear().catch((): void => {});
+      throw error;
+    }
+  }
+
+  async #publishStagedBlocks(
+    db: Kysely<DwnDatabaseType>,
+    stagingRootCid: string,
+    key: DataRefs.DataRefKey,
+    dataSize: number,
+  ): Promise<number> {
+    const stagedBlocks = await db
+      .selectFrom('dataBlocks')
+      .select(['blockCid', 'data'])
+      .where('rootDataCid', '=', stagingRootCid)
+      .execute();
+
+    return DataRefs.withDataCidLock(db, this.#dialect, key.dataCid, async (tx): Promise<number> => {
+      const existingBlockRows = await tx
+        .selectFrom('dataBlocks')
+        .select('blockCid')
+        .where('rootDataCid', '=', key.dataCid)
+        .execute();
+      const existingBlockCids = new Set(existingBlockRows.map((row): string => row.blockCid));
+
+      for (const blockRow of stagedBlocks) {
+        if (!existingBlockCids.has(blockRow.blockCid)) {
+          await tx
+            .insertInto('dataBlocks')
+            .values({
+              rootDataCid : key.dataCid,
+              blockCid    : blockRow.blockCid,
+              data        : blockRow.data,
+            })
+            .execute();
+        }
+      }
+
+      return DataRefs.insertDataRefIfAbsent(tx, key, dataSize);
+    });
+  }
+
+  /**
+   * Stages an unverified upload into an isolated `stagingRootCid` (`stg:<32 hex>`, <= 60 chars)
+   * so corrupt or mismatched uploads never overwrite live `dataBlocks` or touch `dataRefs`.
+   */
+  async #putStaged(
+    db: Kysely<DwnDatabaseType>,
+    tenant: string,
+    recordId: string,
+    dataCid: string,
+    dataStream: ReadableStream<Uint8Array>,
+  ): Promise<DataStorePutResult> {
+    const { stagingRootCid, stagingBlockstore, dataSize } = await this.#importToStaging(db, dataStream);
+
+    let finalized = false;
+    return {
+      dataSize,
+      commit: async (commitOwnerId: string): Promise<void> => {
+        if (finalized) {
+          return;
+        }
+        finalized = true;
+        try {
+          await this.#publishStagedBlocks(
+            db,
+            stagingRootCid,
+            { tenant, recordId, dataCid, ownerId: commitOwnerId },
+            dataSize,
+          );
+        } finally {
+          await stagingBlockstore.clear().catch((): void => {});
+        }
+      },
+      abort: async (): Promise<void> => {
+        if (finalized) {
+          return;
+        }
+        finalized = true;
+        await stagingBlockstore.clear();
+      },
+    };
+  }
 
   /**
    * Returns the open database instance, or throws if not yet opened.
@@ -187,27 +303,5 @@ export class DataStoreSql implements DataStore {
         );
       }
     }
-  }
-
-  /**
-   * Counts the number of bytes in a stream without buffering the full content.
-   */
-  static async #countStreamBytes(stream: ReadableStream<Uint8Array>): Promise<number> {
-    const reader = stream.getReader();
-    let size = 0;
-
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) {
-          break;
-        }
-        size += value.byteLength;
-      }
-    } finally {
-      reader.releaseLock();
-    }
-
-    return size;
   }
 }

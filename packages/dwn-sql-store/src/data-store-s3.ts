@@ -2,7 +2,13 @@ import type * as AwsClientS3 from '@aws-sdk/client-s3';
 import type * as AwsLibStorage from '@aws-sdk/lib-storage';
 import type { Dialect } from './dialect/dialect.js';
 import type { DwnDatabaseType } from './types.js';
-import type { DataStore, DataStoreGetResult, DataStorePutResult } from '@enbox/dwn-sdk-js';
+import type {
+  DataStore,
+  DataStoreDeleteOptions,
+  DataStoreGetResult,
+  DataStorePutOptions,
+  DataStorePutResult,
+} from '@enbox/dwn-sdk-js';
 
 import * as DataRefs from './utils/data-refs.js';
 import { createRequire } from 'node:module';
@@ -16,6 +22,7 @@ const DEFAULT_QUEUE_SIZE = 4;
 const require = createRequire(import.meta.url);
 
 type AwsS3Modules = {
+  CopyObjectCommand : typeof AwsClientS3.CopyObjectCommand;
   DeleteObjectCommand : typeof AwsClientS3.DeleteObjectCommand;
   DeleteObjectsCommand : typeof AwsClientS3.DeleteObjectsCommand;
   GetObjectCommand : typeof AwsClientS3.GetObjectCommand;
@@ -36,6 +43,7 @@ function loadAwsS3Modules(): AwsS3Modules {
     const libStorage = require('@aws-sdk/lib-storage') as typeof AwsLibStorage;
 
     awsS3Modules = {
+      CopyObjectCommand    : clientS3.CopyObjectCommand,
       DeleteObjectCommand  : clientS3.DeleteObjectCommand,
       DeleteObjectsCommand : clientS3.DeleteObjectsCommand,
       GetObjectCommand     : clientS3.GetObjectCommand,
@@ -146,49 +154,140 @@ export class DataStoreS3 implements DataStore {
     recordId: string,
     dataCid: string,
     dataStream: ReadableStream<Uint8Array>,
+    options?: DataStorePutOptions,
   ): Promise<DataStorePutResult> {
     const db = this.#getDb('put');
 
-    const existingDataSize = await DataRefs.getDataRefSize(db, { tenant, recordId, dataCid });
-    if (existingDataSize !== undefined) {
-      await drainReadableStream(dataStream);
-      return { dataSize: existingDataSize };
+    if (options?.staged === true) {
+      return this.#putStaged(db, tenant, recordId, dataCid, dataStream);
     }
 
-    // Check if another ref for this dataCid already exists (dedup path).
-    const otherDataSize = await DataRefs.getAnyDataRefSize(db, dataCid);
+    const ownerId = options?.ownerId ?? '';
 
-    let dataSize: number;
-
-    if (otherDataSize === undefined) {
-      // New data — upload to S3 with a counting passthrough.
-      dataSize = await this.#uploadToS3(dataCid, dataStream);
-    } else {
-      // S3 object already exists — skip upload.
+    const reusedSize = await DataRefs.withDataCidLock(db, this.#dialect, dataCid, (tx): Promise<number | undefined> =>
+      DataRefs.tryReuseExistingDataRef(tx, { tenant, recordId, dataCid, ownerId })
+    );
+    if (reusedSize !== undefined) {
       await drainReadableStream(dataStream);
-      dataSize = otherDataSize;
+      return { dataSize: reusedSize };
     }
 
-    dataSize = await DataRefs.insertDataRef(db, { tenant, recordId, dataCid }, dataSize);
-    return { dataSize };
+    const stagingKey = `staging/${dataCid}/${crypto.randomUUID()}`;
+    try {
+      const dataSize = await this.#uploadToS3(stagingKey, dataStream);
+      const committedSize = await this.#publishStagedObject(
+        db,
+        stagingKey,
+        { tenant, recordId, dataCid, ownerId },
+        dataSize,
+      );
+      return { dataSize: committedSize };
+    } finally {
+      await this.#deleteS3Key(stagingKey);
+    }
+  }
+
+  public async associate(
+    tenant: string,
+    recordId: string,
+    dataCid: string,
+    ownerId: string,
+  ): Promise<DataStorePutResult | undefined> {
+    const db = this.#getDb('associate');
+    const dataSize = await DataRefs.associateDataRefLocked(db, this.#dialect, { tenant, recordId, dataCid, ownerId });
+    return dataSize === undefined ? undefined : { dataSize };
   }
 
   public async delete(
     tenant: string,
     recordId: string,
     dataCid: string,
+    options?: DataStoreDeleteOptions,
   ): Promise<void> {
     const db = this.#getDb('delete');
 
-    await DataRefs.deleteDataRef(db, { tenant, recordId, dataCid });
+    await DataRefs.withDataCidLock(db, this.#dialect, dataCid, async (tx): Promise<void> => {
+      await DataRefs.deleteDataRef(tx, { tenant, recordId, dataCid, ownerId: options?.ownerId });
 
-    // Garbage-collect the S3 object if no more refs point to this dataCid.
-    if (!await DataRefs.hasAnyDataRef(db, dataCid)) {
-      await this.#s3.send(new this.#aws.DeleteObjectCommand({
-        Bucket : this.#bucket,
-        Key    : dataCid,
-      }));
+      // Garbage-collect the S3 object under the same per-CID lock so a racing
+      // publication cannot lose its object between ref insertion and GC.
+      if (!await DataRefs.hasAnyDataRef(tx, dataCid)) {
+        await this.#s3.send(new this.#aws.DeleteObjectCommand({
+          Bucket : this.#bucket,
+          Key    : dataCid,
+        }));
+      }
+    });
+  }
+
+  async #putStaged(
+    db: Kysely<DwnDatabaseType>,
+    tenant: string,
+    recordId: string,
+    dataCid: string,
+    dataStream: ReadableStream<Uint8Array>,
+  ): Promise<DataStorePutResult> {
+    const stagingKey = `staging/${dataCid}/${crypto.randomUUID()}`;
+    let dataSize: number;
+    try {
+      dataSize = await this.#uploadToS3(stagingKey, dataStream);
+    } catch (error) {
+      await this.#deleteS3Key(stagingKey);
+      throw error;
     }
+
+    let finalized = false;
+    return {
+      dataSize,
+      commit: async (commitOwnerId: string): Promise<void> => {
+        if (finalized) {
+          return;
+        }
+        finalized = true;
+        try {
+          await this.#publishStagedObject(
+            db,
+            stagingKey,
+            { tenant, recordId, dataCid, ownerId: commitOwnerId },
+            dataSize,
+          );
+        } finally {
+          await this.#deleteS3Key(stagingKey);
+        }
+      },
+      abort: async (): Promise<void> => {
+        if (finalized) {
+          return;
+        }
+        finalized = true;
+        await this.#deleteS3Key(stagingKey);
+      },
+    };
+  }
+
+  async #publishStagedObject(
+    db: Kysely<DwnDatabaseType>,
+    stagingKey: string,
+    key: DataRefs.DataRefKey,
+    dataSize: number,
+  ): Promise<number> {
+    return DataRefs.withDataCidLock(db, this.#dialect, key.dataCid, async (tx): Promise<number> => {
+      if (!await DataRefs.hasAnyDataRef(tx, key.dataCid)) {
+        await this.#s3.send(new this.#aws.CopyObjectCommand({
+          Bucket     : this.#bucket,
+          Key        : key.dataCid,
+          CopySource : `${this.#bucket}/${stagingKey}`,
+        }));
+      }
+      return DataRefs.insertDataRefIfAbsent(tx, key, dataSize);
+    });
+  }
+
+  async #deleteS3Key(key: string): Promise<void> {
+    await this.#s3.send(new this.#aws.DeleteObjectCommand({
+      Bucket : this.#bucket,
+      Key    : key,
+    })).catch((): void => {});
   }
 
   public async clear(): Promise<void> {

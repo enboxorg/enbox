@@ -317,3 +317,181 @@ describe.skipIf(!s3Available)('DataStoreS3', () => {
     });
   });
 });
+
+// Always-run unit tests using an in-memory S3Client mock so staged uploads, owner-scoped refs,
+// associate, and GC serialization are exercised even when MinIO is not running.
+describe('DataStoreS3 (in-memory S3 mock)', () => {
+  let store: DataStoreS3;
+  let objects: Map<string, Uint8Array>;
+  let mockS3Client: S3Client;
+
+  function createMockS3Client(bucketObjects: Map<string, Uint8Array>): S3Client {
+    const readBodyBytes = async (body: unknown): Promise<Uint8Array> => {
+      if (body instanceof Uint8Array) {
+        return new Uint8Array(body);
+      }
+      if (typeof body === 'string') {
+        return new TextEncoder().encode(body);
+      }
+      if (body !== null && typeof body === 'object' && Symbol.asyncIterator in body) {
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        for await (const chunk of body as AsyncIterable<Uint8Array>) {
+          const buf = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+          chunks.push(buf);
+          total += buf.byteLength;
+        }
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const c of chunks) {
+          merged.set(c, offset);
+          offset += c.byteLength;
+        }
+        return merged;
+      }
+      return new Uint8Array(0);
+    };
+
+    const client = new S3Client({
+      region      : 'us-east-1',
+      credentials : { accessKeyId: 'test', secretAccessKey: 'test' },
+    });
+
+    (client as any).send = async (command: { constructor: { name: string }; input: Record<string, any> }): Promise<any> => {
+      const name = command.constructor.name;
+      const input = command.input;
+      if (name === 'PutObjectCommand') {
+        bucketObjects.set(input.Key, await readBodyBytes(input.Body));
+        return { ETag: '"mock-etag"' };
+      }
+      if (name === 'CopyObjectCommand') {
+        const sourceKey = String(input.CopySource).replace(`${input.Bucket}/`, '');
+        const data = bucketObjects.get(sourceKey);
+        if (data === undefined) {
+          throw new Error(`NoSuchKey: ${sourceKey}`);
+        }
+        bucketObjects.set(input.Key, new Uint8Array(data));
+        return {};
+      }
+      if (name === 'GetObjectCommand') {
+        const data = bucketObjects.get(input.Key);
+        if (data === undefined) {
+          return { Body: undefined };
+        }
+        return {
+          Body: {
+            transformToWebStream: (): ReadableStream<Uint8Array> => DataStream.fromBytes(data),
+          },
+        };
+      }
+      if (name === 'DeleteObjectCommand') {
+        bucketObjects.delete(input.Key);
+        return {};
+      }
+      if (name === 'ListObjectsV2Command') {
+        return {
+          Contents: [...bucketObjects.keys()].map((Key) => ({ Key })),
+        };
+      }
+      if (name === 'DeleteObjectsCommand') {
+        for (const obj of input.Delete?.Objects ?? []) {
+          bucketObjects.delete(obj.Key);
+        }
+        return {};
+      }
+      throw new Error(`Unsupported mock S3 command: ${name}`);
+    };
+
+    return client;
+  }
+
+  beforeAll(async () => {
+    objects = new Map<string, Uint8Array>();
+    mockS3Client = createMockS3Client(objects);
+    const dialect = getTestSqliteDialect();
+    const db = new Kysely<DwnDatabaseType>({ dialect });
+    await runDwnStoreMigrations(db, dialect);
+    await db.destroy();
+
+    store = new DataStoreS3({
+      dialect,
+      bucket   : S3_BUCKET,
+      s3Client : mockS3Client,
+    });
+    await store.open();
+  });
+
+  beforeEach(async () => {
+    await store.clear();
+  });
+
+  afterAll(async () => {
+    await store.clear();
+    await store.close();
+  });
+
+  it('supports staged put commit/abort, associate, dedup, and owner-scoped delete', async () => {
+    const tenant = 'did:example:s3-alice';
+    const recordId = 'rec-s3-1';
+    const bytes = new TextEncoder().encode('s3-staged-owner-payload');
+    const dataCid = await Cid.computeDagPbCidFromBytes(bytes);
+
+    // Staged abort deletes staging object without publishing or inserting a ref.
+    const aborted = await store.put(tenant, recordId, dataCid, DataStream.fromBytes(bytes), { staged: true });
+    expect(objects.has(dataCid)).toBe(false);
+    await aborted.abort!();
+    await aborted.abort!(); // idempotent
+    expect(objects.size).toBe(0);
+    expect(await store.associate(tenant, recordId, dataCid, 'owner-missing')).toBeUndefined();
+
+    // Staged commit publishes object and cleans up staging key.
+    const staged = await store.put(tenant, recordId, dataCid, DataStream.fromBytes(bytes), { staged: true });
+    await staged.commit!('owner-1');
+    await staged.commit!('owner-1'); // idempotent
+    expect(objects.has(dataCid)).toBe(true);
+    expect([...objects.keys()].filter((k) => k.startsWith('staging/'))).toHaveLength(0);
+
+    // Associate adds a second owner ref; non-staged put dedups cleanly.
+    const assoc = await store.associate(tenant, recordId, dataCid, 'owner-2');
+    expect(assoc?.dataSize).toBe(bytes.byteLength);
+    const dedup = await store.put('did:example:s3-bob', 'rec-s3-2', dataCid, DataStream.fromBytes(bytes), { ownerId: 'owner-bob' });
+    expect(dedup.dataSize).toBe(bytes.byteLength);
+
+    // Deleting owner-1 preserves owner-2 and bob.
+    await store.delete(tenant, recordId, dataCid, { ownerId: 'owner-1' });
+    const read = await store.get(tenant, recordId, dataCid);
+    expect(read?.dataSize).toBe(bytes.byteLength);
+    expect(await DataStream.toBytes(read!.dataStream)).toEqual(bytes);
+
+    // Deleting remaining refs garbage-collects the S3 object.
+    await store.delete(tenant, recordId, dataCid, { ownerId: 'owner-2' });
+    expect(objects.has(dataCid)).toBe(true);
+    await store.delete('did:example:s3-bob', 'rec-s3-2', dataCid, { ownerId: 'owner-bob' });
+    expect(objects.has(dataCid)).toBe(false);
+  });
+
+  it('serializes S3 object GC against concurrent content reuse', async () => {
+    const tenant = 'did:example:s3-race';
+    const recordId = 'rec-s3-race';
+    const bytes = new TextEncoder().encode('s3-concurrent-gc-reuse');
+    const dataCid = await Cid.computeDagPbCidFromBytes(bytes);
+
+    for (let round = 0; round < 5; round += 1) {
+      const ownerOld = `old-${round}`;
+      const ownerNew = `new-${round}`;
+      await store.put(tenant, recordId, dataCid, DataStream.fromBytes(bytes), { ownerId: ownerOld });
+      const staged = await store.put(tenant, recordId, dataCid, DataStream.fromBytes(bytes), { staged: true });
+
+      await Promise.all([
+        store.delete(tenant, recordId, dataCid, { ownerId: ownerOld }),
+        staged.commit!(ownerNew),
+      ]);
+
+      expect(objects.has(dataCid)).toBe(true);
+      const read = await store.get(tenant, recordId, dataCid);
+      expect(read).toBeDefined();
+      expect(await DataStream.toBytes(read!.dataStream)).toEqual(bytes);
+      await store.delete(tenant, recordId, dataCid, { ownerId: ownerNew });
+    }
+  });
+});

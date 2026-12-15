@@ -322,6 +322,75 @@ describe('DataStoreSql — content-addressed dedup', () => {
         expect(refs).toHaveLength(0);
         expect(blocks).toHaveLength(0);
       });
+
+      // ─── GC vs content reuse serialization ─────────────────────────
+
+      it('should serialize physical block GC against concurrent content reuse', async () => {
+        const { dataCid, bytes } = await prepareData('concurrent-gc-reuse-payload-'.repeat(400));
+
+        // Repeat concurrent delete-last-ref vs staged-commit-reuse across multiple rounds
+        // (including two independent DataStoreSql instances sharing the same database).
+        const secondStore = new DataStoreSql(dialect);
+        await secondStore.open();
+        try {
+          for (let round = 0; round < 8; round += 1) {
+            const ownerOld = `owner-old-${round}`;
+            const ownerNew = `owner-new-${round}`;
+            await store.put('did:example:alice', 'rec-race', dataCid, streamFrom(bytes), { ownerId: ownerOld });
+
+            const staged = await secondStore.put('did:example:alice', 'rec-race', dataCid, streamFrom(bytes), { staged: true });
+
+            // Race deleting the last existing reference against committing the new reference.
+            await Promise.all([
+              store.delete('did:example:alice', 'rec-race', dataCid, { ownerId: ownerOld }),
+              staged.commit!(ownerNew),
+            ]);
+
+            // Physical blocks MUST exist for the surviving `ownerNew` reference.
+            const blocks = await db
+              .selectFrom('dataBlocks')
+              .select('blockCid')
+              .where('rootDataCid', '=', dataCid)
+              .execute();
+            expect(blocks.length).toBeGreaterThan(0);
+
+            const readResult = await store.get('did:example:alice', 'rec-race', dataCid);
+            expect(readResult).toBeDefined();
+            expect(await DataStream.toBytes(readResult!.dataStream)).toEqual(bytes);
+
+            await store.delete('did:example:alice', 'rec-race', dataCid, { ownerId: ownerNew });
+          }
+        } finally {
+          await secondStore.close();
+        }
+      });
+
+      it('should support staged abort, associate, and owner-scoped delete', async () => {
+        const { dataCid, bytes } = await prepareData('staged-abort-and-associate');
+
+        // Staged abort leaves zero refs and zero blocks.
+        const aborted = await store.put('did:example:alice', 'rec-1', dataCid, streamFrom(bytes), { staged: true });
+        await aborted.abort!();
+        await aborted.abort!(); // idempotent
+        expect(await store.get('did:example:alice', 'rec-1', dataCid)).toBeUndefined();
+        expect(await store.associate('did:example:alice', 'rec-1', dataCid, 'owner-missing')).toBeUndefined();
+
+        // Staged commit + associate + owner-scoped delete.
+        const committed = await store.put('did:example:alice', 'rec-1', dataCid, streamFrom(bytes), { staged: true });
+        await committed.commit!('owner-1');
+        await committed.commit!('owner-1'); // idempotent
+
+        const assoc = await store.associate('did:example:alice', 'rec-1', dataCid, 'owner-2');
+        expect(assoc?.dataSize).toBe(bytes.length);
+
+        await store.delete('did:example:alice', 'rec-1', dataCid, { ownerId: 'owner-1' });
+        const afterFirstDelete = await store.get('did:example:alice', 'rec-1', dataCid);
+        expect(afterFirstDelete).toBeDefined();
+        expect(await DataStream.toBytes(afterFirstDelete!.dataStream)).toEqual(bytes);
+
+        await store.delete('did:example:alice', 'rec-1', dataCid, { ownerId: 'owner-2' });
+        expect(await store.get('did:example:alice', 'rec-1', dataCid)).toBeUndefined();
+      });
     });
   }
 });

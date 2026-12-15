@@ -7854,6 +7854,149 @@ export function testRecordsWriteHandler(): void {
         const plainReply = await plainPromise;
         expect(plainReply.status.code).toBe(409);
       });
+
+      it('should preserve current bytes across an A -> B -> A update when B displaced-data cleanup runs late', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        await configureDefaultModule(alice);
+
+        const bytesA = TestDataGenerator.randomBytes(45_000);
+        const bytesB = TestDataGenerator.randomBytes(45_000);
+
+        const writeA1 = await TestDataGenerator.generateRecordsWrite({ author: alice, data: bytesA });
+        const writeA1Cid = await Message.getCid(writeA1.message);
+        expect((await dwn.processMessage(alice.did, writeA1.message, { dataStream: writeA1.dataStream })).status.code).toBe(202);
+
+        await Time.minimalSleep();
+        const writeB = await TestDataGenerator.generateFromRecordsWrite({
+          author        : alice,
+          existingWrite : writeA1.recordsWrite,
+          data          : bytesB,
+        });
+
+        await Time.minimalSleep();
+        const writeA2 = await TestDataGenerator.generateFromRecordsWrite({
+          author        : alice,
+          existingWrite : writeB.recordsWrite,
+          data          : bytesA,
+        });
+
+        // Pause B's delayed displaced-data delete for A1 right before dataStore.delete() runs.
+        let releaseDelayedDelete!: () => void;
+        let delayedDeleteReached!: () => void;
+        const deleteGate = new Promise<void>((resolve) => { releaseDelayedDelete = resolve; });
+        const deletePaused = new Promise<void>((resolve) => { delayedDeleteReached = resolve; });
+
+        const originalDelete = dataStore.delete.bind(dataStore);
+        let pausedOnce = false;
+        sinon.stub(dataStore, 'delete').callsFake(async (tenant, recordId, dataCid, options) => {
+          if (!pausedOnce && dataCid === writeA1.message.descriptor.dataCid && options?.ownerId === writeA1Cid) {
+            pausedOnce = true;
+            delayedDeleteReached();
+            await deleteGate;
+          }
+          return originalDelete(tenant, recordId, dataCid, options);
+        });
+
+        const writeBPromise = dwn.processMessage(alice.did, writeB.message, { dataStream: writeB.dataStream });
+        await deletePaused;
+
+        // Update back to original bytes A while B's cleanup of A1 is still pending.
+        const writeA2Reply = await dwn.processMessage(alice.did, writeA2.message, { dataStream: writeA2.dataStream });
+        expect(writeA2Reply.status.code).toBe(202);
+
+        // Allow B's delayed cleanup to finish.
+        releaseDelayedDelete();
+        expect((await writeBPromise).status.code).toBe(202);
+
+        // Reading the newest version (A2) MUST still return 200 with full bytes A (not 410).
+        const read = await RecordsRead.create({
+          signer : Jws.createSigner(alice),
+          filter : { recordId: writeA1.message.recordId },
+        });
+        const readReply = await dwn.processMessage(alice.did, read.message);
+        expect(readReply.status.code).toBe(200);
+        expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(bytesA);
+      });
+
+      it('should not delete an active record data reference when a subsequent upload fails CID validation', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        await configureDefaultModule(alice);
+
+        const bytesA = TestDataGenerator.randomBytes(45_000);
+        const writeA1 = await TestDataGenerator.generateRecordsWrite({ author: alice, data: bytesA });
+        expect((await dwn.processMessage(alice.did, writeA1.message, { dataStream: writeA1.dataStream })).status.code).toBe(202);
+
+        await Time.minimalSleep();
+        // Construct an update claiming the same dataCid/dataSize as A, but pass corrupted bytes!
+        const writeWithBadBytes = await TestDataGenerator.generateFromRecordsWrite({
+          author        : alice,
+          existingWrite : writeA1.recordsWrite,
+          data          : bytesA,
+        });
+        const corruptedBytes = new Uint8Array(bytesA);
+        corruptedBytes[0] = (corruptedBytes[0] + 1) % 256;
+
+        const badReply = await dwn.processMessage(alice.did, writeWithBadBytes.message, {
+          dataStream: DataStream.fromBytes(corruptedBytes),
+        });
+        expect(badReply.status.code).toBe(400);
+        expect(badReply.status.detail).toContain(DwnErrorCode.RecordsWriteDataCidMismatch);
+
+        // Active record A1's bytes MUST remain intact and readable.
+        const read = await RecordsRead.create({
+          signer : Jws.createSigner(alice),
+          filter : { recordId: writeA1.message.recordId },
+        });
+        const readReply = await dwn.processMessage(alice.did, read.message);
+        expect(readReply.status.code).toBe(200);
+        expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(bytesA);
+      });
+
+      it('should transfer owner ref on dataless update and garbage-collect prior data after replacement', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        await configureDefaultModule(alice);
+
+        const bytesA = TestDataGenerator.randomBytes(45_000);
+        const bytesB = TestDataGenerator.randomBytes(45_000);
+
+        const writeA1 = await TestDataGenerator.generateRecordsWrite({ author: alice, data: bytesA });
+        expect((await dwn.processMessage(alice.did, writeA1.message, { dataStream: writeA1.dataStream })).status.code).toBe(202);
+
+        await Time.minimalSleep();
+        // Metadata-only update (no dataStream) reusing bytesA's dataCid & dataSize.
+        const writeA2 = await RecordsWrite.createFrom({
+          recordsWriteMessage : writeA1.message,
+          published           : true,
+          signer              : Jws.createSigner(alice),
+        });
+        expect((await dwn.processMessage(alice.did, writeA2.message)).status.code).toBe(202);
+
+        const readAfterMetaUpdate = await RecordsRead.create({
+          signer : Jws.createSigner(alice),
+          filter : { recordId: writeA1.message.recordId },
+        });
+        const metaReadReply = await dwn.processMessage(alice.did, readAfterMetaUpdate.message);
+        expect(metaReadReply.status.code).toBe(200);
+        expect(await DataStream.toBytes(metaReadReply.entry!.data!)).toEqual(bytesA);
+
+        await Time.minimalSleep();
+        // Replace with bytesB -> A's refs (both A1 and A2) must be fully released.
+        const writeB = await TestDataGenerator.generateFromRecordsWrite({
+          author        : alice,
+          existingWrite : writeA2,
+          data          : bytesB,
+        });
+        expect((await dwn.processMessage(alice.did, writeB.message, { dataStream: writeB.dataStream })).status.code).toBe(202);
+
+        expect(await dataStore.get(alice.did, writeA1.message.recordId, writeA1.message.descriptor.dataCid)).toBeUndefined();
+        const finalRead = await RecordsRead.create({
+          signer : Jws.createSigner(alice),
+          filter : { recordId: writeA1.message.recordId },
+        });
+        const finalReply = await dwn.processMessage(alice.did, finalRead.message);
+        expect(finalReply.status.code).toBe(200);
+        expect(await DataStream.toBytes(finalReply.entry!.data!)).toEqual(bytesB);
+      });
     });
 
     describe('attestation validation tests', () => {

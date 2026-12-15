@@ -70,7 +70,7 @@ describe('runDwnStoreMigrations (Kysely Migrator)', () => {
       it('should apply the canonical baseline schema on a fresh database', async () => {
         const applied = await runDwnStoreMigrations(db, dialect);
 
-        expect(applied).toEqual(['001-initial-schema']);
+        expect(applied).toEqual(['001-initial-schema', '002-data-refs-owner']);
 
         expect(await dialect.hasTable(db, 'messageStoreMessages')).toBe(true);
         expect(await dialect.hasTable(db, 'messageStoreRecordsTags')).toBe(true);
@@ -91,8 +91,9 @@ describe('runDwnStoreMigrations (Kysely Migrator)', () => {
           .orderBy('name', 'asc')
           .execute();
 
-        expect(rows).toHaveLength(1);
+        expect(rows).toHaveLength(2);
         expect((rows[0] as any).name).toBe('001-initial-schema');
+        expect((rows[1] as any).name).toBe('002-data-refs-owner');
         // Kysely uses `timestamp` column for when migration was applied
         expect((rows[0] as any).timestamp).toBeDefined();
       });
@@ -101,7 +102,7 @@ describe('runDwnStoreMigrations (Kysely Migrator)', () => {
 
       it('should be idempotent — second run returns no new migrations', async () => {
         const firstRun = await runDwnStoreMigrations(db, dialect);
-        expect(firstRun).toHaveLength(1);
+        expect(firstRun).toHaveLength(2);
 
         const secondRun = await runDwnStoreMigrations(db, dialect);
         expect(secondRun).toHaveLength(0);
@@ -113,7 +114,7 @@ describe('runDwnStoreMigrations (Kysely Migrator)', () => {
 
         const extendedMigrations: typeof allDwnMigrations = [
           ...allDwnMigrations,
-          ['002-custom-column', (): Migration => ({
+          ['003-custom-column', (): Migration => ({
             async up(migrationDb: Kysely<any>): Promise<void> {
               await migrationDb.schema
                 .alterTable('replicationMeta')
@@ -124,7 +125,7 @@ describe('runDwnStoreMigrations (Kysely Migrator)', () => {
         ];
 
         const secondRun = await runDwnStoreMigrations(db, dialect, extendedMigrations);
-        expect(secondRun).toEqual(['002-custom-column']);
+        expect(secondRun).toEqual(['002-data-refs-owner', '003-custom-column']);
       });
 
       it('should create hierarchical path columns with byte-stable indexed comparisons', async () => {
@@ -270,7 +271,7 @@ describe('runDwnStoreMigrations (Kysely Migrator)', () => {
           .selectAll()
           .execute();
 
-        expect(rows).toHaveLength(1);
+        expect(rows).toHaveLength(2);
         const names = rows.map((r: any) => r.name);
         expect(names).not.toContain('999-failing-migration');
       });
@@ -286,14 +287,14 @@ describe('runDwnStoreMigrations (Kysely Migrator)', () => {
         expect(await dialect.hasTable(db, 'kysely_migration')).toBe(false);
 
         const applied = await runDwnStoreMigrations(db, dialect);
-        expect(applied).toEqual(['001-initial-schema']);
+        expect(applied).toEqual(['001-initial-schema', '002-data-refs-owner']);
 
         const rows = await db
           .selectFrom('kysely_migration' as any)
           .selectAll()
           .execute();
 
-        expect(rows).toHaveLength(1);
+        expect(rows).toHaveLength(2);
       });
 
       // ─── Empty migrations list test ─────────────────────────────────

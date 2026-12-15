@@ -266,11 +266,19 @@ export class PermissionsModule implements CoreModule {
 
     // 1. Delete data from the data store first to avoid orphaned data blobs in case of crash.
     //    Only RecordsWrite messages with data larger than maxDataSizeAllowedToBeEncoded have data in the data store.
+    const supportsOwnerRefs = typeof stores.dataStore.associate === 'function';
     for (const message of grantAuthorizedMessages) {
       if (message.descriptor.method === DwnMethodName.Write) {
         const recordsWriteMessage = message as RecordsWriteMessage;
         if (recordsWriteMessage.descriptor.dataSize > DwnConstant.maxDataSizeAllowedToBeEncoded) {
-          await stores.dataStore.delete(tenant, recordsWriteMessage.recordId, recordsWriteMessage.descriptor.dataCid);
+          if (supportsOwnerRefs) {
+            const writeCid = await Message.getCid(recordsWriteMessage);
+            await stores.dataStore.delete(tenant, recordsWriteMessage.recordId, recordsWriteMessage.descriptor.dataCid, {
+              ownerId: writeCid,
+            });
+          } else {
+            await stores.dataStore.delete(tenant, recordsWriteMessage.recordId, recordsWriteMessage.descriptor.dataCid);
+          }
         }
       }
     }
