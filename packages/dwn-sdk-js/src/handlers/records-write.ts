@@ -24,6 +24,8 @@ import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.j
 
 type HandlerArgs = { tenant: string, message: RecordsWriteMessage, dataStream?: ReadableStream<Uint8Array> };
 
+const MAX_LATEST_STATE_COMMIT_RETRIES = 16;
+
 export class RecordsWriteHandler implements MethodHandler {
 
   constructor(private readonly deps: HandlerDependencies) { }
@@ -48,17 +50,16 @@ export class RecordsWriteHandler implements MethodHandler {
     const { messages: existingMessages } = await this.deps.messageStore.query(tenant, [ query ]);
 
     const incomingCid = await Message.getCid(message);
-    for (const existingMessage of existingMessages) {
-      if (await Message.getCid(existingMessage) === incomingCid) {
-        return this.handleExistingRecordsWrite({
-          dataStream,
-          existingMessage,
-          recordHasAdvanced: existingMessages.length > 1,
-          incomingCid,
-          recordsWrite,
-          tenant,
-        });
-      }
+    const existingMessage = await this.findMessageByCid(existingMessages, incomingCid);
+    if (existingMessage !== undefined) {
+      return this.handleExistingRecordsWrite({
+        dataStream,
+        existingMessage,
+        recordHasAdvanced: existingMessages.length > 1,
+        incomingCid,
+        recordsWrite,
+        tenant,
+      });
     }
 
     const newMessageIsInitialWrite = await recordsWrite.isInitialWrite();
@@ -117,22 +118,35 @@ export class RecordsWriteHandler implements MethodHandler {
     // Look up the core module (if any) for the incoming message so that lifecycle hooks
     // can be dispatched generically rather than checking for specific module URIs.
     const coreModule = this.getCoreModuleForWrite(message);
-    let position: ProgressToken | undefined;
+    let commitResult: { status: 'committed' | 'completed'; position?: ProgressToken } | { status: 'conflict' };
 
     try {
-      const commitResult = await this.commitRecordsWrite({
+      commitResult = await this.commitRecordsWrite({
         coreModule,
         dataStream,
         existingMessages,
+        incomingCid,
         message,
         newestExistingMessage,
         newMessageIsInitialWrite,
         recordsWrite,
         tenant,
       });
-      position = commitResult.position;
     } catch (error) {
       return this.mapCommitWriteErrorToReply(error);
+    }
+
+    if (commitResult.status === 'conflict') {
+      return {
+        status: { code: 409, detail: 'Conflict' }
+      };
+    }
+
+    if (commitResult.status === 'completed') {
+      return {
+        status   : { code: 202, detail: 'Accepted' },
+        position : commitResult.position,
+      };
     }
 
     const messageReply = {
@@ -142,9 +156,20 @@ export class RecordsWriteHandler implements MethodHandler {
       status: (newMessageIsInitialWrite && dataStream === undefined) ?
         { code: 204, detail: 'No Content' } :
         { code: 202, detail: 'Accepted' },
-      position,
+      position: commitResult.position,
     };
 
+    await this.runPostCommitHooks(tenant, message, recordsWrite, coreModule);
+
+    return messageReply;
+  };
+
+  private async runPostCommitHooks(
+    tenant: string,
+    message: RecordsWriteMessage,
+    recordsWrite: RecordsWrite,
+    coreModule: CoreModule | undefined,
+  ): Promise<void> {
     // Squash processing: if the incoming write is a squash, delete all older sibling records
     // at the same module path and parent context. Uses the resumable task system for crash safety.
     if (message.descriptor.squash === true) {
@@ -163,9 +188,7 @@ export class RecordsWriteHandler implements MethodHandler {
         dataStore    : this.deps.dataStore!,
       });
     }
-
-    return messageReply;
-  };
+  }
 
   /** Handles an exact message replay without repeating mutable admission checks or lifecycle hooks. */
   private async handleExistingRecordsWrite(input: {
@@ -261,29 +284,94 @@ export class RecordsWriteHandler implements MethodHandler {
   /**
    * Runs the pre-processing hooks, resolves whether the write is queryable (`isLatestBaseState`),
    * and commits the new message and its indexes as the latest state transition for the record.
+   *
+   * Consumes `dataStream` at most once. If another concurrent write or delete changes the record's
+   * stored messages before commit, `commitLatestState` throws `MessageStoreLatestStateConflict`
+   * and this method re-queries and re-evaluates DWN ordering under a bounded retry loop.
    */
   private async commitRecordsWrite(input: {
     coreModule: CoreModule | undefined;
     dataStream?: ReadableStream<Uint8Array>;
     existingMessages: GenericMessage[];
+    incomingCid: string;
     message: RecordsWriteMessage;
     newestExistingMessage: GenericMessage | undefined;
     newMessageIsInitialWrite: boolean;
     recordsWrite: RecordsWrite;
     tenant: string;
-  }): Promise<{ position?: ProgressToken }> {
-    const { coreModule, dataStream, existingMessages, message, newestExistingMessage, newMessageIsInitialWrite, recordsWrite, tenant } = input;
+  }): Promise<{ status: 'committed' | 'completed'; position?: ProgressToken } | { status: 'conflict' }> {
+    const { coreModule, dataStream, incomingCid, message, newMessageIsInitialWrite, recordsWrite, tenant } = input;
+    let currentExistingMessages = input.existingMessages;
+    let currentNewestMessage = input.newestExistingMessage;
 
+    this.assertNotWritingAfterDelete(currentNewestMessage);
+    await this.runWritePreProcessHooks(tenant, message, coreModule, dataStream);
+
+    // Consume `dataStream` once before the optimistic-concurrency retry loop so retries never
+    // attempt to re-read an already-locked or drained stream.
+    const preparedMessageWithData = dataStream !== undefined
+      ? await this.processMessageWithDataStream(tenant, message, dataStream)
+      : undefined;
+
+    for (let attempt = 0; ; attempt += 1) {
+      if (attempt > 0) {
+        const refreshed = await this.refreshStateForWriteRetry({
+          tenant,
+          message,
+          incomingCid,
+          newMessageIsInitialWrite,
+          recordsWrite,
+          preparedMessageWithData,
+        });
+        if (refreshed.action !== 'retry') {
+          return refreshed.result;
+        }
+        currentExistingMessages = refreshed.existingMessages;
+        currentNewestMessage = refreshed.newestExistingMessage;
+      }
+
+      const { messageToCommit, isLatestBaseState } = await this.resolveCommitPayload({
+        tenant,
+        message,
+        newMessageIsInitialWrite,
+        preparedMessageWithData,
+        newestExistingMessage: currentNewestMessage,
+      });
+      const indexes = await recordsWrite.constructIndexes(isLatestBaseState);
+
+      try {
+        const putResult = await StorageController.commitLatestStateTransition(
+          tenant,
+          currentExistingMessages,
+          { message: messageToCommit, indexes },
+          [],
+          this.deps.messageStore,
+          this.deps.dataStore!,
+        );
+        return { status: 'committed', position: putResult.position };
+      } catch (error: unknown) {
+        if (!this.shouldRetryLatestStateConflict(error, attempt)) {
+          throw error;
+        }
+      }
+    }
+  }
+
+  private assertNotWritingAfterDelete(newestExistingMessage: GenericMessage | undefined): void {
     if (newestExistingMessage?.descriptor.method === DwnMethodName.Delete) {
       throw new DwnError(
         DwnErrorCode.RecordsWriteNotAllowedAfterDelete,
         'RecordsWrite is not allowed after a RecordsDelete.'
       );
     }
+  }
 
-    // Dispatch pre-processing hooks to the core module, if applicable.
-    // This allows core modules to perform cross-record validation before storage
-    // (e.g. ensuring revocation tag consistency with the parent grant's scoped module).
+  private async runWritePreProcessHooks(
+    tenant: string,
+    message: RecordsWriteMessage,
+    coreModule: CoreModule | undefined,
+    dataStream?: ReadableStream<Uint8Array>,
+  ): Promise<void> {
     if (coreModule?.preProcessWrite !== undefined) {
       await coreModule.preProcessWrite(tenant, message, this.deps.validationStateReader);
     }
@@ -296,45 +384,133 @@ export class RecordsWriteHandler implements MethodHandler {
         );
       }
     }
+  }
 
-    // NOTE: We allow isLatestBaseState to be true ONLY if the incoming message comes with data, or if the incoming message is NOT an initial write
-    // This would allow an initial write to be written to the DB without data, but having it not queryable,
-    // because query implementation filters on `isLatestBaseState` being `true`
-    // thus preventing a user's attempt to gain authorized access to data by referencing the dataCid of a private data in their initial writes,
-    // See: https://github.com/enboxorg/enbox/issues/359 for more info
-    let isLatestBaseState = false;
-    let messageWithOptionalEncodedData = message as RecordsQueryReplyEntry;
+  private async refreshStateForWriteRetry(input: {
+    tenant: string;
+    message: RecordsWriteMessage;
+    incomingCid: string;
+    newMessageIsInitialWrite: boolean;
+    recordsWrite: RecordsWrite;
+    preparedMessageWithData: RecordsQueryReplyEntry | undefined;
+  }): Promise<
+    | { action: 'retry'; existingMessages: GenericMessage[]; newestExistingMessage: GenericMessage | undefined }
+    | { action: 'done'; result: { status: 'completed'; position?: ProgressToken } | { status: 'conflict' } }
+  > {
+    const { tenant, message, incomingCid, newMessageIsInitialWrite, recordsWrite, preparedMessageWithData } = input;
+    const { messages: existingMessages } = await this.deps.messageStore.query(tenant, [{
+      interface : DwnInterfaceName.Records,
+      recordId  : message.recordId,
+    }]);
 
-    if (dataStream === undefined) {
-      // data stream is NOT provided
-
-      // if the incoming message is not an initial write, and no dataStream is provided, we would allow it provided it passes validation
-      // processMessageWithoutDataStream() abstracts that logic
-      if (!newMessageIsInitialWrite) {
-        const newestExistingWrite = newestExistingMessage as RecordsQueryReplyEntry;
-        messageWithOptionalEncodedData = await this.processMessageWithoutDataStream(tenant, message, newestExistingWrite );
-        isLatestBaseState = true;
-      }
-    } else {
-      messageWithOptionalEncodedData = await this.processMessageWithDataStream(tenant, message, dataStream);
-      isLatestBaseState = true;
+    const matchedExisting = await this.findMessageByCid(existingMessages, incomingCid);
+    if (matchedExisting !== undefined) {
+      const result = await this.tryCompleteMatchedInitialWrite({
+        tenant,
+        incomingCid,
+        recordsWrite,
+        matchedExisting,
+        existingCount: existingMessages.length,
+        preparedMessageWithData,
+      });
+      return { action: 'done', result };
     }
 
-    const indexes = await recordsWrite.constructIndexes(isLatestBaseState);
+    const refreshedInitialWrite = await this.getInitialWrite(existingMessages, newMessageIsInitialWrite);
+    if (refreshedInitialWrite !== undefined) {
+      this.verifyImmutableProperties(refreshedInitialWrite, message);
+    }
 
-    // store the new message and displace every other message for this record in one atomic
-    // commit, retaining only the initial write as non-latest state — readers can never observe
-    // two latest-state rows for the record
-    const putResult = await StorageController.commitLatestStateTransition(
-      tenant,
-      existingMessages,
-      { message: messageWithOptionalEncodedData, indexes },
-      [],
-      this.deps.messageStore,
-      this.deps.dataStore!,
+    const newestExistingMessage = await Message.getNewestMessage(existingMessages);
+    this.assertNotWritingAfterDelete(newestExistingMessage);
+
+    const stillNewest = newestExistingMessage === undefined || await Message.isNewer(message, newestExistingMessage);
+    if (!stillNewest) {
+      return { action: 'done', result: { status: 'conflict' } };
+    }
+
+    return { action: 'retry', existingMessages, newestExistingMessage };
+  }
+
+  private async findMessageByCid(messages: GenericMessage[], targetCid: string): Promise<GenericMessage | undefined> {
+    for (const existing of messages) {
+      if (await Message.getCid(existing) === targetCid) {
+        return existing;
+      }
+    }
+    return undefined;
+  }
+
+  private async tryCompleteMatchedInitialWrite(input: {
+    tenant: string;
+    incomingCid: string;
+    recordsWrite: RecordsWrite;
+    matchedExisting: GenericMessage;
+    existingCount: number;
+    preparedMessageWithData: RecordsQueryReplyEntry | undefined;
+  }): Promise<{ status: 'completed'; position?: ProgressToken } | { status: 'conflict' }> {
+    const { tenant, incomingCid, recordsWrite, matchedExisting, existingCount, preparedMessageWithData } = input;
+    if (
+      preparedMessageWithData === undefined ||
+      existingCount !== 1 ||
+      !Records.isRecordsWrite(matchedExisting) ||
+      !await RecordsWrite.isInitialWrite(matchedExisting)
+    ) {
+      return { status: 'conflict' };
+    }
+
+    // Do NOT gate on `dataStore.get()` here: this write has already uploaded its own data
+    // before the retry loop, so `messageStore.completeData()` is the atomic source of truth for
+    // whether the sole initial write is still an uncompleted ancestry-only row (`isLatestBaseState = false`).
+    const completionIndexes = await recordsWrite.constructIndexes(true);
+    try {
+      const completionResult = await this.deps.messageStore.completeData(
+        tenant,
+        incomingCid,
+        completionIndexes,
+        preparedMessageWithData.encodedData,
+      );
+      if (completionResult.status === 'completed') {
+        return { status: 'completed', position: completionResult.position };
+      }
+      return { status: 'conflict' };
+    } catch (error: unknown) {
+      if (error instanceof DwnError && error.code === DwnErrorCode.MessageStoreCompleteDataInvalidTarget) {
+        return { status: 'conflict' };
+      }
+      throw error;
+    }
+  }
+
+  private async resolveCommitPayload(input: {
+    tenant: string;
+    message: RecordsWriteMessage;
+    newMessageIsInitialWrite: boolean;
+    preparedMessageWithData: RecordsQueryReplyEntry | undefined;
+    newestExistingMessage: GenericMessage | undefined;
+  }): Promise<{ messageToCommit: RecordsQueryReplyEntry; isLatestBaseState: boolean }> {
+    const { tenant, message, newMessageIsInitialWrite, preparedMessageWithData, newestExistingMessage } = input;
+    if (preparedMessageWithData !== undefined) {
+      return { messageToCommit: preparedMessageWithData, isLatestBaseState: true };
+    }
+
+    if (!newMessageIsInitialWrite) {
+      const messageToCommit = await this.processMessageWithoutDataStream(
+        tenant, message, newestExistingMessage as RecordsQueryReplyEntry
+      );
+      return { messageToCommit, isLatestBaseState: true };
+    }
+
+    // Initial write without data is stored as non-latest ancestry state (`isLatestBaseState = false`).
+    return { messageToCommit: message as RecordsQueryReplyEntry, isLatestBaseState: false };
+  }
+
+  private shouldRetryLatestStateConflict(error: unknown, attempt: number): boolean {
+    return (
+      error instanceof DwnError &&
+      error.code === DwnErrorCode.MessageStoreLatestStateConflict &&
+      attempt < MAX_LATEST_STATE_COMMIT_RETRIES
     );
-
-    return { position: putResult.position };
   }
 
   /**
@@ -349,7 +525,9 @@ export class RecordsWriteHandler implements MethodHandler {
         return messageReplyFromError(error, moduleStatusCode);
       }
 
-      if (error.code === DwnErrorCode.RecordsWriteMissingEncodedDataInPrevious ||
+      if (error.code === DwnErrorCode.RecordsWriteGetInitialWriteNotFound ||
+        error.code === DwnErrorCode.RecordsWriteImmutablePropertyChanged ||
+        error.code === DwnErrorCode.RecordsWriteMissingEncodedDataInPrevious ||
         error.code === DwnErrorCode.RecordsWriteMissingDataInPrevious ||
         error.code === DwnErrorCode.RecordsWriteNotAllowedAfterDelete ||
         error.code === DwnErrorCode.RecordsWriteDataCidMismatch ||

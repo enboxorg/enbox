@@ -97,10 +97,16 @@ export class RecordsDeleteHandler implements MethodHandler {
       return messageReplyFromError(e, 401);
     }
 
-    const taskResult = await this.deps.resumableTaskManager!.run<{ position?: ProgressToken }>({
+    const taskResult = await this.deps.resumableTaskManager!.run<{ position?: ProgressToken; beaten?: boolean }>({
       name : ResumableTaskName.RecordsDelete,
       data : { tenant, message }
     });
+
+    if (taskResult.beaten) {
+      return {
+        status: { code: 409, detail: 'Conflict' }
+      };
+    }
 
     const messageReply = {
       status   : { code: 202, detail: 'Accepted' },

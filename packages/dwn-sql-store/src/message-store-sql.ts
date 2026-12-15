@@ -240,21 +240,39 @@ export class MessageStoreSql implements MessageStore {
       });
     }
 
+    const expectedRecordState = transition.expectedRecordState === undefined
+      ? undefined
+      : {
+        recordId    : transition.expectedRecordState.recordId,
+        messageCids : new Set(transition.expectedRecordState.messageCids),
+      };
+
     try {
       const position = await executeWithTransaction(db, async (tx) => {
         await this.#dialect.lockReplicationCounter(tx, tenant);
 
-        // A duplicate inserts nothing but still applies the retains and deletes below, so
-        // replaying a transition heals one that previously stopped mid-plan.
-        const seq = await this.insertMessageInTx(tx, {
-          tenant,
-          message : transition.put.message,
-          messageCid,
-          encodedMessageBytes,
-          encodedData,
-          indexes : transition.put.indexes,
-        });
+        if (expectedRecordState !== undefined) {
+          const storedRows = await tx
+            .selectFrom('messageStoreMessages')
+            .select('messageCid')
+            .where('tenant', '=', tenant)
+            .where('interface', '=', DwnInterfaceName.Records)
+            .where('recordId', '=', expectedRecordState.recordId)
+            .execute();
 
+          const storedCids = new Set(storedRows.map((row): string => row.messageCid));
+          if (!MessageStoreSql.areCidSetsEqual(storedCids, expectedRecordState.messageCids)) {
+            throw new DwnError(
+              DwnErrorCode.MessageStoreLatestStateConflict,
+              `record ${expectedRecordState.recordId} changed concurrently before latest-state commit`
+            );
+          }
+        }
+
+        // Demote retained writes and delete displaced rows BEFORE inserting the new latest row
+        // so the transaction never transiently holds two `isLatestBaseState = true` rows.
+        // When the new message already exists, retains/deletes still apply so replaying a
+        // transition heals one that previously stopped mid-plan.
         for (const retain of retains) {
           await this.replaceRowIndexesInTx(tx, {
             tenant,
@@ -270,6 +288,15 @@ export class MessageStoreSql implements MessageStore {
         for (const deleteCid of transition.deletes ?? []) {
           await this.deleteRowInTx(tx, tenant, deleteCid);
         }
+
+        const seq = await this.insertMessageInTx(tx, {
+          tenant,
+          message : transition.put.message,
+          messageCid,
+          encodedMessageBytes,
+          encodedData,
+          indexes : transition.put.indexes,
+        });
 
         return seq;
       });
@@ -1312,6 +1339,20 @@ export class MessageStoreSql implements MessageStore {
     }
 
     return parsed;
+  }
+
+  private static areCidSetsEqual(actual: Set<string>, expected: Set<string>): boolean {
+    if (actual.size !== expected.size) {
+      return false;
+    }
+
+    for (const cid of expected) {
+      if (!actual.has(cid)) {
+        return false;
+      }
+    }
+
+    return true;
   }
 }
 

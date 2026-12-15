@@ -987,6 +987,48 @@ export function testMessageStore(): void {
         const scopes = Replication.computeFingerprintScopes(update2.message, update2Indexes);
         expect(await messageStore.fingerprint(alice.did, scopes)).toBe(await messageStore.fingerprint(bob.did, scopes));
       });
+
+      it('should reject a transition with MessageStoreLatestStateConflict when expectedRecordState is stale', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+
+        const initial = await TestDataGenerator.generateRecordsWrite({ author: alice });
+        const initialCid = await Message.getCid(initial.message);
+        await messageStore.commitLatestState(alice.did, {
+          put                 : { message: initial.message, indexes: await initial.recordsWrite.constructIndexes(true) },
+          expectedRecordState : { recordId: initial.message.recordId, messageCids: [] },
+        });
+
+        const update1 = await TestDataGenerator.generateFromRecordsWrite({ author: alice, existingWrite: initial.recordsWrite });
+        const update2 = await TestDataGenerator.generateFromRecordsWrite({ author: alice, existingWrite: initial.recordsWrite });
+
+        // update2 commits first from observed state [initialCid]
+        await messageStore.commitLatestState(alice.did, {
+          put                 : { message: update2.message, indexes: await update2.recordsWrite.constructIndexes(true) },
+          retains             : [{ messageCid: initialCid, message: initial.message, indexes: await initial.recordsWrite.constructIndexes(false) }],
+          expectedRecordState : { recordId: initial.message.recordId, messageCids: [initialCid] },
+        });
+
+        // update1 still expects [initialCid] and must fail without mutating rows or fingerprints
+        const update2Cid = await Message.getCid(update2.message);
+        const update1Cid = await Message.getCid(update1.message);
+        const scopes = Replication.computeFingerprintScopes(update2.message, await update2.recordsWrite.constructIndexes(true));
+        const fingerprintBefore = await messageStore.fingerprint(alice.did, scopes);
+
+        await expect(messageStore.commitLatestState(alice.did, {
+          put                 : { message: update1.message, indexes: await update1.recordsWrite.constructIndexes(true) },
+          retains             : [{ messageCid: initialCid, message: initial.message, indexes: await initial.recordsWrite.constructIndexes(false) }],
+          expectedRecordState : { recordId: initial.message.recordId, messageCids: [initialCid] },
+        })).rejects.toThrow(DwnErrorCode.MessageStoreLatestStateConflict);
+
+        expect(await messageStore.get(alice.did, update1Cid)).toBeUndefined();
+        const { messages: latestMessages } = await messageStore.query(
+          alice.did,
+          [{ recordId: initial.message.recordId, isLatestBaseState: true }]
+        );
+        expect(latestMessages).toHaveLength(1);
+        expect(await Message.getCid(latestMessages[0])).toBe(update2Cid);
+        expect(await messageStore.fingerprint(alice.did, scopes)).toBe(fingerprintBefore);
+      });
     });
 
     describe('completeData', () => {
