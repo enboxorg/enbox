@@ -219,9 +219,16 @@ export async function getDwnConfig(
   // same database. Non-SQL backends (level://) are skipped.
   await runSqlMigrationsIfNeeded(config);
 
-  const dataStore: DataStore = await getStore(config, config.dataStore, StoreType.DataStore);
-  const messageStore: MessageStore = await getStore(config, config.messageStore, StoreType.MessageStore, options.eventBus);
-  const resumableTaskStore: ResumableTaskStore = await getStore(config, config.resumableTaskStore, StoreType.ResumableTaskStore);
+  // Share a single Dialect per SQL connection URL across co-located stores within
+  // this DWN instance so MessageStoreSql and DataStoreSql share transactions cleanly
+  // (critical for file-backed SQLite, MySQL, and Postgres). Scoped per `getDwnConfig()`
+  // call to preserve test isolation across separate server instances.
+  const dialectCache = new Map<string, Dialect>();
+  const dataStore: DataStore = await getStore(config, config.dataStore, StoreType.DataStore, undefined, dialectCache);
+  const messageStore: MessageStore = await getStore(config, config.messageStore, StoreType.MessageStore, options.eventBus, dialectCache);
+  const resumableTaskStore: ResumableTaskStore = await getStore(
+    config, config.resumableTaskStore, StoreType.ResumableTaskStore, undefined, dialectCache,
+  );
   const eventLog = options.eventLog ?? createDurableEventLog(messageStore, options);
 
   return { didResolver, eventLog, dataStore, messageStore, resumableTaskStore, tenantGate };
@@ -431,8 +438,14 @@ function getSqlStore(
   connectionUrl: URL,
   storeType: StoreType,
   wakePublisher?: WakePublisher,
+  dialectCache?: Map<string, Dialect>,
 ): DwnStore {
-  const dialect = getOrCreateDialect(connectionUrl, config);
+  const key = connectionUrl.toString();
+  let dialect = dialectCache?.get(key);
+  if (dialect === undefined) {
+    dialect = getOrCreateDialect(connectionUrl, config);
+    dialectCache?.set(key, dialect);
+  }
 
   switch (storeType) {
     case StoreType.DataStore:
@@ -454,19 +467,33 @@ function isFilePath(configString: string): boolean {
   return filePathPrefixes.some(prefix => configString.startsWith(prefix));
 }
 
-async function getStore(config: DwnServerConfig, storeString: string, storeType: StoreType.DataStore): Promise<DataStore>;
+async function getStore(
+  config: DwnServerConfig,
+  storeString: string,
+  storeType: StoreType.DataStore,
+  wakePublisher?: WakePublisher,
+  dialectCache?: Map<string, Dialect>,
+): Promise<DataStore>;
 async function getStore(
   config: DwnServerConfig,
   storeString: string,
   storeType: StoreType.MessageStore,
   wakePublisher?: WakePublisher,
+  dialectCache?: Map<string, Dialect>,
 ): Promise<MessageStore>;
-async function getStore(config: DwnServerConfig, storeString: string, storeType: StoreType.ResumableTaskStore): Promise<ResumableTaskStore>;
+async function getStore(
+  config: DwnServerConfig,
+  storeString: string,
+  storeType: StoreType.ResumableTaskStore,
+  wakePublisher?: WakePublisher,
+  dialectCache?: Map<string, Dialect>,
+): Promise<ResumableTaskStore>;
 async function getStore(
   config: DwnServerConfig,
   storeConfigString: string,
   storeType: StoreType,
   wakePublisher?: WakePublisher,
+  dialectCache?: Map<string, Dialect>,
 ): Promise<DwnStore> {
   if (isFilePath(storeConfigString)) {
     return await loadStoreFromFilePath(storeConfigString, storeType, wakePublisher);
@@ -482,7 +509,7 @@ async function getStore(
     case BackendTypes.SQLITE:
     case BackendTypes.MYSQL:
     case BackendTypes.POSTGRES:
-      return getSqlStore(config, storeURI, storeType, wakePublisher);
+      return getSqlStore(config, storeURI, storeType, wakePublisher, dialectCache);
 
     default:
       throw invalidStorageSchemeMessage(storeURI.protocol);

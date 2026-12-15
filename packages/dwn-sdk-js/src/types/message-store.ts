@@ -1,3 +1,4 @@
+import type { DataStoreTransactionContext } from './data-store.js';
 import type { Filter, KeyValues, PaginationCursor } from './query-types.js';
 import type { GenericMessage, MessageSort, Pagination } from './message-types.js';
 import type { ProgressToken, ReplicationFeedReader } from './subscriptions.js';
@@ -77,6 +78,43 @@ export type MessageStoreExpectedRecordState = {
 };
 
 /**
+ * Store-coordinated lifecycle hooks executed inside a {@link MessageStore} mutation's
+ * per-tenant commit boundary (`commitLatestState` or `completeData`).
+ *
+ * Implementations MUST invoke supplied hooks as part of the `MessageStore` contract:
+ * - Co-located SQL stores (`MessageStoreSql` + `DataStoreSql` / `DataStoreS3` / `DataStoreGcs`)
+ *   run both hooks inside the same SQL transaction under the tenant's replication-counter lock,
+ *   so message metadata and `dataRefs` commit or roll back together atomically.
+ * - `MessageStoreLevel` runs `beforeCommit` right before writing the Level batch and `afterCommit`
+ *   right after writing the Level batch, both inside the tenant's cross-context write lock.
+ */
+export type MessageStoreCommitHooks = {
+  /**
+   * Runs inside the store's commit boundary AFTER `expectedRecordState` / target validation
+   * succeeds and BEFORE the message mutation is persisted. Used to publish staged blob data
+   * and attach its `(tenant, recordId, dataCid)` reference.
+   *
+   * MUST be idempotent so database transaction retries can safely re-run it.
+   */
+  beforeCommit?: (context?: DataStoreTransactionContext) => Promise<void>;
+
+  /**
+   * Runs inside the same commit boundary AFTER the message mutation is applied (inside the
+   * same SQL transaction on SQL stores, or inside the tenant write lock right after the Level
+   * batch on `MessageStoreLevel`). Used to remove displaced `(tenant, recordId, dataCid)` refs.
+   */
+  afterCommit?: (context?: DataStoreTransactionContext) => Promise<void>;
+};
+
+/**
+ * Options for {@link MessageStore.completeData}.
+ */
+export interface MessageStoreCompleteDataOptions extends MessageStoreOptions {
+  /** Optional store-coordinated data commit hooks executed inside the completion boundary. */
+  commitHooks?: MessageStoreCommitHooks;
+}
+
+/**
  * A latest-state transition applied by {@link MessageStore.commitLatestState}: the insert of a new
  * message together with the displacement of the messages it supersedes.
  */
@@ -103,6 +141,12 @@ export type MessageStoreLatestStateTransition = {
    * `messageCids` before applying the transition.
    */
   expectedRecordState?: MessageStoreExpectedRecordState;
+
+  /**
+   * Optional store-coordinated data commit hooks executed inside the transition's
+   * per-tenant lock / SQL transaction.
+   */
+  commitHooks?: MessageStoreCommitHooks;
 };
 
 /** Durable message storage together with its ordered replication feed. */
@@ -211,7 +255,7 @@ export interface MessageStore extends ReplicationFeedReader {
     messageCid: string,
     indexes: KeyValues,
     encodedData?: string,
-    options?: MessageStoreOptions
+    options?: MessageStoreCompleteDataOptions
   ): Promise<MessageStoreCompleteDataResult>;
 
   /**

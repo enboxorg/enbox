@@ -7767,7 +7767,7 @@ export function testRecordsWriteHandler(): void {
         expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(largeBytes);
       });
 
-      it('should keep the current record readable when displaced-data cleanup throws after metadata commit', async () => {
+      it('should keep the current record readable when displaced-data cleanup throws', async () => {
         const alice = await TestDataGenerator.generateDidKeyPersona();
         await configureDefaultModule(alice);
 
@@ -7785,17 +7785,26 @@ export function testRecordsWriteHandler(): void {
         });
 
         const originalDelete = dataStore.delete.bind(dataStore);
-        sinon.stub(dataStore, 'delete').callsFake(async (tenant, recordId, dataCid) => {
+        sinon.stub(dataStore, 'delete').callsFake(async (tenant, recordId, dataCid, options) => {
           if (dataCid === initial.message.descriptor.dataCid) {
             throw new Error('simulated displaced-data delete failure');
           }
-          return originalDelete(tenant, recordId, dataCid);
+          return originalDelete(tenant, recordId, dataCid, options);
         });
 
-        const updateReply = await dwn.processMessage(alice.did, update.message, {
-          dataStream: DataStream.fromBytes(bytesB),
-        });
-        expect(updateReply.status.code).toBe(202);
+        // Non-transactional stores commit metadata before best-effort cleanup (202 → bytesB).
+        // Co-located transactional SQL stores roll back atomically (throws → bytesA).
+        // In either case, the live record MUST remain readable (never 410).
+        let updateCommitted = false;
+        try {
+          const updateReply = await dwn.processMessage(alice.did, update.message, {
+            dataStream: DataStream.fromBytes(bytesB),
+          });
+          expect(updateReply.status.code).toBe(202);
+          updateCommitted = true;
+        } catch (error: unknown) {
+          expect((error as Error).message).toContain('simulated displaced-data delete failure');
+        }
 
         const read = await RecordsRead.create({
           signer : Jws.createSigner(alice),
@@ -7803,7 +7812,7 @@ export function testRecordsWriteHandler(): void {
         });
         const readReply = await dwn.processMessage(alice.did, read.message);
         expect(readReply.status.code).toBe(200);
-        expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(bytesB);
+        expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(updateCommitted ? bytesB : bytesA);
       });
 
       it('should return 409 when a concurrent RecordsDelete is beaten by a stronger tombstone before commit', async () => {
@@ -7855,7 +7864,7 @@ export function testRecordsWriteHandler(): void {
         expect(plainReply.status.code).toBe(409);
       });
 
-      it('should preserve current bytes across an A -> B -> A update when B displaced-data cleanup runs late', async () => {
+      it('should preserve current bytes across an A -> B -> A update when B displaced-data cleanup is slow', async () => {
         const alice = await TestDataGenerator.generateDidKeyPersona();
         await configureDefaultModule(alice);
 
@@ -7863,7 +7872,6 @@ export function testRecordsWriteHandler(): void {
         const bytesB = TestDataGenerator.randomBytes(45_000);
 
         const writeA1 = await TestDataGenerator.generateRecordsWrite({ author: alice, data: bytesA });
-        const writeA1Cid = await Message.getCid(writeA1.message);
         expect((await dwn.processMessage(alice.did, writeA1.message, { dataStream: writeA1.dataStream })).status.code).toBe(202);
 
         await Time.minimalSleep();
@@ -7880,7 +7888,7 @@ export function testRecordsWriteHandler(): void {
           data          : bytesA,
         });
 
-        // Pause B's delayed displaced-data delete for A1 right before dataStore.delete() runs.
+        // Pause B inside its store-coordinated displaced-data delete for A1.
         let releaseDelayedDelete!: () => void;
         let delayedDeleteReached!: () => void;
         const deleteGate = new Promise<void>((resolve) => { releaseDelayedDelete = resolve; });
@@ -7889,7 +7897,7 @@ export function testRecordsWriteHandler(): void {
         const originalDelete = dataStore.delete.bind(dataStore);
         let pausedOnce = false;
         sinon.stub(dataStore, 'delete').callsFake(async (tenant, recordId, dataCid, options) => {
-          if (!pausedOnce && dataCid === writeA1.message.descriptor.dataCid && options?.ownerId === writeA1Cid) {
+          if (!pausedOnce && dataCid === writeA1.message.descriptor.dataCid) {
             pausedOnce = true;
             delayedDeleteReached();
             await deleteGate;
@@ -7900,15 +7908,26 @@ export function testRecordsWriteHandler(): void {
         const writeBPromise = dwn.processMessage(alice.did, writeB.message, { dataStream: writeB.dataStream });
         await deletePaused;
 
-        // Update back to original bytes A while B's cleanup of A1 is still pending.
-        const writeA2Reply = await dwn.processMessage(alice.did, writeA2.message, { dataStream: writeA2.dataStream });
+        // Concurrently submit A2 while B's displaced-data cleanup is still inside B's commit lock/tx.
+        let writeA2Finished = false;
+        const writeA2Promise = dwn.processMessage(alice.did, writeA2.message, { dataStream: writeA2.dataStream })
+          .then((reply) => {
+            writeA2Finished = true;
+            return reply;
+          });
+
+        // Give A2 a chance to stage its upload and reach the commit lock; it must NOT complete
+        // ahead of B's displaced cleanup.
+        await Time.minimalSleep();
+        expect(writeA2Finished).toBe(false);
+
+        // Allow B's commit and cleanup to finish; A2 then commits cleanly with bytes A.
+        releaseDelayedDelete();
+        const [writeBReply, writeA2Reply] = await Promise.all([writeBPromise, writeA2Promise]);
+        expect(writeBReply.status.code).toBe(202);
         expect(writeA2Reply.status.code).toBe(202);
 
-        // Allow B's delayed cleanup to finish.
-        releaseDelayedDelete();
-        expect((await writeBPromise).status.code).toBe(202);
-
-        // Reading the newest version (A2) MUST still return 200 with full bytes A (not 410).
+        // Reading the newest version (A2) MUST return 200 with full bytes A (never 410).
         const read = await RecordsRead.create({
           signer : Jws.createSigner(alice),
           filter : { recordId: writeA1.message.recordId },
@@ -7916,6 +7935,44 @@ export function testRecordsWriteHandler(): void {
         const readReply = await dwn.processMessage(alice.did, read.message);
         expect(readReply.status.code).toBe(200);
         expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(bytesA);
+      });
+
+      it('should preserve committed data when an ambiguous commit reply fails after persisting', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        await configureDefaultModule(alice);
+
+        const largeBytes = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 4096);
+        const initial = await TestDataGenerator.generateRecordsWrite({ author: alice, data: largeBytes });
+
+        // Simulate a database commit that succeeds durably before its reply is lost on the wire.
+        const originalCommit = messageStore.commitLatestState.bind(messageStore);
+        let simulatedOnce = false;
+        sinon.stub(messageStore, 'commitLatestState').callsFake(async (tenant, transition, options) => {
+          const result = await originalCommit(tenant, transition, options);
+          if (!simulatedOnce) {
+            simulatedOnce = true;
+            throw new Error('simulated lost commit reply');
+          }
+          return result;
+        });
+
+        await expect(
+          dwn.processMessage(alice.did, initial.message, { dataStream: DataStream.fromBytes(largeBytes) })
+        ).rejects.toThrow('simulated lost commit reply');
+
+        // An identical retry sees the committed message (409) and does not harm stored bytes.
+        const retryReply = await dwn.processMessage(alice.did, initial.message, {
+          dataStream: DataStream.fromBytes(largeBytes),
+        });
+        expect(retryReply.status.code).toBe(409);
+
+        const read = await RecordsRead.create({
+          signer : Jws.createSigner(alice),
+          filter : { recordId: initial.message.recordId },
+        });
+        const readReply = await dwn.processMessage(alice.did, read.message);
+        expect(readReply.status.code).toBe(200);
+        expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(largeBytes);
       });
 
       it('should not delete an active record data reference when a subsequent upload fails CID validation', async () => {
@@ -7952,7 +8009,42 @@ export function testRecordsWriteHandler(): void {
         expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(bytesA);
       });
 
-      it('should transfer owner ref on dataless update and garbage-collect prior data after replacement', async () => {
+      it('should not delete an active record data reference when a subsequent upload stream errors mid-flight', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        await configureDefaultModule(alice);
+
+        const bytesA = TestDataGenerator.randomBytes(45_000);
+        const writeA1 = await TestDataGenerator.generateRecordsWrite({ author: alice, data: bytesA });
+        expect((await dwn.processMessage(alice.did, writeA1.message, { dataStream: writeA1.dataStream })).status.code).toBe(202);
+
+        await Time.minimalSleep();
+        const writeWithBrokenStream = await TestDataGenerator.generateFromRecordsWrite({
+          author        : alice,
+          existingWrite : writeA1.recordsWrite,
+          data          : bytesA,
+        });
+        const failingStream = new ReadableStream<Uint8Array>({
+          start(controller): void {
+            controller.enqueue(bytesA.slice(0, 1024));
+            controller.error(new Error('simulated client upload disconnect'));
+          },
+        });
+
+        await expect(
+          dwn.processMessage(alice.did, writeWithBrokenStream.message, { dataStream: failingStream })
+        ).rejects.toThrow('simulated client upload disconnect');
+
+        // Active record A1's bytes MUST remain intact and readable.
+        const read = await RecordsRead.create({
+          signer : Jws.createSigner(alice),
+          filter : { recordId: writeA1.message.recordId },
+        });
+        const readReply = await dwn.processMessage(alice.did, read.message);
+        expect(readReply.status.code).toBe(200);
+        expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(bytesA);
+      });
+
+      it('should preserve data ref on dataless update and garbage-collect prior data after replacement', async () => {
         const alice = await TestDataGenerator.generateDidKeyPersona();
         await configureDefaultModule(alice);
 

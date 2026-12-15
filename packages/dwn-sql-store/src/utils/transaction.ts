@@ -1,10 +1,11 @@
 import type { DwnDatabaseType } from '../types.js';
-import type { Kysely, Transaction } from 'kysely';
+import type { IsolationLevel, Kysely, Transaction } from 'kysely';
 
 import { randomInt } from 'node:crypto';
 
 export type TransactionOptions = {
   maxAttempts?: number;
+  isolationLevel?: IsolationLevel;
 };
 
 const DEFAULT_MAX_ATTEMPTS = 3;
@@ -26,18 +27,18 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * Executes the provided operation atomically within a database transaction.
+ * Executes an async database operation with bounded exponential backoff on
+ * transient serialization, deadlock, or SQLite busy errors.
  */
-export async function executeWithTransaction<T>(
-  database: Kysely<DwnDatabaseType>,
-  operation: (transaction: Transaction<DwnDatabaseType>) => Promise<T>,
+export async function executeWithRetry<T>(
+  operation: () => Promise<T>,
   options: TransactionOptions = {},
 ): Promise<T> {
   const maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
 
   for (let attempt = 1; ; attempt++) {
     try {
-      return await database.transaction().execute(operation);
+      return await operation();
     } catch (error: unknown) {
       if (attempt >= maxAttempts || !isRetryableTransactionError(error)) {
         throw error;
@@ -46,6 +47,25 @@ export async function executeWithTransaction<T>(
       await sleep(retryDelayMs(attempt));
     }
   }
+}
+
+/**
+ * Executes the provided operation atomically within a database transaction.
+ */
+export async function executeWithTransaction<T>(
+  database: Kysely<DwnDatabaseType>,
+  operation: (transaction: Transaction<DwnDatabaseType>) => Promise<T>,
+  options: TransactionOptions = {},
+): Promise<T> {
+  return executeWithRetry(
+    (): Promise<T> => {
+      const tx = options.isolationLevel === undefined
+        ? database.transaction()
+        : database.transaction().setIsolationLevel(options.isolationLevel);
+      return tx.execute(operation);
+    },
+    options,
+  );
 }
 
 export function retryDelayMs(attempt: number): number {

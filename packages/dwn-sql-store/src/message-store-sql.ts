@@ -1,6 +1,6 @@
 import type { Dialect } from './dialect/dialect.js';
-import type { DwnDatabaseType, KeyValues } from './types.js';
 import type {
+  DataStoreTransactionContext,
   EventLogEntry,
   EventLogReadOptions,
   EventLogReadResult,
@@ -8,6 +8,7 @@ import type {
   GenericMessage,
   MessageSort,
   MessageStore,
+  MessageStoreCompleteDataOptions,
   MessageStoreCompleteDataResult,
   MessageStoreLatestStateTransition,
   MessageStoreOptions,
@@ -20,14 +21,15 @@ import type {
   ProgressToken,
   WakePublisher,
 } from '@enbox/dwn-sdk-js';
+import type { DwnDatabaseType, KeyValues } from './types.js';
 import type { InsertObject, Kysely, Selectable, SelectQueryBuilder, Transaction, UpdateObject } from 'kysely';
 
 import * as block from 'multiformats/block';
 import * as cbor from '@ipld/dag-cbor';
 
-import { executeWithTransaction } from './utils/transaction.js';
 import { extractTagsAndSanitizeIndexes } from './utils/sanitize.js';
 import { filterSelectQuery } from './utils/filter.js';
+import { resolveSqliteDbPath } from './utils/data-refs.js';
 import { sha256 } from 'multiformats/hashes/sha2';
 import { TagTables } from './utils/tags.js';
 import {
@@ -41,6 +43,7 @@ import {
   Replication,
   SortDirection,
 } from '@enbox/dwn-sdk-js';
+import { executeWithRetry, executeWithTransaction } from './utils/transaction.js';
 import { isDuplicateKeyError, isMessageCidDuplicateKeyError } from './utils/duplicate-key-error.js';
 import { Kysely as KyselyDatabase, sql } from 'kysely';
 
@@ -138,6 +141,7 @@ export class MessageStoreSql implements MessageStore {
 
     try {
       await this.assertTablesExist();
+      await resolveSqliteDbPath(this.#db, this.#dialect);
       await this.epoch();
     } catch (error) {
       await this.close();
@@ -248,58 +252,78 @@ export class MessageStoreSql implements MessageStore {
       };
 
     try {
-      const position = await executeWithTransaction(db, async (tx) => {
-        await this.#dialect.lockReplicationCounter(tx, tenant);
+      const position = await this.executeCommitTransaction(
+        db,
+        tenant,
+        transition.commitHooks !== undefined,
+        async (tx, txContext): Promise<bigint | undefined> => {
+          await this.#dialect.lockReplicationCounter(tx, tenant);
 
-        if (expectedRecordState !== undefined) {
-          const storedRows = await tx
-            .selectFrom('messageStoreMessages')
-            .select('messageCid')
-            .where('tenant', '=', tenant)
-            .where('interface', '=', DwnInterfaceName.Records)
-            .where('recordId', '=', expectedRecordState.recordId)
-            .execute();
+          if (expectedRecordState !== undefined) {
+            const storedRows = await tx
+              .selectFrom('messageStoreMessages')
+              .select('messageCid')
+              .where('tenant', '=', tenant)
+              .where('interface', '=', DwnInterfaceName.Records)
+              .where('recordId', '=', expectedRecordState.recordId)
+              .execute();
 
-          const storedCids = new Set(storedRows.map((row): string => row.messageCid));
-          if (!MessageStoreSql.areCidSetsEqual(storedCids, expectedRecordState.messageCids)) {
-            throw new DwnError(
-              DwnErrorCode.MessageStoreLatestStateConflict,
-              `record ${expectedRecordState.recordId} changed concurrently before latest-state commit`
-            );
+            const storedCids = new Set(storedRows.map((row): string => row.messageCid));
+            if (!MessageStoreSql.areCidSetsEqual(storedCids, expectedRecordState.messageCids)) {
+              throw new DwnError(
+                DwnErrorCode.MessageStoreLatestStateConflict,
+                `record ${expectedRecordState.recordId} changed concurrently before latest-state commit`
+              );
+            }
           }
-        }
 
-        // Demote retained writes and delete displaced rows BEFORE inserting the new latest row
-        // so the transaction never transiently holds two `isLatestBaseState = true` rows.
-        // When the new message already exists, retains/deletes still apply so replaying a
-        // transition heals one that previously stopped mid-plan.
-        for (const retain of retains) {
-          await this.replaceRowIndexesInTx(tx, {
-            tenant,
-            messageCid           : retain.messageCid,
-            indexes              : retain.indexes,
-            messageForScopeCheck : retain.message,
-            encodedMessageBytes  : retain.encodedMessageBytes,
-            encodedData          : retain.encodedData,
-            notFoundErrorCode    : DwnErrorCode.MessageStoreUpdateMessageAndIndexesMessageNotFound,
-          });
-        }
+          const existing = await tx
+            .selectFrom('messageStoreMessages')
+            .select('id')
+            .where('tenant', '=', tenant)
+            .where('messageCid', '=', messageCid)
+            .executeTakeFirst();
 
-        for (const deleteCid of transition.deletes ?? []) {
-          await this.deleteRowInTx(tx, tenant, deleteCid);
-        }
+          if (existing === undefined) {
+            await transition.commitHooks?.beforeCommit?.(txContext);
+          }
 
-        const seq = await this.insertMessageInTx(tx, {
-          tenant,
-          message : transition.put.message,
-          messageCid,
-          encodedMessageBytes,
-          encodedData,
-          indexes : transition.put.indexes,
-        });
+          // Demote retained writes and delete displaced rows BEFORE inserting the new latest row
+          // so the transaction never transiently holds two `isLatestBaseState = true` rows.
+          // When the new message already exists, retains/deletes still apply so replaying a
+          // transition heals one that previously stopped mid-plan.
+          for (const retain of retains) {
+            await this.replaceRowIndexesInTx(tx, {
+              tenant,
+              messageCid           : retain.messageCid,
+              indexes              : retain.indexes,
+              messageForScopeCheck : retain.message,
+              encodedMessageBytes  : retain.encodedMessageBytes,
+              encodedData          : retain.encodedData,
+              notFoundErrorCode    : DwnErrorCode.MessageStoreUpdateMessageAndIndexesMessageNotFound,
+            });
+          }
 
-        return seq;
-      });
+          for (const deleteCid of transition.deletes ?? []) {
+            await this.deleteRowInTx(tx, tenant, deleteCid);
+          }
+
+          const seq = existing !== undefined
+            ? undefined
+            : await this.insertMessageInTx(tx, {
+              tenant,
+              message : transition.put.message,
+              messageCid,
+              encodedMessageBytes,
+              encodedData,
+              indexes : transition.put.indexes,
+            });
+
+          await transition.commitHooks?.afterCommit?.(txContext);
+
+          return seq;
+        },
+      );
 
       if (position === undefined) {
         return { status: 'duplicate' };
@@ -316,6 +340,103 @@ export class MessageStoreSql implements MessageStore {
       }
       throw error;
     }
+  }
+
+  /**
+   * Executes a commit transaction with optional store-coordinated hooks:
+   * - Pins a single connection per retry attempt on MySQL so session locks acquired inside
+   *   `tx` can be released on the exact same connection right after COMMIT/ROLLBACK.
+   * - Runs `onAfterFinish` lock releases immediately after COMMIT/ROLLBACK.
+   * - Runs `onAfterCommit` best-effort side effects ONLY after COMMIT succeeds and locks
+   *   are released, discarding callbacks from rolled-back or retried attempts.
+   */
+  private async executeCommitTransaction<T>(
+    db: Kysely<DwnDatabaseType>,
+    tenant: string,
+    hasCommitHooks: boolean,
+    operation: (tx: Transaction<DwnDatabaseType>, txContext: DataStoreTransactionContext) => Promise<T>,
+  ): Promise<T> {
+    const isolationLevel = this.#dialect.name === 'MySQL' ? 'read committed' as const : undefined;
+
+    if (!hasCommitHooks) {
+      const noopContext: DataStoreTransactionContext = { dialect: this.#dialect };
+      return executeWithTransaction(db, (tx): Promise<T> => operation(tx, noopContext), { isolationLevel });
+    }
+
+    let committedAfterCommitTasks: Array<() => Promise<void>> = [];
+
+    const runAttemptOnExecutor = async (executor: Kysely<DwnDatabaseType>): Promise<T> => {
+      const afterCommitTasks: Array<() => Promise<void>> = [];
+      const afterFinishTasks: Array<(connection?: unknown) => Promise<void>> = [];
+      try {
+        // Use READ COMMITTED on MySQL so post-lock `dataRefs`/`dataBlocks` checks observe
+        // commits made by other tenants after earlier metadata queries in the same transaction
+        // (matching PostgreSQL's default isolation level and avoiding InnoDB gap locks).
+        const txBuilder = isolationLevel === undefined
+          ? executor.transaction()
+          : executor.transaction().setIsolationLevel(isolationLevel);
+        const result = await txBuilder.execute((tx): Promise<T> => {
+          const txContext: DataStoreTransactionContext = {
+            dialect                     : this.#dialect,
+            transaction                 : tx,
+            onAfterCommit               : (task): void => { afterCommitTasks.push(task); },
+            onAfterCommitWithTenantLock : (task): void => {
+              afterCommitTasks.push((): Promise<void> => this.runPostCommitWithTenantLock(db, tenant, isolationLevel, task));
+            },
+            onAfterFinish: (release): void => { afterFinishTasks.push(release); },
+          };
+          return operation(tx, txContext);
+        });
+        committedAfterCommitTasks = afterCommitTasks;
+        return result;
+      } finally {
+        for (const release of afterFinishTasks) {
+          await release(executor).catch((): void => {});
+        }
+      }
+    };
+
+    const result = await executeWithRetry(async (): Promise<T> => {
+      if (this.#dialect.name === 'MySQL') {
+        return db.connection().execute(runAttemptOnExecutor);
+      }
+      return runAttemptOnExecutor(db);
+    });
+
+    for (const task of committedAfterCommitTasks) {
+      await task().catch((): void => {});
+    }
+
+    return result;
+  }
+
+  /**
+   * Executes a split-storage post-commit cleanup callback inside a fresh transaction holding
+   * the tenant's replication-counter lock, checking current `dataCid` ownership on that same
+   * transaction so concurrent `A -> B -> A` writes cannot race between verification and deletion.
+   */
+  private async runPostCommitWithTenantLock(
+    db: Kysely<DwnDatabaseType>,
+    tenant: string,
+    isolationLevel: 'read committed' | undefined,
+    task: (isDataCidCurrent: (recordId: string, dataCid: string) => Promise<boolean>) => Promise<void>,
+  ): Promise<void> {
+    await executeWithTransaction(db, async (lockTx): Promise<void> => {
+      await this.#dialect.lockReplicationCounter(lockTx, tenant);
+      await task(async (recordId, dataCid): Promise<boolean> => {
+        const rows = await lockTx
+          .selectFrom('messageStoreMessages')
+          .select(['isLatestBaseState', 'dataCid'])
+          .where('tenant', '=', tenant)
+          .where('interface', '=', DwnInterfaceName.Records)
+          .where('recordId', '=', recordId)
+          .where('method', '=', DwnMethodName.Write)
+          .execute();
+        return rows.some(
+          (row): boolean => MessageStoreSql.toBooleanIndex(row.isLatestBaseState) && row.dataCid === dataCid
+        );
+      });
+    }, { isolationLevel });
   }
 
   /**
@@ -578,68 +699,77 @@ export class MessageStoreSql implements MessageStore {
     messageCid: string,
     indexes: KeyValues,
     encodedData?: string,
-    options?: MessageStoreOptions
+    options?: MessageStoreCompleteDataOptions
   ): Promise<MessageStoreCompleteDataResult> {
     const db = this.requireDb('completeData');
     options?.signal?.throwIfAborted();
 
     // Once started, await the transaction through commit so every committed completion publishes its wake.
-    const result = await executeWithTransaction(db, async (tx): Promise<MessageStoreCompleteDataResult> => {
-      await this.#dialect.lockReplicationCounter(tx, tenant);
-      const row = await tx
-        .selectFrom('messageStoreMessages')
-        .select(['interface', 'method', 'recordId', 'isLatestBaseState'])
-        .where('tenant', '=', tenant)
-        .where('messageCid', '=', messageCid)
-        .executeTakeFirst();
-      if (row === undefined) {
-        throw new DwnError(
-          DwnErrorCode.MessageStoreCompleteDataInvalidTarget,
-          `no message found for tenant ${tenant} with CID ${messageCid}`
-        );
-      }
-      if (
-        row.interface !== DwnInterfaceName.Records ||
+    const result = await this.executeCommitTransaction(
+      db,
+      tenant,
+      options?.commitHooks !== undefined,
+      async (tx, txContext): Promise<MessageStoreCompleteDataResult> => {
+        await this.#dialect.lockReplicationCounter(tx, tenant);
+        const row = await tx
+          .selectFrom('messageStoreMessages')
+          .select(['interface', 'method', 'recordId', 'isLatestBaseState'])
+          .where('tenant', '=', tenant)
+          .where('messageCid', '=', messageCid)
+          .executeTakeFirst();
+        if (row === undefined) {
+          throw new DwnError(
+            DwnErrorCode.MessageStoreCompleteDataInvalidTarget,
+            `no message found for tenant ${tenant} with CID ${messageCid}`
+          );
+        }
+        if (
+          row.interface !== DwnInterfaceName.Records ||
           row.method !== DwnMethodName.Write ||
           row.recordId === null
-      ) {
-        throw new DwnError(
-          DwnErrorCode.MessageStoreCompleteDataInvalidTarget,
-          `message ${messageCid} is not a RecordsWrite`
-        );
-      }
-      if (MessageStoreSql.toBooleanIndex(row.isLatestBaseState)) {
-        return { status: 'duplicate' };
-      }
+        ) {
+          throw new DwnError(
+            DwnErrorCode.MessageStoreCompleteDataInvalidTarget,
+            `message ${messageCid} is not a RecordsWrite`
+          );
+        }
+        if (MessageStoreSql.toBooleanIndex(row.isLatestBaseState)) {
+          return { status: 'duplicate' };
+        }
 
-      const otherMessage = await tx
-        .selectFrom('messageStoreMessages')
-        .select('id')
-        .where('tenant', '=', tenant)
-        .where('interface', '=', DwnInterfaceName.Records)
-        .where('recordId', '=', row.recordId)
-        .where('messageCid', '!=', messageCid)
-        .executeTakeFirst();
-      if (otherMessage !== undefined) {
-        return { status: 'superseded' };
-      }
+        const otherMessage = await tx
+          .selectFrom('messageStoreMessages')
+          .select('id')
+          .where('tenant', '=', tenant)
+          .where('interface', '=', DwnInterfaceName.Records)
+          .where('recordId', '=', row.recordId)
+          .where('messageCid', '!=', messageCid)
+          .executeTakeFirst();
+        if (otherMessage !== undefined) {
+          return { status: 'superseded' };
+        }
 
-      // Move the existing row forward rather than creating a second feed row.
-      const completionSeq = await this.#dialect.incrementReplicationCounter(tx, tenant);
-      await this.replaceRowIndexesInTx(tx, {
-        tenant,
-        messageCid,
-        indexes,
-        encodedData,
-        notFoundErrorCode : DwnErrorCode.MessageStoreCompleteDataInvalidTarget,
-        seq               : completionSeq,
-      });
+        await options?.commitHooks?.beforeCommit?.(txContext);
 
-      return {
-        status   : 'completed',
-        position : await this.buildToken(tenant, completionSeq, messageCid),
-      };
-    });
+        // Move the existing row forward rather than creating a second feed row.
+        const completionSeq = await this.#dialect.incrementReplicationCounter(tx, tenant);
+        await this.replaceRowIndexesInTx(tx, {
+          tenant,
+          messageCid,
+          indexes,
+          encodedData,
+          notFoundErrorCode : DwnErrorCode.MessageStoreCompleteDataInvalidTarget,
+          seq               : completionSeq,
+        });
+
+        await options?.commitHooks?.afterCommit?.(txContext);
+
+        return {
+          status   : 'completed',
+          position : await this.buildToken(tenant, completionSeq, messageCid),
+        };
+      },
+    );
 
     if (result.status === 'completed') {
       this.publishWake(tenant, BigInt(result.position.position));

@@ -1,15 +1,57 @@
 /**
+ * Opaque transaction context forwarded by a {@link MessageStore} to co-located
+ * {@link DataStore} hooks during an atomic state transition.
+ *
+ * Stores sharing the same underlying database (for example, `MessageStoreSql` and
+ * `DataStoreSql` / `DataStoreS3` / `DataStoreGcs` sharing a Kysely dialect) execute
+ * `dataRefs` mutations directly inside `transaction` so message metadata and blob
+ * references commit or roll back atomically.
+ *
+ * Stores that do not recognize `dialect` (or when `transactionContext` is omitted)
+ * fall back to executing against their own connection.
+ */
+export type DataStoreTransactionContext = {
+  /** Backing store/dialect identity used to confirm the transaction targets the same DB. */
+  dialect?: unknown;
+
+  /** Active database transaction handle (for example, a Kysely `Transaction`). */
+  transaction?: unknown;
+
+  /**
+   * Registers a best-effort task to run ONLY AFTER the enclosing transaction commits
+   * (for example, deleting a private staging payload or deleting an unreferenced external
+   * S3 object). Discarded if the transaction rolls back or retries.
+   */
+  onAfterCommit?: (task: () => Promise<void>) => void;
+
+  /**
+   * Registers a best-effort post-commit task that executes ONLY AFTER the enclosing
+   * transaction commits, inside a fresh transaction holding the tenant's write lock
+   * (for example, `MessageStoreSql`'s `replicationCounters` row lock).
+   *
+   * Used for split-storage deployments (such as PostgreSQL `MessageStoreSql` paired with
+   * `DataStoreLevel`) so displaced-data verification and independent deletion cannot race
+   * with a concurrent `A -> B -> A` write that reuses the same `dataCid`.
+   *
+   * `isDataCidCurrent(recordId, dataCid)` checks on the locked transaction whether
+   * `(tenant, recordId)` currently has a latest `RecordsWrite` referencing `dataCid`.
+   */
+  onAfterCommitWithTenantLock?: (
+    task: (isDataCidCurrent: (recordId: string, dataCid: string) => Promise<boolean>) => Promise<void>
+  ) => void;
+
+  /**
+   * Registers a release callback to run AFTER the enclosing transaction finishes
+   * (whether it committed or rolled back — for example, releasing a MySQL session lock
+   * or an in-process SQLite per-CID lock held across commit).
+   */
+  onAfterFinish?: (release: (connection?: unknown) => Promise<void>) => void;
+};
+
+/**
  * Options for {@link DataStore.put}.
  */
 export type DataStorePutOptions = {
-  /**
-   * Optional unique owner identifier scoping this reference to
-   * `(tenant, recordId, dataCid, ownerId)` (for example, the owning `RecordsWrite`
-   * message CID). Prevents a delayed displaced-data delete or failed upload cleanup
-   * from removing a reference owned by another version referencing the same `dataCid`.
-   */
-  ownerId?: string;
-
   /**
    * When `true`, stores that support staged uploads isolate incoming bytes outside
    * live references and content slots until the caller verifies integrity and invokes
@@ -19,15 +61,19 @@ export type DataStorePutOptions = {
 };
 
 /**
+ * Options for {@link DataStorePutResult.commit}.
+ */
+export type DataStoreCommitOptions = {
+  /** Optional transaction context forwarded by a co-located {@link MessageStore}. */
+  transactionContext?: DataStoreTransactionContext;
+};
+
+/**
  * Options for {@link DataStore.delete}.
  */
 export type DataStoreDeleteOptions = {
-  /**
-   * When provided, removes ONLY the reference owned by `ownerId` for
-   * `(tenant, recordId, dataCid)`. When omitted, removes all references for
-   * `(tenant, recordId, dataCid)`.
-   */
-  ownerId?: string;
+  /** Optional transaction context forwarded by a co-located {@link MessageStore}. */
+  transactionContext?: DataStoreTransactionContext;
 };
 
 /**
@@ -48,7 +94,7 @@ export interface DataStore {
    * Stores the given data.
    * @param recordId The logical ID of the record that references the data.
    * @param dataCid The IPFS CID of the data.
-   * @param options Optional owner-scoping and staged-upload controls.
+   * @param options Optional staged-upload controls.
    */
   put(
     tenant: string,
@@ -59,18 +105,6 @@ export interface DataStore {
   ): Promise<DataStorePutResult>;
 
   /**
-   * Attaches an additional `ownerId`-scoped reference to data already stored for
-   * `(tenant, recordId, dataCid)` (used by dataless metadata updates reusing prior bytes).
-   * Returns `{ dataSize }` if a live reference exists, or `undefined` if not found.
-   */
-  associate?(
-    tenant: string,
-    recordId: string,
-    dataCid: string,
-    ownerId: string
-  ): Promise<DataStorePutResult | undefined>;
-
-  /**
    * Fetches the specified data.
    * @param recordId The logical ID of the record that references the data.
    * @param dataCid The IPFS CID of the data.
@@ -79,10 +113,11 @@ export interface DataStore {
   get(tenant: string, recordId: string, dataCid: string): Promise<DataStoreGetResult | undefined>;
 
   /**
-   * Deletes the specified data. No-op if the data does not exist.
+   * Deletes the specified data reference `(tenant, recordId, dataCid)` and garbage-collects
+   * backing content when the last reference to `dataCid` is removed. No-op if not found.
    * @param recordId The logical ID of the record that references the data.
    * @param dataCid The IPFS CID of the data.
-   * @param options When `ownerId` is set, removes only that owner's reference.
+   * @param options Optional transaction context for co-located SQL commits.
    */
   delete(
     tenant: string,
@@ -90,6 +125,17 @@ export interface DataStore {
     dataCid: string,
     options?: DataStoreDeleteOptions
   ): Promise<void>;
+
+  /**
+   * Optional capability check indicating whether this store can execute mutations inside
+   * `transactionContext.transaction` (i.e. shares the same underlying database as the
+   * enclosing `MessageStore` commit).
+   *
+   * When omitted or returning `false`, `StorageController` defers displaced-data deletions
+   * onto `transactionContext.onAfterCommit` so a rolled-back metadata transaction can never
+   * delete live data on an independent data store.
+   */
+  canJoinTransaction?(transactionContext: DataStoreTransactionContext): boolean;
 
   /**
    * Clears the entire store. Mainly used for testing to cleaning up in test environments.
@@ -107,16 +153,20 @@ export type DataStorePutResult = {
   dataSize: number;
 
   /**
-   * Present when `put(..., { staged: true })` staged the upload. Call after verifying
-   * CID and size integrity to publish the verified content and attach a reference
-   * owned by `ownerId`.
+   * Present when `put(..., { staged: true })` staged the upload. Call inside the
+   * enclosing message-store commit boundary to publish the verified content and attach
+   * the `(tenant, recordId, dataCid)` reference.
+   *
+   * Implementations MUST make `commit()` idempotent and defer removing the private
+   * staging payload to `transactionContext.onAfterCommit` (when provided) so database
+   * transaction retries can safely re-run `commit()`.
    */
-  commit?: (ownerId: string) => Promise<void>;
+  commit?: (options?: DataStoreCommitOptions) => Promise<void>;
 
   /**
-   * Present when `put(..., { staged: true })` staged the upload. Call on integrity
-   * mismatch or upload failure to discard only this attempt's staged payload without
-   * modifying any live references.
+   * Present when `put(..., { staged: true })` staged the upload. Discards ONLY this
+   * attempt's private staged payload without modifying any live references. Safe to
+   * call unconditionally in a `finally` block whether `commit()` succeeded or failed.
    */
   abort?: () => Promise<void>;
 };
