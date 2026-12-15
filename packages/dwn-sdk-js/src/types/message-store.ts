@@ -81,6 +81,7 @@ export type MessageStoreExpectedRecordState = {
  * Store-coordinated lifecycle hooks executed inside a {@link MessageStore} mutation's
  * per-tenant commit boundary (`commitLatestState` or `completeData`).
  *
+ * Implementations MUST invoke supplied hooks as part of the `MessageStore` contract:
  * - Co-located SQL stores (`MessageStoreSql` + `DataStoreSql` / `DataStoreS3` / `DataStoreGcs`)
  *   run both hooks inside the same SQL transaction under the tenant's replication-counter lock,
  *   so message metadata and `dataRefs` commit or roll back together atomically.

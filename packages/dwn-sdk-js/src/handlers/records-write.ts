@@ -550,33 +550,24 @@ export class RecordsWriteHandler implements MethodHandler {
     }
   }
 
-  private async completeDataWithStagedCommit(
+  private completeDataWithStagedCommit(
     tenant: string,
     messageCid: string,
     indexes: KeyValues,
     encodedData: string | undefined,
     stagedData: DataStorePutResult | undefined,
   ): Promise<MessageStoreCompleteDataResult> {
-    let beforeCommitRan = false;
     const options: MessageStoreCompleteDataOptions | undefined = stagedData?.commit === undefined
       ? undefined
       : {
         commitHooks: {
           beforeCommit: async (transactionContext?: DataStoreTransactionContext): Promise<void> => {
-            beforeCommitRan = true;
             await stagedData.commit!({ transactionContext });
           },
         },
       };
 
-    const result = await this.deps.messageStore.completeData(tenant, messageCid, indexes, encodedData, options);
-
-    // Fallback for custom or stubbed MessageStore implementations that do not invoke `commitHooks`.
-    if (result.status === 'completed' && stagedData?.commit !== undefined && !beforeCommitRan) {
-      await stagedData.commit();
-    }
-
-    return result;
+    return this.deps.messageStore.completeData(tenant, messageCid, indexes, encodedData, options);
   }
 
   private async resolveCommitPayload(input: {

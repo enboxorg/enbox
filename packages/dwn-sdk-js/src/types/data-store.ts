@@ -25,6 +25,22 @@ export type DataStoreTransactionContext = {
   onAfterCommit?: (task: () => Promise<void>) => void;
 
   /**
+   * Registers a best-effort post-commit task that executes ONLY AFTER the enclosing
+   * transaction commits, inside a fresh transaction holding the tenant's write lock
+   * (for example, `MessageStoreSql`'s `replicationCounters` row lock).
+   *
+   * Used for split-storage deployments (such as PostgreSQL `MessageStoreSql` paired with
+   * `DataStoreLevel`) so displaced-data verification and independent deletion cannot race
+   * with a concurrent `A -> B -> A` write that reuses the same `dataCid`.
+   *
+   * `isDataCidCurrent(recordId, dataCid)` checks on the locked transaction whether
+   * `(tenant, recordId)` currently has a latest `RecordsWrite` referencing `dataCid`.
+   */
+  onAfterCommitWithTenantLock?: (
+    task: (isDataCidCurrent: (recordId: string, dataCid: string) => Promise<boolean>) => Promise<void>
+  ) => void;
+
+  /**
    * Registers a release callback to run AFTER the enclosing transaction finishes
    * (whether it committed or rolled back — for example, releasing a MySQL session lock
    * or an in-process SQLite per-CID lock held across commit).

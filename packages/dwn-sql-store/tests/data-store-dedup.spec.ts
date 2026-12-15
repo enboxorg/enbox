@@ -1,6 +1,7 @@
 import type { DwnDatabaseType } from '../src/types.js';
 
 import { createBunSqliteDatabase } from '../src/dialect/bun-sqlite-adapter.js';
+import { DataStoreLevel } from '@enbox/dwn-sdk-js/stores/level';
 import { DataStoreSql } from '../src/data-store-sql.js';
 import { join } from 'node:path';
 import { Kysely } from 'kysely';
@@ -461,6 +462,88 @@ describe('DataStoreSql — content-addressed dedup', () => {
           await concurrentDataStore.close();
         }
       });
+
+      it('should serialize split-storage (SQL MessageStore + DataStoreLevel) deferred cleanup against A -> B -> A reuse', async () => {
+        const tmpDir = mkdtempSync(join(tmpdir(), `dwn-split-${dialect.name.toLowerCase()}-`));
+        const messageStore = new MessageStoreSql(dialect);
+        const levelDataStore = new DataStoreLevel({ blockstoreLocation: join(tmpDir, 'DATASTORE') });
+        const resumableTaskStore = new ResumableTaskStoreSql(dialect);
+        const dwn = await Dwn.create({ messageStore, dataStore: levelDataStore, resumableTaskStore });
+
+        try {
+          const alice = await TestDataGenerator.generateDidKeyPersona();
+          await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+          const bytesA = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 2048);
+          const bytesB = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 4096);
+
+          const write1 = await TestDataGenerator.generateRecordsWrite({ author: alice, data: bytesA });
+          expect((await dwn.processMessage(alice.did, write1.message, { dataStream: DataStream.fromBytes(bytesA) })).status.code).toBe(202);
+
+          await Time.minimalSleep();
+          const write2 = await TestDataGenerator.generateFromRecordsWrite({
+            author        : alice,
+            existingWrite : write1.recordsWrite,
+            data          : bytesB,
+          });
+          await Time.minimalSleep();
+          const write3 = await TestDataGenerator.generateFromRecordsWrite({
+            author        : alice,
+            existingWrite : write2.recordsWrite,
+            data          : bytesA,
+          });
+
+          // Pause write2's split-storage cleanup AFTER `isDataCidCurrent` already returned `false`
+          // and right before `levelDataStore.delete()` executes — reproducing the exact window
+          // where an unlocked verification could race with a concurrent `write3` reusing `bytesA`.
+          let enteredDelete!: () => void;
+          const deleteEntered = new Promise<void>((resolve): void => { enteredDelete = resolve; });
+          let resumeDelete!: () => void;
+          const allowDelete = new Promise<void>((resolve): void => { resumeDelete = resolve; });
+
+          const origDelete = levelDataStore.delete.bind(levelDataStore);
+          let pauseOnce = true;
+          levelDataStore.delete = async (tenant, recordId, dataCid): Promise<void> => {
+            if (pauseOnce && dataCid === write1.message.descriptor.dataCid) {
+              pauseOnce = false;
+              enteredDelete();
+              await allowDelete;
+            }
+            return origDelete(tenant, recordId, dataCid);
+          };
+
+          const write2Promise = dwn.processMessage(alice.did, write2.message, { dataStream: DataStream.fromBytes(bytesB) });
+          await deleteEntered;
+
+          // Launch write3 (reusing bytesA) concurrently while write2's cleanup is paused between
+          // verification and deletion. The tenant replication-counter lock must serialize write3
+          // behind write2's cleanup so write2 never deletes write3's newly committed bytesA.
+          let write3Finished = false;
+          const write3Promise = dwn.processMessage(alice.did, write3.message, { dataStream: DataStream.fromBytes(bytesA) })
+            .then((reply): Awaited<ReturnType<Dwn['processMessage']>> => {
+              write3Finished = true;
+              return reply;
+            });
+
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          expect(write3Finished).toBe(false);
+
+          resumeDelete();
+          const [reply2, reply3] = await Promise.all([write2Promise, write3Promise]);
+          expect(reply2.status.code).toBe(202);
+          expect(reply3.status.code).toBe(202);
+
+          const read = await RecordsRead.create({ signer: Jws.createSigner(alice), filter: { recordId: write1.message.recordId } });
+          const readReply = await dwn.processMessage(alice.did, read.message);
+          expect(readReply.status.code).toBe(200);
+          expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(bytesA);
+        } finally {
+          await messageStore.clear();
+          await resumableTaskStore.clear();
+          await dwn.close();
+          rmSync(tmpDir, { recursive: true, force: true });
+        }
+      });
     });
   }
 });
@@ -580,9 +663,13 @@ describe('Store-coordinated commit regressions', () => {
       expect(replyAfterFailure.status.code).toBe(200);
       expect(await DataStream.toBytes(replyAfterFailure.entry!.data!)).toEqual(bytesA);
 
-      // 2) Delayed cleanup vs A -> B -> A content reuse on separate DBs: capture V2's deferred
-      //    onAfterCommit tasks, commit V3 (reusing bytesA), then execute V2's delayed cleanup.
-      const deferredTasks: Array<() => Promise<void>> = [];
+      // 2) Delayed cleanup vs A -> B -> A content reuse on separate DBs: pause V2's post-commit
+      //    queue BEFORE `runPostCommitWithTenantLock` runs, let V3 (reusing bytesA) commit first,
+      //    then release V2's real locked cleanup — it MUST see V3 and keep bytesA intact.
+      let cleanupReachedResolve!: () => void;
+      const cleanupReached = new Promise<void>((resolve): void => { cleanupReachedResolve = resolve; });
+      let allowCleanupResolve!: () => void;
+      const allowCleanup = new Promise<void>((resolve): void => { allowCleanupResolve = resolve; });
       const origCommitLatestState = messageStore.commitLatestState.bind(messageStore);
       let interceptOnce = true;
       messageStore.commitLatestState = async (tenant, transition, opts): Promise<any> => {
@@ -596,17 +683,19 @@ describe('Store-coordinated commit regressions', () => {
           commitHooks: {
             ...transition.commitHooks,
             afterCommit: async (txCtx): Promise<void> => {
-              await origAfterCommit({
-                ...txCtx,
-                onAfterCommit: (task): void => { deferredTasks.push(task); },
+              // Queue a gate task ahead of the real `onAfterCommitWithTenantLock` task.
+              txCtx?.onAfterCommit?.(async (): Promise<void> => {
+                cleanupReachedResolve();
+                await allowCleanup;
               });
+              await origAfterCommit(txCtx);
             },
           },
         }, opts);
       };
 
-      expect((await dwn.processMessage(alice.did, write2.message, { dataStream: DataStream.fromBytes(bytesB) })).status.code).toBe(202);
-      expect(deferredTasks.length).toBeGreaterThan(0);
+      const write2Promise = dwn.processMessage(alice.did, write2.message, { dataStream: DataStream.fromBytes(bytesB) });
+      await cleanupReached;
 
       await Time.minimalSleep();
       const write3 = await TestDataGenerator.generateFromRecordsWrite({
@@ -616,10 +705,9 @@ describe('Store-coordinated commit regressions', () => {
       });
       expect((await dwn.processMessage(alice.did, write3.message, { dataStream: DataStream.fromBytes(bytesA) })).status.code).toBe(202);
 
-      // Now run V2's delayed independent cleanup — it MUST detect V3 restored bytesA and keep it alive!
-      for (const task of deferredTasks) {
-        await task();
-      }
+      // Now let V2's real locked cleanup run — `isDataCidCurrent` MUST see V3 and preserve bytesA.
+      allowCleanupResolve();
+      expect((await write2Promise).status.code).toBe(202);
 
       const readV3 = await RecordsRead.create({ signer: Jws.createSigner(alice), filter: { recordId: write1.message.recordId } });
       const replyV3 = await dwn.processMessage(alice.did, readV3.message);

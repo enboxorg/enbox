@@ -239,7 +239,6 @@ export class StorageController {
   }
 
   private static async deleteDisplacedExternalData(
-    messageStore: MessageStore,
     dataStore: DataStore,
     tenant: string,
     deletions: Array<{ recordId: string; dataCid: string }>,
@@ -258,17 +257,13 @@ export class StorageController {
       return;
     }
 
-    const runIndependentDeletions = async (verifyStillDisplaced: boolean): Promise<void> => {
+    const deleteBestEffort = async (
+      isDataCidCurrent?: (recordId: string, dataCid: string) => Promise<boolean>,
+    ): Promise<void> => {
       for (const { recordId, dataCid } of deletions) {
         try {
-          if (verifyStillDisplaced) {
-            // Another write may have reused `dataCid` on this record after metadata committed
-            // and before this deferred cleanup ran; keep the ref if it is now current again.
-            const { messages } = await messageStore.query(tenant, [{ interface: DwnInterfaceName.Records, recordId }]);
-            const newest = await Message.getNewestMessage(messages);
-            if (newest?.descriptor.method === DwnMethodName.Write && (newest as RecordsWriteMessage).descriptor.dataCid === dataCid) {
-              continue;
-            }
+          if (isDataCidCurrent !== undefined && await isDataCidCurrent(recordId, dataCid)) {
+            continue;
           }
           await dataStore.delete(tenant, recordId, dataCid);
         } catch {
@@ -277,16 +272,22 @@ export class StorageController {
       }
     };
 
+    if (transactionContext?.transaction !== undefined && transactionContext.onAfterCommitWithTenantLock !== undefined) {
+      // Split storage (e.g. SQL MessageStore + LevelDB or separate-DB DataStore): wait until
+      // metadata commits, then verify and delete under the tenant's write lock so a concurrent
+      // A -> B -> A write cannot race between verification and deletion.
+      transactionContext.onAfterCommitWithTenantLock(deleteBestEffort);
+      return;
+    }
+
     if (transactionContext?.transaction !== undefined && transactionContext.onAfterCommit !== undefined) {
-      // Separate databases: defer independent data deletion until AFTER metadata actually commits
-      // so a rolled-back SQL transaction can never permanently delete live data.
-      transactionContext.onAfterCommit((): Promise<void> => runIndependentDeletions(true));
+      transactionContext.onAfterCommit((): Promise<void> => deleteBestEffort());
       return;
     }
 
     // Outside a SQL transaction (e.g. LevelDB, where MessageStoreLevel already committed inside
     // its tenant write lock), clean up displaced data immediately on a best-effort basis.
-    await runIndependentDeletions(false);
+    await deleteBestEffort();
   }
 
   /**
@@ -445,57 +446,41 @@ export class StorageController {
       : { recordId, messageCids: existingMessageCids };
 
     const displacedDataDeletions = StorageController.collectDisplacedExternalData(displacedMessages, newMessage.message);
-    const { commitHooks, hookState } = StorageController.buildCommitHooks(
-      tenant, messageStore, dataStore, stagedData, displacedDataDeletions,
-    );
+    const commitHooks = StorageController.buildCommitHooks(tenant, dataStore, stagedData, displacedDataDeletions);
 
-    const putResult = await messageStore.commitLatestState(tenant, {
+    return messageStore.commitLatestState(tenant, {
       put: newMessage,
       retains,
       deletes,
       expectedRecordState,
       commitHooks,
     });
-
-    // Fallback for custom or stubbed MessageStore implementations that do not invoke `commitHooks`.
-    if (putResult.status === 'inserted' && stagedData?.commit !== undefined && !hookState.beforeRan) {
-      await stagedData.commit();
-    }
-    if (displacedDataDeletions.length > 0 && !hookState.afterRan) {
-      await StorageController.deleteDisplacedExternalData(messageStore, dataStore, tenant, displacedDataDeletions);
-    }
-
-    return putResult;
   }
 
   private static buildCommitHooks(
     tenant: string,
-    messageStore: MessageStore,
     dataStore: DataStore,
     stagedData: DataStorePutResult | undefined,
     displacedDataDeletions: Array<{ recordId: string; dataCid: string }>,
-  ): { commitHooks: MessageStoreCommitHooks | undefined; hookState: { beforeRan: boolean; afterRan: boolean } } {
-    const hookState = { beforeRan: false, afterRan: false };
+  ): MessageStoreCommitHooks | undefined {
     if (stagedData?.commit === undefined && displacedDataDeletions.length === 0) {
-      return { commitHooks: undefined, hookState };
+      return undefined;
     }
 
     const commitHooks: MessageStoreCommitHooks = {};
     if (stagedData?.commit !== undefined) {
       const commitStaged = stagedData.commit;
       commitHooks.beforeCommit = async (transactionContext?: DataStoreTransactionContext): Promise<void> => {
-        hookState.beforeRan = true;
         await commitStaged({ transactionContext });
       };
     }
     if (displacedDataDeletions.length > 0) {
       commitHooks.afterCommit = async (transactionContext?: DataStoreTransactionContext): Promise<void> => {
-        hookState.afterRan = true;
-        await StorageController.deleteDisplacedExternalData(messageStore, dataStore, tenant, displacedDataDeletions, transactionContext);
+        await StorageController.deleteDisplacedExternalData(dataStore, tenant, displacedDataDeletions, transactionContext);
       };
     }
 
-    return { commitHooks, hookState };
+    return commitHooks;
   }
 
   private static getRecordId(message: GenericMessage): string | undefined {

@@ -254,6 +254,7 @@ export class MessageStoreSql implements MessageStore {
     try {
       const position = await this.executeCommitTransaction(
         db,
+        tenant,
         transition.commitHooks !== undefined,
         async (tx, txContext): Promise<bigint | undefined> => {
           await this.#dialect.lockReplicationCounter(tx, tenant);
@@ -351,6 +352,7 @@ export class MessageStoreSql implements MessageStore {
    */
   private async executeCommitTransaction<T>(
     db: Kysely<DwnDatabaseType>,
+    tenant: string,
     hasCommitHooks: boolean,
     operation: (tx: Transaction<DwnDatabaseType>, txContext: DataStoreTransactionContext) => Promise<T>,
   ): Promise<T> {
@@ -375,10 +377,13 @@ export class MessageStoreSql implements MessageStore {
           : executor.transaction().setIsolationLevel(isolationLevel);
         const result = await txBuilder.execute((tx): Promise<T> => {
           const txContext: DataStoreTransactionContext = {
-            dialect       : this.#dialect,
-            transaction   : tx,
-            onAfterCommit : (task): void => { afterCommitTasks.push(task); },
-            onAfterFinish : (release): void => { afterFinishTasks.push(release); },
+            dialect                     : this.#dialect,
+            transaction                 : tx,
+            onAfterCommit               : (task): void => { afterCommitTasks.push(task); },
+            onAfterCommitWithTenantLock : (task): void => {
+              afterCommitTasks.push((): Promise<void> => this.runPostCommitWithTenantLock(db, tenant, isolationLevel, task));
+            },
+            onAfterFinish: (release): void => { afterFinishTasks.push(release); },
           };
           return operation(tx, txContext);
         });
@@ -403,6 +408,35 @@ export class MessageStoreSql implements MessageStore {
     }
 
     return result;
+  }
+
+  /**
+   * Executes a split-storage post-commit cleanup callback inside a fresh transaction holding
+   * the tenant's replication-counter lock, checking current `dataCid` ownership on that same
+   * transaction so concurrent `A -> B -> A` writes cannot race between verification and deletion.
+   */
+  private async runPostCommitWithTenantLock(
+    db: Kysely<DwnDatabaseType>,
+    tenant: string,
+    isolationLevel: 'read committed' | undefined,
+    task: (isDataCidCurrent: (recordId: string, dataCid: string) => Promise<boolean>) => Promise<void>,
+  ): Promise<void> {
+    await executeWithTransaction(db, async (lockTx): Promise<void> => {
+      await this.#dialect.lockReplicationCounter(lockTx, tenant);
+      await task(async (recordId, dataCid): Promise<boolean> => {
+        const rows = await lockTx
+          .selectFrom('messageStoreMessages')
+          .select(['isLatestBaseState', 'dataCid'])
+          .where('tenant', '=', tenant)
+          .where('interface', '=', DwnInterfaceName.Records)
+          .where('recordId', '=', recordId)
+          .where('method', '=', DwnMethodName.Write)
+          .execute();
+        return rows.some(
+          (row): boolean => MessageStoreSql.toBooleanIndex(row.isLatestBaseState) && row.dataCid === dataCid
+        );
+      });
+    }, { isolationLevel });
   }
 
   /**
@@ -673,6 +707,7 @@ export class MessageStoreSql implements MessageStore {
     // Once started, await the transaction through commit so every committed completion publishes its wake.
     const result = await this.executeCommitTransaction(
       db,
+      tenant,
       options?.commitHooks !== undefined,
       async (tx, txContext): Promise<MessageStoreCompleteDataResult> => {
         await this.#dialect.lockReplicationCounter(tx, tenant);
