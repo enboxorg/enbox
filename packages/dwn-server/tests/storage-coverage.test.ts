@@ -5,11 +5,12 @@ import sinon from 'sinon';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
+import { mkdtempSync, rmSync } from 'node:fs';
 
 import { config } from '../src/config.js';
-import { DurableEventLog } from '@enbox/dwn-sdk-js';
 import { InMemoryEventBus } from '../src/event-bus.js';
 import { afterEach, describe, expect, it } from 'bun:test';
+import { DataStream, DurableEventLog, Dwn, DwnConstant, Jws, RecordsRead, TestDataGenerator, Time } from '@enbox/dwn-sdk-js';
 import { getDialectFromUrl, getDwnConfig } from '../src/storage.js';
 
 // ---------------------------------------------------------------------------
@@ -189,6 +190,49 @@ describe('storage — coverage', () => {
       });
 
       expect(dwnConfig.eventLog).toBeInstanceOf(DurableEventLog);
+    });
+
+    it('should share the SQLite dialect across file-backed stores so external (>30 KiB) writes do not deadlock', async () => {
+      const tmpDir = mkdtempSync(join(tmpdir(), 'dwn-server-sqlite-file-'));
+      const sqliteUrl = `sqlite://${join(tmpDir, 'dwn.sqlite')}`;
+      const cfg = testConfig({
+        dataStore          : sqliteUrl,
+        messageStore       : sqliteUrl,
+        resumableTaskStore : sqliteUrl,
+      });
+
+      const dwnConfig = await getDwnConfig(cfg, {});
+      const dwn = await Dwn.create(dwnConfig);
+      try {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+        const payloadA = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 2048);
+        const writeA = await TestDataGenerator.generateRecordsWrite({ author: alice, data: payloadA });
+        const replyA = await dwn.processMessage(alice.did, writeA.message, { dataStream: DataStream.fromBytes(payloadA) });
+        expect(replyA.status.code).toBe(202);
+
+        await Time.minimalSleep();
+        const payloadB = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 4096);
+        const writeB = await TestDataGenerator.generateFromRecordsWrite({
+          author        : alice,
+          existingWrite : writeA.recordsWrite,
+          data          : payloadB,
+        });
+        const replyB = await dwn.processMessage(alice.did, writeB.message, { dataStream: DataStream.fromBytes(payloadB) });
+        expect(replyB.status.code).toBe(202);
+
+        const read = await RecordsRead.create({
+          signer : Jws.createSigner(alice),
+          filter : { recordId: writeA.message.recordId },
+        });
+        const readReply = await dwn.processMessage(alice.did, read.message);
+        expect(readReply.status.code).toBe(200);
+        expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(payloadB);
+      } finally {
+        await dwn.close();
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
     });
   });
 

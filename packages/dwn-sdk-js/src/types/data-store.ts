@@ -111,6 +111,17 @@ export interface DataStore {
   ): Promise<void>;
 
   /**
+   * Optional capability check indicating whether this store can execute mutations inside
+   * `transactionContext.transaction` (i.e. shares the same underlying database as the
+   * enclosing `MessageStore` commit).
+   *
+   * When omitted or returning `false`, `StorageController` defers displaced-data deletions
+   * onto `transactionContext.onAfterCommit` so a rolled-back metadata transaction can never
+   * delete live data on an independent data store.
+   */
+  canJoinTransaction?(transactionContext: DataStoreTransactionContext): boolean;
+
+  /**
    * Clears the entire store. Mainly used for testing to cleaning up in test environments.
    */
   clear(): Promise<void>;

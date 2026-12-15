@@ -1,10 +1,11 @@
 import type { DwnDatabaseType } from '../types.js';
-import type { Kysely, Transaction } from 'kysely';
+import type { IsolationLevel, Kysely, Transaction } from 'kysely';
 
 import { randomInt } from 'node:crypto';
 
 export type TransactionOptions = {
   maxAttempts?: number;
+  isolationLevel?: IsolationLevel;
 };
 
 const DEFAULT_MAX_ATTEMPTS = 3;
@@ -57,7 +58,12 @@ export async function executeWithTransaction<T>(
   options: TransactionOptions = {},
 ): Promise<T> {
   return executeWithRetry(
-    (): Promise<T> => database.transaction().execute(operation),
+    (): Promise<T> => {
+      const tx = options.isolationLevel === undefined
+        ? database.transaction()
+        : database.transaction().setIsolationLevel(options.isolationLevel);
+      return tx.execute(operation);
+    },
     options,
   );
 }

@@ -29,6 +29,7 @@ import * as cbor from '@ipld/dag-cbor';
 
 import { extractTagsAndSanitizeIndexes } from './utils/sanitize.js';
 import { filterSelectQuery } from './utils/filter.js';
+import { resolveSqliteDbPath } from './utils/data-refs.js';
 import { sha256 } from 'multiformats/hashes/sha2';
 import { TagTables } from './utils/tags.js';
 import {
@@ -140,6 +141,7 @@ export class MessageStoreSql implements MessageStore {
 
     try {
       await this.assertTablesExist();
+      await resolveSqliteDbPath(this.#db, this.#dialect);
       await this.epoch();
     } catch (error) {
       await this.close();
@@ -352,9 +354,11 @@ export class MessageStoreSql implements MessageStore {
     hasCommitHooks: boolean,
     operation: (tx: Transaction<DwnDatabaseType>, txContext: DataStoreTransactionContext) => Promise<T>,
   ): Promise<T> {
+    const isolationLevel = this.#dialect.name === 'MySQL' ? 'read committed' as const : undefined;
+
     if (!hasCommitHooks) {
       const noopContext: DataStoreTransactionContext = { dialect: this.#dialect };
-      return executeWithTransaction(db, (tx): Promise<T> => operation(tx, noopContext));
+      return executeWithTransaction(db, (tx): Promise<T> => operation(tx, noopContext), { isolationLevel });
     }
 
     let committedAfterCommitTasks: Array<() => Promise<void>> = [];
@@ -363,7 +367,13 @@ export class MessageStoreSql implements MessageStore {
       const afterCommitTasks: Array<() => Promise<void>> = [];
       const afterFinishTasks: Array<(connection?: unknown) => Promise<void>> = [];
       try {
-        const result = await executor.transaction().execute((tx): Promise<T> => {
+        // Use READ COMMITTED on MySQL so post-lock `dataRefs`/`dataBlocks` checks observe
+        // commits made by other tenants after earlier metadata queries in the same transaction
+        // (matching PostgreSQL's default isolation level and avoiding InnoDB gap locks).
+        const txBuilder = isolationLevel === undefined
+          ? executor.transaction()
+          : executor.transaction().setIsolationLevel(isolationLevel);
+        const result = await txBuilder.execute((tx): Promise<T> => {
           const txContext: DataStoreTransactionContext = {
             dialect       : this.#dialect,
             transaction   : tx,

@@ -132,6 +132,7 @@ export class DataStoreS3 implements DataStore {
 
     // Fail fast if migrations have not been run — the dataRefs table must already exist.
     await this.#assertTablesExist();
+    await DataRefs.resolveSqliteDbPath(this.#db, this.#dialect);
   }
 
   public async close(): Promise<void> {
@@ -227,6 +228,10 @@ export class DataStoreS3 implements DataStore {
     await this.#deleteS3ObjectIfUnreferenced(db, dataCid);
   }
 
+  public canJoinTransaction(transactionContext: DataStoreTransactionContext): boolean {
+    return this.#resolveSharedTx(transactionContext) !== undefined;
+  }
+
   public async clear(): Promise<void> {
     const db = this.#getDb('clear');
 
@@ -263,7 +268,7 @@ export class DataStoreS3 implements DataStore {
   ): { tx: Transaction<DwnDatabaseType>; ctx: DataStoreTransactionContext } | undefined {
     if (
       txContext !== undefined &&
-      txContext.dialect === this.#dialect &&
+      DataRefs.isSameDialectDatabase(txContext.dialect, this.#dialect) &&
       txContext.transaction !== undefined &&
       txContext.onAfterCommit !== undefined &&
       txContext.onAfterFinish !== undefined

@@ -50,6 +50,7 @@ export class DataStoreSql implements DataStore {
 
     // Fail fast if migrations have not been run — tables must already exist.
     await this.#assertTablesExist();
+    await DataRefs.resolveSqliteDbPath(this.#db, this.#dialect);
   }
 
   public async close(): Promise<void> {
@@ -151,6 +152,10 @@ export class DataStoreSql implements DataStore {
     });
   }
 
+  public canJoinTransaction(transactionContext: DataStoreTransactionContext): boolean {
+    return this.#resolveSharedTx(transactionContext) !== undefined;
+  }
+
   public async clear(): Promise<void> {
     const db = this.#getDb('clear');
 
@@ -165,7 +170,7 @@ export class DataStoreSql implements DataStore {
   ): { tx: Transaction<DwnDatabaseType>; ctx: DataStoreTransactionContext } | undefined {
     if (
       txContext !== undefined &&
-      txContext.dialect === this.#dialect &&
+      DataRefs.isSameDialectDatabase(txContext.dialect, this.#dialect) &&
       txContext.transaction !== undefined &&
       txContext.onAfterFinish !== undefined
     ) {

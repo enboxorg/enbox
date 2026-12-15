@@ -1,10 +1,17 @@
 import type { DwnDatabaseType } from '../src/types.js';
 
+import { createBunSqliteDatabase } from '../src/dialect/bun-sqlite-adapter.js';
 import { DataStoreSql } from '../src/data-store-sql.js';
+import { join } from 'node:path';
 import { Kysely } from 'kysely';
+import { MessageStoreSql } from '../src/message-store-sql.js';
+import { ResumableTaskStoreSql } from '../src/resumable-task-store-sql.js';
 import { runDwnStoreMigrations } from '../src/migration-runner.js';
+import { SqliteDialect } from '../src/dialect/sqlite-dialect.js';
+import { tmpdir } from 'node:os';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
-import { Cid, DataStream } from '@enbox/dwn-sdk-js';
+import { Cid, DataStream, Dwn, DwnConstant, Jws, Message, RecordsRead, TestDataGenerator, Time } from '@enbox/dwn-sdk-js';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { testMysqlDialect, testPostgresDialect, testSqliteDialect } from './test-dialects.js';
 
 describe('DataStoreSql — content-addressed dedup', () => {
@@ -387,6 +394,291 @@ describe('DataStoreSql — content-addressed dedup', () => {
         await store.delete('did:example:alice', 'rec-1', dataCid);
         expect(await store.get('did:example:alice', 'rec-1', dataCid)).toBeUndefined();
       });
+
+      it('should observe concurrent cross-tenant refs committed after transaction start during coordinated GC', async () => {
+        // Reproduces MySQL REPEATABLE READ stale snapshot GC: MessageStoreSql executes a SELECT
+        // at the start of `commitLatestState` (pinning an MVCC snapshot under REPEATABLE READ).
+        // If another tenant commits a new ref to `dataCid` before `afterCommit` acquires the
+        // per-CID lock and checks `hasAnyDataRef()`, GC MUST see the new ref and preserve blocks.
+        const messageStore = new MessageStoreSql(dialect);
+        await messageStore.open();
+        const concurrentDataStore = new DataStoreSql(dialect);
+        await concurrentDataStore.open();
+        try {
+          const { dataCid, bytes } = await prepareData('cross-tenant-snapshot-gc-'.repeat(400));
+          const alice = await TestDataGenerator.generateDidKeyPersona();
+          const initialWrite = await TestDataGenerator.generateRecordsWrite({ author: alice, data: bytes });
+          const nextWrite = await TestDataGenerator.generateFromRecordsWrite({
+            author        : alice,
+            existingWrite : initialWrite.recordsWrite,
+            data          : new TextEncoder().encode('replacement-inline-data'),
+          });
+
+          await store.put(alice.did, initialWrite.message.recordId, dataCid, streamFrom(bytes));
+          await messageStore.put(alice.did, initialWrite.message, await initialWrite.recordsWrite.constructIndexes(true));
+
+          // Run a coordinated transition on Tenant A; inside `beforeCommit` (which executes AFTER
+          // MessageStoreSql's `SELECT messageCid FROM messageStoreMessages` pinned any RR snapshot),
+          // Tenant B commits a new reference to `dataCid` on an independent connection.
+          const existingMessages = (await messageStore.query(alice.did, [{ recordId: initialWrite.message.recordId }])).messages;
+          expect(existingMessages).toHaveLength(1);
+          const existingCid = await Message.getCid(existingMessages[0]);
+
+          let tenantBCommitted = false;
+          await messageStore.commitLatestState(alice.did, {
+            put: {
+              message : nextWrite.message,
+              indexes : await nextWrite.recordsWrite.constructIndexes(true),
+            },
+            expectedRecordState: {
+              recordId    : initialWrite.message.recordId,
+              messageCids : [existingCid],
+            },
+            commitHooks: {
+              beforeCommit: async (): Promise<void> => {
+                // SQLite is single-writer across connections, so skip concurrent cross-connection
+                // write inside an open SQLite write transaction; MySQL and PostgreSQL run it live.
+                if (dialect.name !== 'SQLite') {
+                  await concurrentDataStore.put('did:example:tenant-b', 'rec-b', dataCid, streamFrom(bytes));
+                  tenantBCommitted = true;
+                }
+              },
+              afterCommit: async (txContext): Promise<void> => {
+                await store.delete(alice.did, initialWrite.message.recordId, dataCid, { transactionContext: txContext });
+              },
+            },
+          });
+
+          if (tenantBCommitted) {
+            // Tenant B's ref and underlying blocks MUST survive Tenant A's displaced GC.
+            const readB = await concurrentDataStore.get('did:example:tenant-b', 'rec-b', dataCid);
+            expect(readB).toBeDefined();
+            expect(await DataStream.toBytes(readB!.dataStream)).toEqual(bytes);
+          }
+        } finally {
+          await messageStore.clear();
+          await messageStore.close();
+          await concurrentDataStore.close();
+        }
+      });
     });
   }
+});
+
+describe('Store-coordinated commit regressions', () => {
+  const openSqliteFile = (dbPath: string): (() => Promise<ReturnType<typeof createBunSqliteDatabase>>) =>
+    async (): Promise<ReturnType<typeof createBunSqliteDatabase>> => createBunSqliteDatabase(dbPath);
+
+  it('joins transactions when separate SqliteDialect instances target the same .sqlite file', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'dwn-sqlite-two-dialects-'));
+    const dbPath = join(tmpDir, 'shared.sqlite');
+    const dialectMsg = new SqliteDialect({ database: openSqliteFile(dbPath) });
+    const dialectData = new SqliteDialect({ database: openSqliteFile(dbPath) });
+    const dialectTasks = new SqliteDialect({ database: openSqliteFile(dbPath) });
+
+    const migrateDb = new Kysely<DwnDatabaseType>({ dialect: dialectMsg });
+    await runDwnStoreMigrations(migrateDb, dialectMsg);
+    await migrateDb.destroy();
+
+    const dwn = await Dwn.create({
+      messageStore       : new MessageStoreSql(dialectMsg),
+      dataStore          : new DataStoreSql(dialectData),
+      resumableTaskStore : new ResumableTaskStoreSql(dialectTasks),
+    });
+
+    try {
+      const alice = await TestDataGenerator.generateDidKeyPersona();
+      await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+      const bytesA = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 2048);
+      const writeA = await TestDataGenerator.generateRecordsWrite({ author: alice, data: bytesA });
+      expect((await dwn.processMessage(alice.did, writeA.message, { dataStream: DataStream.fromBytes(bytesA) })).status.code).toBe(202);
+
+      await Time.minimalSleep();
+      const bytesB = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 4096);
+      const writeB = await TestDataGenerator.generateFromRecordsWrite({
+        author        : alice,
+        existingWrite : writeA.recordsWrite,
+        data          : bytesB,
+      });
+      expect((await dwn.processMessage(alice.did, writeB.message, { dataStream: DataStream.fromBytes(bytesB) })).status.code).toBe(202);
+
+      const read = await RecordsRead.create({ signer: Jws.createSigner(alice), filter: { recordId: writeA.message.recordId } });
+      const readReply = await dwn.processMessage(alice.did, read.message);
+      expect(readReply.status.code).toBe(200);
+      expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(bytesB);
+    } finally {
+      await dwn.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves live data on separate databases when metadata commit fails or content is reused before deferred cleanup', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'dwn-separate-dbs-'));
+    const msgDbPath = join(tmpDir, 'messages.sqlite');
+    const dataDbPath = join(tmpDir, 'data.sqlite');
+
+    let failNextCommit = false;
+    class FailingCommitSqliteDialect extends SqliteDialect {
+      public override createDriver(): ReturnType<SqliteDialect['createDriver']> {
+        const inner = super.createDriver();
+        return {
+          ...inner,
+          async commitTransaction(conn): Promise<void> {
+            if (failNextCommit) {
+              failNextCommit = false;
+              throw new Error('injected commit failure');
+            }
+            return inner.commitTransaction(conn);
+          },
+        };
+      }
+    }
+
+    const msgDialect = new FailingCommitSqliteDialect({ database: openSqliteFile(msgDbPath) });
+    const dataDialect = new SqliteDialect({ database: openSqliteFile(dataDbPath) });
+
+    for (const d of [msgDialect, dataDialect]) {
+      const mdb = new Kysely<DwnDatabaseType>({ dialect: d });
+      await runDwnStoreMigrations(mdb, d);
+      await mdb.destroy();
+    }
+
+    const messageStore = new MessageStoreSql(msgDialect);
+    const dataStore = new DataStoreSql(dataDialect);
+    const dwn = await Dwn.create({
+      messageStore,
+      dataStore,
+      resumableTaskStore: new ResumableTaskStoreSql(msgDialect),
+    });
+
+    try {
+      const alice = await TestDataGenerator.generateDidKeyPersona();
+      await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+      const bytesA = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 2048);
+      const bytesB = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 4096);
+
+      const write1 = await TestDataGenerator.generateRecordsWrite({ author: alice, data: bytesA });
+      expect((await dwn.processMessage(alice.did, write1.message, { dataStream: DataStream.fromBytes(bytesA) })).status.code).toBe(202);
+
+      // 1) Inject a COMMIT failure on the message DB during V1 -> V2 update.
+      await Time.minimalSleep();
+      const write2 = await TestDataGenerator.generateFromRecordsWrite({
+        author        : alice,
+        existingWrite : write1.recordsWrite,
+        data          : bytesB,
+      });
+      failNextCommit = true;
+      await expect(
+        dwn.processMessage(alice.did, write2.message, { dataStream: DataStream.fromBytes(bytesB) })
+      ).rejects.toThrow('injected commit failure');
+
+      // V1 metadata survived rollback — its external data on the separate DB MUST still be readable (200, not 410).
+      const readAfterFailure = await RecordsRead.create({ signer: Jws.createSigner(alice), filter: { recordId: write1.message.recordId } });
+      const replyAfterFailure = await dwn.processMessage(alice.did, readAfterFailure.message);
+      expect(replyAfterFailure.status.code).toBe(200);
+      expect(await DataStream.toBytes(replyAfterFailure.entry!.data!)).toEqual(bytesA);
+
+      // 2) Delayed cleanup vs A -> B -> A content reuse on separate DBs: capture V2's deferred
+      //    onAfterCommit tasks, commit V3 (reusing bytesA), then execute V2's delayed cleanup.
+      const deferredTasks: Array<() => Promise<void>> = [];
+      const origCommitLatestState = messageStore.commitLatestState.bind(messageStore);
+      let interceptOnce = true;
+      messageStore.commitLatestState = async (tenant, transition, opts): Promise<any> => {
+        if (!interceptOnce || transition.commitHooks?.afterCommit === undefined) {
+          return origCommitLatestState(tenant, transition, opts);
+        }
+        interceptOnce = false;
+        const origAfterCommit = transition.commitHooks.afterCommit;
+        return origCommitLatestState(tenant, {
+          ...transition,
+          commitHooks: {
+            ...transition.commitHooks,
+            afterCommit: async (txCtx): Promise<void> => {
+              await origAfterCommit({
+                ...txCtx,
+                onAfterCommit: (task): void => { deferredTasks.push(task); },
+              });
+            },
+          },
+        }, opts);
+      };
+
+      expect((await dwn.processMessage(alice.did, write2.message, { dataStream: DataStream.fromBytes(bytesB) })).status.code).toBe(202);
+      expect(deferredTasks.length).toBeGreaterThan(0);
+
+      await Time.minimalSleep();
+      const write3 = await TestDataGenerator.generateFromRecordsWrite({
+        author        : alice,
+        existingWrite : write2.recordsWrite,
+        data          : bytesA,
+      });
+      expect((await dwn.processMessage(alice.did, write3.message, { dataStream: DataStream.fromBytes(bytesA) })).status.code).toBe(202);
+
+      // Now run V2's delayed independent cleanup — it MUST detect V3 restored bytesA and keep it alive!
+      for (const task of deferredTasks) {
+        await task();
+      }
+
+      const readV3 = await RecordsRead.create({ signer: Jws.createSigner(alice), filter: { recordId: write1.message.recordId } });
+      const replyV3 = await dwn.processMessage(alice.did, readV3.message);
+      expect(replyV3.status.code).toBe(200);
+      expect(await DataStream.toBytes(replyV3.entry!.data!)).toEqual(bytesA);
+    } finally {
+      await dwn.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not deadlock when coordinated SQLite writes race standalone dataStore mutations on the same CID', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'dwn-sqlite-lock-order-'));
+    const dbPath = join(tmpDir, 'lock-order.sqlite');
+    const dialect = new SqliteDialect({ database: openSqliteFile(dbPath) });
+
+    const migrateDb = new Kysely<DwnDatabaseType>({ dialect });
+    await runDwnStoreMigrations(migrateDb, dialect);
+    await migrateDb.destroy();
+
+    const dataStore = new DataStoreSql(dialect);
+    const dwn = await Dwn.create({
+      messageStore       : new MessageStoreSql(dialect),
+      dataStore,
+      resumableTaskStore : new ResumableTaskStoreSql(dialect),
+    });
+
+    try {
+      const alice = await TestDataGenerator.generateDidKeyPersona();
+      await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+      const sharedBytes = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 2048);
+      const sharedCid = await Cid.computeDagPbCidFromBytes(sharedBytes);
+
+      for (let i = 0; i < 8; i += 1) {
+        const externalRec = `standalone-rec-${i}`;
+        await dataStore.put('did:example:other', externalRec, sharedCid, DataStream.fromBytes(sharedBytes));
+
+        const write = await TestDataGenerator.generateRecordsWrite({ author: alice, data: sharedBytes });
+
+        // Race a coordinated Dwn write (`fileLock -> cidLock`) against a standalone dataStore delete
+        // and standalone dataStore put on the EXACT same `sharedCid`.
+        const [writeReply] = await Promise.all([
+          dwn.processMessage(alice.did, write.message, { dataStream: DataStream.fromBytes(sharedBytes) }),
+          dataStore.delete('did:example:other', externalRec, sharedCid),
+          dataStore.put('did:example:other2', externalRec, sharedCid, DataStream.fromBytes(sharedBytes)),
+        ]);
+        expect(writeReply.status.code).toBe(202);
+
+        const read = await RecordsRead.create({ signer: Jws.createSigner(alice), filter: { recordId: write.message.recordId } });
+        const readReply = await dwn.processMessage(alice.did, read.message);
+        expect(readReply.status.code).toBe(200);
+        expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(sharedBytes);
+
+        await dataStore.delete('did:example:other2', externalRec, sharedCid);
+      }
+    } finally {
+      await dwn.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -699,4 +699,55 @@ describe('DataStoreS3 (in-memory S3 mock)', () => {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('does not deadlock when coordinated SQLite+S3 writes race standalone put/delete on the same CID', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'dwn-s3-sqlite-lock-order-'));
+    const dbPath = join(tmpDir, 's3-lock-order.sqlite');
+    const dialect = new SqliteDialect({
+      database: async (): Promise<ReturnType<typeof createBunSqliteDatabase>> => createBunSqliteDatabase(dbPath),
+    });
+    const migrateDb = new Kysely<DwnDatabaseType>({ dialect });
+    await runDwnStoreMigrations(migrateDb, dialect);
+    await migrateDb.destroy();
+
+    const bucketObjects = new Map<string, Uint8Array>();
+    const s3Client = createMockS3Client(bucketObjects);
+    const dataStore = new DataStoreS3({ dialect, bucket: S3_BUCKET, s3Client });
+    const dwn = await Dwn.create({
+      messageStore       : new MessageStoreSql(dialect),
+      dataStore,
+      resumableTaskStore : new ResumableTaskStoreSql(dialect),
+    });
+
+    try {
+      const alice = await TestDataGenerator.generateDidKeyPersona();
+      await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+      const bytes = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 2048);
+      const dataCid = await Cid.computeDagPbCidFromBytes(bytes);
+
+      for (let i = 0; i < 6; i += 1) {
+        const rec = `s3-standalone-${i}`;
+        await dataStore.put('did:example:other', rec, dataCid, DataStream.fromBytes(bytes));
+        const write = await TestDataGenerator.generateRecordsWrite({ author: alice, data: bytes });
+
+        const [writeReply] = await Promise.all([
+          dwn.processMessage(alice.did, write.message, { dataStream: DataStream.fromBytes(bytes) }),
+          dataStore.delete('did:example:other', rec, dataCid),
+          dataStore.put('did:example:other2', rec, dataCid, DataStream.fromBytes(bytes)),
+        ]);
+        expect(writeReply.status.code).toBe(202);
+
+        const read = await RecordsRead.create({ signer: Jws.createSigner(alice), filter: { recordId: write.message.recordId } });
+        const readReply = await dwn.processMessage(alice.did, read.message);
+        expect(readReply.status.code).toBe(200);
+        expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(bytes);
+
+        await dataStore.delete('did:example:other2', rec, dataCid);
+      }
+    } finally {
+      await dwn.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

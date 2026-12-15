@@ -3,9 +3,9 @@ import type { Dialect } from '../dialect/dialect.js';
 import type { DwnDatabaseType } from '../types.js';
 import type { Kysely, Transaction } from 'kysely';
 
-import { executeWithTransaction } from './transaction.js';
 import { resolve as resolvePath } from 'node:path';
 import { sql } from 'kysely';
+import { executeWithRetry, executeWithTransaction } from './transaction.js';
 
 type SqlExecutor = Kysely<DwnDatabaseType> | Transaction<DwnDatabaseType>;
 
@@ -14,7 +14,7 @@ const sqliteDialectPaths = new WeakMap<Dialect, string | null>();
 const sqlitePathCidLocks = new Map<string, Map<string, Promise<void>>>();
 const txLockedCids = new WeakMap<object, Set<string>>();
 
-async function resolveSqliteDbPath(db: SqlExecutor, dialect: Dialect): Promise<string | undefined> {
+export async function resolveSqliteDbPath(db: SqlExecutor, dialect: Dialect): Promise<string | undefined> {
   if (dialect.name !== 'SQLite') {
     return undefined;
   }
@@ -39,6 +39,26 @@ async function resolveSqliteDbPath(db: SqlExecutor, dialect: Dialect): Promise<s
 
   sqliteDialectPaths.set(dialect, null);
   return undefined;
+}
+
+/**
+ * Checks whether a transaction's dialect targets the same underlying database as `storeDialect`:
+ * exact object identity for all backends, plus matching resolved file path for file-backed SQLite
+ * so two separate `SqliteDialect` handles pointing at the same `.sqlite` file join the active
+ * transaction instead of self-deadlocking on the per-file write queue.
+ */
+export function isSameDialectDatabase(txDialect: unknown, storeDialect: Dialect): boolean {
+  if (txDialect === storeDialect) {
+    return true;
+  }
+
+  if (storeDialect.name !== 'SQLite' || txDialect === null || typeof txDialect !== 'object') {
+    return false;
+  }
+
+  const storePath = sqliteDialectPaths.get(storeDialect);
+  const txPath = sqliteDialectPaths.get(txDialect as Dialect);
+  return typeof storePath === 'string' && storePath === txPath;
 }
 
 function getOrCreateLockMap(dialect: Dialect, sqlitePath: string | undefined): Map<string, Promise<void>> {
@@ -136,12 +156,13 @@ export async function lockDataCidInTx(
 
   const release = await acquireSqliteCidLock(tx, dialect, dataCid);
   held.add(dataCid);
-  txContext.onAfterFinish?.(async (): Promise<void> => {
+  txContext.onAfterFinish?.((): Promise<void> => {
     release();
+    return Promise.resolve();
   });
 }
 
-async function withMySqlLock<T>(
+function withMySqlLock<T>(
   db: Kysely<DwnDatabaseType>,
   dataCid: string,
   lockKey: string,
@@ -167,7 +188,7 @@ async function withMySqlLock<T>(
  * Serializes standalone physical content publication (`put` / staged `commit`) against
  * garbage collection (`delete`) for the same `dataCid` inside a single SQL transaction.
  */
-export async function withDataCidLock<T>(
+export function withDataCidLock<T>(
   db: Kysely<DwnDatabaseType>,
   dialect: Dialect,
   dataCid: string,
@@ -183,15 +204,26 @@ export async function withDataCidLock<T>(
   }
 
   if (dialect.name === 'MySQL') {
-    return withMySqlLock(db, dataCid, lockKey, (conn): Promise<T> => executeWithTransaction(conn, operation));
+    return withMySqlLock(db, dataCid, lockKey, (conn): Promise<T> =>
+      executeWithTransaction(conn, operation, { isolationLevel: 'read committed' })
+    );
   }
 
-  const release = await acquireSqliteCidLock(db, dialect, dataCid);
-  try {
-    return await executeWithTransaction(db, operation);
-  } finally {
-    release();
-  }
+  // Acquire the SQLite per-CID lock INSIDE the transaction (after `beginTransaction` acquires
+  // the per-file write lock) so standalone mutations follow the exact same lock order
+  // (`ConnectionMutex -> fileLock -> cidLock`) as coordinated `MessageStoreSql` commits,
+  // releasing the CID lock only after COMMIT/ROLLBACK completes.
+  return executeWithRetry(async (): Promise<T> => {
+    let releaseCidLock: (() => void) | undefined;
+    try {
+      return await db.transaction().execute(async (tx): Promise<T> => {
+        releaseCidLock = await acquireSqliteCidLock(tx, dialect, dataCid);
+        return operation(tx);
+      });
+    } finally {
+      releaseCidLock?.();
+    }
+  });
 }
 
 /**
@@ -202,7 +234,7 @@ export async function withDataCidLock<T>(
  * (`pg_advisory_lock` shares PostgreSQL's lock space with `pg_advisory_xact_lock`), so a
  * post-commit object deletion is strictly serialized against concurrent content reuse.
  */
-export async function withDataCidSessionLock<T>(
+export function withDataCidSessionLock<T>(
   db: Kysely<DwnDatabaseType>,
   dialect: Dialect,
   dataCid: string,
@@ -225,12 +257,16 @@ export async function withDataCidSessionLock<T>(
     return withMySqlLock(db, dataCid, lockKey, (conn): Promise<T> => operation(conn));
   }
 
-  const release = await acquireSqliteCidLock(db, dialect, dataCid);
-  try {
-    return await operation(db);
-  } finally {
-    release();
-  }
+  // Acquire the Kysely connection before the per-CID lock (`ConnectionMutex -> cidLock`) so
+  // read-only checks inside `operation(conn)` never invert lock order against `withDataCidLock`.
+  return db.connection().execute(async (conn): Promise<T> => {
+    const release = await acquireSqliteCidLock(conn, dialect, dataCid);
+    try {
+      return await operation(conn);
+    } finally {
+      release();
+    }
+  });
 }
 
 export type DataRefKey = {
