@@ -1,4 +1,5 @@
 
+import type { DataStoreTransactionContext } from '../types/data-store.js';
 import type { CompoundIndexDefinition, IndexedItem } from './index-level.js';
 import type {
   EventLogEntry,
@@ -14,6 +15,7 @@ import type { GenericMessage, MessageSort, Pagination } from '../types/message-t
 import type { LevelDatabase, LevelWrapperBatchOperation } from './level-wrapper.js';
 import type {
   MessageStore,
+  MessageStoreCompleteDataOptions,
   MessageStoreCompleteDataResult,
   MessageStoreLatestStateTransition,
   MessageStoreOptions,
@@ -807,8 +809,22 @@ export class MessageStoreLevel implements MessageStore {
 
       operations.push(...await this.createFingerprintFoldOperationsForMessages(partitions, tenant, fingerprintFolds));
 
+      const afterCommitTasks: Array<() => Promise<void>> = [];
+      const txContext: DataStoreTransactionContext = {
+        onAfterCommit: (task): void => { afterCommitTasks.push(task); },
+      };
+
+      if (inserted) {
+        await transition.commitHooks?.beforeCommit?.(txContext);
+      }
+
       if (operations.length > 0) {
         await partitions.root.batch(operations);
+      }
+
+      await transition.commitHooks?.afterCommit?.(txContext);
+      for (const task of afterCommitTasks) {
+        await task().catch((): void => {});
       }
 
       if (!inserted) {
@@ -908,7 +924,7 @@ export class MessageStoreLevel implements MessageStore {
     cidString: string,
     indexes: KeyValues,
     encodedData?: string,
-    options?: MessageStoreOptions
+    options?: MessageStoreCompleteDataOptions
   ): Promise<MessageStoreCompleteDataResult> {
     options?.signal?.throwIfAborted();
 
@@ -970,6 +986,13 @@ export class MessageStoreLevel implements MessageStore {
         }) as unknown as LevelWrapperBatchOperation<string>);
       }
 
+      const afterCommitTasks: Array<() => Promise<void>> = [];
+      const txContext: DataStoreTransactionContext = {
+        onAfterCommit: (task): void => { afterCommitTasks.push(task); },
+      };
+
+      await options?.commitHooks?.beforeCommit?.(txContext);
+
       const tenantCidToSeq = await partitions.cidToSeq.partition(tenant);
       await partitions.root.batch([
         ...blockOperations,
@@ -984,6 +1007,11 @@ export class MessageStoreLevel implements MessageStore {
         tenantCidToSeq.createOperation({ type: 'put', key: messageCid, value: completionSeq.toString() }),
         partitions.heads.createOperation({ type: 'put', key: tenant, value: completionSeq.toString() }),
       ]);
+
+      await options?.commitHooks?.afterCommit?.(txContext);
+      for (const task of afterCommitTasks) {
+        await task().catch((): void => {});
+      }
 
       this.publishWake(tenant, completionSeq);
       return {

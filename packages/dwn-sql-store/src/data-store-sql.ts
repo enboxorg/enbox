@@ -1,12 +1,15 @@
 import type { Dialect } from './dialect/dialect.js';
 import type { DwnDatabaseType } from './types.js';
 import type { ImportResult } from 'ipfs-unixfs-importer';
+import type { Transaction } from 'kysely';
 import type {
   DataStore,
+  DataStoreCommitOptions,
   DataStoreDeleteOptions,
   DataStoreGetResult,
   DataStorePutOptions,
   DataStorePutResult,
+  DataStoreTransactionContext,
 } from '@enbox/dwn-sdk-js';
 
 import * as DataRefs from './utils/data-refs.js';
@@ -26,8 +29,9 @@ import { Kysely, sql } from 'kysely';
  * `dataRefs` table maps `(tenant, recordId, dataCid)` to content. When
  * multiple records share the same `dataCid`, blocks are stored only once.
  *
- * On `delete()`, the ref is removed and blocks are garbage-collected only
- * when the last ref to a `dataCid` is gone.
+ * When invoked via `MessageStoreSql`'s `commitHooks` with a matching
+ * `transactionContext`, staged publication and displaced-ref garbage
+ * collection execute inside the same SQL transaction as `messageStoreMessages`.
  */
 export class DataStoreSql implements DataStore {
   readonly #dialect: Dialect;
@@ -94,10 +98,8 @@ export class DataStoreSql implements DataStore {
       return this.#putStaged(db, tenant, recordId, dataCid, dataStream);
     }
 
-    const ownerId = options?.ownerId ?? '';
-
     const reusedSize = await DataRefs.withDataCidLock(db, this.#dialect, dataCid, async (tx): Promise<number | undefined> => {
-      return DataRefs.tryReuseExistingDataRef(tx, { tenant, recordId, dataCid, ownerId }, async (): Promise<boolean> => {
+      return DataRefs.tryReuseExistingDataRef(tx, { tenant, recordId, dataCid }, async (): Promise<boolean> => {
         const rootBlock = await tx
           .selectFrom('dataBlocks')
           .select('blockCid')
@@ -120,24 +122,13 @@ export class DataStoreSql implements DataStore {
       const committedSize = await this.#publishStagedBlocks(
         db,
         stagingRootCid,
-        { tenant, recordId, dataCid, ownerId },
+        { tenant, recordId, dataCid },
         dataSize,
       );
       return { dataSize: committedSize };
     } finally {
       await stagingBlockstore.clear().catch((): void => {});
     }
-  }
-
-  public async associate(
-    tenant: string,
-    recordId: string,
-    dataCid: string,
-    ownerId: string,
-  ): Promise<DataStorePutResult | undefined> {
-    const db = this.#getDb('associate');
-    const dataSize = await DataRefs.associateDataRefLocked(db, this.#dialect, { tenant, recordId, dataCid, ownerId });
-    return dataSize === undefined ? undefined : { dataSize };
   }
 
   public async delete(
@@ -147,19 +138,16 @@ export class DataStoreSql implements DataStore {
     options?: DataStoreDeleteOptions,
   ): Promise<void> {
     const db = this.#getDb('delete');
+    const shared = this.#resolveSharedTx(options?.transactionContext);
+
+    if (shared !== undefined) {
+      await DataRefs.lockDataCidInTx(shared.tx, this.#dialect, dataCid, shared.ctx);
+      await this.#deleteInTx(shared.tx, { tenant, recordId, dataCid });
+      return;
+    }
 
     await DataRefs.withDataCidLock(db, this.#dialect, dataCid, async (tx): Promise<void> => {
-      await DataRefs.deleteDataRef(tx, { tenant, recordId, dataCid, ownerId: options?.ownerId });
-
-      // Garbage-collect blocks atomically under the same per-CID lock and transaction
-      // so a concurrent `put()` / `commit()` / `associate()` can never have its blocks
-      // deleted after publishing a new reference.
-      if (!await DataRefs.hasAnyDataRef(tx, dataCid)) {
-        await tx
-          .deleteFrom('dataBlocks')
-          .where('rootDataCid', '=', dataCid)
-          .execute();
-      }
+      await this.#deleteInTx(tx, { tenant, recordId, dataCid });
     });
   }
 
@@ -171,6 +159,33 @@ export class DataStoreSql implements DataStore {
   }
 
   // ─── Private helpers ────────────────────────────────────────────────
+
+  #resolveSharedTx(
+    txContext?: DataStoreTransactionContext,
+  ): { tx: Transaction<DwnDatabaseType>; ctx: DataStoreTransactionContext } | undefined {
+    if (
+      txContext !== undefined &&
+      txContext.dialect === this.#dialect &&
+      txContext.transaction !== undefined &&
+      txContext.onAfterFinish !== undefined
+    ) {
+      return { tx: txContext.transaction as Transaction<DwnDatabaseType>, ctx: txContext };
+    }
+    return undefined;
+  }
+
+  async #deleteInTx(tx: Transaction<DwnDatabaseType>, key: DataRefs.DataRefKey): Promise<void> {
+    await DataRefs.deleteDataRef(tx, key);
+
+    // Garbage-collect blocks atomically under the same per-CID lock and transaction
+    // so a concurrent `put()` / staged `commit()` can never lose its blocks.
+    if (!await DataRefs.hasAnyDataRef(tx, key.dataCid)) {
+      await tx
+        .deleteFrom('dataBlocks')
+        .where('rootDataCid', '=', key.dataCid)
+        .execute();
+    }
+  }
 
   async #importToStaging(
     db: Kysely<DwnDatabaseType>,
@@ -197,41 +212,50 @@ export class DataStoreSql implements DataStore {
     }
   }
 
+  async #publishStagedBlocksCore(
+    tx: Transaction<DwnDatabaseType>,
+    stagingRootCid: string,
+    key: DataRefs.DataRefKey,
+    dataSize: number,
+  ): Promise<number> {
+    const stagedBlocks = await tx
+      .selectFrom('dataBlocks')
+      .select(['blockCid', 'data'])
+      .where('rootDataCid', '=', stagingRootCid)
+      .execute();
+
+    const existingBlockRows = await tx
+      .selectFrom('dataBlocks')
+      .select('blockCid')
+      .where('rootDataCid', '=', key.dataCid)
+      .execute();
+    const existingBlockCids = new Set(existingBlockRows.map((row): string => row.blockCid));
+
+    for (const blockRow of stagedBlocks) {
+      if (!existingBlockCids.has(blockRow.blockCid)) {
+        await tx
+          .insertInto('dataBlocks')
+          .values({
+            rootDataCid : key.dataCid,
+            blockCid    : blockRow.blockCid,
+            data        : blockRow.data,
+          })
+          .execute();
+      }
+    }
+
+    return DataRefs.insertDataRefIfAbsent(tx, key, dataSize);
+  }
+
   async #publishStagedBlocks(
     db: Kysely<DwnDatabaseType>,
     stagingRootCid: string,
     key: DataRefs.DataRefKey,
     dataSize: number,
   ): Promise<number> {
-    const stagedBlocks = await db
-      .selectFrom('dataBlocks')
-      .select(['blockCid', 'data'])
-      .where('rootDataCid', '=', stagingRootCid)
-      .execute();
-
-    return DataRefs.withDataCidLock(db, this.#dialect, key.dataCid, async (tx): Promise<number> => {
-      const existingBlockRows = await tx
-        .selectFrom('dataBlocks')
-        .select('blockCid')
-        .where('rootDataCid', '=', key.dataCid)
-        .execute();
-      const existingBlockCids = new Set(existingBlockRows.map((row): string => row.blockCid));
-
-      for (const blockRow of stagedBlocks) {
-        if (!existingBlockCids.has(blockRow.blockCid)) {
-          await tx
-            .insertInto('dataBlocks')
-            .values({
-              rootDataCid : key.dataCid,
-              blockCid    : blockRow.blockCid,
-              data        : blockRow.data,
-            })
-            .execute();
-        }
-      }
-
-      return DataRefs.insertDataRefIfAbsent(tx, key, dataSize);
-    });
+    return DataRefs.withDataCidLock(db, this.#dialect, key.dataCid, (tx): Promise<number> =>
+      this.#publishStagedBlocksCore(tx, stagingRootCid, key, dataSize)
+    );
   }
 
   /**
@@ -247,31 +271,36 @@ export class DataStoreSql implements DataStore {
   ): Promise<DataStorePutResult> {
     const { stagingRootCid, stagingBlockstore, dataSize } = await this.#importToStaging(db, dataStream);
 
-    let finalized = false;
+    let stagingCleared = false;
+    const cleanupStaging = async (): Promise<void> => {
+      if (stagingCleared) {
+        return;
+      }
+      stagingCleared = true;
+      await stagingBlockstore.clear();
+    };
+
     return {
       dataSize,
-      commit: async (commitOwnerId: string): Promise<void> => {
-        if (finalized) {
-          return;
+      commit: async (commitOptions?: DataStoreCommitOptions): Promise<void> => {
+        const key: DataRefs.DataRefKey = { tenant, recordId, dataCid };
+        const shared = this.#resolveSharedTx(commitOptions?.transactionContext);
+
+        if (shared !== undefined) {
+          await DataRefs.lockDataCidInTx(shared.tx, this.#dialect, dataCid, shared.ctx);
+          await this.#publishStagedBlocksCore(shared.tx, stagingRootCid, key, dataSize);
+        } else {
+          await this.#publishStagedBlocks(db, stagingRootCid, key, dataSize);
         }
-        finalized = true;
-        try {
-          await this.#publishStagedBlocks(
-            db,
-            stagingRootCid,
-            { tenant, recordId, dataCid, ownerId: commitOwnerId },
-            dataSize,
-          );
-        } finally {
-          await stagingBlockstore.clear().catch((): void => {});
+
+        if (commitOptions?.transactionContext?.onAfterCommit !== undefined) {
+          commitOptions.transactionContext.onAfterCommit(cleanupStaging);
+        } else {
+          await cleanupStaging().catch((): void => {});
         }
       },
       abort: async (): Promise<void> => {
-        if (finalized) {
-          return;
-        }
-        finalized = true;
-        await stagingBlockstore.clear();
+        await cleanupStaging();
       },
     };
   }

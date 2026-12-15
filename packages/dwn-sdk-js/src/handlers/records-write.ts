@@ -1,9 +1,11 @@
 import type { CoreModule } from '../core/core-module.js';
-import type { DataStorePutResult } from '../types/data-store.js';
+import type { KeyValues } from '../types/query-types.js';
 import type { ModuleRuleSet } from '../types/modules-types.js';
 import type { ProgressToken } from '../types/subscriptions.js';
+import type { DataStorePutResult, DataStoreTransactionContext } from '../types/data-store.js';
 import type { GenericMessage, GenericMessageReply } from '../types/message-types.js';
 import type { HandlerDependencies, MethodHandler } from '../types/method-handler.js';
+import type { MessageStoreCompleteDataOptions, MessageStoreCompleteDataResult } from '../types/message-store.js';
 import type { RecordsQueryReplyEntry, RecordsWriteMessage } from '../types/records-types.js';
 
 import { authenticate } from '../core/auth.js';
@@ -24,6 +26,7 @@ import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
 
 type HandlerArgs = { tenant: string, message: RecordsWriteMessage, dataStream?: ReadableStream<Uint8Array> };
+type PreparedWriteData = { message: RecordsQueryReplyEntry; stagedData?: DataStorePutResult };
 
 const MAX_LATEST_STATE_COMMIT_RETRIES = 16;
 
@@ -213,21 +216,19 @@ export class RecordsWriteHandler implements MethodHandler {
       return { status: { code: 409, detail: 'Conflict' } };
     }
 
-    let ownsExternalDataRef = false;
+    let stagedData: DataStorePutResult | undefined;
     try {
-      const completedMessage = await this.processMessageWithDataStream(tenant, recordsWrite.message, dataStream, incomingCid);
-      ownsExternalDataRef = recordsWrite.message.descriptor.dataSize > DwnConstant.maxDataSizeAllowedToBeEncoded;
+      const prepared = await this.processMessageWithDataStream(tenant, recordsWrite.message, dataStream);
+      stagedData = prepared.stagedData;
       const indexes = await recordsWrite.constructIndexes(true);
-      const result = await this.deps.messageStore.completeData(
+      const result = await this.completeDataWithStagedCommit(
         tenant,
         incomingCid,
         indexes,
-        completedMessage.encodedData,
+        prepared.message.encodedData,
+        stagedData,
       );
       if (result.status !== 'completed') {
-        if (ownsExternalDataRef && result.status === 'superseded') {
-          await this.releaseUncommittedExternalData(tenant, recordsWrite.message, incomingCid);
-        }
         return { status: { code: 409, detail: 'Conflict' } };
       }
 
@@ -236,13 +237,12 @@ export class RecordsWriteHandler implements MethodHandler {
         position : result.position,
       };
     } catch (error: unknown) {
-      if (ownsExternalDataRef) {
-        await this.releaseUncommittedExternalData(tenant, recordsWrite.message, incomingCid);
-      }
       if (error instanceof DwnError && error.code === DwnErrorCode.MessageStoreCompleteDataInvalidTarget) {
         return { status: { code: 409, detail: 'Conflict' } };
       }
       return this.mapCommitWriteErrorToReply(error);
+    } finally {
+      await stagedData?.abort?.().catch((): void => {});
     }
   }
 
@@ -315,13 +315,11 @@ export class RecordsWriteHandler implements MethodHandler {
     await this.runWritePreProcessHooks(tenant, message, coreModule, dataStream);
 
     // Consume `dataStream` once before the optimistic-concurrency retry loop so retries never
-    // attempt to re-read an already-locked or drained stream.
-    let preparedMessageWithData: RecordsQueryReplyEntry | undefined;
-    const ownership = { ownsExternalDataRef: false };
-    if (dataStream !== undefined) {
-      preparedMessageWithData = await this.processMessageWithDataStream(tenant, message, dataStream, incomingCid);
-      ownership.ownsExternalDataRef = message.descriptor.dataSize > DwnConstant.maxDataSizeAllowedToBeEncoded;
-    }
+    // attempt to re-read an already-locked or drained stream. External payloads stay isolated
+    // in private staging until `MessageStore.commitLatestState` or `completeData` commits them.
+    const preparedData = dataStream === undefined
+      ? undefined
+      : await this.processMessageWithDataStream(tenant, message, dataStream);
 
     try {
       return await this.executeCommitRetryLoop({
@@ -330,15 +328,12 @@ export class RecordsWriteHandler implements MethodHandler {
         incomingCid,
         newMessageIsInitialWrite,
         recordsWrite,
-        preparedMessageWithData,
+        preparedData,
         initialExistingMessages : input.existingMessages,
         initialNewestMessage    : input.newestExistingMessage,
-        ownership,
       });
     } finally {
-      if (ownership.ownsExternalDataRef) {
-        await this.releaseUncommittedExternalData(tenant, message, incomingCid);
-      }
+      await preparedData?.stagedData?.abort?.().catch((): void => {});
     }
   }
 
@@ -348,12 +343,11 @@ export class RecordsWriteHandler implements MethodHandler {
     incomingCid: string;
     newMessageIsInitialWrite: boolean;
     recordsWrite: RecordsWrite;
-    preparedMessageWithData: RecordsQueryReplyEntry | undefined;
+    preparedData: PreparedWriteData | undefined;
     initialExistingMessages: GenericMessage[];
     initialNewestMessage: GenericMessage | undefined;
-    ownership: { ownsExternalDataRef: boolean };
   }): Promise<{ status: 'committed' | 'completed'; position?: ProgressToken } | { status: 'conflict' }> {
-    const { tenant, message, incomingCid, newMessageIsInitialWrite, recordsWrite, preparedMessageWithData, ownership } = input;
+    const { tenant, message, incomingCid, newMessageIsInitialWrite, recordsWrite, preparedData } = input;
     let currentExistingMessages = input.initialExistingMessages;
     let currentNewestMessage = input.initialNewestMessage;
 
@@ -365,12 +359,9 @@ export class RecordsWriteHandler implements MethodHandler {
           incomingCid,
           newMessageIsInitialWrite,
           recordsWrite,
-          preparedMessageWithData,
+          preparedData,
         });
         if (refreshed.action !== 'retry') {
-          if (refreshed.preserveOwnerRef) {
-            ownership.ownsExternalDataRef = false;
-          }
           return refreshed.result;
         }
         currentExistingMessages = refreshed.existingMessages;
@@ -380,13 +371,11 @@ export class RecordsWriteHandler implements MethodHandler {
       const committed = await this.tryCommitWriteAttempt({
         tenant,
         message,
-        incomingCid,
         newMessageIsInitialWrite,
         recordsWrite,
-        preparedMessageWithData,
+        preparedData,
         currentExistingMessages,
         currentNewestMessage,
-        ownership,
         attempt,
       });
       if (committed !== undefined) {
@@ -398,31 +387,25 @@ export class RecordsWriteHandler implements MethodHandler {
   private async tryCommitWriteAttempt(input: {
     tenant: string;
     message: RecordsWriteMessage;
-    incomingCid: string;
     newMessageIsInitialWrite: boolean;
     recordsWrite: RecordsWrite;
-    preparedMessageWithData: RecordsQueryReplyEntry | undefined;
+    preparedData: PreparedWriteData | undefined;
     currentExistingMessages: GenericMessage[];
     currentNewestMessage: GenericMessage | undefined;
-    ownership: { ownsExternalDataRef: boolean };
     attempt: number;
   }): Promise<{ status: 'committed'; position?: ProgressToken } | undefined> {
     const {
-      tenant, message, incomingCid, newMessageIsInitialWrite, recordsWrite,
-      preparedMessageWithData, currentExistingMessages, currentNewestMessage, ownership, attempt,
+      tenant, message, newMessageIsInitialWrite, recordsWrite,
+      preparedData, currentExistingMessages, currentNewestMessage, attempt,
     } = input;
 
-    const { messageToCommit, isLatestBaseState, associatedExternalRef } = await this.resolveCommitPayload({
+    const { messageToCommit, isLatestBaseState } = await this.resolveCommitPayload({
       tenant,
       message,
-      incomingCid,
       newMessageIsInitialWrite,
-      preparedMessageWithData,
-      newestExistingMessage: currentNewestMessage,
+      preparedMessageWithData : preparedData?.message,
+      newestExistingMessage   : currentNewestMessage,
     });
-    if (associatedExternalRef) {
-      ownership.ownsExternalDataRef = true;
-    }
     const indexes = await recordsWrite.constructIndexes(isLatestBaseState);
 
     try {
@@ -433,8 +416,8 @@ export class RecordsWriteHandler implements MethodHandler {
         [],
         this.deps.messageStore,
         this.deps.dataStore!,
+        preparedData?.stagedData,
       );
-      ownership.ownsExternalDataRef = false;
       return { status: 'committed', position: putResult.position };
     } catch (error: unknown) {
       if (!this.shouldRetryLatestStateConflict(error, attempt)) {
@@ -479,12 +462,12 @@ export class RecordsWriteHandler implements MethodHandler {
     incomingCid: string;
     newMessageIsInitialWrite: boolean;
     recordsWrite: RecordsWrite;
-    preparedMessageWithData: RecordsQueryReplyEntry | undefined;
+    preparedData: PreparedWriteData | undefined;
   }): Promise<
     | { action: 'retry'; existingMessages: GenericMessage[]; newestExistingMessage: GenericMessage | undefined }
-    | { action: 'done'; result: { status: 'completed'; position?: ProgressToken } | { status: 'conflict' }; preserveOwnerRef: boolean }
+    | { action: 'done'; result: { status: 'completed'; position?: ProgressToken } | { status: 'conflict' } }
   > {
-    const { tenant, message, incomingCid, newMessageIsInitialWrite, recordsWrite, preparedMessageWithData } = input;
+    const { tenant, message, incomingCid, newMessageIsInitialWrite, recordsWrite, preparedData } = input;
     const { messages: existingMessages } = await this.deps.messageStore.query(tenant, [{
       interface : DwnInterfaceName.Records,
       recordId  : message.recordId,
@@ -492,15 +475,15 @@ export class RecordsWriteHandler implements MethodHandler {
 
     const matchedExisting = await this.findMessageByCid(existingMessages, incomingCid);
     if (matchedExisting !== undefined) {
-      const completed = await this.tryCompleteMatchedInitialWrite({
+      const result = await this.tryCompleteMatchedInitialWrite({
         tenant,
         incomingCid,
         recordsWrite,
         matchedExisting,
         existingMessages,
-        preparedMessageWithData,
+        preparedData,
       });
-      return { action: 'done', result: completed.result, preserveOwnerRef: completed.preserveOwnerRef };
+      return { action: 'done', result };
     }
 
     const refreshedInitialWrite = await this.getInitialWrite(existingMessages, newMessageIsInitialWrite);
@@ -513,7 +496,7 @@ export class RecordsWriteHandler implements MethodHandler {
 
     const stillNewest = newestExistingMessage === undefined || await Message.isNewer(message, newestExistingMessage);
     if (!stillNewest) {
-      return { action: 'done', result: { status: 'conflict' }, preserveOwnerRef: false };
+      return { action: 'done', result: { status: 'conflict' } };
     }
 
     return { action: 'retry', existingMessages, newestExistingMessage };
@@ -534,72 +517,89 @@ export class RecordsWriteHandler implements MethodHandler {
     recordsWrite: RecordsWrite;
     matchedExisting: GenericMessage;
     existingMessages: GenericMessage[];
-    preparedMessageWithData: RecordsQueryReplyEntry | undefined;
-  }): Promise<{ result: { status: 'completed'; position?: ProgressToken } | { status: 'conflict' }; preserveOwnerRef: boolean }> {
-    const { tenant, incomingCid, recordsWrite, matchedExisting, existingMessages, preparedMessageWithData } = input;
+    preparedData: PreparedWriteData | undefined;
+  }): Promise<{ status: 'completed'; position?: ProgressToken } | { status: 'conflict' }> {
+    const { tenant, incomingCid, recordsWrite, matchedExisting, existingMessages, preparedData } = input;
     if (
-      preparedMessageWithData === undefined ||
+      preparedData === undefined ||
       existingMessages.length !== 1 ||
       !Records.isRecordsWrite(matchedExisting) ||
       !await RecordsWrite.isInitialWrite(matchedExisting)
     ) {
-      const newest = await Message.getNewestMessage(existingMessages);
-      const preserveOwnerRef = newest !== undefined && await Message.getCid(newest) === incomingCid;
-      return { result: { status: 'conflict' }, preserveOwnerRef };
+      return { status: 'conflict' };
     }
 
-    // Do NOT gate on `dataStore.get()` here: this write has already uploaded its own data
-    // before the retry loop, so `messageStore.completeData()` is the atomic source of truth for
-    // whether the sole initial write is still an uncompleted ancestry-only row (`isLatestBaseState = false`).
     const completionIndexes = await recordsWrite.constructIndexes(true);
     try {
-      const completionResult = await this.deps.messageStore.completeData(
+      const completionResult = await this.completeDataWithStagedCommit(
         tenant,
         incomingCid,
         completionIndexes,
-        preparedMessageWithData.encodedData,
+        preparedData.message.encodedData,
+        preparedData.stagedData,
       );
       if (completionResult.status === 'completed') {
-        return {
-          result           : { status: 'completed', position: completionResult.position },
-          preserveOwnerRef : true,
-        };
+        return { status: 'completed', position: completionResult.position };
       }
-      return {
-        result           : { status: 'conflict' },
-        preserveOwnerRef : completionResult.status === 'duplicate',
-      };
+      return { status: 'conflict' };
     } catch (error: unknown) {
       if (error instanceof DwnError && error.code === DwnErrorCode.MessageStoreCompleteDataInvalidTarget) {
-        return { result: { status: 'conflict' }, preserveOwnerRef: false };
+        return { status: 'conflict' };
       }
       throw error;
     }
   }
 
+  private async completeDataWithStagedCommit(
+    tenant: string,
+    messageCid: string,
+    indexes: KeyValues,
+    encodedData: string | undefined,
+    stagedData: DataStorePutResult | undefined,
+  ): Promise<MessageStoreCompleteDataResult> {
+    let beforeCommitRan = false;
+    const options: MessageStoreCompleteDataOptions | undefined = stagedData?.commit === undefined
+      ? undefined
+      : {
+        commitHooks: {
+          beforeCommit: async (transactionContext?: DataStoreTransactionContext): Promise<void> => {
+            beforeCommitRan = true;
+            await stagedData.commit!({ transactionContext });
+          },
+        },
+      };
+
+    const result = await this.deps.messageStore.completeData(tenant, messageCid, indexes, encodedData, options);
+
+    // Fallback for custom or stubbed MessageStore implementations that do not invoke `commitHooks`.
+    if (result.status === 'completed' && stagedData?.commit !== undefined && !beforeCommitRan) {
+      await stagedData.commit();
+    }
+
+    return result;
+  }
+
   private async resolveCommitPayload(input: {
     tenant: string;
     message: RecordsWriteMessage;
-    incomingCid: string;
     newMessageIsInitialWrite: boolean;
     preparedMessageWithData: RecordsQueryReplyEntry | undefined;
     newestExistingMessage: GenericMessage | undefined;
-  }): Promise<{ messageToCommit: RecordsQueryReplyEntry; isLatestBaseState: boolean; associatedExternalRef: boolean }> {
-    const { tenant, message, incomingCid, newMessageIsInitialWrite, preparedMessageWithData, newestExistingMessage } = input;
+  }): Promise<{ messageToCommit: RecordsQueryReplyEntry; isLatestBaseState: boolean }> {
+    const { tenant, message, newMessageIsInitialWrite, preparedMessageWithData, newestExistingMessage } = input;
     if (preparedMessageWithData !== undefined) {
-      return { messageToCommit: preparedMessageWithData, isLatestBaseState: true, associatedExternalRef: false };
+      return { messageToCommit: preparedMessageWithData, isLatestBaseState: true };
     }
 
     if (!newMessageIsInitialWrite) {
       const messageToCommit = await this.processMessageWithoutDataStream(
-        tenant, message, newestExistingMessage as RecordsQueryReplyEntry, incomingCid
+        tenant, message, newestExistingMessage as RecordsQueryReplyEntry
       );
-      const associatedExternalRef = message.descriptor.dataSize > DwnConstant.maxDataSizeAllowedToBeEncoded;
-      return { messageToCommit, isLatestBaseState: true, associatedExternalRef };
+      return { messageToCommit, isLatestBaseState: true };
     }
 
     // Initial write without data is stored as non-latest ancestry state (`isLatestBaseState = false`).
-    return { messageToCommit: message as RecordsQueryReplyEntry, isLatestBaseState: false, associatedExternalRef: false };
+    return { messageToCommit: message as RecordsQueryReplyEntry, isLatestBaseState: false };
   }
 
   private shouldRetryLatestStateConflict(error: unknown, attempt: number): boolean {
@@ -651,14 +651,13 @@ export class RecordsWriteHandler implements MethodHandler {
     tenant: string,
     message: RecordsWriteMessage,
     dataStream: ReadableStream<Uint8Array>,
-    incomingCid?: string,
-  ): Promise<RecordsQueryReplyEntry> {
+  ): Promise<PreparedWriteData> {
     if (message.descriptor.dataSize <= DwnConstant.maxDataSizeAllowedToBeEncoded) {
-      return this.processInlineDataStream(tenant, message, dataStream);
+      return { message: await this.processInlineDataStream(tenant, message, dataStream) };
     }
 
-    await this.storeExternalDataStream(tenant, message, dataStream, incomingCid);
-    return message;
+    const stagedData = await this.stageExternalDataStream(tenant, message, dataStream);
+    return { message, stagedData };
   }
 
   private async processInlineDataStream(
@@ -681,18 +680,14 @@ export class RecordsWriteHandler implements MethodHandler {
     return this.cloneAndAddEncodedData(message, dataBytes);
   }
 
-  private async storeExternalDataStream(
+  private async stageExternalDataStream(
     tenant: string,
     message: RecordsWriteMessage,
     dataStream: ReadableStream<Uint8Array>,
-    incomingCid?: string,
-  ): Promise<void> {
+  ): Promise<DataStorePutResult> {
     // split the dataStream into two: one for CID computation and one for storage
     const [dataStreamCopy1, dataStreamCopy2] = DataStream.duplicateDataStream(dataStream, 2);
     const dataStore = this.deps.dataStore!;
-    const supportsOwnerRefs = typeof dataStore.associate === 'function';
-    const attemptOwnerId = `attempt:${crypto.randomUUID()}`;
-    const resolvedOwnerId = incomingCid ?? await Message.getCid(message);
     let putResult: DataStorePutResult | undefined;
 
     try {
@@ -705,7 +700,7 @@ export class RecordsWriteHandler implements MethodHandler {
           message.recordId,
           message.descriptor.dataCid,
           dataStreamCopy2,
-          { ownerId: attemptOwnerId, staged: true },
+          { staged: true },
         ),
       ]);
 
@@ -726,100 +721,16 @@ export class RecordsWriteHandler implements MethodHandler {
         putResult!.dataSize,
       );
 
-      await this.finalizeExternalUpload({
-        tenant,
-        message,
-        putResult: putResult!,
-        supportsOwnerRefs,
-        attemptOwnerId,
-        resolvedOwnerId,
-      });
+      return putResult!;
     } catch (error) {
-      await this.cleanupFailedExternalUpload({
-        tenant,
-        message,
-        putResult,
-        supportsOwnerRefs,
-        attemptOwnerId,
-      });
+      if (putResult?.abort !== undefined) {
+        await putResult.abort().catch((): void => {});
+      } else if (putResult !== undefined) {
+        // Legacy non-staged DataStore wrote directly to live storage before integrity validation failed.
+        await dataStore.delete(tenant, message.recordId, message.descriptor.dataCid).catch((): void => {});
+      }
       throw error;
     }
-  }
-
-  private async finalizeExternalUpload(input: {
-    tenant: string;
-    message: RecordsWriteMessage;
-    putResult: DataStorePutResult;
-    supportsOwnerRefs: boolean;
-    attemptOwnerId: string;
-    resolvedOwnerId: string;
-  }): Promise<void> {
-    const { tenant, message, putResult, supportsOwnerRefs, attemptOwnerId, resolvedOwnerId } = input;
-    const dataStore = this.deps.dataStore!;
-    if (putResult.commit !== undefined) {
-      await putResult.commit(resolvedOwnerId);
-    } else if (supportsOwnerRefs) {
-      await dataStore.associate!(tenant, message.recordId, message.descriptor.dataCid, resolvedOwnerId);
-      await dataStore.delete(tenant, message.recordId, message.descriptor.dataCid, { ownerId: attemptOwnerId });
-    }
-  }
-
-  private async cleanupFailedExternalUpload(input: {
-    tenant: string;
-    message: RecordsWriteMessage;
-    putResult: DataStorePutResult | undefined;
-    supportsOwnerRefs: boolean;
-    attemptOwnerId: string;
-  }): Promise<void> {
-    const { tenant, message, putResult, supportsOwnerRefs, attemptOwnerId } = input;
-    const dataStore = this.deps.dataStore!;
-    // Clean up ONLY this attempt's staged payload or attempt-scoped reference so a failed
-    // upload can never delete an already-committed version's live data reference.
-    if (putResult?.abort !== undefined) {
-      await putResult.abort().catch((): void => {});
-    } else if (supportsOwnerRefs) {
-      await dataStore.delete(
-        tenant,
-        message.recordId,
-        message.descriptor.dataCid,
-        { ownerId: attemptOwnerId },
-      ).catch((): void => {});
-    } else {
-      await dataStore.delete(tenant, message.recordId, message.descriptor.dataCid);
-    }
-  }
-
-  private async releaseUncommittedExternalData(
-    tenant: string,
-    message: RecordsWriteMessage,
-    ownerId: string,
-  ): Promise<void> {
-    if (
-      message.descriptor.dataSize <= DwnConstant.maxDataSizeAllowedToBeEncoded ||
-      typeof this.deps.dataStore?.associate !== 'function'
-    ) {
-      return;
-    }
-
-    // Never release an owner ref if this message is already committed as latest state (e.g.
-    // a concurrent identical replay won or a post-commit hook failed). If messageStore cannot
-    // be queried, fail safe and leave the ref for background reconciliation.
-    try {
-      const { messages: latestMessages } = await this.deps.messageStore.query(tenant, [{
-        interface         : DwnInterfaceName.Records,
-        recordId          : message.recordId,
-        isLatestBaseState : true,
-      }]);
-      if (await this.findMessageByCid(latestMessages, ownerId) !== undefined) {
-        return;
-      }
-    } catch {
-      return;
-    }
-
-    await this.deps.dataStore.delete(tenant, message.recordId, message.descriptor.dataCid, {
-      ownerId,
-    }).catch((): void => {});
   }
 
   private async getInitialWrite(
@@ -855,7 +766,6 @@ export class RecordsWriteHandler implements MethodHandler {
     tenant: string,
     message: RecordsWriteMessage,
     newestExistingWrite: RecordsQueryReplyEntry,
-    incomingCid?: string,
   ):Promise<RecordsQueryReplyEntry> {
     const messageWithOptionalEncodedData: RecordsQueryReplyEntry = { ...message }; // clone
     const { dataCid, dataSize } = message.descriptor;
@@ -878,8 +788,6 @@ export class RecordsWriteHandler implements MethodHandler {
       }
     } else {
       // else just make sure the data is in the data store
-
-      // attempt to retrieve the data from the previous message
       const priorDataExists = await this.deps.validationStateReader.hasStoredData(tenant, newestExistingWrite.recordId, message.descriptor.dataCid);
 
       if (!priorDataExists) {
@@ -887,22 +795,6 @@ export class RecordsWriteHandler implements MethodHandler {
           DwnErrorCode.RecordsWriteMissingDataInPrevious,
           `No dataStream was provided and unable to get data from previous message`
         );
-      }
-
-      if (typeof this.deps.dataStore?.associate === 'function') {
-        const resolvedOwnerId = incomingCid ?? await Message.getCid(message);
-        const associated = await this.deps.dataStore.associate(
-          tenant,
-          newestExistingWrite.recordId,
-          message.descriptor.dataCid,
-          resolvedOwnerId,
-        );
-        if (associated === undefined) {
-          throw new DwnError(
-            DwnErrorCode.RecordsWriteMissingDataInPrevious,
-            `No dataStream was provided and unable to get data from previous message`
-          );
-        }
       }
     }
 

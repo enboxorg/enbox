@@ -1,6 +1,12 @@
 import type { ImportResult } from 'ipfs-unixfs-importer';
 import type { LevelWrapper } from './level-wrapper.js';
-import type { DataStore, DataStoreDeleteOptions, DataStoreGetResult, DataStorePutOptions, DataStorePutResult } from '../types/data-store.js';
+import type {
+  DataStore,
+  DataStoreCommitOptions,
+  DataStoreGetResult,
+  DataStorePutOptions,
+  DataStorePutResult,
+} from '../types/data-store.js';
 
 import { BlockstoreLevel } from './blockstore-level.js';
 import { createLevelDatabase } from './level-wrapper.js';
@@ -16,13 +22,13 @@ const textDecoder = new TextDecoder();
  * Leverages LevelDB under the hood.
  *
  * It has the following sublevel structure (`+` represents an additional sublevel):
- *   'refs'      + <tenant> + <recordId>  : key `<dataCid>` (legacy/unscoped) or `<dataCid>\0<ownerId>` → JSON { dataSize }
- *   'blocks'    + <dataCid>              : key <blockCid>  → block data (shared)
- *   'staging'   + <stagingId>            : key <blockCid>  → unverified staged block data
- *   'refcounts' : key <dataCid>                            → JSON { count, dataSize }
+ *   'refs'      + <tenant> + <recordId>  : key <dataCid>  → JSON { dataSize }
+ *   'blocks'    + <dataCid>              : key <blockCid> → block data (shared)
+ *   'staging'   + <stagingId>            : key <blockCid> → unverified staged block data
+ *   'refcounts' : key <dataCid>                           → JSON { count, dataSize }
  *
  * Identical data (same dataCid) is stored only once in the blocks sublevel.
- * Multiple (tenant, recordId, ownerId) references can share the same blocks.
+ * Multiple (tenant, recordId) references can share the same blocks.
  */
 export class DataStoreLevel implements DataStore {
   config: DataStoreLevelConfig;
@@ -63,12 +69,10 @@ export class DataStoreLevel implements DataStore {
       return this.putStaged(tenant, recordId, dataCid, dataStream);
     }
 
-    const refKey = DataStoreLevel.formatRefKey(dataCid, options?.ownerId);
-
     return this.withCidLock(dataCid, async (): Promise<DataStorePutResult> => {
       // Check if this exact ref already exists (idempotent re-put).
       const refsPartition = await this.getRefsPartition(tenant, recordId);
-      const existingRef = await refsPartition.get(refKey);
+      const existingRef = await refsPartition.get(dataCid);
       if (existingRef) {
         await dataStream.cancel();
         const { dataSize } = JSON.parse(textDecoder.decode(existingRef)) as { dataSize: number };
@@ -104,7 +108,7 @@ export class DataStoreLevel implements DataStore {
       }
 
       // Write ref entry.
-      await refsPartition.put(refKey, textEncoder.encode(JSON.stringify({ dataSize })));
+      await refsPartition.put(dataCid, textEncoder.encode(JSON.stringify({ dataSize })));
 
       // Increment refcount.
       await refcountsPartition.put(dataCid, textEncoder.encode(JSON.stringify({
@@ -116,53 +120,14 @@ export class DataStoreLevel implements DataStore {
     });
   }
 
-  public async associate(
-    tenant: string,
-    recordId: string,
-    dataCid: string,
-    ownerId: string,
-  ): Promise<DataStorePutResult | undefined> {
-    const refKey = DataStoreLevel.formatRefKey(dataCid, ownerId);
-
-    return this.withCidLock(dataCid, async (): Promise<DataStorePutResult | undefined> => {
-      const refsPartition = await this.getRefsPartition(tenant, recordId);
-      const existingOwnerRef = await refsPartition.get(refKey);
-      if (existingOwnerRef) {
-        const { dataSize } = JSON.parse(textDecoder.decode(existingOwnerRef)) as { dataSize: number };
-        return { dataSize };
-      }
-
-      const anyExistingRef = await this.findAnyRefForRecordCid(refsPartition, dataCid);
-      if (!anyExistingRef) {
-        return undefined;
-      }
-
-      const { dataSize } = anyExistingRef;
-      const refcountsPartition = await this.getRefcountsPartition();
-      const rawRefcount = await refcountsPartition.get(dataCid);
-      const refcountData = rawRefcount
-        ? JSON.parse(textDecoder.decode(rawRefcount)) as { count: number; dataSize: number }
-        : { count: 0, dataSize };
-
-      await refsPartition.put(refKey, textEncoder.encode(JSON.stringify({ dataSize })));
-      await refcountsPartition.put(dataCid, textEncoder.encode(JSON.stringify({
-        count: refcountData.count + 1,
-        dataSize,
-      })));
-
-      return { dataSize };
-    });
-  }
-
   public async get(tenant: string, recordId: string, dataCid: string): Promise<DataStoreGetResult | undefined> {
-    // Check if any ref exists for (tenant, recordId, dataCid).
     const refsPartition = await this.getRefsPartition(tenant, recordId);
-    const ref = await this.findAnyRefForRecordCid(refsPartition, dataCid);
-    if (!ref) {
+    const rawRef = await refsPartition.get(dataCid);
+    if (!rawRef) {
       return undefined;
     }
 
-    const { dataSize } = ref;
+    const { dataSize } = JSON.parse(textDecoder.decode(rawRef)) as { dataSize: number };
 
     // Export from the shared blocks partition.
     const blocksPartition = await this.getBlocksPartition(dataCid);
@@ -182,41 +147,15 @@ export class DataStoreLevel implements DataStore {
     return { dataSize, dataStream };
   }
 
-  public async delete(
-    tenant: string,
-    recordId: string,
-    dataCid: string,
-    options?: DataStoreDeleteOptions,
-  ): Promise<void> {
+  public async delete(tenant: string, recordId: string, dataCid: string): Promise<void> {
     return this.withCidLock(dataCid, async (): Promise<void> => {
       const refsPartition = await this.getRefsPartition(tenant, recordId);
-      let deletedCount = 0;
-
-      if (options?.ownerId !== undefined) {
-        const refKey = DataStoreLevel.formatRefKey(dataCid, options.ownerId);
-        const rawRef = await refsPartition.get(refKey);
-        if (!rawRef) {
-          return;
-        }
-        await refsPartition.delete(refKey);
-        deletedCount = 1;
-      } else {
-        const unscopedRef = await refsPartition.get(dataCid);
-        if (unscopedRef) {
-          await refsPartition.delete(dataCid);
-          deletedCount += 1;
-        }
-
-        const scopedKeys = await this.listScopedRefKeys(refsPartition, dataCid);
-        for (const scopedKey of scopedKeys) {
-          await refsPartition.delete(scopedKey);
-          deletedCount += 1;
-        }
-      }
-
-      if (deletedCount === 0) {
+      const rawRef = await refsPartition.get(dataCid);
+      if (!rawRef) {
         return;
       }
+
+      await refsPartition.delete(dataCid);
 
       // Decrement refcount and GC blocks if this removed the last ref.
       const refcountsPartition = await this.getRefcountsPartition();
@@ -226,7 +165,7 @@ export class DataStoreLevel implements DataStore {
       }
 
       const refcountData = JSON.parse(textDecoder.decode(rawRefcount)) as { count: number; dataSize: number };
-      const newCount = refcountData.count - deletedCount;
+      const newCount = refcountData.count - 1;
 
       if (newCount <= 0) {
         // Last reference removed — garbage-collect blocks and refcount entry.
@@ -274,89 +213,56 @@ export class DataStoreLevel implements DataStore {
     }
 
     const dataSize = Number(dataDagRoot.unixfs?.fileSize() ?? dataDagRoot.size);
-    let finalized = false;
+    let stagingCleared = false;
 
     const cleanupStaging = async (): Promise<void> => {
+      if (stagingCleared) {
+        return;
+      }
+      stagingCleared = true;
       await stagingPartition.clear();
     };
 
     return {
       dataSize,
-      commit: async (commitOwnerId: string): Promise<void> => {
-        if (finalized) {
-          return;
-        }
-        finalized = true;
-        try {
-          await this.withCidLock(dataCid, async (): Promise<void> => {
-            const refKey = DataStoreLevel.formatRefKey(dataCid, commitOwnerId);
-            const refsPartition = await this.getRefsPartition(tenant, recordId);
-            const existingRef = await refsPartition.get(refKey);
-            if (existingRef) {
-              return;
+      commit: async (commitOptions?: DataStoreCommitOptions): Promise<void> => {
+        await this.withCidLock(dataCid, async (): Promise<void> => {
+          const refsPartition = await this.getRefsPartition(tenant, recordId);
+          const existingRef = await refsPartition.get(dataCid);
+          if (existingRef) {
+            return;
+          }
+
+          const refcountsPartition = await this.getRefcountsPartition();
+          const rawRefcount = await refcountsPartition.get(dataCid);
+          const refcountData = rawRefcount
+            ? JSON.parse(textDecoder.decode(rawRefcount)) as { count: number; dataSize: number }
+            : { count: 0, dataSize: 0 };
+
+          if (refcountData.count === 0) {
+            const blocksPartition = await this.getBlocksPartition(dataCid);
+            for await (const [blockKey, blockBytes] of stagingPartition.db.iterator()) {
+              await blocksPartition.db.put(blockKey, blockBytes);
             }
+          }
 
-            const refcountsPartition = await this.getRefcountsPartition();
-            const rawRefcount = await refcountsPartition.get(dataCid);
-            const refcountData = rawRefcount
-              ? JSON.parse(textDecoder.decode(rawRefcount)) as { count: number; dataSize: number }
-              : { count: 0, dataSize: 0 };
+          await refsPartition.put(dataCid, textEncoder.encode(JSON.stringify({ dataSize })));
+          await refcountsPartition.put(dataCid, textEncoder.encode(JSON.stringify({
+            count: refcountData.count + 1,
+            dataSize,
+          })));
+        });
 
-            if (refcountData.count === 0) {
-              const blocksPartition = await this.getBlocksPartition(dataCid);
-              for await (const [blockKey, blockBytes] of stagingPartition.db.iterator()) {
-                await blocksPartition.db.put(blockKey, blockBytes);
-              }
-            }
-
-            await refsPartition.put(refKey, textEncoder.encode(JSON.stringify({ dataSize })));
-            await refcountsPartition.put(dataCid, textEncoder.encode(JSON.stringify({
-              count: refcountData.count + 1,
-              dataSize,
-            })));
-          });
-        } finally {
+        if (commitOptions?.transactionContext?.onAfterCommit !== undefined) {
+          commitOptions.transactionContext.onAfterCommit(cleanupStaging);
+        } else {
           await cleanupStaging().catch((): void => {});
         }
       },
       abort: async (): Promise<void> => {
-        if (finalized) {
-          return;
-        }
-        finalized = true;
         await cleanupStaging();
       },
     };
-  }
-
-  private async findAnyRefForRecordCid(
-    refsPartition: LevelWrapper<Uint8Array>,
-    dataCid: string,
-  ): Promise<{ dataSize: number } | undefined> {
-    const unscoped = await refsPartition.get(dataCid);
-    if (unscoped) {
-      return JSON.parse(textDecoder.decode(unscoped)) as { dataSize: number };
-    }
-
-    let found: { dataSize: number } | undefined;
-    const prefix = `${dataCid}\0`;
-    for await (const [, value] of refsPartition.db.iterator({ gte: prefix, lt: `${dataCid}\x01`, limit: 1 })) {
-      found ??= JSON.parse(textDecoder.decode(value)) as { dataSize: number };
-    }
-
-    return found;
-  }
-
-  private async listScopedRefKeys(
-    refsPartition: LevelWrapper<Uint8Array>,
-    dataCid: string,
-  ): Promise<string[]> {
-    const keys: string[] = [];
-    const prefix = `${dataCid}\0`;
-    for await (const [key] of refsPartition.db.iterator({ gte: prefix, lt: `${dataCid}\x01` })) {
-      keys.push(key);
-    }
-    return keys;
   }
 
   private async withCidLock<T>(dataCid: string, fn: () => Promise<T>): Promise<T> {
@@ -377,13 +283,8 @@ export class DataStoreLevel implements DataStore {
     }
   }
 
-  private static formatRefKey(dataCid: string, ownerId?: string): string {
-    return ownerId === undefined || ownerId === '' ? dataCid : `${dataCid}\0${ownerId}`;
-  }
-
   /**
    * Gets the refs sublevel for the given tenant and recordId.
-   * Caller uses `dataCid` (unscoped) or `${dataCid}\0${ownerId}` as the key.
    */
   private async getRefsPartition(tenant: string, recordId: string): Promise<LevelWrapper<Uint8Array>> {
     const refsRoot = await this.blockstore.db.partition('refs');

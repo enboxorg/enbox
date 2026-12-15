@@ -2,13 +2,20 @@
 import type { DataStoreGetResult } from '@enbox/dwn-sdk-js';
 import type { DwnDatabaseType } from '../src/types.js';
 
+import { createBunSqliteDatabase } from '../src/dialect/bun-sqlite-adapter.js';
 import { DataStoreS3 } from '../src/data-store-s3.js';
 import { getTestSqliteDialect } from './test-dialects.js';
+import { join } from 'node:path';
 import { Kysely } from 'kysely';
+import { MessageStoreSql } from '../src/message-store-sql.js';
+import { ResumableTaskStoreSql } from '../src/resumable-task-store-sql.js';
 import { runDwnStoreMigrations } from '../src/migration-runner.js';
+import { SqliteDialect } from '../src/dialect/sqlite-dialect.js';
+import { tmpdir } from 'node:os';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
-import { Cid, DataStream, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { Cid, DataStream, Dwn, DwnConstant, Jws, RecordsDelete, RecordsRead, TestDataGenerator, Time } from '@enbox/dwn-sdk-js';
 import { CreateBucketCommand, ListBucketsCommand, S3Client } from '@aws-sdk/client-s3';
+import { mkdtempSync, rmSync } from 'node:fs';
 
 // ---------------------------------------------------------------------------
 // MinIO / S3 test configuration
@@ -373,6 +380,14 @@ describe('DataStoreS3 (in-memory S3 mock)', () => {
         bucketObjects.set(input.Key, new Uint8Array(data));
         return {};
       }
+      if (name === 'HeadObjectCommand') {
+        if (!bucketObjects.has(input.Key)) {
+          const notFoundError = new Error(`NotFound: ${input.Key}`);
+          notFoundError.name = 'NotFound';
+          throw notFoundError;
+        }
+        return {};
+      }
       if (name === 'GetObjectCommand') {
         const data = bucketObjects.get(input.Key);
         if (data === undefined) {
@@ -430,10 +445,10 @@ describe('DataStoreS3 (in-memory S3 mock)', () => {
     await store.close();
   });
 
-  it('supports staged put commit/abort, associate, dedup, and owner-scoped delete', async () => {
+  it('supports staged put commit/abort, dedup, and delete GC', async () => {
     const tenant = 'did:example:s3-alice';
     const recordId = 'rec-s3-1';
-    const bytes = new TextEncoder().encode('s3-staged-owner-payload');
+    const bytes = new TextEncoder().encode('s3-staged-payload');
     const dataCid = await Cid.computeDagPbCidFromBytes(bytes);
 
     // Staged abort deletes staging object without publishing or inserting a ref.
@@ -442,56 +457,246 @@ describe('DataStoreS3 (in-memory S3 mock)', () => {
     await aborted.abort!();
     await aborted.abort!(); // idempotent
     expect(objects.size).toBe(0);
-    expect(await store.associate(tenant, recordId, dataCid, 'owner-missing')).toBeUndefined();
 
     // Staged commit publishes object and cleans up staging key.
     const staged = await store.put(tenant, recordId, dataCid, DataStream.fromBytes(bytes), { staged: true });
-    await staged.commit!('owner-1');
-    await staged.commit!('owner-1'); // idempotent
+    await staged.commit!();
+    await staged.commit!(); // idempotent
+    await staged.abort!(); // safe no-op after commit
     expect(objects.has(dataCid)).toBe(true);
     expect([...objects.keys()].filter((k) => k.startsWith('staging/'))).toHaveLength(0);
 
-    // Associate adds a second owner ref; non-staged put dedups cleanly.
-    const assoc = await store.associate(tenant, recordId, dataCid, 'owner-2');
-    expect(assoc?.dataSize).toBe(bytes.byteLength);
-    const dedup = await store.put('did:example:s3-bob', 'rec-s3-2', dataCid, DataStream.fromBytes(bytes), { ownerId: 'owner-bob' });
+    // Non-staged put from a second tenant deduplicates cleanly.
+    const dedup = await store.put('did:example:s3-bob', 'rec-s3-2', dataCid, DataStream.fromBytes(bytes));
     expect(dedup.dataSize).toBe(bytes.byteLength);
 
-    // Deleting owner-1 preserves owner-2 and bob.
-    await store.delete(tenant, recordId, dataCid, { ownerId: 'owner-1' });
-    const read = await store.get(tenant, recordId, dataCid);
-    expect(read?.dataSize).toBe(bytes.byteLength);
-    expect(await DataStream.toBytes(read!.dataStream)).toEqual(bytes);
-
-    // Deleting remaining refs garbage-collects the S3 object.
-    await store.delete(tenant, recordId, dataCid, { ownerId: 'owner-2' });
+    // Deleting Alice's ref preserves Bob's ref and S3 object.
+    await store.delete(tenant, recordId, dataCid);
+    expect(await store.get(tenant, recordId, dataCid)).toBeUndefined();
+    const bobRead = await store.get('did:example:s3-bob', 'rec-s3-2', dataCid);
+    expect(bobRead?.dataSize).toBe(bytes.byteLength);
+    expect(await DataStream.toBytes(bobRead!.dataStream)).toEqual(bytes);
     expect(objects.has(dataCid)).toBe(true);
-    await store.delete('did:example:s3-bob', 'rec-s3-2', dataCid, { ownerId: 'owner-bob' });
+
+    // Deleting the last remaining ref garbage-collects the S3 object.
+    await store.delete('did:example:s3-bob', 'rec-s3-2', dataCid);
     expect(objects.has(dataCid)).toBe(false);
   });
 
-  it('serializes S3 object GC against concurrent content reuse', async () => {
-    const tenant = 'did:example:s3-race';
-    const recordId = 'rec-s3-race';
-    const bytes = new TextEncoder().encode('s3-concurrent-gc-reuse');
+  it('serializes S3 object GC against concurrent content reuse across independent SQLite connections', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'dwn-s3-sqlite-race-'));
+    const dbPath = join(tmpDir, 'shared.sqlite');
+    const openSqlite = async (): Promise<ReturnType<typeof createBunSqliteDatabase>> => createBunSqliteDatabase(dbPath);
+    const dialect1 = new SqliteDialect({ database: openSqlite });
+    const dialect2 = new SqliteDialect({ database: openSqlite });
+    const migrateDb = new Kysely<DwnDatabaseType>({ dialect: dialect1 });
+    await runDwnStoreMigrations(migrateDb, dialect1);
+    await migrateDb.destroy();
+
+    const sharedObjects = new Map<string, Uint8Array>();
+    const baseClient = createMockS3Client(sharedObjects);
+    const originalSend = (baseClient as any).send.bind(baseClient);
+    let delayDeleteOnce = false;
+    (baseClient as any).send = async (command: { constructor: { name: string }; input: Record<string, any> }): Promise<any> => {
+      if (command.constructor.name === 'DeleteObjectCommand' && delayDeleteOnce && !String(command.input.Key).startsWith('staging/')) {
+        delayDeleteOnce = false;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      return originalSend(command);
+    };
+
+    const store1 = new DataStoreS3({ dialect: dialect1, bucket: S3_BUCKET, s3Client: baseClient });
+    const store2 = new DataStoreS3({ dialect: dialect2, bucket: S3_BUCKET, s3Client: baseClient });
+    await store1.open();
+    await store2.open();
+
+    try {
+      const bytes = new TextEncoder().encode('s3-concurrent-gc-reuse-two-conns');
+      const dataCid = await Cid.computeDagPbCidFromBytes(bytes);
+
+      for (let round = 0; round < 5; round += 1) {
+        const recOld = `rec-old-${round}`;
+        const recNew = `rec-new-${round}`;
+        await store1.put('did:example:alice', recOld, dataCid, DataStream.fromBytes(bytes));
+        const staged = await store2.put('did:example:bob', recNew, dataCid, DataStream.fromBytes(bytes), { staged: true });
+
+        delayDeleteOnce = true;
+        await Promise.all([
+          store1.delete('did:example:alice', recOld, dataCid),
+          staged.commit!(),
+        ]);
+
+        expect(sharedObjects.has(dataCid)).toBe(true);
+        const read = await store2.get('did:example:bob', recNew, dataCid);
+        expect(read).toBeDefined();
+        expect(await DataStream.toBytes(read!.dataStream)).toEqual(bytes);
+        await store2.delete('did:example:bob', recNew, dataCid);
+      }
+    } finally {
+      await store1.close();
+      await store2.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('commits SQL ref deletion before S3 DeleteObject and self-heals missing S3 objects on fresh put', async () => {
+    const tenant = 'did:example:s3-repair';
+    const bytes = new TextEncoder().encode('s3-lost-delete-reply-payload');
     const dataCid = await Cid.computeDagPbCidFromBytes(bytes);
 
-    for (let round = 0; round < 5; round += 1) {
-      const ownerOld = `old-${round}`;
-      const ownerNew = `new-${round}`;
-      await store.put(tenant, recordId, dataCid, DataStream.fromBytes(bytes), { ownerId: ownerOld });
-      const staged = await store.put(tenant, recordId, dataCid, DataStream.fromBytes(bytes), { staged: true });
+    await store.put(tenant, 'rec-1', dataCid, DataStream.fromBytes(bytes));
 
-      await Promise.all([
-        store.delete(tenant, recordId, dataCid, { ownerId: ownerOld }),
-        staged.commit!(ownerNew),
-      ]);
+    // Simulate S3 deleting the object but losing the HTTP reply on the wire.
+    const originalSend = (mockS3Client as any).send.bind(mockS3Client);
+    let failDeleteOnce = true;
+    (mockS3Client as any).send = async (command: { constructor: { name: string }; input: Record<string, any> }): Promise<any> => {
+      const res = await originalSend(command);
+      if (command.constructor.name === 'DeleteObjectCommand' && failDeleteOnce && command.input.Key === dataCid) {
+        failDeleteOnce = false;
+        throw new Error('simulated lost S3 delete reply');
+      }
+      return res;
+    };
 
-      expect(objects.has(dataCid)).toBe(true);
-      const read = await store.get(tenant, recordId, dataCid);
+    try {
+      await expect(store.delete(tenant, 'rec-1', dataCid)).rejects.toThrow('simulated lost S3 delete reply');
+      // SQL ref was already committed as deleted, so get() returns undefined.
+      expect(await store.get(tenant, 'rec-1', dataCid)).toBeUndefined();
+      expect(objects.has(dataCid)).toBe(false);
+
+      // Re-uploading the same content restores both SQL ref and S3 object cleanly.
+      await store.put(tenant, 'rec-2', dataCid, DataStream.fromBytes(bytes));
+      const read = await store.get(tenant, 'rec-2', dataCid);
       expect(read).toBeDefined();
       expect(await DataStream.toBytes(read!.dataStream)).toEqual(bytes);
-      await store.delete(tenant, recordId, dataCid, { ownerId: ownerNew });
+
+      // Even if an S3 object vanished externally while a ref still existed, a fresh put self-heals it.
+      objects.delete(dataCid);
+      await store.put(tenant, 'rec-3', dataCid, DataStream.fromBytes(bytes));
+      const repaired = await store.get(tenant, 'rec-3', dataCid);
+      expect(repaired).toBeDefined();
+      expect(await DataStream.toBytes(repaired!.dataStream)).toEqual(bytes);
+    } finally {
+      (mockS3Client as any).send = originalSend;
+    }
+  });
+
+  it('coordinates transactional DWN write, update, and delete with post-commit S3 GC', async () => {
+    const sharedDialect = getTestSqliteDialect();
+    const migrateDb = new Kysely<DwnDatabaseType>({ dialect: sharedDialect });
+    await runDwnStoreMigrations(migrateDb, sharedDialect);
+    await migrateDb.destroy();
+
+    const bucketObjects = new Map<string, Uint8Array>();
+    const s3Client = createMockS3Client(bucketObjects);
+    const messageStore = new MessageStoreSql(sharedDialect);
+    const dataStore = new DataStoreS3({ dialect: sharedDialect, bucket: S3_BUCKET, s3Client });
+    const resumableTaskStore = new ResumableTaskStoreSql(sharedDialect);
+    const dwn = await Dwn.create({ messageStore, dataStore, resumableTaskStore });
+
+    try {
+      const alice = await TestDataGenerator.generateDidKeyPersona();
+      await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+      const bytesA = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 2048);
+      const bytesB = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 4096);
+
+      const writeA = await TestDataGenerator.generateRecordsWrite({ author: alice, data: bytesA });
+      expect((await dwn.processMessage(alice.did, writeA.message, { dataStream: DataStream.fromBytes(bytesA) })).status.code).toBe(202);
+      expect(bucketObjects.has(writeA.message.descriptor.dataCid)).toBe(true);
+      expect([...bucketObjects.keys()].filter((k) => k.startsWith('staging/'))).toHaveLength(0);
+
+      await Time.minimalSleep();
+      const writeB = await TestDataGenerator.generateFromRecordsWrite({
+        author        : alice,
+        existingWrite : writeA.recordsWrite,
+        data          : bytesB,
+      });
+      expect((await dwn.processMessage(alice.did, writeB.message, { dataStream: DataStream.fromBytes(bytesB) })).status.code).toBe(202);
+      expect(bucketObjects.has(writeA.message.descriptor.dataCid)).toBe(false);
+      expect(bucketObjects.has(writeB.message.descriptor.dataCid)).toBe(true);
+
+      const readB = await RecordsRead.create({
+        signer : Jws.createSigner(alice),
+        filter : { recordId: writeA.message.recordId },
+      });
+      const readBReply = await dwn.processMessage(alice.did, readB.message);
+      expect(readBReply.status.code).toBe(200);
+      expect(await DataStream.toBytes(readBReply.entry!.data!)).toEqual(bytesB);
+
+      await Time.minimalSleep();
+      const del = await RecordsDelete.create({
+        signer   : Jws.createSigner(alice),
+        recordId : writeA.message.recordId,
+      });
+      expect((await dwn.processMessage(alice.did, del.message)).status.code).toBe(202);
+      expect(bucketObjects.has(writeB.message.descriptor.dataCid)).toBe(false);
+    } finally {
+      await dwn.close();
+    }
+  });
+
+  it('serializes concurrent file-backed SQLite DWN deletes and S3 content reuse without SQLITE_BUSY', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'dwn-s3-sqlite-dwn-'));
+    const dbPath = join(tmpDir, 'shared-dwn.sqlite');
+    const openSqlite = async (): Promise<ReturnType<typeof createBunSqliteDatabase>> => createBunSqliteDatabase(dbPath);
+    const dialect1 = new SqliteDialect({ database: openSqlite });
+    const dialect2 = new SqliteDialect({ database: openSqlite });
+    const migrateDb = new Kysely<DwnDatabaseType>({ dialect: dialect1 });
+    await runDwnStoreMigrations(migrateDb, dialect1);
+    await migrateDb.destroy();
+
+    const bucketObjects = new Map<string, Uint8Array>();
+    const baseClient = createMockS3Client(bucketObjects);
+    const originalSend = (baseClient as any).send.bind(baseClient);
+    (baseClient as any).send = async (command: { constructor: { name: string }; input: Record<string, any> }): Promise<any> => {
+      if (command.constructor.name === 'CopyObjectCommand' ||
+        (command.constructor.name === 'DeleteObjectCommand' && !String(command.input.Key).startsWith('staging/'))) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      return originalSend(command);
+    };
+
+    const dwn1 = await Dwn.create({
+      messageStore       : new MessageStoreSql(dialect1),
+      dataStore          : new DataStoreS3({ dialect: dialect1, bucket: S3_BUCKET, s3Client: baseClient }),
+      resumableTaskStore : new ResumableTaskStoreSql(dialect1),
+    });
+    const dwn2 = await Dwn.create({
+      messageStore       : new MessageStoreSql(dialect2),
+      dataStore          : new DataStoreS3({ dialect: dialect2, bucket: S3_BUCKET, s3Client: baseClient }),
+      resumableTaskStore : new ResumableTaskStoreSql(dialect2),
+    });
+
+    try {
+      const alice = await TestDataGenerator.generateDidKeyPersona();
+      const bob = await TestDataGenerator.generateDidKeyPersona();
+      await TestDataGenerator.installDefaultTestModule(dwn1, alice);
+      await TestDataGenerator.installDefaultTestModule(dwn2, bob);
+
+      const bytes = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 4096);
+      const writeAlice = await TestDataGenerator.generateRecordsWrite({ author: alice, data: bytes });
+      expect((await dwn1.processMessage(alice.did, writeAlice.message, { dataStream: DataStream.fromBytes(bytes) })).status.code).toBe(202);
+
+      await Time.minimalSleep();
+      const delAlice = await RecordsDelete.create({ signer: Jws.createSigner(alice), recordId: writeAlice.message.recordId });
+      const writeBob = await TestDataGenerator.generateRecordsWrite({ author: bob, data: bytes });
+
+      const [delReply, bobReply] = await Promise.all([
+        dwn1.processMessage(alice.did, delAlice.message),
+        dwn2.processMessage(bob.did, writeBob.message, { dataStream: DataStream.fromBytes(bytes) }),
+      ]);
+      expect(delReply.status.code).toBe(202);
+      expect(bobReply.status.code).toBe(202);
+
+      const readBob = await RecordsRead.create({ signer: Jws.createSigner(bob), filter: { recordId: writeBob.message.recordId } });
+      const readReply = await dwn2.processMessage(bob.did, readBob.message);
+      expect(readReply.status.code).toBe(200);
+      expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(bytes);
+    } finally {
+      await dwn1.close();
+      await dwn2.close();
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

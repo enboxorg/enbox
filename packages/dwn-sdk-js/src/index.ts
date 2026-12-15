@@ -43,7 +43,15 @@ export { RecordsCount } from './interfaces/records-count.js';
 export type { RecordsCountOptions } from './interfaces/records-count.js';
 export { RecordsQuery } from './interfaces/records-query.js';
 export type { RecordsQueryOptions } from './interfaces/records-query.js';
-export type { DataStore, DataStoreDeleteOptions, DataStoreGetResult, DataStorePutOptions, DataStorePutResult } from './types/data-store.js';
+export type {
+  DataStore,
+  DataStoreCommitOptions,
+  DataStoreDeleteOptions,
+  DataStoreGetResult,
+  DataStorePutOptions,
+  DataStorePutResult,
+  DataStoreTransactionContext,
+} from './types/data-store.js';
 export type { ResumableTaskStore, ManagedResumableTask } from './types/resumable-task-store.js';
 export { DataStream } from './utils/data-stream.js';
 export { getGrantKeyDeliveryScopes, grantKeyScopeCoversDeliveredScope, isGrantKeyEligibleRecordsScope, isGrantKeyRecordsScope } from './utils/grant-key-coverage.js';
@@ -87,7 +95,18 @@ export type { MessagesReadOptions } from './interfaces/messages-read.js';
 export { MessagesQuery } from './interfaces/messages-query.js';
 export type { MessagesQueryOptions } from './interfaces/messages-query.js';
 export type { UnionMessageReply } from './core/message-reply.js';
-export type { MessageStore, MessageStoreCompleteDataResult, MessageStoreExpectedRecordState, MessageStoreLatestStateTransition, MessageStoreOptions, MessageStorePutResult, MessageStoreQueryOptions, RecordLimitOccupancy } from './types/message-store.js';
+export type {
+  MessageStore,
+  MessageStoreCommitHooks,
+  MessageStoreCompleteDataOptions,
+  MessageStoreCompleteDataResult,
+  MessageStoreExpectedRecordState,
+  MessageStoreLatestStateTransition,
+  MessageStoreOptions,
+  MessageStorePutResult,
+  MessageStoreQueryOptions,
+  RecordLimitOccupancy,
+} from './types/message-store.js';
 export { Replication } from './utils/replication.js';
 export type { MessageInterface } from './types/message-interface.js';
 export { PermissionGrant } from './modules/permission-grant.js';

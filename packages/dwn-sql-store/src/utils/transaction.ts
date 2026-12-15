@@ -26,18 +26,18 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * Executes the provided operation atomically within a database transaction.
+ * Executes an async database operation with bounded exponential backoff on
+ * transient serialization, deadlock, or SQLite busy errors.
  */
-export async function executeWithTransaction<T>(
-  database: Kysely<DwnDatabaseType>,
-  operation: (transaction: Transaction<DwnDatabaseType>) => Promise<T>,
+export async function executeWithRetry<T>(
+  operation: () => Promise<T>,
   options: TransactionOptions = {},
 ): Promise<T> {
   const maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
 
   for (let attempt = 1; ; attempt++) {
     try {
-      return await database.transaction().execute(operation);
+      return await operation();
     } catch (error: unknown) {
       if (attempt >= maxAttempts || !isRetryableTransactionError(error)) {
         throw error;
@@ -46,6 +46,20 @@ export async function executeWithTransaction<T>(
       await sleep(retryDelayMs(attempt));
     }
   }
+}
+
+/**
+ * Executes the provided operation atomically within a database transaction.
+ */
+export async function executeWithTransaction<T>(
+  database: Kysely<DwnDatabaseType>,
+  operation: (transaction: Transaction<DwnDatabaseType>) => Promise<T>,
+  options: TransactionOptions = {},
+): Promise<T> {
+  return executeWithRetry(
+    (): Promise<T> => database.transaction().execute(operation),
+    options,
+  );
 }
 
 export function retryDelayMs(attempt: number): number {

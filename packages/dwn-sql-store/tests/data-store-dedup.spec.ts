@@ -334,19 +334,19 @@ describe('DataStoreSql — content-addressed dedup', () => {
         await secondStore.open();
         try {
           for (let round = 0; round < 8; round += 1) {
-            const ownerOld = `owner-old-${round}`;
-            const ownerNew = `owner-new-${round}`;
-            await store.put('did:example:alice', 'rec-race', dataCid, streamFrom(bytes), { ownerId: ownerOld });
+            const oldRec = `rec-old-${round}`;
+            const newRec = `rec-new-${round}`;
+            await store.put('did:example:alice', oldRec, dataCid, streamFrom(bytes));
 
-            const staged = await secondStore.put('did:example:alice', 'rec-race', dataCid, streamFrom(bytes), { staged: true });
+            const staged = await secondStore.put('did:example:bob', newRec, dataCid, streamFrom(bytes), { staged: true });
 
             // Race deleting the last existing reference against committing the new reference.
             await Promise.all([
-              store.delete('did:example:alice', 'rec-race', dataCid, { ownerId: ownerOld }),
-              staged.commit!(ownerNew),
+              store.delete('did:example:alice', oldRec, dataCid),
+              staged.commit!(),
             ]);
 
-            // Physical blocks MUST exist for the surviving `ownerNew` reference.
+            // Physical blocks MUST exist for the surviving `newRec` reference.
             const blocks = await db
               .selectFrom('dataBlocks')
               .select('blockCid')
@@ -354,41 +354,37 @@ describe('DataStoreSql — content-addressed dedup', () => {
               .execute();
             expect(blocks.length).toBeGreaterThan(0);
 
-            const readResult = await store.get('did:example:alice', 'rec-race', dataCid);
+            const readResult = await store.get('did:example:bob', newRec, dataCid);
             expect(readResult).toBeDefined();
             expect(await DataStream.toBytes(readResult!.dataStream)).toEqual(bytes);
 
-            await store.delete('did:example:alice', 'rec-race', dataCid, { ownerId: ownerNew });
+            await store.delete('did:example:bob', newRec, dataCid);
           }
         } finally {
           await secondStore.close();
         }
       });
 
-      it('should support staged abort, associate, and owner-scoped delete', async () => {
-        const { dataCid, bytes } = await prepareData('staged-abort-and-associate');
+      it('should support staged abort and idempotent staged commit', async () => {
+        const { dataCid, bytes } = await prepareData('staged-abort-and-commit');
 
         // Staged abort leaves zero refs and zero blocks.
         const aborted = await store.put('did:example:alice', 'rec-1', dataCid, streamFrom(bytes), { staged: true });
         await aborted.abort!();
         await aborted.abort!(); // idempotent
         expect(await store.get('did:example:alice', 'rec-1', dataCid)).toBeUndefined();
-        expect(await store.associate('did:example:alice', 'rec-1', dataCid, 'owner-missing')).toBeUndefined();
 
-        // Staged commit + associate + owner-scoped delete.
+        // Staged commit publishes blocks + ref and cleans up staging blocks.
         const committed = await store.put('did:example:alice', 'rec-1', dataCid, streamFrom(bytes), { staged: true });
-        await committed.commit!('owner-1');
-        await committed.commit!('owner-1'); // idempotent
+        await committed.commit!();
+        await committed.commit!(); // idempotent
+        await committed.abort!(); // safe no-op after commit
 
-        const assoc = await store.associate('did:example:alice', 'rec-1', dataCid, 'owner-2');
-        expect(assoc?.dataSize).toBe(bytes.length);
+        const afterCommit = await store.get('did:example:alice', 'rec-1', dataCid);
+        expect(afterCommit).toBeDefined();
+        expect(await DataStream.toBytes(afterCommit!.dataStream)).toEqual(bytes);
 
-        await store.delete('did:example:alice', 'rec-1', dataCid, { ownerId: 'owner-1' });
-        const afterFirstDelete = await store.get('did:example:alice', 'rec-1', dataCid);
-        expect(afterFirstDelete).toBeDefined();
-        expect(await DataStream.toBytes(afterFirstDelete!.dataStream)).toEqual(bytes);
-
-        await store.delete('did:example:alice', 'rec-1', dataCid, { ownerId: 'owner-2' });
+        await store.delete('did:example:alice', 'rec-1', dataCid);
         expect(await store.get('did:example:alice', 'rec-1', dataCid)).toBeUndefined();
       });
     });
