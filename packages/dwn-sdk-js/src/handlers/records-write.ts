@@ -310,76 +310,137 @@ export class RecordsWriteHandler implements MethodHandler {
     tenant: string;
   }): Promise<{ status: 'committed' | 'completed'; position?: ProgressToken } | { status: 'conflict' }> {
     const { coreModule, dataStream, incomingCid, message, newMessageIsInitialWrite, recordsWrite, tenant } = input;
-    let currentExistingMessages = input.existingMessages;
-    let currentNewestMessage = input.newestExistingMessage;
 
-    this.assertNotWritingAfterDelete(currentNewestMessage);
+    this.assertNotWritingAfterDelete(input.newestExistingMessage);
     await this.runWritePreProcessHooks(tenant, message, coreModule, dataStream);
 
     // Consume `dataStream` once before the optimistic-concurrency retry loop so retries never
     // attempt to re-read an already-locked or drained stream.
     let preparedMessageWithData: RecordsQueryReplyEntry | undefined;
-    let ownsExternalDataRef = false;
+    const ownership = { ownsExternalDataRef: false };
     if (dataStream !== undefined) {
       preparedMessageWithData = await this.processMessageWithDataStream(tenant, message, dataStream, incomingCid);
-      ownsExternalDataRef = message.descriptor.dataSize > DwnConstant.maxDataSizeAllowedToBeEncoded;
+      ownership.ownsExternalDataRef = message.descriptor.dataSize > DwnConstant.maxDataSizeAllowedToBeEncoded;
     }
 
     try {
-      for (let attempt = 0; ; attempt += 1) {
-        if (attempt > 0) {
-          const refreshed = await this.refreshStateForWriteRetry({
-            tenant,
-            message,
-            incomingCid,
-            newMessageIsInitialWrite,
-            recordsWrite,
-            preparedMessageWithData,
-          });
-          if (refreshed.action !== 'retry') {
-            if (refreshed.preserveOwnerRef) {
-              ownsExternalDataRef = false;
-            }
-            return refreshed.result;
-          }
-          currentExistingMessages = refreshed.existingMessages;
-          currentNewestMessage = refreshed.newestExistingMessage;
-        }
+      return await this.executeCommitRetryLoop({
+        tenant,
+        message,
+        incomingCid,
+        newMessageIsInitialWrite,
+        recordsWrite,
+        preparedMessageWithData,
+        initialExistingMessages : input.existingMessages,
+        initialNewestMessage    : input.newestExistingMessage,
+        ownership,
+      });
+    } finally {
+      if (ownership.ownsExternalDataRef) {
+        await this.releaseUncommittedExternalData(tenant, message, incomingCid);
+      }
+    }
+  }
 
-        const { messageToCommit, isLatestBaseState, associatedExternalRef } = await this.resolveCommitPayload({
+  private async executeCommitRetryLoop(input: {
+    tenant: string;
+    message: RecordsWriteMessage;
+    incomingCid: string;
+    newMessageIsInitialWrite: boolean;
+    recordsWrite: RecordsWrite;
+    preparedMessageWithData: RecordsQueryReplyEntry | undefined;
+    initialExistingMessages: GenericMessage[];
+    initialNewestMessage: GenericMessage | undefined;
+    ownership: { ownsExternalDataRef: boolean };
+  }): Promise<{ status: 'committed' | 'completed'; position?: ProgressToken } | { status: 'conflict' }> {
+    const { tenant, message, incomingCid, newMessageIsInitialWrite, recordsWrite, preparedMessageWithData, ownership } = input;
+    let currentExistingMessages = input.initialExistingMessages;
+    let currentNewestMessage = input.initialNewestMessage;
+
+    for (let attempt = 0; ; attempt += 1) {
+      if (attempt > 0) {
+        const refreshed = await this.refreshStateForWriteRetry({
           tenant,
           message,
           incomingCid,
           newMessageIsInitialWrite,
+          recordsWrite,
           preparedMessageWithData,
-          newestExistingMessage: currentNewestMessage,
         });
-        if (associatedExternalRef) {
-          ownsExternalDataRef = true;
-        }
-        const indexes = await recordsWrite.constructIndexes(isLatestBaseState);
-
-        try {
-          const putResult = await StorageController.commitLatestStateTransition(
-            tenant,
-            currentExistingMessages,
-            { message: messageToCommit, indexes },
-            [],
-            this.deps.messageStore,
-            this.deps.dataStore!,
-          );
-          ownsExternalDataRef = false;
-          return { status: 'committed', position: putResult.position };
-        } catch (error: unknown) {
-          if (!this.shouldRetryLatestStateConflict(error, attempt)) {
-            throw error;
+        if (refreshed.action !== 'retry') {
+          if (refreshed.preserveOwnerRef) {
+            ownership.ownsExternalDataRef = false;
           }
+          return refreshed.result;
         }
+        currentExistingMessages = refreshed.existingMessages;
+        currentNewestMessage = refreshed.newestExistingMessage;
       }
-    } finally {
-      if (ownsExternalDataRef) {
-        await this.releaseUncommittedExternalData(tenant, message, incomingCid);
+
+      const committed = await this.tryCommitWriteAttempt({
+        tenant,
+        message,
+        incomingCid,
+        newMessageIsInitialWrite,
+        recordsWrite,
+        preparedMessageWithData,
+        currentExistingMessages,
+        currentNewestMessage,
+        ownership,
+        attempt,
+      });
+      if (committed !== undefined) {
+        return committed;
       }
+    }
+  }
+
+  private async tryCommitWriteAttempt(input: {
+    tenant: string;
+    message: RecordsWriteMessage;
+    incomingCid: string;
+    newMessageIsInitialWrite: boolean;
+    recordsWrite: RecordsWrite;
+    preparedMessageWithData: RecordsQueryReplyEntry | undefined;
+    currentExistingMessages: GenericMessage[];
+    currentNewestMessage: GenericMessage | undefined;
+    ownership: { ownsExternalDataRef: boolean };
+    attempt: number;
+  }): Promise<{ status: 'committed'; position?: ProgressToken } | undefined> {
+    const {
+      tenant, message, incomingCid, newMessageIsInitialWrite, recordsWrite,
+      preparedMessageWithData, currentExistingMessages, currentNewestMessage, ownership, attempt,
+    } = input;
+
+    const { messageToCommit, isLatestBaseState, associatedExternalRef } = await this.resolveCommitPayload({
+      tenant,
+      message,
+      incomingCid,
+      newMessageIsInitialWrite,
+      preparedMessageWithData,
+      newestExistingMessage: currentNewestMessage,
+    });
+    if (associatedExternalRef) {
+      ownership.ownsExternalDataRef = true;
+    }
+    const indexes = await recordsWrite.constructIndexes(isLatestBaseState);
+
+    try {
+      const putResult = await StorageController.commitLatestStateTransition(
+        tenant,
+        currentExistingMessages,
+        { message: messageToCommit, indexes },
+        [],
+        this.deps.messageStore,
+        this.deps.dataStore!,
+      );
+      ownership.ownsExternalDataRef = false;
+      return { status: 'committed', position: putResult.position };
+    } catch (error: unknown) {
+      if (!this.shouldRetryLatestStateConflict(error, attempt)) {
+        throw error;
+      }
+      return undefined;
     }
   }
 

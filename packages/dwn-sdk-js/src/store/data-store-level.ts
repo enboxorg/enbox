@@ -341,9 +341,7 @@ export class DataStoreLevel implements DataStore {
     let found: { dataSize: number } | undefined;
     const prefix = `${dataCid}\0`;
     for await (const [, value] of refsPartition.db.iterator({ gte: prefix, lt: `${dataCid}\x01`, limit: 1 })) {
-      if (found === undefined) {
-        found = JSON.parse(textDecoder.decode(value)) as { dataSize: number };
-      }
+      found ??= JSON.parse(textDecoder.decode(value)) as { dataSize: number };
     }
 
     return found;
