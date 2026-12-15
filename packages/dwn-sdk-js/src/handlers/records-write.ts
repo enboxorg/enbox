@@ -50,17 +50,16 @@ export class RecordsWriteHandler implements MethodHandler {
     const { messages: existingMessages } = await this.deps.messageStore.query(tenant, [ query ]);
 
     const incomingCid = await Message.getCid(message);
-    for (const existingMessage of existingMessages) {
-      if (await Message.getCid(existingMessage) === incomingCid) {
-        return this.handleExistingRecordsWrite({
-          dataStream,
-          existingMessage,
-          recordHasAdvanced: existingMessages.length > 1,
-          incomingCid,
-          recordsWrite,
-          tenant,
-        });
-      }
+    const existingMessage = await this.findMessageByCid(existingMessages, incomingCid);
+    if (existingMessage !== undefined) {
+      return this.handleExistingRecordsWrite({
+        dataStream,
+        existingMessage,
+        recordHasAdvanced: existingMessages.length > 1,
+        incomingCid,
+        recordsWrite,
+        tenant,
+      });
     }
 
     const newMessageIsInitialWrite = await recordsWrite.isInitialWrite();
@@ -160,6 +159,17 @@ export class RecordsWriteHandler implements MethodHandler {
       position: commitResult.position,
     };
 
+    await this.runPostCommitHooks(tenant, message, recordsWrite, coreModule);
+
+    return messageReply;
+  };
+
+  private async runPostCommitHooks(
+    tenant: string,
+    message: RecordsWriteMessage,
+    recordsWrite: RecordsWrite,
+    coreModule: CoreModule | undefined,
+  ): Promise<void> {
     // Squash processing: if the incoming write is a squash, delete all older sibling records
     // at the same module path and parent context. Uses the resumable task system for crash safety.
     if (message.descriptor.squash === true) {
@@ -178,9 +188,7 @@ export class RecordsWriteHandler implements MethodHandler {
         dataStore    : this.deps.dataStore!,
       });
     }
-
-    return messageReply;
-  };
+  }
 
   /** Handles an exact message replay without repeating mutable admission checks or lifecycle hooks. */
   private async handleExistingRecordsWrite(input: {
