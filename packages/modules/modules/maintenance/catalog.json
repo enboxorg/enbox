@@ -1,0 +1,14 @@
+{
+  "category": "Home",
+  "description": "Service plans, repairs, inspections, replaced parts, costs, and history linked to belongings or vehicles.",
+  "captureExamples": [
+    "I replaced the air filter today."
+  ],
+  "capture": {
+    "identity": "Resolve the existing Belongings item and the service occurrence.",
+    "exclude": [
+      "A duplicate device-specific repair record or a scheduled service marked as performed."
+    ],
+    "workflow": "Keep plans and performed services distinct; record repairs once here for any asset kind."
+  }
+}

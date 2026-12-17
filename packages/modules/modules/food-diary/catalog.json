@@ -1,0 +1,14 @@
+{
+  "category": "Food and shopping",
+  "description": "Meals actually eaten, portions, times, and observations.",
+  "captureExamples": [
+    "I had oatmeal and a banana for breakfast."
+  ],
+  "capture": {
+    "identity": "Match the actual eating occasion and source observation.",
+    "exclude": [
+      "A planned meal or a shopping-list item."
+    ],
+    "workflow": "Record consumption as observed; link recipes or plans without claiming the plan was eaten."
+  }
+}

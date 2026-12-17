@@ -1,0 +1,37 @@
+[
+  {
+    "path": "watchlist",
+    "encoding": "json",
+    "data": {
+      "name": "Technology watchlist"
+    }
+  },
+  {
+    "path": "watchlist/stock",
+    "encoding": "json",
+    "data": {
+      "symbol": "NVDA",
+      "name": "NVIDIA",
+      "assetClass": "stock",
+      "state": "watching"
+    }
+  },
+  {
+    "path": "watchlist/stock/note",
+    "encoding": "json",
+    "data": {
+      "headline": "Research question",
+      "body": "Review the next earnings report."
+    }
+  },
+  {
+    "path": "watchlist/editor",
+    "encoding": "json",
+    "data": {}
+  },
+  {
+    "path": "watchlist/viewer",
+    "encoding": "json",
+    "data": {}
+  }
+]

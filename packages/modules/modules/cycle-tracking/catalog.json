@@ -1,0 +1,14 @@
+{
+  "category": "Health",
+  "description": "User-reported menstrual cycles, dates, symptoms, and related observations.",
+  "captureExamples": [
+    "My period started today."
+  ],
+  "capture": {
+    "identity": "Match the selected cycle and observation date.",
+    "exclude": [
+      "Inferring a diagnosis or treating a prediction as an observed measurement."
+    ],
+    "workflow": "Record user observations and source dates without manufacturing missing symptoms or outcomes."
+  }
+}

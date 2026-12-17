@@ -1,0 +1,57 @@
+[
+  {
+    "path": "stream",
+    "encoding": "json",
+    "data": {
+      "name": "Cedar Maps Salary",
+      "kind": "employment",
+      "payer": "Cedar Maps Inc.",
+      "expectedAmount": {
+        "amount": "6500",
+        "currency": "USD"
+      },
+      "state": "active",
+      "startedOn": "2024-03-01"
+    }
+  },
+  {
+    "path": "stream/payment",
+    "encoding": "json",
+    "data": {
+      "receivedOn": "2026-01-31",
+      "periodStart": "2026-01-01",
+      "periodEnd": "2026-01-31",
+      "grossAmount": {
+        "amount": "6500.00",
+        "currency": "USD"
+      },
+      "netAmount": {
+        "amount": "4850.00",
+        "currency": "USD"
+      },
+      "taxWithheld": {
+        "amount": "1350.00",
+        "currency": "USD"
+      }
+    }
+  },
+  {
+    "path": "taxFiling",
+    "encoding": "json",
+    "data": {
+      "taxYear": 2025,
+      "jurisdiction": "US-Federal",
+      "filingType": "Form 1040",
+      "status": "filed",
+      "filedOn": "2026-04-10",
+      "totalIncome": {
+        "amount": "84000.00",
+        "currency": "USD"
+      },
+      "taxPaid": {
+        "amount": "15200.00",
+        "currency": "USD"
+      }
+    }
+  }
+]

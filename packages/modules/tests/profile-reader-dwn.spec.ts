@@ -40,7 +40,7 @@ import { rm } from 'node:fs/promises';
 
 import { createProfileReader } from '../src/profile-reader.js';
 import { DidJwk } from '@enbox/dids';
-import { ProfileDefinition } from '../src/profile.js';
+import { ProfileDefinition } from '../src/generated/profile.js';
 import { DataStoreLevel, MessageStoreLevel, ResumableTaskStoreLevel } from '@enbox/dwn-sdk-js/stores/level';
 import {
   DataStream,

@@ -1,0 +1,97 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://enbox.id/modules/income/v1/schemas/stream",
+  "title": "StreamData",
+  "description": "An income stream or payer such as an employer, client, rental property, or benefit program.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "employment",
+        "freelance",
+        "business",
+        "investment",
+        "rental",
+        "benefit",
+        "pension",
+        "royalty",
+        "other"
+      ]
+    },
+    "payer": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "expectedAmount": {
+      "$ref": "https://enbox.id/schemas/common/money/v1"
+    },
+    "recurrence": {
+      "$ref": "https://enbox.id/schemas/common/recurrence/v1"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "active",
+        "paused",
+        "ended"
+      ]
+    },
+    "startedOn": {
+      "type": "string",
+      "format": "date"
+    },
+    "endedOn": {
+      "type": "string",
+      "format": "date"
+    },
+    "account": {
+      "$ref": "https://enbox.id/schemas/common/record-reference/v1"
+    },
+    "contact": {
+      "$ref": "https://enbox.id/schemas/common/record-reference/v1"
+    },
+    "documents": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 50,
+      "items": {
+        "$ref": "https://enbox.id/schemas/common/record-reference/v1"
+      }
+    },
+    "notes": {
+      "$ref": "https://enbox.id/schemas/common/note-text/v1"
+    },
+    "source": {
+      "$ref": "https://enbox.id/schemas/common/provenance/v1"
+    },
+    "labels": {
+      "$ref": "https://enbox.id/schemas/common/labels/v1"
+    }
+  },
+  "required": [
+    "name",
+    "kind",
+    "state"
+  ],
+  "examples": [
+    {
+      "name": "Cedar Maps Salary",
+      "kind": "employment",
+      "payer": "Cedar Maps Inc.",
+      "expectedAmount": {
+        "amount": "6500",
+        "currency": "USD"
+      },
+      "state": "active",
+      "startedOn": "2024-03-01"
+    }
+  ]
+}

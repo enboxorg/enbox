@@ -1,0 +1,102 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://enbox.id/modules/income/v1/schemas/payment",
+  "title": "PaymentData",
+  "description": "An observed paystub, payout, dividend distribution, or settled invoice under an income stream.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "receivedOn": {
+      "type": "string",
+      "format": "date"
+    },
+    "grossAmount": {
+      "$ref": "https://enbox.id/schemas/common/money/v1"
+    },
+    "netAmount": {
+      "$ref": "https://enbox.id/schemas/common/money/v1"
+    },
+    "taxWithheld": {
+      "$ref": "https://enbox.id/schemas/common/money/v1"
+    },
+    "periodStart": {
+      "type": "string",
+      "format": "date"
+    },
+    "periodEnd": {
+      "type": "string",
+      "format": "date"
+    },
+    "deductions": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "amount": {
+            "$ref": "https://enbox.id/schemas/common/money/v1"
+          }
+        },
+        "required": [
+          "label",
+          "amount"
+        ]
+      }
+    },
+    "invoiceNumber": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "transaction": {
+      "$ref": "https://enbox.id/schemas/common/record-reference/v1"
+    },
+    "documents": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 20,
+      "items": {
+        "$ref": "https://enbox.id/schemas/common/record-reference/v1"
+      }
+    },
+    "notes": {
+      "$ref": "https://enbox.id/schemas/common/note-text/v1"
+    },
+    "source": {
+      "$ref": "https://enbox.id/schemas/common/provenance/v1"
+    },
+    "labels": {
+      "$ref": "https://enbox.id/schemas/common/labels/v1"
+    }
+  },
+  "required": [
+    "receivedOn",
+    "grossAmount"
+  ],
+  "examples": [
+    {
+      "receivedOn": "2026-01-31",
+      "periodStart": "2026-01-01",
+      "periodEnd": "2026-01-31",
+      "grossAmount": {
+        "amount": "6500.00",
+        "currency": "USD"
+      },
+      "netAmount": {
+        "amount": "4850.00",
+        "currency": "USD"
+      },
+      "taxWithheld": {
+        "amount": "1350.00",
+        "currency": "USD"
+      }
+    }
+  ]
+}

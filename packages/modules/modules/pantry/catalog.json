@@ -1,0 +1,14 @@
+{
+  "category": "Food and shopping",
+  "description": "Food on hand, quantities, storage locations, expiry dates, and stock changes.",
+  "captureExamples": [
+    "We have three cans of chickpeas in the cupboard."
+  ],
+  "capture": {
+    "identity": "Match the storage context and actual stock item/batch.",
+    "exclude": [
+      "A needed grocery item as stock already available."
+    ],
+    "workflow": "Maintain stock and append observed stock changes; link purchase evidence."
+  }
+}

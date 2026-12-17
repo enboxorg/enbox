@@ -1,0 +1,14 @@
+{
+  "category": "Money",
+  "description": "Spending the user reports: what it was for, how much, when, category and merchant.",
+  "captureExamples": [
+    "I spent $42 on dinner with Sam last night."
+  ],
+  "capture": {
+    "identity": "Match the amount, day and description; a repeated statement of the same spend is not a second expense.",
+    "exclude": [
+      "A bill that is still owed, a planned budget limit, or a statement row imported for a specific account."
+    ],
+    "workflow": "Record each reported spend with its amount, day and category; link a receipt or posted transaction when one exists."
+  }
+}

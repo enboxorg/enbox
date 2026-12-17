@@ -1,0 +1,14 @@
+{
+  "category": "Money",
+  "description": "Spending plans with category limits, repeating monthly or covering a fixed period.",
+  "captureExamples": [
+    "Keep my food budget at $1,200 a month."
+  ],
+  "capture": {
+    "identity": "Match the selected budget period and currency.",
+    "exclude": [
+      "Recorded spending that belongs in Transactions."
+    ],
+    "workflow": "Maintain planned limits; reconcile actual spending from linked accounts and ledger records."
+  }
+}

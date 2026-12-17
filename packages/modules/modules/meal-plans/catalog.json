@@ -1,0 +1,14 @@
+{
+  "category": "Food and shopping",
+  "description": "Meals planned for dates, eaters, portions, and recipe references.",
+  "captureExamples": [
+    "Let's have the lentil soup on Tuesday."
+  ],
+  "capture": {
+    "identity": "Match the selected plan, date and meal slot.",
+    "exclude": [
+      "An eating observation or pantry stock change."
+    ],
+    "workflow": "Plan meals and link recipes; record consumption in Food Diary and shopping intent in Groceries."
+  }
+}

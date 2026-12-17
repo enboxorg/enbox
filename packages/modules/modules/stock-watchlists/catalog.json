@@ -1,0 +1,15 @@
+{
+  "category": "Money",
+  "description": "Stocks the user follows, grouped into watchlists, with their reasons, target prices and research.",
+  "captureExamples": [
+    "Add NVDA to my watchlist.",
+    "Track these stocks for me: AAPL, MSFT and TSLA."
+  ],
+  "capture": {
+    "identity": "Match the selected watchlist and the ticker symbol (with exchange when given); company names alone can be ambiguous.",
+    "exclude": [
+      "Interpreting interest or a target price as owned shares."
+    ],
+    "workflow": "Maintain research intent and authored observations; link positions only when ownership is separately established."
+  }
+}

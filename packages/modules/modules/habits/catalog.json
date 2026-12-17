@@ -1,0 +1,14 @@
+{
+  "category": "Plans and tasks",
+  "description": "Repeated routines, schedules/targets, and actual check-ins.",
+  "captureExamples": [
+    "I want to walk every morning."
+  ],
+  "capture": {
+    "identity": "Match the selected recurring practice and check-in date.",
+    "exclude": [
+      "Inferring completion because a recurring task or reminder exists."
+    ],
+    "workflow": "Maintain the habit schedule and record actual check-ins, linking the intended goal."
+  }
+}

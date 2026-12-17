@@ -1,0 +1,14 @@
+{
+  "category": "Money",
+  "description": "Personal policies, providers, covered subjects, supplied coverage details, dates, and claim/document references.",
+  "captureExamples": [
+    "My home insurance renews in March."
+  ],
+  "capture": {
+    "identity": "Match insurer, policy identifier, coverage period and selected policy.",
+    "exclude": [
+      "A warranty or a completed claim settlement without evidence."
+    ],
+    "workflow": "Maintain policy facts, covered subjects and claim progress; link source documents."
+  }
+}

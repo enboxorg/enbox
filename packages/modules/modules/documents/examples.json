@@ -1,0 +1,38 @@
+[
+  {
+    "path": "document",
+    "encoding": "json",
+    "data": {
+      "title": "Consulting Services Agreement",
+      "kind": "contract",
+      "issuer": "Northwind Studio LLC",
+      "counterparties": [
+        "Northwind Studio LLC"
+      ],
+      "referenceNumber": "MSA-2026-014",
+      "effectiveOn": "2026-01-15",
+      "expiresOn": "2027-01-14",
+      "state": "active"
+    }
+  },
+  {
+    "path": "document/amendment",
+    "encoding": "json",
+    "data": {
+      "title": "2027 Term Extension",
+      "kind": "renewal",
+      "effectiveOn": "2027-01-15",
+      "summary": "Extends the services agreement for twelve additional months."
+    }
+  },
+  {
+    "path": "document/editor",
+    "encoding": "json",
+    "data": {}
+  },
+  {
+    "path": "document/viewer",
+    "encoding": "json",
+    "data": {}
+  }
+]

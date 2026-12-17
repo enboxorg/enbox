@@ -1,0 +1,14 @@
+{
+  "category": "Money",
+  "description": "Amounts owed, payees, due dates, recurrence, and payment state.",
+  "captureExamples": [
+    "My electricity bill is due on the 20th."
+  ],
+  "capture": {
+    "identity": "Match the issuer and bill instance or selected record ID.",
+    "exclude": [
+      "A payment already represented as a ledger transaction without a bill obligation."
+    ],
+    "workflow": "Record the obligation, then payment evidence; link actual ledger movements."
+  }
+}
