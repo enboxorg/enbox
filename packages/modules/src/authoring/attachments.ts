@@ -72,6 +72,24 @@ function rebindAction(action: ModuleActionRule, ctx: AttachmentVisitContext): Mo
   return [structuredClone(action)];
 }
 
+function visitAttachmentChild(
+  key: string,
+  child: ModuleRuleSet,
+  path: string,
+  result: ModuleRuleSet,
+  ctx: AttachmentVisitContext,
+): void {
+  const childPath = `${path}/${key}`;
+  if (child.$role === true) {
+    ctx.sourceRoles.add(childPath);
+    if (ctx.options.roleBindings[childPath] === undefined) {
+      throw new TypeError(`attachModuleDefinition: membership '${childPath}' needs an explicit binding.`);
+    }
+    return;
+  }
+  result[key] = visitAttachmentNode(child, childPath, ctx);
+}
+
 function visitAttachmentNode(node: ModuleRuleSet, path: string, ctx: AttachmentVisitContext): ModuleRuleSet {
   const result: ModuleRuleSet = {};
   for (const [key, value] of Object.entries(node)) {
@@ -83,16 +101,7 @@ function visitAttachmentNode(node: ModuleRuleSet, path: string, ctx: AttachmentV
     } else if (key.startsWith('$')) {
       result[key] = structuredClone(value);
     } else {
-      const childPath = `${path}/${key}`;
-      const child = value as ModuleRuleSet;
-      if (child.$role === true) {
-        ctx.sourceRoles.add(childPath);
-        if (ctx.options.roleBindings[childPath] === undefined) {
-          throw new TypeError(`attachModuleDefinition: membership '${childPath}' needs an explicit binding.`);
-        }
-      } else {
-        result[key] = visitAttachmentNode(child, childPath, ctx);
-      }
+      visitAttachmentChild(key, value as ModuleRuleSet, path, result, ctx);
     }
   }
   const name = path.split('/').at(-1)!;
