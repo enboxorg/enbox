@@ -112,6 +112,6 @@ module.exports = [
     },
   },
   {
-    ignores: ["**/*.js", "**/*.cjs", "**/*.mjs"],
+    ignores: ["**/*.js", "**/*.cjs", "**/*.mjs", "**/generated/**"],
   },
 ];

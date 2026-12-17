@@ -1,38 +1,110 @@
-/** Generate the published module artifacts from the per-module source directories. */
+/** Generate TypeScript modules (src/generated/) and packaged JSON/README artifacts (dist/artifacts/) from per-module sources. */
 import { readFile, readdir, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { ESLint } from 'eslint';
-import { format } from 'prettier';
 import ts from 'typescript';
 import { generateModuleCode } from '../../module-codegen/src/codegen.js';
 import { bundleSchema } from '../src/authoring/schema-bundle.js';
 import { sharedSchemas } from '../src/schema-values.js';
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const workspaceRoot = resolve(packageRoot, '../..');
 const sourceRoot = join(packageRoot, 'modules');
 const generatedRoot = join(packageRoot, 'src/generated');
+const artifactsRoot = join(packageRoot, 'dist/artifacts');
 const check = process.argv.includes('--check');
 if (process.argv.slice(2).some(argument => argument !== '--check')) {
   throw new Error('Usage: bun build/generate.mjs [--check]');
 }
 
-const lint = new ESLint({
-  cwd: workspaceRoot,
-  fix: true,
-  overrideConfig: [{ files: ['**/*.ts'], languageOptions: { parserOptions: { project: false } } }],
-});
-
 const json = async path => JSON.parse(await readFile(path, 'utf8'));
+const pascalName = id => id.replace(/(^|-)([a-z])/g, (_, __, char) => char.toUpperCase());
+
+function localPaths(structure, prefix = '') {
+  return Object.entries(structure).flatMap(([key, rule]) => {
+    if (key.startsWith('$')) { return []; }
+    const path = prefix === '' ? key : `${prefix}/${key}`;
+    return [...(rule.$ref === undefined ? [path] : []), ...localPaths(rule, path)];
+  });
+}
+
+function ruleAt(definition, path) {
+  return path.split('/').reduce((rule, segment) => rule[segment], definition.structure);
+}
+
+function deriveCatalog(id, definition, rawCatalog) {
+  const name = rawCatalog.name ?? definition.metadata?.title;
+  const description = rawCatalog.description ?? definition.metadata?.description;
+  const exportName = `${pascalName(id)}Module`;
+  if (typeof name !== 'string' || !name.trim() || typeof description !== 'string' || !description.trim()) {
+    throw new Error(`Module lacks title or description: ${id}`);
+  }
+  if (typeof rawCatalog.category !== 'string' || !rawCatalog.category.trim()) {
+    throw new Error(`Module lacks category: ${id}`);
+  }
+  if (!Array.isArray(rawCatalog.captureExamples) || rawCatalog.captureExamples.length === 0) {
+    throw new Error(`Module lacks captureExamples: ${id}`);
+  }
+  if (typeof rawCatalog.capture?.identity !== 'string' || rawCatalog.capture.identity.length === 0 ||
+      typeof rawCatalog.capture?.workflow !== 'string' || rawCatalog.capture.workflow.length === 0 ||
+      !Array.isArray(rawCatalog.capture?.exclude) || rawCatalog.capture.exclude.length === 0 ||
+      rawCatalog.capture.exclude.some(value => typeof value !== 'string' || value.length === 0)) {
+    throw new Error(`Module lacks a complete semantic capture contract: ${id}`);
+  }
+  const codecsByPath = rawCatalog.codecs ?? {};
+  const records = localPaths(definition.structure).map(path => {
+    const typeName = path.split('/').at(-1);
+    const type = definition.types[typeName];
+    const rule = ruleAt(definition, path);
+    if (!type) {
+      throw new Error(`Definition structure path '${path}' has no matching type '${typeName}': ${id}`);
+    }
+    const schemaName = typeName.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
+    const hasJsonSchema = type.schema !== undefined && (type.dataFormats ?? []).includes('application/json');
+    const codec = codecsByPath[path];
+    return {
+      path,
+      type               : typeName,
+      dataFormats        : type.dataFormats,
+      encryptionRequired : type.encryptionRequired ?? false,
+      ...(type.schema === undefined ? {} : { schema: type.schema }),
+      ...(hasJsonSchema ? { schemaFile: `schemas/${schemaName}.json` } : {}),
+      role               : rule.$role ?? false,
+      immutable          : rule.$immutable ?? false,
+      singleton          : rule.$recordLimit?.max === 1,
+      ...(codec === undefined ? {} : { codec }),
+    };
+  });
+  for (const path of Object.keys(codecsByPath)) {
+    if (!records.some(record => record.path === path)) {
+      throw new Error(`Codec override references unknown path '${path}': ${id}`);
+    }
+  }
+  return {
+    id,
+    name,
+    category        : rawCatalog.category,
+    description,
+    moduleUri       : definition.module,
+    exportName,
+    status          : 'experimental',
+    definitionFile  : 'definition.json',
+    examplesFile    : 'examples.json',
+    captureExamples : rawCatalog.captureExamples,
+    dependencies    : definition.uses ?? {},
+    records,
+    capture         : rawCatalog.capture,
+    ...(rawCatalog.notes?.length ? { notes: rawCatalog.notes } : {}),
+  };
+}
+
 const directories = (await readdir(sourceRoot, { withFileTypes: true }))
   .filter(entry => entry.isDirectory())
   .map(entry => entry.name)
   .sort();
 const inputs = new Map();
-const expected = new Map();
+const generatedOutputs = new Map();
 for (const id of directories) {
   if (!/^[a-z][a-z0-9-]*$/.test(id)) {
     throw new Error(`Invalid module directory name: ${id}`);
@@ -40,26 +112,24 @@ for (const id of directories) {
   const directory = join(sourceRoot, id);
   const authored = await import(pathToFileURL(join(directory, 'source/definition.ts')).href);
   const definition = authored.definition;
-  const catalog = await json(join(directory, 'catalog.json'));
+  const rawCatalog = await json(join(directory, 'catalog.json'));
+  const catalog = deriveCatalog(id, definition, rawCatalog);
   const examples = await json(join(directory, 'examples.json'));
-  if (catalog.id !== id || catalog.moduleUri !== definition.module || !/^[A-Z][A-Za-z0-9]*Module$/.test(catalog.exportName)) {
-    throw new Error(`Module metadata does not identify its definition: ${id}`);
-  }
-  if (JSON.stringify(catalog.dependencies) !== JSON.stringify(definition.uses ?? {})) {
-    throw new Error(`Module metadata has different dependencies: ${id}`);
-  }
-  if (typeof catalog.capture?.identity !== 'string' || catalog.capture.identity.length === 0 ||
-      typeof catalog.capture?.workflow !== 'string' || catalog.capture.workflow.length === 0 ||
-      !Array.isArray(catalog.capture?.exclude) || catalog.capture.exclude.length === 0 ||
-      catalog.capture.exclude.some(value => typeof value !== 'string' || value.length === 0)) {
-    throw new Error(`Module lacks a complete semantic capture contract: ${id}`);
-  }
   if (inputs.has(definition.module)) {
     throw new Error(`Duplicate module URI: ${definition.module}`);
   }
-  expected.set(join(directory, 'definition.json'), JSON.stringify(definition, null, 2) + '\n');
-  inputs.set(definition.module, { id, directory, definition, catalog, examples, schemaSources: authored.schemas,
-    name: catalog.exportName.slice(0, -'Module'.length) });
+  generatedOutputs.set(join(artifactsRoot, id, 'definition.json'), JSON.stringify(definition, null, 2) + '\n');
+  generatedOutputs.set(join(artifactsRoot, id, 'catalog.json'), JSON.stringify(catalog, null, 2) + '\n');
+  generatedOutputs.set(join(artifactsRoot, id, 'examples.json'), JSON.stringify(examples, null, 2) + '\n');
+  inputs.set(definition.module, {
+    id,
+    directory,
+    definition,
+    catalog,
+    examples,
+    schemaSources : authored.schemas,
+    name          : pascalName(id),
+  });
 }
 
 async function codeWithSchemas(input, schemas) {
@@ -87,24 +157,12 @@ function dependenciesFor(input, ancestors = new Set()) {
       throw new Error(`Missing provider '${uri}' required by '${input.id}'.`);
     }
     return [alias, {
-      definition: provider.definition,
-      importPath: `./${provider.id}.js`,
-      exportName: provider.catalog.exportName,
-      dependencies: dependenciesFor(provider, next),
+      definition   : provider.definition,
+      importPath   : `./${provider.id}.js`,
+      exportName   : provider.catalog.exportName,
+      dependencies : dependenciesFor(provider, next),
     }];
   }));
-}
-
-function localPaths(structure, prefix = '') {
-  return Object.entries(structure).flatMap(([key, rule]) => {
-    if (key.startsWith('$')) { return []; }
-    const path = prefix === '' ? key : `${prefix}/${key}`;
-    return [...(rule.$ref === undefined ? [path] : []), ...localPaths(rule, path)];
-  });
-}
-
-function ruleAt(definition, path) {
-  return path.split('/').reduce((rule, segment) => rule[segment], definition.structure);
 }
 
 function codecOverrides(source, catalog, name) {
@@ -144,7 +202,7 @@ function actionDescription(action) {
   return `${actor}: ${action.can.join(', ')}`;
 }
 
-async function typescript(source, filePath) {
+function normalizeInterfaces(source, filePath) {
   // DTOs use type aliases in this package. Transform generated interfaces with
   // the TypeScript AST, preserving their complete structural type contracts.
   const syntaxTree = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -164,32 +222,7 @@ async function typescript(source, filePath) {
   for (const replacement of replacements.reverse()) {
     source = source.slice(0, replacement.start) + replacement.text + source.slice(replacement.end);
   }
-  source = source.replace(
-    "import { defineModule, recordCodecs, type RecordValidator } from '@enbox/api';",
-    "import type { RecordValidator } from '@enbox/api';\nimport { defineModule, recordCodecs } from '@enbox/api';",
-  );
-  const imports = [...source.matchAll(/^import .*;$/gm)].map(match => match[0]);
-  source = source.replace(/^import .*;\n?/gm, '');
-  const key = statement => {
-    const members = statement.match(/\{([^}]+)\}/)?.[1].split(',').map(member => member.trim()) ?? [];
-    const syntax = members.length === 1 ? 2 : members.length > 1 ? 3 : 1;
-    return [statement.startsWith('import type ') ? 0 : 1, syntax, (members[0]?.split(/\s+as\s+/).at(-1) ?? statement).toLowerCase()];
-  };
-  imports.sort((left, right) => {
-    const a = key(left), b = key(right);
-    return a[0] - b[0] || a[1] - b[1] || a[2].localeCompare(b[2]);
-  });
-  source = imports.filter(value => value.startsWith('import type ')).join('\n') + '\n\n' +
-    imports.filter(value => !value.startsWith('import type ')).join('\n') + '\n\n' + source;
-  // Keep the generated validator on one line, as required by its type-contract
-  // directive. Format and lint the readable types, definitions, and metadata.
-  const protectedSource = source.replace('// @ts-expect-error -- Ajv emits', '// prettier-ignore\n// @ts-expect-error -- Ajv emits');
-  const formatted = await format(protectedSource, { parser: 'typescript', singleQuote: true, printWidth: 140, tabWidth: 2, trailingComma: 'all' });
-  const [result] = await lint.lintText(formatted, { filePath });
-  if (result.errorCount !== 0) {
-    throw new Error(`${filePath}: ${result.messages.map(message => `${message.line}: ${message.message}`).join('\n')}`);
-  }
-  return result.output ?? formatted;
+  return `/* eslint-disable */\n${source}`;
 }
 
 const catalogImports = [];
@@ -202,34 +235,20 @@ const index = [];
 for (const input of inputs.values()) {
   const { id, directory, definition, catalog, examples, name } = input;
   const paths = localPaths(definition.structure).sort();
-  const described = catalog.records.map(record => record.path).sort();
   const illustrated = examples.map(example => example.path).sort();
-  if (JSON.stringify(paths) !== JSON.stringify(described) || JSON.stringify(paths) !== JSON.stringify(illustrated)) {
-    throw new Error(`Definition, catalog, and examples have different paths: ${id}`);
+  if (JSON.stringify(paths) !== JSON.stringify(illustrated)) {
+    throw new Error(`Definition and examples have different paths: ${id}`);
   }
   const schemas = {};
   for (const record of catalog.records) {
-    const type = definition.types[record.type];
-    const rule = ruleAt(definition, record.path);
-    if (record.type !== record.path.split('/').at(-1) ||
-        record.encryptionRequired !== (type.encryptionRequired ?? false) ||
-        record.role !== (rule.$role ?? false) || record.immutable !== (rule.$immutable ?? false) ||
-        record.singleton !== (rule.$recordLimit?.max === 1) ||
-        JSON.stringify(record.dataFormats) !== JSON.stringify(type.dataFormats) || record.schema !== type.schema) {
-      throw new Error(`Record metadata disagrees with the definition: ${id}/${record.path}`);
-    }
     if (record.schemaFile !== undefined) {
-      const schemaName = record.type.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
-      if (record.schemaFile !== `schemas/${schemaName}.json`) {
-        throw new Error(`Unexpected schema path: ${id}/${record.schemaFile}`);
-      }
       const source = input.schemaSources?.[record.type] ?? await json(join(directory, 'source', record.schemaFile));
       const schema = bundleSchema(source, sharedSchemas, { definitionPrefix: record.type });
       if (schema.$id !== record.schema || definition.types[record.type].schema !== schema.$id) {
         throw new Error(`Mismatched schema identity: ${id}/${record.path}`);
       }
       schemas[record.type] = schema;
-      expected.set(join(directory, record.schemaFile), JSON.stringify(schema, null, 2) + '\n');
+      generatedOutputs.set(join(artifactsRoot, id, record.schemaFile), JSON.stringify(schema, null, 2) + '\n');
     }
   }
   input.schemas = schemas;
@@ -237,17 +256,22 @@ for (const input of inputs.values()) {
   // public records. Keep those codecs while still publishing its exact schemas.
   const code = id === 'profile'
     ? `import type { ModuleDefinition } from '@enbox/dwn-sdk-js';
-       import { defineModule } from '@enbox/api';
-       import { ProfileCodecs } from '../profile-codecs.js';
-       export { ProfileCodecs };
-       export type { ProfileData, LinkData, AvatarData, HeroData } from '../profile-codecs.js';
-       export const ProfileDefinition = ${JSON.stringify(definition)} as const satisfies ModuleDefinition;
-       export const ProfileModule = defineModule({ definition: ProfileDefinition, codecs: ProfileCodecs });`
+import { defineModule } from '@enbox/api';
+import { ProfileCodecs } from '../profile-codecs.js';
+export { ProfileCodecs };
+export type { ProfileData, LinkData, AvatarData, HeroData } from '../profile-codecs.js';
+export const ProfileDefinition = ${JSON.stringify(definition)} as const satisfies ModuleDefinition;
+export const ProfileModule = defineModule({ definition: ProfileDefinition, codecs: ProfileCodecs });`
     : (await codeWithSchemas(input, schemas)).code;
   const records = catalog.records.map(({ schema, schemaFile, ...record }) => {
     const rule = ruleAt(definition, record.path);
-    return { ...record, ...(schema === undefined ? {} : { schemaUri: schema }),
-      squashable: rule.$squash ?? false, maxBytes: rule.$size?.max, actions: rule.$actions ?? [] };
+    return {
+      ...record,
+      ...(schema === undefined ? {} : { schemaUri: schema }),
+      squashable : rule.$squash ?? false,
+      maxBytes   : rule.$size?.max,
+      actions    : rule.$actions ?? [],
+    };
   });
   const metadata = {
     id, name: catalog.name, category: catalog.category, description: catalog.description,
@@ -261,9 +285,7 @@ for (const input of inputs.values()) {
   source += records.map(record => `{ ...${JSON.stringify(record)}, ${schemas[record.type] === undefined ? '' : `schema: ${name}Schemas[${JSON.stringify(record.type)}],`} }`).join(',\n');
   source += `\n],\nexamples: ${JSON.stringify(examples, null, 2)}\n};\n`;
   const generatedPath = join(generatedRoot, `${id}.ts`);
-  expected.set(generatedPath, await typescript(source, generatedPath));
-  const wrapper = `/** ${catalog.name}: complete definitions, codecs, schemas, and discovery metadata. */\nexport * from './generated/${id}.js';\n`;
-  expected.set(join(packageRoot, 'src', `${id}.ts`), wrapper);
+  generatedOutputs.set(generatedPath, normalizeInterfaces(source, generatedPath));
   catalogImports.push(`import { ${name}Catalog } from './${id}.js';`);
   catalogNames.push(`${name}Catalog`);
   moduleImports.push(`import { ${name}Module } from './${id}.js';`);
@@ -275,8 +297,10 @@ for (const input of inputs.values()) {
     const typeNames = Object.keys(definition.types).map(type => type.replace(/[-_](\w)/g, (_, char) => char.toUpperCase()).replace(/^\w/, char => char.toUpperCase()) + 'Data');
     rootExports.push(`export type { ${typeNames.map(type => `${type} as ${name}${type}`).join(', ')} } from './${id}.js';`);
   }
-  index.push({ id, name: catalog.name, category: catalog.category, moduleUri: definition.module,
-    definition: `${id}/definition.json`, catalog: `${id}/catalog.json`, examples: `${id}/examples.json` });
+  index.push({
+    id, name: catalog.name, category: catalog.category, moduleUri: definition.module,
+    definition: `${id}/definition.json`, catalog: `${id}/catalog.json`, examples: `${id}/examples.json`,
+  });
 
   const rows = catalog.records.map(record => `| \`${record.path}\` | ${record.schemaFile ? `[JSON Schema](${record.schemaFile})` : record.codec?.kind ?? record.dataFormats.join(', ')} | ${record.encryptionRequired ? 'Encrypted' : 'Plaintext'} | ${record.role ? 'Membership' : record.immutable ? 'Immutable' : 'Mutable'} |`);
   const actionRows = records.map(record => `| \`${record.path}\` | ${record.actions.length === 0 ? 'Owner only' : record.actions.map(actionDescription).join('<br>')} |`);
@@ -293,7 +317,7 @@ for (const input of inputs.values()) {
     `Module URI: \`${definition.module}\`\n\n` +
     `Import \`${name}Module\`, \`${name}Definition\`, \`${name}Codecs\`, and \`${name}Schemas\` from \`@enbox/modules/${id}\`. ` +
     `\`${name}Catalog\` includes the actual writable paths, bundled schemas, and examples.\n\n` +
-    `## Artifacts\n\n- [Complete raw definition](definition.json)\n- [Authoring source](source/definition.ts)\n- [Directory metadata](catalog.json)\n- [Complete record examples](examples.json)\n\n` +
+    `## Artifacts\n\n- [Complete raw definition](definition.json)\n- [Directory metadata](catalog.json)\n- [Complete record examples](examples.json)\n\n` +
     `| Path | Representation | Data policy | Record policy |\n| --- | --- | --- | --- |\n${rows.join('\n')}\n\n` +
     `## Dependencies and ownership\n\n${providerLines.length ? providerLines.join('\n') + '\n\nOnly concrete local child paths are writable through this module; attachment aliases remain owned by their providers.\n' : 'This module has no structural module dependencies. Payload links retain their targets\' ownership and permissions.\n'}\n` +
     `The definition's \`published\` flag describes definition discovery. Record access is governed by the definition's explicit actions. ` +
@@ -315,20 +339,20 @@ for (const input of inputs.values()) {
     (id === 'profile'
       ? 'Profile retains the public definition and plain JSON/blob codecs shipped in @enbox/modules@0.2.124. The JSON Schemas describe the released fields; the codecs preserve existing records with extension fields. '
       : 'The JSON codecs validate on encode and decode. ') +
-    'Examples are illustrative data; imported claims remain subject to their original provenance. ' +
-    `See the [package guide](../../README.md) for shared reference, money, source, and access semantics.\n`;
-  expected.set(join(directory, 'README.md'), readme);
+    'Examples are illustrative data; imported claims remain subject to their original provenance.\n';
+  generatedOutputs.set(join(artifactsRoot, id, 'README.md'), readme);
 }
 
-const generatedCatalog = `import type { TypedModule } from '@enbox/api';\nimport type { ModuleCatalogEntry } from '../catalog-types.js';\n\n` +
+const generatedCatalog = `/* eslint-disable */\nimport type { TypedModule } from '@enbox/api';\nimport type { ModuleCatalogEntry } from '../catalog-types.js';\n\n` +
   [...catalogImports, ...moduleImports].join('\n') + '\n\n' +
   `export const moduleCatalog: readonly ModuleCatalogEntry[] = Object.freeze([${catalogNames.join(', ')}]);\n` +
   `export const standardModules: readonly TypedModule[] = Object.freeze([${moduleNames.join(', ')}]);\n`;
-expected.set(join(generatedRoot, 'catalog.ts'), await typescript(generatedCatalog, join(generatedRoot, 'catalog.ts')));
-const rootSource = `/** Complete standard DWN modules. Prefer subpath imports when using a small subset. */\n` +
-  rootExports.join('\n') + `\nexport * from './catalog-types.js';\nexport * from './catalog.js';\nexport * from './profile-reader.js';\n`;
-expected.set(join(packageRoot, 'src/index.ts'), await typescript(rootSource, join(packageRoot, 'src/index.ts')));
-expected.set(join(sourceRoot, 'index.json'), JSON.stringify({ modules: index }, null, 2) + '\n');
+generatedOutputs.set(join(generatedRoot, 'catalog.ts'), generatedCatalog);
+
+const rootSource = `/* eslint-disable */\n/** Complete standard DWN modules. Prefer subpath imports when using a small subset. */\n` +
+  rootExports.join('\n') + `\nexport * from '../catalog-types.js';\nexport * from '../catalog.js';\nexport * from '../profile-reader.js';\n`;
+generatedOutputs.set(join(generatedRoot, 'index.ts'), rootSource);
+generatedOutputs.set(join(artifactsRoot, 'index.json'), JSON.stringify({ modules: index }, null, 2) + '\n');
 
 const readmePath = join(packageRoot, 'README.md');
 const guide = await readFile(readmePath, 'utf8');
@@ -338,26 +362,23 @@ const sections = new Map();
 for (const { id, catalog } of inputs.values()) {
   if (!sections.has(catalog.category)) { sections.set(catalog.category, []); }
   const paths = role => catalog.records.filter(record => record.role === role).map(record => `\`${record.path}\``).join(', ');
-  sections.get(catalog.category).push(`| [${catalog.name}](modules/${id}/README.md) | \`@enbox/modules/${id}\` | ${paths(false)} | ${paths(true)} |`);
+  sections.get(catalog.category).push(`| [${catalog.name}](modules/${id}/source/definition.ts) | \`@enbox/modules/${id}\` | ${paths(false)} | ${paths(true)} |`);
 }
 const tables = [...sections.keys()].sort().map(category =>
   `### ${category}\n\n| Module | Import subpath | Records | Roles |\n| --- | --- | --- | --- |\n${sections.get(category).join('\n')}`);
-expected.set(readmePath, guide.replace(catalogueSection, `<!-- module-library:start -->\n\n${tables.join('\n\n')}\n\n<!-- module-library:end -->`));
+const expectedReadme = guide.replace(catalogueSection, `<!-- module-library:start -->\n\n${tables.join('\n\n')}\n\n<!-- module-library:end -->`);
 
-const stale = [];
-for (const [path, content] of expected) {
-  if (check) {
-    const current = await readFile(path, 'utf8').catch(error => {
-      if (error.code === 'ENOENT') { return undefined; }
-      throw error;
-    });
-    if (current !== content) { stale.push(path); }
-  } else {
+if (check) {
+  if (guide !== expectedReadme) {
+    throw new Error('packages/modules/README.md module library table is stale. Run bun run generate in packages/modules.');
+  }
+} else {
+  for (const [path, content] of generatedOutputs) {
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, content);
   }
+  if (guide !== expectedReadme) {
+    await writeFile(readmePath, expectedReadme);
+  }
 }
-if (stale.length !== 0) {
-  throw new Error(`Generated module artifacts are stale:\n${stale.join('\n')}\nRun bun run generate in packages/modules.`);
-}
-console.log(`${check ? 'Checked' : 'Generated'} ${inputs.size} complete modules and their individual artifacts.`);
+console.log(`${check ? 'Checked' : 'Generated'} ${inputs.size} complete modules and their build artifacts.`);

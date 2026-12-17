@@ -1,7 +1,7 @@
-import type { EventData } from '../events.js';
+import type { EventData } from '../generated/events.js';
 import type { InterchangeProperty } from './properties.js';
 
-import { EventsCodecs } from '../events.js';
+import { EventsCodecs } from '../generated/events.js';
 import {
   externalField,
   onlyKeys,
@@ -29,6 +29,46 @@ function instant(value: string): string {
   return value;
 }
 
+function applyEventDate(event: EventData, property: InterchangeProperty, start: boolean): void {
+  if (property[2] === 'date') {
+    event[start ? 'startsOn' : 'endsOn'] = stringValue(property, 'date');
+  } else {
+    event[start ? 'startsAt' : 'endsAt'] = instant(stringValue(property, 'date-time'));
+  }
+}
+
+function applyEventProperty(event: EventData, property: InterchangeProperty): string | undefined {
+  const [name, params] = property;
+  onlyKeys(params, []);
+  switch (name) {
+    case 'summary':
+    case 'uid':
+      return undefined;
+    case 'dtstamp':
+      return instant(stringValue(property, 'date-time'));
+    case 'description':
+      event.description = stringValue(property, 'text');
+      return undefined;
+    case 'location':
+      event.location = stringValue(property, 'text');
+      return undefined;
+    case 'dtstart':
+    case 'dtend':
+      applyEventDate(event, property, name === 'dtstart');
+      return undefined;
+    default:
+      unsupported(`unsupported VEVENT property '${name}'`);
+  }
+}
+
+function assertValidEventRange(event: EventData): void {
+  const invalidAt = event.startsAt !== undefined && event.endsAt !== undefined && event.endsAt <= event.startsAt;
+  const invalidOn = event.startsOn !== undefined && event.endsOn !== undefined && event.endsOn <= event.startsOn;
+  if (invalidAt || invalidOn) {
+    unsupported('DTEND must be strictly later than DTSTART');
+  }
+}
+
 function readEvent(component: unknown): EventInterchange {
   if (
     !Array.isArray(component) ||
@@ -45,44 +85,15 @@ function readEvent(component: unknown): EventInterchange {
   const uid = requiredText(props, 'uid');
   let dtstamp: string | undefined;
   for (const property of props) {
-    const [name, params, type] = property;
-    onlyKeys(params, []);
-    switch (name) {
-      case 'summary':
-      case 'uid':
-        break;
-      case 'dtstamp':
-        dtstamp = instant(stringValue(property, 'date-time'));
-        break;
-      case 'description':
-        event.description = stringValue(property, 'text');
-        break;
-      case 'location':
-        event.location = stringValue(property, 'text');
-        break;
-      case 'dtstart':
-      case 'dtend': {
-        const start = name === 'dtstart';
-        if (type === 'date') {
-          event[start ? 'startsOn' : 'endsOn'] = stringValue(property, 'date');
-        } else {
-          event[start ? 'startsAt' : 'endsAt'] = instant(stringValue(property, 'date-time'));
-        }
-        break;
-      }
-      default:
-        unsupported(`unsupported VEVENT property '${name}'`);
+    const parsedStamp = applyEventProperty(event, property);
+    if (parsedStamp !== undefined) {
+      dtstamp = parsedStamp;
     }
   }
   if (dtstamp === undefined) {
     unsupported('missing DTSTAMP');
   }
-  if (
-    (event.startsAt !== undefined && event.endsAt !== undefined && event.endsAt <= event.startsAt) ||
-    (event.startsOn !== undefined && event.endsOn !== undefined && event.endsOn <= event.startsOn)
-  ) {
-    unsupported('DTEND must be strictly later than DTSTART');
-  }
+  assertValidEventRange(event);
   event.calendarUid = uid;
   event.calendarDtstamp = dtstamp;
   return { event, uid, dtstamp };

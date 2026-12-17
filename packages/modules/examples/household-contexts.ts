@@ -1,7 +1,7 @@
 import type { Enbox } from '@enbox/api';
 
 import { defineApplicationManifest } from '@enbox/api';
-import { GroceriesModule } from '../src/groceries.js';
+import { GroceriesModule } from '../src/generated/groceries.js';
 import { householdApplication } from './household.js';
 import { bindContexts, defineContextModule } from '@enbox/contexts';
 

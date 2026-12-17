@@ -72,10 +72,11 @@ describe('standard module catalog', () => {
   for (const entry of moduleCatalog) {
     describe(entry.name, () => {
       it('matches individual definitions, schemas, examples, and resolved local paths', async () => {
-        const base = new URL(`../modules/${entry.id}/`, import.meta.url);
-        const definition = JSON.parse(await readFile(new URL('definition.json', base), 'utf8'));
-        const authored = await import(new URL('source/definition.ts', base).href);
-        const examples = JSON.parse(await readFile(new URL('examples.json', base), 'utf8'));
+        const sourceBase = new URL(`../modules/${entry.id}/`, import.meta.url);
+        const artifactBase = new URL(`../dist/artifacts/${entry.id}/`, import.meta.url);
+        const definition = JSON.parse(await readFile(new URL('definition.json', artifactBase), 'utf8'));
+        const authored = await import(new URL('source/definition.ts', sourceBase).href);
+        const examples = JSON.parse(await readFile(new URL('examples.json', sourceBase), 'utf8'));
         const module = moduleFor(entry);
         expect(module.definition).toEqual(definition);
         expect(definition).toEqual(authored.definition);
@@ -85,7 +86,7 @@ describe('standard module catalog', () => {
         expect(definition.metadata?.title?.trim().length).toBeGreaterThan(0);
         expect(definition.metadata?.description?.trim().length).toBeGreaterThan(0);
         expect(definition.metadata?.agentGuidance?.trim().length).toBeGreaterThan(0);
-        const catalog = JSON.parse(await readFile(new URL('catalog.json', base), 'utf8'));
+        const catalog = JSON.parse(await readFile(new URL('catalog.json', sourceBase), 'utf8'));
         expect(entry.capture).toEqual(catalog.capture);
         expect(entry.capture.identity.length).toBeGreaterThan(0);
         expect(entry.capture.exclude.length).toBeGreaterThan(0);
@@ -101,7 +102,7 @@ describe('standard module catalog', () => {
           expect(definition.types[record.type].encryptionRequired ?? false).toBe(record.encryptionRequired);
           if (record.schema !== undefined) {
             const schemaName = record.type.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
-            const schema = JSON.parse(await readFile(new URL(`schemas/${schemaName}.json`, base), 'utf8'));
+            const schema = JSON.parse(await readFile(new URL(`schemas/${schemaName}.json`, artifactBase), 'utf8'));
             expect(record.schema).toEqual(schema);
             expect(record.schemaUri).toBe(schema.$id);
             expect(definition.types[record.type].schema).toBe(schema.$id);

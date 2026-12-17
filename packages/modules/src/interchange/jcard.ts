@@ -1,7 +1,7 @@
 import type { InterchangeProperty } from './properties.js';
-import type { ContactData, EndpointData } from '../contacts.js';
+import type { ContactData, EndpointData } from '../generated/contacts.js';
 
-import { ContactsCodecs } from '../contacts.js';
+import { ContactsCodecs } from '../generated/contacts.js';
 import {
   externalField,
   onlyKeys,
@@ -123,12 +123,8 @@ export async function importJCard(value: unknown): Promise<ContactInterchange> {
   return result;
 }
 
-/** Encode the supported contact fields and selected child endpoints as one jCard. */
-export async function exportJCard({ contact, endpoints: children, uid: suppliedUid }: ContactInterchange): Promise<JCard> {
-  onlyKeys(contact, ['displayName', 'familyName', 'givenNames', 'organization', 'birthday', 'notes', 'vcardUid']);
-  const uid = externalField('UID', contact.vcardUid, suppliedUid);
-  await ContactsCodecs.contact.encode(contact);
-  const props = [textProperty('version', '4.0'), textProperty('fn', contact.displayName)];
+function encodeContactProperties(contact: ContactInterchange['contact'], uid: string | undefined): InterchangeProperty[] {
+  const props: InterchangeProperty[] = [textProperty('version', '4.0'), textProperty('fn', contact.displayName)];
   if (uid !== undefined) {
     props.push(['uid', {}, 'uri', uid]);
   }
@@ -145,22 +141,35 @@ export async function exportJCard({ contact, endpoints: children, uid: suppliedU
   if (contact.notes !== undefined) {
     props.push(textProperty('note', contact.notes));
   }
+  return props;
+}
+
+async function encodeEndpointProperty(child: ContactInterchange['endpoints'][number]): Promise<InterchangeProperty> {
+  onlyKeys(child, ['kind', 'value', 'label', 'preferred']);
+  await ContactsCodecs.endpoint.encode(child);
+  if (!Object.hasOwn(addressTypes, child.kind)) {
+    unsupported(`endpoint kind '${child.kind}'`);
+  }
+  const name = addressTypes[child.kind as keyof typeof addressTypes];
+  const type = name === 'url' || (name === 'tel' && /^tel:/i.test(child.value)) ? 'uri' : 'text';
+  const params: Record<string, string> = {};
+  if (child.preferred) {
+    params.pref = '1';
+  }
+  if (child.label !== undefined) {
+    params.type = child.label;
+  }
+  return [name, params, type, child.value];
+}
+
+/** Encode the supported contact fields and selected child endpoints as one jCard. */
+export async function exportJCard({ contact, endpoints: children, uid: suppliedUid }: ContactInterchange): Promise<JCard> {
+  onlyKeys(contact, ['displayName', 'familyName', 'givenNames', 'organization', 'birthday', 'notes', 'vcardUid']);
+  const uid = externalField('UID', contact.vcardUid, suppliedUid);
+  await ContactsCodecs.contact.encode(contact);
+  const props = encodeContactProperties(contact, uid);
   for (const child of children) {
-    onlyKeys(child, ['kind', 'value', 'label', 'preferred']);
-    await ContactsCodecs.endpoint.encode(child);
-    if (!Object.hasOwn(addressTypes, child.kind)) {
-      unsupported(`endpoint kind '${child.kind}'`);
-    }
-    const name = addressTypes[child.kind as keyof typeof addressTypes];
-    const type = name === 'url' || (name === 'tel' && /^tel:/i.test(child.value)) ? 'uri' : 'text';
-    const params: Record<string, string> = {};
-    if (child.preferred) {
-      params.pref = '1';
-    }
-    if (child.label !== undefined) {
-      params.type = child.label;
-    }
-    props.push([name, params, type, child.value]);
+    props.push(await encodeEndpointProperty(child));
   }
   const card: JCard = ['vcard', props];
   await importJCard(card);

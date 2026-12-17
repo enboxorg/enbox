@@ -4,7 +4,7 @@ import { createEnboxTestContext } from '@enbox/api/testing';
 import { defineApplicationManifest } from '@enbox/api';
 import { describe, expect, it } from 'bun:test';
 
-import { MediaLibraryCodecs, MediaLibraryModule } from '../src/media-library.js';
+import { MediaLibraryCodecs, MediaLibraryModule } from '../src/generated/media-library.js';
 
 describe('one personal media library', () => {
   it('distinguishes saved works and series and validates their specialized metadata', async () => {

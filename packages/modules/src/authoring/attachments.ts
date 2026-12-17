@@ -43,6 +43,66 @@ export function addModuleAttachment(options: Omit<AttachModuleDefinitionOptions,
   return buildAttachment({ ...options, module: options.source.module }, true);
 }
 
+type AttachmentVisitContext = {
+  options: AttachModuleDefinitionOptions;
+  types: Record<string, ModuleType>;
+  boundRoles: Set<string>;
+  sourceRoles: Set<string>;
+};
+
+function rebindAction(action: ModuleActionRule, ctx: AttachmentVisitContext): ModuleActionRule[] {
+  const { options, boundRoles } = ctx;
+  if (action.role !== undefined && !action.role.includes(':')) {
+    const targets = options.roleBindings[action.role];
+    if (targets === undefined || targets.length === 0) {
+      throw new TypeError(`attachModuleDefinition: source role '${action.role}' needs an explicit binding.`);
+    }
+    boundRoles.add(action.role);
+    return targets.map((role): ModuleActionRule => {
+      assertModulePath(role);
+      return { ...structuredClone(action), role: `${options.alias}:${role}` };
+    });
+  }
+  if (action.of !== undefined && !action.of.includes(':')) {
+    if (action.of !== options.root && !action.of.startsWith(`${options.root}/`)) {
+      throw new TypeError(`attachModuleDefinition: actor '${action.of}' lies outside the selected subtree.`);
+    }
+    return [{ ...structuredClone(action), of: `${options.attachment}/${action.of}` }];
+  }
+  return [structuredClone(action)];
+}
+
+function visitAttachmentNode(node: ModuleRuleSet, path: string, ctx: AttachmentVisitContext): ModuleRuleSet {
+  const result: ModuleRuleSet = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (key === '$ref') {
+      throw new TypeError('attachModuleDefinition: source subtree must contain concrete records only.');
+    }
+    if (key === '$actions') {
+      result.$actions = ((value as ModuleActionRule[]) ?? []).flatMap((action): ModuleActionRule[] => rebindAction(action, ctx));
+    } else if (key.startsWith('$')) {
+      result[key] = structuredClone(value);
+    } else {
+      const childPath = `${path}/${key}`;
+      const child = value as ModuleRuleSet;
+      if (child.$role === true) {
+        ctx.sourceRoles.add(childPath);
+        if (ctx.options.roleBindings[childPath] === undefined) {
+          throw new TypeError(`attachModuleDefinition: membership '${childPath}' needs an explicit binding.`);
+        }
+      } else {
+        result[key] = visitAttachmentNode(child, childPath, ctx);
+      }
+    }
+  }
+  const name = path.split('/').at(-1)!;
+  if (ctx.options.source.types[name] === undefined) {
+    throw new TypeError(`attachModuleDefinition: missing type '${name}'.`);
+  }
+  ctx.types[name] = structuredClone(ctx.options.source.types[name]);
+  return result;
+}
+
 function buildAttachment(options: AttachModuleDefinitionOptions, includeSource: boolean): ModuleDefinition {
   const { source, provider, root, alias, attachment, parentPath } = options;
   assertModulePath(root);
@@ -63,64 +123,12 @@ function buildAttachment(options: AttachModuleDefinitionOptions, includeSource: 
     throw new TypeError('attachModuleDefinition: provider alias or URI conflicts with a source dependency.');
   }
   uses[alias] = provider.module;
-  const types: Record<string, ModuleType> = {};
-  const boundRoles = new Set<string>();
-  const sourceRoles = new Set<string>();
-  const rebind = (actions: ModuleActionRule[] = []): ModuleActionRule[] =>
-    actions.flatMap((action): ModuleActionRule[] => {
-      if (action.role !== undefined && !action.role.includes(':')) {
-        const targets = options.roleBindings[action.role];
-        if (targets === undefined || targets.length === 0) {
-          throw new TypeError(`attachModuleDefinition: source role '${action.role}' needs an explicit binding.`);
-        }
-        boundRoles.add(action.role);
-        return targets.map((role): ModuleActionRule => {
-          assertModulePath(role);
-          return { ...structuredClone(action), role: `${alias}:${role}` };
-        });
-      }
-      if (action.of !== undefined && !action.of.includes(':')) {
-        if (action.of !== root && !action.of.startsWith(`${root}/`)) {
-          throw new TypeError(`attachModuleDefinition: actor '${action.of}' lies outside the selected subtree.`);
-        }
-        return [{ ...structuredClone(action), of: `${attachment}/${action.of}` }];
-      }
-      return [structuredClone(action)];
-    });
-  const visit = (node: ModuleRuleSet, path: string): ModuleRuleSet => {
-    const result: ModuleRuleSet = {};
-    for (const [key, value] of Object.entries(node)) {
-      if (key === '$ref') {
-        throw new TypeError('attachModuleDefinition: source subtree must contain concrete records only.');
-      }
-      if (key === '$actions') {
-        result.$actions = rebind(value as ModuleActionRule[]);
-      } else if (key.startsWith('$')) {
-        result[key] = structuredClone(value);
-      } else {
-        const child = value as ModuleRuleSet;
-        if (child.$role === true) {
-          sourceRoles.add(`${path}/${key}`);
-          if (options.roleBindings[`${path}/${key}`] === undefined) {
-            throw new TypeError(`attachModuleDefinition: membership '${path}/${key}' needs an explicit binding.`);
-          }
-        } else {
-          result[key] = visit(child, `${path}/${key}`);
-        }
-      }
-    }
-    const name = path.split('/').at(-1)!;
-    if (source.types[name] === undefined) {
-      throw new TypeError(`attachModuleDefinition: missing type '${name}'.`);
-    }
-    types[name] = structuredClone(source.types[name]);
-    return result;
-  };
-  const subtree = visit(sourceRoot, root);
+  const ctx: AttachmentVisitContext = { options, types: {}, boundRoles: new Set(), sourceRoles: new Set() };
+  const subtree = visitAttachmentNode(sourceRoot, root, ctx);
   subtree.$actions = structuredClone([...options.rootActions]);
   for (const role of Object.keys(options.roleBindings)) {
     assertRoleReference(role);
-    if (!sourceRoles.has(role) || !boundRoles.has(role)) {
+    if (!ctx.sourceRoles.has(role) || !ctx.boundRoles.has(role)) {
       throw new TypeError(`attachModuleDefinition: unused or unknown source role '${role}'.`);
     }
   }
@@ -130,7 +138,7 @@ function buildAttachment(options: AttachModuleDefinitionOptions, includeSource: 
     published : includeSource ? source.published : true,
     ...(metadata === undefined ? {} : { metadata: structuredClone(metadata) }),
     uses,
-    types     : includeSource ? structuredClone(source.types) : types,
+    types     : includeSource ? structuredClone(source.types) : ctx.types,
     structure : { ...(includeSource ? structuredClone(source.structure) : {}), [attachment]: { $ref: `${alias}:${parentPath}`, [root]: subtree } },
   };
   validateAuthoredGraph(definition, [provider, ...(options.dependencies ?? [])]);

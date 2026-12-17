@@ -14,7 +14,7 @@ import {
   ProfileDefinition,
   ProfileModule,
   ProfileSchemas,
-} from '../src/index.js';
+} from '../src/generated/index.js';
 
 describe('@enbox/modules', () => {
   it('should export catalog definitions that satisfy the module wire schema', () => {

@@ -1,24 +1,24 @@
 import type { EnboxTestContext } from '@enbox/api/testing';
 
-import { BelongingsModule } from '../src/belongings.js';
+import { BelongingsModule } from '../src/generated/belongings.js';
 import { createEnboxTestContext } from '@enbox/api/testing';
 import { createHousehold } from '../examples/household.js';
 import { createYjs1Doc } from '@enbox/crdt/yjs1';
 import { defineApplicationManifest } from '@enbox/api';
-import { DocumentsModule } from '../src/documents.js';
+import { DocumentsModule } from '../src/generated/documents.js';
 import { Enbox } from '@enbox/api';
-import { FilesModule } from '../src/files.js';
-import { FinancialAccountsModule } from '../src/financial-accounts.js';
-import { IncomeModule } from '../src/income.js';
-import { InvestmentHoldingsModule } from '../src/investment-holdings.js';
-import { MaintenanceModule } from '../src/maintenance.js';
-import { NotebookModule } from '../src/notebook.js';
-import { TransactionsModule } from '../src/transactions.js';
+import { FilesModule } from '../src/generated/files.js';
+import { FinancialAccountsModule } from '../src/generated/financial-accounts.js';
+import { IncomeModule } from '../src/generated/income.js';
+import { InvestmentHoldingsModule } from '../src/generated/investment-holdings.js';
+import { MaintenanceModule } from '../src/generated/maintenance.js';
+import { NotebookModule } from '../src/generated/notebook.js';
+import { TransactionsModule } from '../src/generated/transactions.js';
 import { createNotebookPage, notebookApplication } from '../examples/notebook.js';
 import { createPortfolio, portfolioApplication } from '../examples/portfolio.js';
 import { describe, expect, it } from 'bun:test';
-import { DevicesCodecs, DevicesModule } from '../src/devices.js';
-import { GroceriesDefinition, GroceriesModule } from '../src/groceries.js';
+import { DevicesCodecs, DevicesModule } from '../src/generated/devices.js';
+import { GroceriesDefinition, GroceriesModule } from '../src/generated/groceries.js';
 import { listHouseholdShoppingItems, managedHouseholdApplication } from '../examples/household-contexts.js';
 import { resolveModuleContextRoles, resolveModuleGraph } from '@enbox/dwn-sdk-js';
 

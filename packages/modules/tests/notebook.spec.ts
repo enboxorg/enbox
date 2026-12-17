@@ -8,8 +8,8 @@ import { recordCodecs } from '@enbox/api';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { authoredModuleDefinitionsEqual, DataStream, RecordsDelete, RecordsRead, RecordsWrite } from '@enbox/dwn-sdk-js';
 import { exampleValue, expectExample, recordData } from './utils/record-examples.js';
-import { NotebookCatalog, NotebookCodecs, NotebookDefinition } from '../src/notebook.js';
-import { NotebookRealtimeCodecs, NotebookRealtimeDefinition } from '../src/notebook-realtime.js';
+import { NotebookCatalog, NotebookCodecs, NotebookDefinition } from '../src/generated/notebook.js';
+import { NotebookRealtimeCodecs, NotebookRealtimeDefinition } from '../src/generated/notebook-realtime.js';
 
 function deltaBytes(): Uint8Array {
   return exampleValue(NotebookCatalog.examples.find((example): boolean => example.path === 'notebook/page/delta')!) as Uint8Array;

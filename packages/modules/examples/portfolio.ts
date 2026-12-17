@@ -2,9 +2,9 @@ import type { Enbox } from '@enbox/api';
 
 import { defineApplicationManifest } from '@enbox/api';
 
-import { FinancialAccountsModule } from '../src/financial-accounts.js';
-import { InvestmentHoldingsModule } from '../src/investment-holdings.js';
-import { StockWatchlistsModule } from '../src/stock-watchlists.js';
+import { FinancialAccountsModule } from '../src/generated/financial-accounts.js';
+import { InvestmentHoldingsModule } from '../src/generated/investment-holdings.js';
+import { StockWatchlistsModule } from '../src/generated/stock-watchlists.js';
 
 /** A portfolio does not need a transaction ledger installed. */
 export const portfolioApplication = defineApplicationManifest({

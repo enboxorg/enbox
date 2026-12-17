@@ -2,7 +2,7 @@ import type { RecordCodec } from '@enbox/api';
 
 import { describe, expect, it } from 'bun:test';
 
-import { IdentityDocumentsCodecs } from '../src/identity-documents.js';
+import { IdentityDocumentsCodecs } from '../src/generated/identity-documents.js';
 
 describe('identity document issuances', () => {
   const common = { label: 'ID card', reviewState: 'unreviewed', fields: { holder: { fullName: 'Alex Example' }, documentNumber: '00123' } };

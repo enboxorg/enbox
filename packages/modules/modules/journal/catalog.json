@@ -1,31 +1,8 @@
 {
-  "id": "journal",
-  "name": "Journal",
   "category": "Notes and media",
   "description": "Dated personal journal entries in the user's own words.",
-  "moduleUri": "https://enbox.id/modules/journal/v1",
-  "exportName": "JournalModule",
-  "status": "experimental",
-  "definitionFile": "definition.json",
-  "examplesFile": "examples.json",
   "captureExamples": [
     "Journal entry: today I finally finished the garden fence."
-  ],
-  "dependencies": {},
-  "records": [
-    {
-      "path": "entry",
-      "type": "entry",
-      "dataFormats": [
-        "application/json"
-      ],
-      "encryptionRequired": true,
-      "schema": "https://enbox.id/modules/journal/v1/schemas/entry",
-      "schemaFile": "schemas/entry.json",
-      "role": false,
-      "immutable": false,
-      "singleton": false
-    }
   ],
   "capture": {
     "identity": "Match the day and the entry text.",

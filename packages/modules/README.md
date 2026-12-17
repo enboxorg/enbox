@@ -3,10 +3,10 @@
 > **Research Preview** — Enbox is under active development. Module contracts are versioned; APIs may change.
 
 Complete reusable modules for personal DWN data. Each module has its own
-[artifact directory](modules/index.json), containing a raw definition, strict
-JSON Schemas, capture metadata, valid examples, and usage documentation. Typed
-exports include literal definitions, data types, validating codecs, and explicit
-dependency artifacts.
+source directory under `modules/<id>/` (raw definition, strict JSON Schemas,
+discovery metadata, and valid examples), compiled during `bun run build` into
+typed exports (`dist/esm/`, `dist/types/`) and packaged raw artifacts
+(`dist/artifacts/`, exported at `@enbox/modules/artifacts/*`).
 
 ## Installation and use
 
@@ -75,114 +75,114 @@ guide for payload representations, exact roles and actions.
 
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
-| [Food Diary](modules/food-diary/README.md) | `@enbox/modules/food-diary` | `entry` |  |
-| [Groceries](modules/groceries/README.md) | `@enbox/modules/groceries` | `list`, `list/item` | `list/editor`, `list/viewer` |
-| [Meal Plans](modules/meal-plans/README.md) | `@enbox/modules/meal-plans` | `plan`, `plan/meal` | `plan/editor`, `plan/viewer` |
-| [Pantry](modules/pantry/README.md) | `@enbox/modules/pantry` | `pantry`, `pantry/item`, `pantry/item/change` | `pantry/editor`, `pantry/viewer` |
-| [Purchases](modules/purchases/README.md) | `@enbox/modules/purchases` | `purchase`, `purchase/item`, `purchase/return` |  |
-| [Recipes](modules/recipes/README.md) | `@enbox/modules/recipes` | `recipe`, `recipe/variation` | `recipe/editor`, `recipe/viewer` |
-| [Shopping Wishlists](modules/shopping-wishlists/README.md) | `@enbox/modules/shopping-wishlists` | `list`, `list/item` | `list/editor`, `list/viewer` |
+| [Food Diary](modules/food-diary/source/definition.ts) | `@enbox/modules/food-diary` | `entry` |  |
+| [Groceries](modules/groceries/source/definition.ts) | `@enbox/modules/groceries` | `list`, `list/item` | `list/editor`, `list/viewer` |
+| [Meal Plans](modules/meal-plans/source/definition.ts) | `@enbox/modules/meal-plans` | `plan`, `plan/meal` | `plan/editor`, `plan/viewer` |
+| [Pantry](modules/pantry/source/definition.ts) | `@enbox/modules/pantry` | `pantry`, `pantry/item`, `pantry/item/change` | `pantry/editor`, `pantry/viewer` |
+| [Purchases](modules/purchases/source/definition.ts) | `@enbox/modules/purchases` | `purchase`, `purchase/item`, `purchase/return` |  |
+| [Recipes](modules/recipes/source/definition.ts) | `@enbox/modules/recipes` | `recipe`, `recipe/variation` | `recipe/editor`, `recipe/viewer` |
+| [Shopping Wishlists](modules/shopping-wishlists/source/definition.ts) | `@enbox/modules/shopping-wishlists` | `list`, `list/item` | `list/editor`, `list/viewer` |
 
 ### Health
 
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
-| [Cycle Tracking](modules/cycle-tracking/README.md) | `@enbox/modules/cycle-tracking` | `cycle`, `cycle/observation` |  |
-| [Health Profile](modules/health-profile/README.md) | `@enbox/modules/health-profile` | `profile`, `profile/condition`, `profile/allergy` |  |
-| [Measurements](modules/measurements/README.md) | `@enbox/modules/measurements` | `measurement` |  |
-| [Medical Records](modules/medical-records/README.md) | `@enbox/modules/medical-records` | `document`, `visit`, `immunization` |  |
-| [Medications](modules/medications/README.md) | `@enbox/modules/medications` | `medication`, `medication/regimen`, `medication/dose` |  |
-| [Mood](modules/mood/README.md) | `@enbox/modules/mood` | `checkIn` |  |
-| [Sleep](modules/sleep/README.md) | `@enbox/modules/sleep` | `session` |  |
-| [Symptoms](modules/symptoms/README.md) | `@enbox/modules/symptoms` | `episode` |  |
-| [Workouts](modules/workouts/README.md) | `@enbox/modules/workouts` | `routine`, `workout`, `workout/exercise` |  |
+| [Cycle Tracking](modules/cycle-tracking/source/definition.ts) | `@enbox/modules/cycle-tracking` | `cycle`, `cycle/observation` |  |
+| [Health Profile](modules/health-profile/source/definition.ts) | `@enbox/modules/health-profile` | `profile`, `profile/condition`, `profile/allergy` |  |
+| [Measurements](modules/measurements/source/definition.ts) | `@enbox/modules/measurements` | `measurement` |  |
+| [Medical Records](modules/medical-records/source/definition.ts) | `@enbox/modules/medical-records` | `document`, `visit`, `immunization` |  |
+| [Medications](modules/medications/source/definition.ts) | `@enbox/modules/medications` | `medication`, `medication/regimen`, `medication/dose` |  |
+| [Mood](modules/mood/source/definition.ts) | `@enbox/modules/mood` | `checkIn` |  |
+| [Sleep](modules/sleep/source/definition.ts) | `@enbox/modules/sleep` | `session` |  |
+| [Symptoms](modules/symptoms/source/definition.ts) | `@enbox/modules/symptoms` | `episode` |  |
+| [Workouts](modules/workouts/source/definition.ts) | `@enbox/modules/workouts` | `routine`, `workout`, `workout/exercise` |  |
 
 ### Home
 
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
-| [Belongings](modules/belongings/README.md) | `@enbox/modules/belongings` | `item` | `item/editor`, `item/viewer` |
-| [Devices](modules/devices/README.md) | `@enbox/modules/devices` | `item/device`, `item/device/configuration` |  |
-| [Housing](modules/housing/README.md) | `@enbox/modules/housing` | `residence`, `residence/occupancy`, `residence/lease` |  |
-| [Maintenance](modules/maintenance/README.md) | `@enbox/modules/maintenance` | `item/plan`, `item/service` |  |
-| [Pet Care](modules/pet-care/README.md) | `@enbox/modules/pet-care` | `pet`, `pet/care`, `pet/vetRecord` | `pet/editor`, `pet/viewer` |
-| [Vehicles](modules/vehicles/README.md) | `@enbox/modules/vehicles` | `item/vehicle`, `item/vehicle/registration`, `item/vehicle/odometer`, `item/vehicle/energy` |  |
-| [Warranties](modules/warranties/README.md) | `@enbox/modules/warranties` | `item/warranty`, `item/warranty/claim` |  |
+| [Belongings](modules/belongings/source/definition.ts) | `@enbox/modules/belongings` | `item` | `item/editor`, `item/viewer` |
+| [Devices](modules/devices/source/definition.ts) | `@enbox/modules/devices` | `item/device`, `item/device/configuration` |  |
+| [Housing](modules/housing/source/definition.ts) | `@enbox/modules/housing` | `residence`, `residence/occupancy`, `residence/lease` |  |
+| [Maintenance](modules/maintenance/source/definition.ts) | `@enbox/modules/maintenance` | `item/plan`, `item/service` |  |
+| [Pet Care](modules/pet-care/source/definition.ts) | `@enbox/modules/pet-care` | `pet`, `pet/care`, `pet/vetRecord` | `pet/editor`, `pet/viewer` |
+| [Vehicles](modules/vehicles/source/definition.ts) | `@enbox/modules/vehicles` | `item/vehicle`, `item/vehicle/registration`, `item/vehicle/odometer`, `item/vehicle/energy` |  |
+| [Warranties](modules/warranties/source/definition.ts) | `@enbox/modules/warranties` | `item/warranty`, `item/warranty/claim` |  |
 
 ### Money
 
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
-| [Bills](modules/bills/README.md) | `@enbox/modules/bills` | `bill`, `bill/payment` |  |
-| [Budgets](modules/budgets/README.md) | `@enbox/modules/budgets` | `budget`, `budget/allocation` | `budget/editor`, `budget/viewer` |
-| [Debts and Loans](modules/debts-loans/README.md) | `@enbox/modules/debts-loans` | `loan`, `loan/repayment` |  |
-| [Expenses](modules/expenses/README.md) | `@enbox/modules/expenses` | `expense` |  |
-| [Financial Accounts](modules/financial-accounts/README.md) | `@enbox/modules/financial-accounts` | `account` |  |
-| [Income](modules/income/README.md) | `@enbox/modules/income` | `stream`, `stream/payment`, `taxFiling` |  |
-| [Insurance](modules/insurance/README.md) | `@enbox/modules/insurance` | `policy`, `policy/subject`, `policy/claim` |  |
-| [Investment Holdings](modules/investment-holdings/README.md) | `@enbox/modules/investment-holdings` | `account/position`, `account/position/lot`, `account/position/trade` |  |
-| [Receipts](modules/receipts/README.md) | `@enbox/modules/receipts` | `receipt`, `receipt/item`, `receipt/extraction` |  |
-| [Shared Expenses](modules/shared-expenses/README.md) | `@enbox/modules/shared-expenses` | `group`, `group/expense`, `group/settlement` | `group/editor`, `group/viewer` |
-| [Stock Watchlists](modules/stock-watchlists/README.md) | `@enbox/modules/stock-watchlists` | `watchlist`, `watchlist/stock`, `watchlist/stock/note` | `watchlist/editor`, `watchlist/viewer` |
-| [Subscriptions](modules/subscriptions/README.md) | `@enbox/modules/subscriptions` | `subscription`, `subscription/change` |  |
-| [Transactions](modules/transactions/README.md) | `@enbox/modules/transactions` | `account/transaction` |  |
+| [Bills](modules/bills/source/definition.ts) | `@enbox/modules/bills` | `bill`, `bill/payment` |  |
+| [Budgets](modules/budgets/source/definition.ts) | `@enbox/modules/budgets` | `budget`, `budget/allocation` | `budget/editor`, `budget/viewer` |
+| [Debts and Loans](modules/debts-loans/source/definition.ts) | `@enbox/modules/debts-loans` | `loan`, `loan/repayment` |  |
+| [Expenses](modules/expenses/source/definition.ts) | `@enbox/modules/expenses` | `expense` |  |
+| [Financial Accounts](modules/financial-accounts/source/definition.ts) | `@enbox/modules/financial-accounts` | `account` |  |
+| [Income](modules/income/source/definition.ts) | `@enbox/modules/income` | `stream`, `stream/payment`, `taxFiling` |  |
+| [Insurance](modules/insurance/source/definition.ts) | `@enbox/modules/insurance` | `policy`, `policy/subject`, `policy/claim` |  |
+| [Investment Holdings](modules/investment-holdings/source/definition.ts) | `@enbox/modules/investment-holdings` | `account/position`, `account/position/lot`, `account/position/trade` |  |
+| [Receipts](modules/receipts/source/definition.ts) | `@enbox/modules/receipts` | `receipt`, `receipt/item`, `receipt/extraction` |  |
+| [Shared Expenses](modules/shared-expenses/source/definition.ts) | `@enbox/modules/shared-expenses` | `group`, `group/expense`, `group/settlement` | `group/editor`, `group/viewer` |
+| [Stock Watchlists](modules/stock-watchlists/source/definition.ts) | `@enbox/modules/stock-watchlists` | `watchlist`, `watchlist/stock`, `watchlist/stock/note` | `watchlist/editor`, `watchlist/viewer` |
+| [Subscriptions](modules/subscriptions/source/definition.ts) | `@enbox/modules/subscriptions` | `subscription`, `subscription/change` |  |
+| [Transactions](modules/transactions/source/definition.ts) | `@enbox/modules/transactions` | `account/transaction` |  |
 
 ### Notes and media
 
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
-| [Bookmarks](modules/bookmarks/README.md) | `@enbox/modules/bookmarks` | `bookmark`, `folder`, `folder/entry` | `bookmark/editor`, `bookmark/viewer`, `folder/editor`, `folder/viewer` |
-| [Journal](modules/journal/README.md) | `@enbox/modules/journal` | `entry` |  |
-| [Media Library](modules/media-library/README.md) | `@enbox/modules/media-library` | `work`, `work/activity`, `work/annotation`, `series`, `series/episode`, `series/episode/activity`, `series/episode/annotation`, `series/annotation` |  |
-| [Notebook](modules/notebook/README.md) | `@enbox/modules/notebook` | `notebook`, `notebook/page`, `notebook/page/delta`, `notebook/page/attachment` | `notebook/page/admin`, `notebook/page/editor`, `notebook/page/viewer` |
+| [Bookmarks](modules/bookmarks/source/definition.ts) | `@enbox/modules/bookmarks` | `bookmark`, `folder`, `folder/entry` | `bookmark/editor`, `bookmark/viewer`, `folder/editor`, `folder/viewer` |
+| [Journal](modules/journal/source/definition.ts) | `@enbox/modules/journal` | `entry` |  |
+| [Media Library](modules/media-library/source/definition.ts) | `@enbox/modules/media-library` | `work`, `work/activity`, `work/annotation`, `series`, `series/episode`, `series/episode/activity`, `series/episode/annotation`, `series/annotation` |  |
+| [Notebook](modules/notebook/source/definition.ts) | `@enbox/modules/notebook` | `notebook`, `notebook/page`, `notebook/page/delta`, `notebook/page/attachment` | `notebook/page/admin`, `notebook/page/editor`, `notebook/page/viewer` |
 
 ### People and identity
 
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
-| [Contacts](modules/contacts/README.md) | `@enbox/modules/contacts` | `contact`, `contact/endpoint`, `contact/interaction`, `group`, `group/entry` |  |
-| [Documents](modules/documents/README.md) | `@enbox/modules/documents` | `document`, `document/amendment` | `document/editor`, `document/viewer` |
-| [Identity Documents](modules/identity-documents/README.md) | `@enbox/modules/identity-documents` | `document`, `document/extraction`, `document/review` |  |
-| [Online Accounts](modules/online-accounts/README.md) | `@enbox/modules/online-accounts` | `account`, `account/identityLink` |  |
-| [Preferences](modules/preferences/README.md) | `@enbox/modules/preferences` | `theme`, `locale`, `privacy`, `notification`, `accessibility`, `food`, `travel`, `communication` |  |
-| [Profiles](modules/profile/README.md) | `@enbox/modules/profile` | `profile`, `profile/link`, `profile/avatar`, `profile/hero` |  |
+| [Contacts](modules/contacts/source/definition.ts) | `@enbox/modules/contacts` | `contact`, `contact/endpoint`, `contact/interaction`, `group`, `group/entry` |  |
+| [Documents](modules/documents/source/definition.ts) | `@enbox/modules/documents` | `document`, `document/amendment` | `document/editor`, `document/viewer` |
+| [Identity Documents](modules/identity-documents/source/definition.ts) | `@enbox/modules/identity-documents` | `document`, `document/extraction`, `document/review` |  |
+| [Online Accounts](modules/online-accounts/source/definition.ts) | `@enbox/modules/online-accounts` | `account`, `account/identityLink` |  |
+| [Preferences](modules/preferences/source/definition.ts) | `@enbox/modules/preferences` | `theme`, `locale`, `privacy`, `notification`, `accessibility`, `food`, `travel`, `communication` |  |
+| [Profiles](modules/profile/source/definition.ts) | `@enbox/modules/profile` | `profile`, `profile/link`, `profile/avatar`, `profile/hero` |  |
 
 ### Plans and tasks
 
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
-| [Events](modules/events/README.md) | `@enbox/modules/events` | `event`, `event/exception`, `event/response`, `state` | `event/editor`, `event/viewer`, `event/attendee` |
-| [Goals](modules/goals/README.md) | `@enbox/modules/goals` | `goal`, `goal/progress` |  |
-| [Habits](modules/habits/README.md) | `@enbox/modules/habits` | `habit`, `habit/checkIn` |  |
-| [Personal Projects](modules/personal-projects/README.md) | `@enbox/modules/personal-projects` | `project`, `project/milestone` | `project/editor`, `project/viewer` |
-| [Tasks](modules/tasks/README.md) | `@enbox/modules/tasks` | `task`, `task/checklistItem`, `state` | `task/editor`, `task/viewer` |
+| [Events](modules/events/source/definition.ts) | `@enbox/modules/events` | `event`, `event/exception`, `event/response`, `state` | `event/editor`, `event/viewer`, `event/attendee` |
+| [Goals](modules/goals/source/definition.ts) | `@enbox/modules/goals` | `goal`, `goal/progress` |  |
+| [Habits](modules/habits/source/definition.ts) | `@enbox/modules/habits` | `habit`, `habit/checkIn` |  |
+| [Personal Projects](modules/personal-projects/source/definition.ts) | `@enbox/modules/personal-projects` | `project`, `project/milestone` | `project/editor`, `project/viewer` |
+| [Tasks](modules/tasks/source/definition.ts) | `@enbox/modules/tasks` | `task`, `task/checklistItem`, `state` | `task/editor`, `task/viewer` |
 
 ### Platform
 
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
-| [Collaboration](modules/collaboration/README.md) | `@enbox/modules/collaboration` | `space` | `space/admin`, `space/editor`, `space/viewer` |
-| [Connect](modules/connect/README.md) | `@enbox/modules/connect` | `wallet` |  |
-| [Conversations](modules/conversations/README.md) | `@enbox/modules/conversations` | `conversation`, `conversation/message`, `conversation/message/reaction`, `state` | `conversation/editor`, `conversation/viewer` |
-| [Credentials](modules/credentials/README.md) | `@enbox/modules/credentials` | `credential`, `credential/artifact`, `credential/verification`, `presentation` |  |
-| [Files](modules/files/README.md) | `@enbox/modules/files` | `file`, `file/content` | `file/editor`, `file/viewer` |
-| [Notebook Realtime](modules/notebook-realtime/README.md) | `@enbox/modules/notebook-realtime` | `page/live`, `page/live/session` |  |
-| [Relationships](modules/relationships/README.md) | `@enbox/modules/relationships` | `follow`, `connection`, `restriction` |  |
+| [Collaboration](modules/collaboration/source/definition.ts) | `@enbox/modules/collaboration` | `space` | `space/admin`, `space/editor`, `space/viewer` |
+| [Connect](modules/connect/source/definition.ts) | `@enbox/modules/connect` | `wallet` |  |
+| [Conversations](modules/conversations/source/definition.ts) | `@enbox/modules/conversations` | `conversation`, `conversation/message`, `conversation/message/reaction`, `state` | `conversation/editor`, `conversation/viewer` |
+| [Credentials](modules/credentials/source/definition.ts) | `@enbox/modules/credentials` | `credential`, `credential/artifact`, `credential/verification`, `presentation` |  |
+| [Files](modules/files/source/definition.ts) | `@enbox/modules/files` | `file`, `file/content` | `file/editor`, `file/viewer` |
+| [Notebook Realtime](modules/notebook-realtime/source/definition.ts) | `@enbox/modules/notebook-realtime` | `page/live`, `page/live/session` |  |
+| [Relationships](modules/relationships/source/definition.ts) | `@enbox/modules/relationships` | `follow`, `connection`, `restriction` |  |
 
 ### Travel
 
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
-| [Cards and Passes](modules/cards-passes/README.md) | `@enbox/modules/cards-passes` | `pass` |  |
-| [Places](modules/places/README.md) | `@enbox/modules/places` | `place` | `place/editor`, `place/viewer` |
-| [Reservations](modules/reservations/README.md) | `@enbox/modules/reservations` | `reservation`, `reservation/change` |  |
-| [Trips](modules/trips/README.md) | `@enbox/modules/trips` | `trip`, `trip/item` | `trip/editor`, `trip/viewer` |
+| [Cards and Passes](modules/cards-passes/source/definition.ts) | `@enbox/modules/cards-passes` | `pass` |  |
+| [Places](modules/places/source/definition.ts) | `@enbox/modules/places` | `place` | `place/editor`, `place/viewer` |
+| [Reservations](modules/reservations/source/definition.ts) | `@enbox/modules/reservations` | `reservation`, `reservation/change` |  |
+| [Trips](modules/trips/source/definition.ts) | `@enbox/modules/trips` | `trip`, `trip/item` | `trip/editor`, `trip/viewer` |
 
 ### Work and learning
 
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
-| [Career History](modules/career-history/README.md) | `@enbox/modules/career-history` | `work`, `education` |  |
+| [Career History](modules/career-history/source/definition.ts) | `@enbox/modules/career-history` | `work`, `education` |  |
 
 <!-- module-library:end -->
 
@@ -434,15 +434,17 @@ identity used by both Transactions and Investment Holdings.
 ## Development
 
 Author each module in its own `modules/<id>/source/definition.ts` and
-`source/schemas/*.json`, alongside its `catalog.json` and `examples.json`.
+`source/schemas/*.json`, alongside its slim `catalog.json` and `examples.json`.
 A source module may export a `schemas` map to reuse another module's source
 schemas. Common value schemas live in
 `src/schema-values/` and are exported at `@enbox/modules/schemas/*.json`.
 
-Generation emits the complete `definition.json`, self-contained `schemas/*.json`,
-validating codecs, literal TypeScript declarations and README for each module.
-Edit authoring inputs rather than generated artifacts. Record paths use the DWN's
-alphabetic segments (including camelCase); schema filenames use kebab-case.
+Generation (`bun run generate`, run automatically by `build` and `test:node`)
+emits the gitignored TypeScript modules under `src/generated/` and the packaged
+`definition.json`, self-contained `schemas/*.json`, materialized `catalog.json`,
+`README.md`, and `index.json` artifacts under `dist/artifacts/`. Edit authoring
+inputs rather than generated artifacts. Record paths use the DWN's alphabetic
+segments (including camelCase); schema filenames use kebab-case.
 
 From a monorepo checkout, build workspace prerequisites, then:
 

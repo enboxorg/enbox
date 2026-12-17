@@ -1,4 +1,4 @@
-import type { RecipeData } from '../src/recipes.js';
+import type { RecipeData } from '../src/generated/recipes.js';
 
 import { describe, expect, it } from 'bun:test';
 import { exportRecipeJsonLd, importRecipeJsonLd } from '../src/recipe-interchange.js';

@@ -4,11 +4,11 @@ import type { ModuleDefinition, RecordsWriteMessage } from '@enbox/dwn-sdk-js';
 import { addModuleAttachment } from '../src/authoring/attachments.js';
 import { ModuleTestWorld } from './utils/module-test-world.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { CollaborationCodecs, CollaborationDefinition } from '../src/collaboration.js';
+import { CollaborationCodecs, CollaborationDefinition } from '../src/generated/collaboration.js';
 import { DataStream, RecordsDelete, RecordsRead, RecordsWrite } from '@enbox/dwn-sdk-js';
-import { GroceriesCodecs, GroceriesDefinition } from '../src/groceries.js';
-import { MealPlansCodecs, MealPlansDefinition } from '../src/meal-plans.js';
-import { TasksCodecs, TasksDefinition } from '../src/tasks.js';
+import { GroceriesCodecs, GroceriesDefinition } from '../src/generated/groceries.js';
+import { MealPlansCodecs, MealPlansDefinition } from '../src/generated/meal-plans.js';
+import { TasksCodecs, TasksDefinition } from '../src/generated/tasks.js';
 
 function attachToSpace(source: ModuleDefinition, root: string): ModuleDefinition {
   return addModuleAttachment({

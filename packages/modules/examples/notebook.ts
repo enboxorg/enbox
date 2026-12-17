@@ -3,8 +3,8 @@ import type { Enbox } from '@enbox/api';
 import { createYjs1Doc } from '@enbox/crdt/yjs1';
 import { defineApplicationManifest } from '@enbox/api';
 
-import { NotebookModule } from '../src/notebook.js';
-import { NotebookRealtimeModule } from '../src/notebook-realtime.js';
+import { NotebookModule } from '../src/generated/notebook.js';
+import { NotebookRealtimeModule } from '../src/generated/notebook-realtime.js';
 
 export const notebookApplication = defineApplicationManifest({ modules: [NotebookModule, NotebookRealtimeModule] });
 

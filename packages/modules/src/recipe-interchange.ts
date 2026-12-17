@@ -1,6 +1,6 @@
-import type { RecipeData } from './recipes.js';
+import type { RecipeData } from './generated/recipes.js';
 
-import { RecipesCodecs } from './recipes.js';
+import { RecipesCodecs } from './generated/recipes.js';
 
 /** One compact Schema.org Recipe node. Callers select the node before importing a graph. */
 export type SchemaOrgRecipe = {

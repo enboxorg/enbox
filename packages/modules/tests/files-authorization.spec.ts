@@ -1,7 +1,7 @@
 import type { ModuleTestActor } from './utils/module-test-world.js';
 import type { RecordsWriteMessage } from '@enbox/dwn-sdk-js';
 
-import { FilesModule } from '../src/files.js';
+import { FilesModule } from '../src/generated/files.js';
 import { ModuleTestWorld } from './utils/module-test-world.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { DataStream, Encoder, RecordsDelete, RecordsRead, RecordsWrite } from '@enbox/dwn-sdk-js';

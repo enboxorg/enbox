@@ -1,7 +1,7 @@
 import type { RecordCodec } from '@enbox/api';
-import type { EducationData, WorkData } from '../career-history.js';
+import type { EducationData, WorkData } from '../generated/career-history.js';
 
-import { CareerHistoryCodecs } from '../career-history.js';
+import { CareerHistoryCodecs } from '../generated/career-history.js';
 
 export type JsonResumeCareer = { work?: WorkData[]; education?: EducationData[] };
 

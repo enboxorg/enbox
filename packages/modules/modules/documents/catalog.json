@@ -1,70 +1,8 @@
 {
-  "id": "documents",
-  "name": "Documents",
   "category": "People and identity",
   "description": "General personal contracts, agreements, certificates, diplomas, legal filings, and amendments.",
-  "moduleUri": "https://enbox.id/modules/documents/v1",
-  "exportName": "DocumentsModule",
-  "status": "experimental",
-  "definitionFile": "definition.json",
-  "examplesFile": "examples.json",
   "captureExamples": [
     "Save my consulting agreement with Northwind Studio, effective January 15, 2026."
-  ],
-  "dependencies": {},
-  "records": [
-    {
-      "path": "document",
-      "type": "document",
-      "dataFormats": [
-        "application/json"
-      ],
-      "encryptionRequired": true,
-      "schema": "https://enbox.id/modules/documents/v1/schemas/document",
-      "schemaFile": "schemas/document.json",
-      "role": false,
-      "immutable": false,
-      "singleton": false
-    },
-    {
-      "path": "document/amendment",
-      "type": "amendment",
-      "dataFormats": [
-        "application/json"
-      ],
-      "encryptionRequired": true,
-      "schema": "https://enbox.id/modules/documents/v1/schemas/amendment",
-      "schemaFile": "schemas/amendment.json",
-      "role": false,
-      "immutable": false,
-      "singleton": false
-    },
-    {
-      "path": "document/editor",
-      "type": "editor",
-      "dataFormats": [
-        "application/json"
-      ],
-      "encryptionRequired": false,
-      "schema": "https://enbox.id/modules/documents/v1/schemas/editor",
-      "schemaFile": "schemas/editor.json",
-      "role": true,
-      "immutable": true,
-      "singleton": false
-    },
-    {
-      "path": "document/viewer",
-      "type": "viewer",
-      "dataFormats": [
-        "application/json"
-      ],
-      "encryptionRequired": false,
-      "schema": "https://enbox.id/modules/documents/v1/schemas/viewer",
-      "schemaFile": "schemas/viewer.json",
-      "role": true,
-      "immutable": true,
-      "singleton": false
-    }
   ],
   "capture": {
     "identity": "Match the document title, issuer/counterparty, or reference number.",

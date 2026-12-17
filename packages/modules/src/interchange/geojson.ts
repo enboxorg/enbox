@@ -1,6 +1,6 @@
-import type { PlaceData } from '../places.js';
+import type { PlaceData } from '../generated/places.js';
 
-import { PlacesCodecs } from '../places.js';
+import { PlacesCodecs } from '../generated/places.js';
 
 /** RFC 7946 Point Feature carrying the selected place metadata in properties. */
 export type PlaceFeature = {

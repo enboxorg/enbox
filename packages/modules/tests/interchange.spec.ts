@@ -1,9 +1,9 @@
 import type { CalendarInterchange, ContactInterchange, JCard } from '../src/interchange.js';
 
-import { ContactsModule } from '../src/contacts.js';
+import { ContactsModule } from '../src/generated/contacts.js';
 import { createEnboxTestContext } from '@enbox/api/testing';
 import { defineApplicationManifest } from '@enbox/api';
-import { EventsModule } from '../src/events.js';
+import { EventsModule } from '../src/generated/events.js';
 import { describe, expect, it } from 'bun:test';
 import { exportJCal, exportJCard, importJCal, importJCard } from '../src/interchange.js';
 

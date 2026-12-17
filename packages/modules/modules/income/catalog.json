@@ -1,57 +1,8 @@
 {
-  "id": "income",
-  "name": "Income",
   "category": "Money",
   "description": "Income streams, paystubs or payouts, deductions, and tax filings.",
-  "moduleUri": "https://enbox.id/modules/income/v1",
-  "exportName": "IncomeModule",
-  "status": "experimental",
-  "definitionFile": "definition.json",
-  "examplesFile": "examples.json",
   "captureExamples": [
     "My January paystub from Cedar Maps was $6,500 gross and $4,850 net."
-  ],
-  "dependencies": {},
-  "records": [
-    {
-      "path": "stream",
-      "type": "stream",
-      "dataFormats": [
-        "application/json"
-      ],
-      "encryptionRequired": true,
-      "schema": "https://enbox.id/modules/income/v1/schemas/stream",
-      "schemaFile": "schemas/stream.json",
-      "role": false,
-      "immutable": false,
-      "singleton": false
-    },
-    {
-      "path": "stream/payment",
-      "type": "payment",
-      "dataFormats": [
-        "application/json"
-      ],
-      "encryptionRequired": true,
-      "schema": "https://enbox.id/modules/income/v1/schemas/payment",
-      "schemaFile": "schemas/payment.json",
-      "role": false,
-      "immutable": false,
-      "singleton": false
-    },
-    {
-      "path": "taxFiling",
-      "type": "taxFiling",
-      "dataFormats": [
-        "application/json"
-      ],
-      "encryptionRequired": true,
-      "schema": "https://enbox.id/modules/income/v1/schemas/tax-filing",
-      "schemaFile": "schemas/tax-filing.json",
-      "role": false,
-      "immutable": false,
-      "singleton": false
-    }
   ],
   "capture": {
     "identity": "Match the employer or payer stream, payment date/period, or tax year and jurisdiction.",

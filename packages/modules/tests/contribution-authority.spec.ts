@@ -3,11 +3,11 @@ import type { RecordsWriteMessage } from '@enbox/dwn-sdk-js';
 
 import { ModuleTestWorld } from './utils/module-test-world.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { ConversationsCodecs, ConversationsDefinition } from '../src/conversations.js';
-import { EventsCodecs, EventsDefinition } from '../src/events.js';
-import { GroceriesCodecs, GroceriesDefinition } from '../src/groceries.js';
+import { ConversationsCodecs, ConversationsDefinition } from '../src/generated/conversations.js';
+import { EventsCodecs, EventsDefinition } from '../src/generated/events.js';
+import { GroceriesCodecs, GroceriesDefinition } from '../src/generated/groceries.js';
 import { RecordsDelete, RecordsRead, RecordsWrite } from '@enbox/dwn-sdk-js';
-import { SharedExpensesCodecs, SharedExpensesDefinition } from '../src/shared-expenses.js';
+import { SharedExpensesCodecs, SharedExpensesDefinition } from '../src/generated/shared-expenses.js';
 
 describe('collaborative state and authored contributions', () => {
   let world: ModuleTestWorld;

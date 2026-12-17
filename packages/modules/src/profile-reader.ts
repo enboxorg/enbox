@@ -57,9 +57,9 @@
 
 import type { RecordsFilter } from '@enbox/dwn-sdk-js';
 
-import type { ProfileData } from './profile.js';
+import type { ProfileData } from './generated/profile.js';
 
-import { ProfileDefinition } from './profile.js';
+import { ProfileDefinition } from './generated/profile.js';
 
 // ---------------------------------------------------------------------------
 // Source (structural) types

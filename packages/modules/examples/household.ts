@@ -2,9 +2,9 @@ import type { Enbox } from '@enbox/api';
 
 import { defineApplicationManifest } from '@enbox/api';
 
-import { GroceriesModule } from '../src/groceries.js';
-import { MealPlansModule } from '../src/meal-plans.js';
-import { TasksModule } from '../src/tasks.js';
+import { GroceriesModule } from '../src/generated/groceries.js';
+import { MealPlansModule } from '../src/generated/meal-plans.js';
+import { TasksModule } from '../src/generated/tasks.js';
 
 /** Register this manifest before connecting the application. */
 export const householdApplication = defineApplicationManifest({
