@@ -46,29 +46,22 @@ import { GroceriesModule, type GroceriesItemData } from '@enbox/modules';
 import type { ItemData } from '@enbox/modules/groceries';
 ```
 
-## Choosing records from a conversation
+## Domain boundaries and interchange
 
-Enbox and Briand publish one module catalogue. The application artifact index,
-typed module registry, conversational discovery index and Briand bundle have
-the same module URIs. Each entry identifies the record paths eligible for a
-generic write. Entries for operations such as credential presentation, public
-profile publication or wallet connection describe the application workflow.
+Every entry in `@enbox/modules` publishes a pure DWN protocol definition (including optional non-normative `metadata` for titles, descriptions, and agent guidance), closed JSON Schemas, typed codecs, and record examples. Application-specific UI categories, capture routing, deduplication, and external data-sharing consent belong in the consuming application rather than in `@enbox/modules`.
 
 Identity Documents owns one document record per issued driver's licence,
-passport or national ID. Its type selects the applicable fields, and each
-extraction or review belongs to the selected document. Media Library owns media
-items and user activity across books, films, games, music and podcasts.
-Bookmarks holds a saved URL or a link to a record.
-
-Where authority or record lifetime differs, the catalogue describes the
-relationship. A private Gifts plan can link an item in a shareable Shopping
-Wishlist. Learning Plans attaches a curriculum to an existing Goals record.
+passport or national ID, while general contracts, certificates, and agreements
+live in Documents. Income owns income streams, paystubs/payouts, and tax
+filings. Media Library owns media items and user activity across books, films,
+games, music and podcasts. Bookmarks holds a saved URL or a link to a record.
 Conversations can be selected for an authorized domain conversation or an
-explicit archive. Briand workspace history uses Briand's workspace service.
-Relationships stores the user's relationship assertions. DWN role assignments
-and grants continue to govern actual access.
+explicit archive, while applications manage their own internal chat history
+separately. Relationships stores the user's relationship assertions; DWN role
+assignments and grants continue to govern actual access.
 
-See [chat routing](CHAT-DIRECTORY.md) and [JSON interchange](INTERCHANGE.md).
+See [JSON interchange](INTERCHANGE.md) for scoped jCard, jCal, Schema.org Recipe,
+GeoJSON Point and JSON Resume conversions.
 
 ## Module library
 
@@ -83,9 +76,8 @@ guide for payload representations, exact roles and actions.
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
 | [Food Diary](modules/food-diary/README.md) | `@enbox/modules/food-diary` | `entry` |  |
-| [Gifts](modules/gifts/README.md) | `@enbox/modules/gifts` | `plan`, `plan/idea` |  |
-| [Groceries](modules/groceries/README.md) | `@enbox/modules/groceries` | `list`, `list/item`, `space/list`, `space/list/item` | `list/editor`, `list/viewer` |
-| [Meal Plans](modules/meal-plans/README.md) | `@enbox/modules/meal-plans` | `plan`, `plan/meal`, `space/plan`, `space/plan/meal` | `plan/editor`, `plan/viewer` |
+| [Groceries](modules/groceries/README.md) | `@enbox/modules/groceries` | `list`, `list/item` | `list/editor`, `list/viewer` |
+| [Meal Plans](modules/meal-plans/README.md) | `@enbox/modules/meal-plans` | `plan`, `plan/meal` | `plan/editor`, `plan/viewer` |
 | [Pantry](modules/pantry/README.md) | `@enbox/modules/pantry` | `pantry`, `pantry/item`, `pantry/item/change` | `pantry/editor`, `pantry/viewer` |
 | [Purchases](modules/purchases/README.md) | `@enbox/modules/purchases` | `purchase`, `purchase/item`, `purchase/return` |  |
 | [Recipes](modules/recipes/README.md) | `@enbox/modules/recipes` | `recipe`, `recipe/variation` | `recipe/editor`, `recipe/viewer` |
@@ -114,8 +106,6 @@ guide for payload representations, exact roles and actions.
 | [Housing](modules/housing/README.md) | `@enbox/modules/housing` | `residence`, `residence/occupancy`, `residence/lease` |  |
 | [Maintenance](modules/maintenance/README.md) | `@enbox/modules/maintenance` | `item/plan`, `item/service` |  |
 | [Pet Care](modules/pet-care/README.md) | `@enbox/modules/pet-care` | `pet`, `pet/care`, `pet/vetRecord` | `pet/editor`, `pet/viewer` |
-| [Plants](modules/plants/README.md) | `@enbox/modules/plants` | `plant`, `plant/care` | `plant/editor`, `plant/viewer` |
-| [Utilities](modules/utilities/README.md) | `@enbox/modules/utilities` | `account`, `account/meter`, `account/meter/reading` |  |
 | [Vehicles](modules/vehicles/README.md) | `@enbox/modules/vehicles` | `item/vehicle`, `item/vehicle/registration`, `item/vehicle/odometer`, `item/vehicle/energy` |  |
 | [Warranties](modules/warranties/README.md) | `@enbox/modules/warranties` | `item/warranty`, `item/warranty/claim` |  |
 
@@ -128,6 +118,7 @@ guide for payload representations, exact roles and actions.
 | [Debts and Loans](modules/debts-loans/README.md) | `@enbox/modules/debts-loans` | `loan`, `loan/repayment` |  |
 | [Expenses](modules/expenses/README.md) | `@enbox/modules/expenses` | `expense` |  |
 | [Financial Accounts](modules/financial-accounts/README.md) | `@enbox/modules/financial-accounts` | `account` |  |
+| [Income](modules/income/README.md) | `@enbox/modules/income` | `stream`, `stream/payment`, `taxFiling` |  |
 | [Insurance](modules/insurance/README.md) | `@enbox/modules/insurance` | `policy`, `policy/subject`, `policy/claim` |  |
 | [Investment Holdings](modules/investment-holdings/README.md) | `@enbox/modules/investment-holdings` | `account/position`, `account/position/lot`, `account/position/trade` |  |
 | [Receipts](modules/receipts/README.md) | `@enbox/modules/receipts` | `receipt`, `receipt/item`, `receipt/extraction` |  |
@@ -150,6 +141,7 @@ guide for payload representations, exact roles and actions.
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
 | [Contacts](modules/contacts/README.md) | `@enbox/modules/contacts` | `contact`, `contact/endpoint`, `contact/interaction`, `group`, `group/entry` |  |
+| [Documents](modules/documents/README.md) | `@enbox/modules/documents` | `document`, `document/amendment` | `document/editor`, `document/viewer` |
 | [Identity Documents](modules/identity-documents/README.md) | `@enbox/modules/identity-documents` | `document`, `document/extraction`, `document/review` |  |
 | [Online Accounts](modules/online-accounts/README.md) | `@enbox/modules/online-accounts` | `account`, `account/identityLink` |  |
 | [Preferences](modules/preferences/README.md) | `@enbox/modules/preferences` | `theme`, `locale`, `privacy`, `notification`, `accessibility`, `food`, `travel`, `communication` |  |
@@ -163,7 +155,7 @@ guide for payload representations, exact roles and actions.
 | [Goals](modules/goals/README.md) | `@enbox/modules/goals` | `goal`, `goal/progress` |  |
 | [Habits](modules/habits/README.md) | `@enbox/modules/habits` | `habit`, `habit/checkIn` |  |
 | [Personal Projects](modules/personal-projects/README.md) | `@enbox/modules/personal-projects` | `project`, `project/milestone` | `project/editor`, `project/viewer` |
-| [Tasks](modules/tasks/README.md) | `@enbox/modules/tasks` | `task`, `task/checklistItem`, `state`, `space/task`, `space/task/checklistItem` | `task/editor`, `task/viewer` |
+| [Tasks](modules/tasks/README.md) | `@enbox/modules/tasks` | `task`, `task/checklistItem`, `state` | `task/editor`, `task/viewer` |
 
 ### Platform
 
@@ -182,10 +174,8 @@ guide for payload representations, exact roles and actions.
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
 | [Cards and Passes](modules/cards-passes/README.md) | `@enbox/modules/cards-passes` | `pass` |  |
-| [Packing](modules/packing/README.md) | `@enbox/modules/packing` | `list`, `list/bag`, `list/item` | `list/editor`, `list/viewer` |
 | [Places](modules/places/README.md) | `@enbox/modules/places` | `place` | `place/editor`, `place/viewer` |
 | [Reservations](modules/reservations/README.md) | `@enbox/modules/reservations` | `reservation`, `reservation/change` |  |
-| [Routes](modules/routes/README.md) | `@enbox/modules/routes` | `route`, `route/waypoint`, `route/track` | `route/editor`, `route/viewer` |
 | [Trips](modules/trips/README.md) | `@enbox/modules/trips` | `trip`, `trip/item` | `trip/editor`, `trip/viewer` |
 
 ### Work and learning
@@ -193,9 +183,6 @@ guide for payload representations, exact roles and actions.
 | Module | Import subpath | Records | Roles |
 | --- | --- | --- | --- |
 | [Career History](modules/career-history/README.md) | `@enbox/modules/career-history` | `work`, `education` |  |
-| [Flashcards](modules/flashcards/README.md) | `@enbox/modules/flashcards` | `card`, `deck`, `deck/entry`, `studySet`, `studySet/cardState`, `studySet/cardState/review` | `card/editor`, `card/viewer`, `deck/editor`, `deck/viewer` |
-| [Learning Plans](modules/learning-plans/README.md) | `@enbox/modules/learning-plans` | `goal/plan`, `goal/plan/activity`, `goal/plan/activity/progress` |  |
-| [Time Entries](modules/time-entries/README.md) | `@enbox/modules/time-entries` | `entry` |  |
 
 <!-- module-library:end -->
 
@@ -399,11 +386,13 @@ concrete contracts:
   memberships and private sibling state. Root creation/deletion actions are
   supplied explicitly. Conflicting aliases, unknown roles, dependency cycles,
   and invalid ancestry fail validation.
-- `addModuleAttachment(options)` adds a second location for the same owned
-  payload under a provider context. Groceries, Meal Plans and Tasks each keep
-  independent roots and a `space/...` tree in the same module. The independent
-  root defines its local membership, and the space tree uses Collaboration
-  assignments scoped to the selected space.
+- `addModuleAttachment(options)` adds a second location for an owned
+  payload under a provider context when an application composes a shared
+  `Collaboration` space. Standard shareable catalog modules use inline contextual
+  `$role` assignments (`editor` / `viewer`) directly on their root records so
+  every module keeps a single canonical path hierarchy. Applications that want
+  shared multi-module household spaces can compose `CollaborationModule` via
+  `addModuleAttachment` / `attachModuleDefinition` and `@enbox/contexts`.
 - `realtimeDefinition(options)` binds the owner-managed advertisement and
   writer-owned sessions to an explicit provider, parent path, and ordered role set.
   Notebook Realtime uses it while preserving the notesd wire definition exactly.
@@ -445,7 +434,7 @@ identity used by both Transactions and Investment Holdings.
 ## Development
 
 Author each module in its own `modules/<id>/source/definition.ts` and
-`source/schemas/*.json`, alongside its `catalog.json`, `chat.json` and `examples.json`.
+`source/schemas/*.json`, alongside its `catalog.json` and `examples.json`.
 A source module may export a `schemas` map to reuse another module's source
 schemas. Common value schemas live in
 `src/schema-values/` and are exported at `@enbox/modules/schemas/*.json`.

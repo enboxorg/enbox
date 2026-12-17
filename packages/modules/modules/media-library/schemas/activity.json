@@ -172,6 +172,9 @@
     },
     "notes": {
       "$ref": "#/definitions/activityNoteText"
+    },
+    "labels": {
+      "$ref": "#/definitions/activityLabels"
     }
   },
   "required": [
@@ -354,6 +357,16 @@
       "type": "string",
       "minLength": 0,
       "maxLength": 32768
+    },
+    "activityLabels": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 80
+      },
+      "uniqueItems": true,
+      "maxItems": 64
     }
   }
 }

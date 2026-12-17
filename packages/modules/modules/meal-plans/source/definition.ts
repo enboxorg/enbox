@@ -2,15 +2,13 @@ import type { ModuleDefinition } from '@enbox/dwn-sdk-js';
 
 import { roleDefinition } from '../../../src/authoring/roles.js';
 
-import { withCollaborationSpace } from '../../with-collaboration-space.js';
-
-const independent = {
+export const definition = {
   module    : 'https://enbox.id/modules/meal-plans/v1',
   published : true,
   metadata  : {
     title         : 'Meal Plans',
     description   : 'Meals the user plans to serve on specified dates and meal slots.',
-    agentGuidance : 'Plan meals and link recipes; record consumption in Food Diary and shopping intent in Groceries. Match the selected plan, date and meal slot. Select the meal plan and confirm the intended date. Actual consumption goes to Food Diary. Use the selected Collaboration space and the parent record at this path. Keep independent and household instances separate when resolving a match. Out of scope: An eating observation or pantry stock change.',
+    agentGuidance : 'Plan meals and link recipes; record consumption in Food Diary and shopping intent in Groceries. Match the selected plan, date and meal slot. Select the meal plan and confirm the intended date. Actual consumption goes to Food Diary. Share a meal plan via its inline plan/editor and plan/viewer roles. Out of scope: An eating observation or pantry stock change.',
   },
   types: {
     plan: {
@@ -69,5 +67,3 @@ const independent = {
     },
   },
 } as const satisfies ModuleDefinition;
-
-export const definition = withCollaborationSpace(independent, 'plan');

@@ -8,7 +8,14 @@ export type JsonResumeCareer = { work?: WorkData[]; education?: EducationData[] 
 /** Other résumé sections stay with the caller and never become Career History writes. */
 export type JsonResumeInterchange = JsonResumeCareer & { otherSections: Record<string, unknown> };
 
-async function validateSection<T>(name: string, entries: unknown, codec: RecordCodec<T>): Promise<T[]> {
+const ENBOX_METADATA_KEYS = ['notes', 'source', 'labels'] as const;
+
+async function validateSection<T>(
+  name: string,
+  entries: unknown,
+  codec: RecordCodec<T>,
+  options: { stripMetadata?: boolean } = {},
+): Promise<T[]> {
   if (!Array.isArray(entries)) {
     throw new TypeError(`JSON Resume ${name} must be an array.`);
   }
@@ -17,7 +24,13 @@ async function validateSection<T>(name: string, entries: unknown, codec: RecordC
     try {
       // Encode validates each item, including unknown properties, before it leaves this adapter.
       const encoded = await codec.encode(entry as T);
-      validated.push(JSON.parse(await encoded.data.text()) as T);
+      const parsed = JSON.parse(await encoded.data.text()) as Record<string, unknown>;
+      if (options.stripMetadata) {
+        for (const key of ENBOX_METADATA_KEYS) {
+          delete parsed[key];
+        }
+      }
+      validated.push(parsed as T);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       throw new TypeError(`JSON Resume ${name}[${index}] cannot be represented in Career History. ${detail}`);
@@ -47,7 +60,7 @@ export async function importJsonResume(value: unknown): Promise<JsonResumeInterc
   };
 }
 
-/** Assemble a JSON Resume document in caller-selected entry order and preserve unrelated input sections. */
+/** Assemble a JSON Resume document in caller-selected entry order, stripping Enbox-only metadata fields. */
 export async function exportJsonResume(resume: JsonResumeCareer & { otherSections?: Record<string, unknown> }): Promise<Record<string, unknown>> {
   const { work, education, otherSections = {} } = resume;
   if (!plainObject(otherSections) || Object.hasOwn(otherSections, 'work') || Object.hasOwn(otherSections, 'education')) {
@@ -55,7 +68,9 @@ export async function exportJsonResume(resume: JsonResumeCareer & { otherSection
   }
   return {
     ...structuredClone(otherSections),
-    ...(work === undefined ? {} : { work: await validateSection('work', work, CareerHistoryCodecs.work) }),
-    ...(education === undefined ? {} : { education: await validateSection('education', education, CareerHistoryCodecs.education) }),
+    ...(work === undefined ? {} : { work: await validateSection('work', work, CareerHistoryCodecs.work, { stripMetadata: true }) }),
+    ...(education === undefined
+      ? {}
+      : { education: await validateSection('education', education, CareerHistoryCodecs.education, { stripMetadata: true }) }),
   };
 }

@@ -2,7 +2,7 @@
 
 Stocks the user follows, grouped into watchlists, with their reasons, target prices and research.
 
-Module URI: `https://enbox.id/modules/stock-watchlists/v2`
+Module URI: `https://enbox.id/modules/stock-watchlists/v1`
 
 Import `StockWatchlistsModule`, `StockWatchlistsDefinition`, `StockWatchlistsCodecs`, and `StockWatchlistsSchemas` from `@enbox/modules/stock-watchlists`. `StockWatchlistsCatalog` includes the actual writable paths, bundled schemas, and examples.
 

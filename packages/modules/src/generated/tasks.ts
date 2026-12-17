@@ -2,7 +2,6 @@ import type { ModuleDefinition } from '@enbox/dwn-sdk-js';
 import type { RecordValidator } from '@enbox/api';
 import type { ModuleCatalogEntry, PayloadSchema } from '../catalog-types.js';
 
-import { CollaborationModule as moduleDependency0 } from './collaboration.js';
 import { defineModule, recordCodecs } from '@enbox/api';
 
 /**
@@ -618,10 +617,7 @@ export const TasksDefinition = {
     title       : 'Tasks',
     description : 'An action the user intends to complete, including a deadline or reminder.',
     agentGuidance:
-      'Maintain actionable state and shared checklists; keep private reminders and pinning in owner-local state. Match the selected task record, project and intended action. Use Events for a scheduled occurrence. Resolve relative dates in the user’s timezone before preparing the record. Resolve the existing task record ID and store the alert in the user’s private state. A client schedules delivery. Use the selected Collaboration space and the parent record at this path. Keep independent and household instances separate when resolving a match. Out of scope: A calendar appointment or habit check-in as the same task fact.',
-  },
-  uses: {
-    collaboration: 'https://enbox.id/modules/collaboration/v1',
+      'Maintain actionable state and shared checklists; keep private reminders and pinning in owner-local state. Match the selected task record, project and intended action. Use Events for a scheduled occurrence. Resolve relative dates in the user’s timezone before preparing the record. Resolve the existing task record ID and store the alert in the user’s private state. A client schedules delivery. Share a task via its inline task/editor and task/viewer roles. Out of scope: A calendar appointment or habit check-in as the same task fact.',
   },
   types: {
     task: {
@@ -722,47 +718,6 @@ export const TasksDefinition = {
         max: 1048576,
       },
     },
-    space: {
-      $ref : 'collaboration:space',
-      task : {
-        $size: {
-          max: 1048576,
-        },
-        $actions: [
-          {
-            role : 'collaboration:space/admin',
-            can  : ['create', 'read', 'co-update', 'co-delete'],
-          },
-          {
-            role : 'collaboration:space/editor',
-            can  : ['create', 'read', 'co-update', 'delete'],
-          },
-          {
-            role : 'collaboration:space/viewer',
-            can  : ['read'],
-          },
-        ],
-        checklistItem: {
-          $size: {
-            max: 1048576,
-          },
-          $actions: [
-            {
-              role : 'collaboration:space/admin',
-              can  : ['create', 'read', 'co-update', 'co-delete'],
-            },
-            {
-              role : 'collaboration:space/editor',
-              can  : ['create', 'read', 'co-update', 'co-delete'],
-            },
-            {
-              role : 'collaboration:space/viewer',
-              can  : ['read'],
-            },
-          ],
-        },
-      },
-    },
   },
 } as const satisfies ModuleDefinition;
 
@@ -788,11 +743,8 @@ export const TasksCodecs = {
 // ---------------------------------------------------------------------------
 
 export const TasksModule = defineModule({
-  definition   : TasksDefinition,
-  codecs       : TasksCodecs,
-  dependencies : {
-    collaboration: moduleDependency0,
-  },
+  definition : TasksDefinition,
+  codecs     : TasksCodecs,
 });
 
 export const TasksSchemas: Readonly<Record<string, PayloadSchema>> = {
@@ -1491,12 +1443,8 @@ export const TasksCatalog: ModuleCatalogEntry = {
       exclude  : ['A calendar appointment or habit check-in as the same task fact.'],
       workflow : 'Maintain actionable state and shared checklists; keep private reminders and pinning in owner-local state.',
     },
-    notes: [
-      'The same module and payload schemas support two ownership choices. Use task for an independent record or space/task when the user selects an existing Collaboration space. The selected space supplies its membership.',
-    ],
-    dependencies: {
-      collaboration: 'https://enbox.id/modules/collaboration/v1',
-    },
+    notes        : [],
+    dependencies : {},
   },
   definition : TasksDefinition,
   records    : [
@@ -1592,46 +1540,6 @@ export const TasksCatalog: ModuleCatalogEntry = {
       },
       schema: TasksSchemas['viewer'],
     },
-    {
-      ...{
-        path               : 'space/task',
-        type               : 'task',
-        dataFormats        : ['application/json'],
-        encryptionRequired : true,
-        role               : false,
-        immutable          : false,
-        singleton          : false,
-        schemaUri          : 'https://enbox.id/modules/tasks/v1/schemas/task',
-        squashable         : false,
-        maxBytes           : 1048576,
-        actions            : [
-          { role: 'collaboration:space/admin', can: ['create', 'read', 'co-update', 'co-delete'] },
-          { role: 'collaboration:space/editor', can: ['create', 'read', 'co-update', 'delete'] },
-          { role: 'collaboration:space/viewer', can: ['read'] },
-        ],
-      },
-      schema: TasksSchemas['task'],
-    },
-    {
-      ...{
-        path               : 'space/task/checklistItem',
-        type               : 'checklistItem',
-        dataFormats        : ['application/json'],
-        encryptionRequired : true,
-        role               : false,
-        immutable          : false,
-        singleton          : false,
-        schemaUri          : 'https://enbox.id/modules/tasks/v1/schemas/checklist-item',
-        squashable         : false,
-        maxBytes           : 1048576,
-        actions            : [
-          { role: 'collaboration:space/admin', can: ['create', 'read', 'co-update', 'co-delete'] },
-          { role: 'collaboration:space/editor', can: ['create', 'read', 'co-update', 'co-delete'] },
-          { role: 'collaboration:space/viewer', can: ['read'] },
-        ],
-      },
-      schema: TasksSchemas['checklistItem'],
-    },
   ],
   examples: [
     {
@@ -1676,23 +1584,6 @@ export const TasksCatalog: ModuleCatalogEntry = {
       path     : 'task/viewer',
       encoding : 'json',
       data     : {},
-    },
-    {
-      path     : 'space/task',
-      encoding : 'json',
-      data     : {
-        title : 'Call the dentist',
-        state : 'todo',
-        dueOn : '2026-01-15',
-      },
-    },
-    {
-      path     : 'space/task/checklistItem',
-      encoding : 'json',
-      data     : {
-        text      : 'Find the phone number',
-        completed : false,
-      },
     },
   ],
 };

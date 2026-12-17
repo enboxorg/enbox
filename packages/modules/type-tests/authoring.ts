@@ -5,8 +5,10 @@ import { bundleSchema, roleDefinition, sharedSchemas } from '@enbox/modules/auth
 import {
   CollaborationModule,
   DevicesModule,
+  DocumentsModule,
   FinancialAccountsModule,
   GroceriesModule,
+  IncomeModule,
   TasksModule,
   TransactionsModule,
 } from '@enbox/modules';
@@ -33,13 +35,19 @@ enbox.using(FinancialAccountsModule).records.create('account', { data: { name: '
 enbox.using(TransactionsModule).records.create('account', { data: { name: 'Duplicate', kind: 'bank' } });
 enbox
   .using(GroceriesModule)
-  .records.create('space/list/item', { parentContextId: 'space/list', data: { name: 'Milk', state: 'needed' } });
-// @ts-expect-error Groceries imports the space; it cannot create another provider record.
-enbox.using(GroceriesModule).records.create('space', { data: { name: 'Wrong owner' } });
-// @ts-expect-error membership is owned by Collaboration, not a copied grocery role.
-enbox.using(GroceriesModule).records.create('space/list/viewer', { parentContextId: 'space/list', data: {} });
-// @ts-expect-error personal state does not become part of the shared subtree.
-enbox.using(TasksModule).records.create('space/state', { parentContextId: 'space', data: { task: { recordId: 'task' } } });
+  .records.create('list/item', { parentContextId: 'list', data: { name: 'Milk', state: 'needed' } });
+// @ts-expect-error standard Groceries uses inline list roles rather than a duplicated space hierarchy.
+enbox.using(GroceriesModule).records.create('space/list', { parentContextId: 'space', data: { name: 'Wrong hierarchy' } });
+// @ts-expect-error personal state does not expose an editor role.
+enbox.using(TasksModule).records.create('state/editor', { parentContextId: 'state', data: {} });
+enbox.using(DocumentsModule).records.create('document/amendment', {
+  parentContextId : 'document',
+  data            : { title: 'Extension', kind: 'renewal' },
+});
+enbox.using(IncomeModule).records.create('stream/payment', {
+  parentContextId : 'stream',
+  data            : { receivedOn: '2026-01-31', grossAmount: { amount: '5000', currency: 'USD' } },
+});
 enbox.using(CollaborationModule).records.create('space/editor', { parentContextId: 'space', recipient: 'did:example:member', data: {} });
 // @ts-expect-error device repairs belong to Maintenance.
 enbox.using(DevicesModule).records.create('item/device/service', { parentContextId: 'item/device', data: {} });

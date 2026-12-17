@@ -2,7 +2,6 @@ import type { ModuleDefinition } from '@enbox/dwn-sdk-js';
 import type { RecordValidator } from '@enbox/api';
 import type { ModuleCatalogEntry, PayloadSchema } from '../catalog-types.js';
 
-import { CollaborationModule as moduleDependency0 } from './collaboration.js';
 import { defineModule, recordCodecs } from '@enbox/api';
 
 /**
@@ -150,10 +149,7 @@ export const MealPlansDefinition = {
     title       : 'Meal Plans',
     description : 'Meals the user plans to serve on specified dates and meal slots.',
     agentGuidance:
-      'Plan meals and link recipes; record consumption in Food Diary and shopping intent in Groceries. Match the selected plan, date and meal slot. Select the meal plan and confirm the intended date. Actual consumption goes to Food Diary. Use the selected Collaboration space and the parent record at this path. Keep independent and household instances separate when resolving a match. Out of scope: An eating observation or pantry stock change.',
-  },
-  uses: {
-    collaboration: 'https://enbox.id/modules/collaboration/v1',
+      'Plan meals and link recipes; record consumption in Food Diary and shopping intent in Groceries. Match the selected plan, date and meal slot. Select the meal plan and confirm the intended date. Actual consumption goes to Food Diary. Share a meal plan via its inline plan/editor and plan/viewer roles. Out of scope: An eating observation or pantry stock change.',
   },
   types: {
     plan: {
@@ -244,47 +240,6 @@ export const MealPlansDefinition = {
         ],
       },
     },
-    space: {
-      $ref : 'collaboration:space',
-      plan : {
-        $size: {
-          max: 1048576,
-        },
-        $actions: [
-          {
-            role : 'collaboration:space/admin',
-            can  : ['create', 'read', 'co-update', 'co-delete'],
-          },
-          {
-            role : 'collaboration:space/editor',
-            can  : ['create', 'read', 'co-update', 'delete'],
-          },
-          {
-            role : 'collaboration:space/viewer',
-            can  : ['read'],
-          },
-        ],
-        meal: {
-          $size: {
-            max: 1048576,
-          },
-          $actions: [
-            {
-              role : 'collaboration:space/admin',
-              can  : ['create', 'read', 'co-update', 'co-delete'],
-            },
-            {
-              role : 'collaboration:space/editor',
-              can  : ['create', 'read', 'co-update', 'co-delete'],
-            },
-            {
-              role : 'collaboration:space/viewer',
-              can  : ['read'],
-            },
-          ],
-        },
-      },
-    },
   },
 } as const satisfies ModuleDefinition;
 
@@ -309,11 +264,8 @@ export const MealPlansCodecs = {
 // ---------------------------------------------------------------------------
 
 export const MealPlansModule = defineModule({
-  definition   : MealPlansDefinition,
-  codecs       : MealPlansCodecs,
-  dependencies : {
-    collaboration: moduleDependency0,
-  },
+  definition : MealPlansDefinition,
+  codecs     : MealPlansCodecs,
 });
 
 export const MealPlansSchemas: Readonly<Record<string, PayloadSchema>> = {
@@ -708,12 +660,8 @@ export const MealPlansCatalog: ModuleCatalogEntry = {
       exclude  : ['An eating observation or pantry stock change.'],
       workflow : 'Plan meals and link recipes; record consumption in Food Diary and shopping intent in Groceries.',
     },
-    notes: [
-      'The same module and payload schemas support two ownership choices. Use plan for an independent record or space/plan when the user selects an existing Collaboration space. The selected space supplies its membership.',
-    ],
-    dependencies: {
-      collaboration: 'https://enbox.id/modules/collaboration/v1',
-    },
+    notes        : [],
+    dependencies : {},
   },
   definition : MealPlansDefinition,
   records    : [
@@ -793,46 +741,6 @@ export const MealPlansCatalog: ModuleCatalogEntry = {
       },
       schema: MealPlansSchemas['viewer'],
     },
-    {
-      ...{
-        path               : 'space/plan',
-        type               : 'plan',
-        dataFormats        : ['application/json'],
-        encryptionRequired : true,
-        role               : false,
-        immutable          : false,
-        singleton          : false,
-        schemaUri          : 'https://enbox.id/modules/meal-plans/v1/schemas/plan',
-        squashable         : false,
-        maxBytes           : 1048576,
-        actions            : [
-          { role: 'collaboration:space/admin', can: ['create', 'read', 'co-update', 'co-delete'] },
-          { role: 'collaboration:space/editor', can: ['create', 'read', 'co-update', 'delete'] },
-          { role: 'collaboration:space/viewer', can: ['read'] },
-        ],
-      },
-      schema: MealPlansSchemas['plan'],
-    },
-    {
-      ...{
-        path               : 'space/plan/meal',
-        type               : 'meal',
-        dataFormats        : ['application/json'],
-        encryptionRequired : true,
-        role               : false,
-        immutable          : false,
-        singleton          : false,
-        schemaUri          : 'https://enbox.id/modules/meal-plans/v1/schemas/meal',
-        squashable         : false,
-        maxBytes           : 1048576,
-        actions            : [
-          { role: 'collaboration:space/admin', can: ['create', 'read', 'co-update', 'co-delete'] },
-          { role: 'collaboration:space/editor', can: ['create', 'read', 'co-update', 'co-delete'] },
-          { role: 'collaboration:space/viewer', can: ['read'] },
-        ],
-      },
-      schema: MealPlansSchemas['meal'],
-    },
   ],
   examples: [
     {
@@ -861,23 +769,6 @@ export const MealPlansCatalog: ModuleCatalogEntry = {
       path     : 'plan/viewer',
       encoding : 'json',
       data     : {},
-    },
-    {
-      path     : 'space/plan',
-      encoding : 'json',
-      data     : {
-        name: 'This week',
-      },
-    },
-    {
-      path     : 'space/plan/meal',
-      encoding : 'json',
-      data     : {
-        name     : 'Lentil soup',
-        date     : '2026-01-15',
-        slot     : 'dinner',
-        servings : 2,
-      },
     },
   ],
 };

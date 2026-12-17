@@ -1,25 +1,25 @@
 import type { EnboxTestContext } from '@enbox/api/testing';
 
 import { BelongingsModule } from '../src/belongings.js';
-import { CollaborationDefinition } from '../src/collaboration.js';
 import { createEnboxTestContext } from '@enbox/api/testing';
 import { createHousehold } from '../examples/household.js';
 import { createYjs1Doc } from '@enbox/crdt/yjs1';
 import { defineApplicationManifest } from '@enbox/api';
+import { DocumentsModule } from '../src/documents.js';
 import { Enbox } from '@enbox/api';
+import { FilesModule } from '../src/files.js';
 import { FinancialAccountsModule } from '../src/financial-accounts.js';
-import { GroceriesModule } from '../src/groceries.js';
+import { IncomeModule } from '../src/income.js';
 import { InvestmentHoldingsModule } from '../src/investment-holdings.js';
 import { MaintenanceModule } from '../src/maintenance.js';
 import { NotebookModule } from '../src/notebook.js';
-import { ShoppingWishlistsModule } from '../src/shopping-wishlists.js';
 import { TransactionsModule } from '../src/transactions.js';
 import { createNotebookPage, notebookApplication } from '../examples/notebook.js';
 import { createPortfolio, portfolioApplication } from '../examples/portfolio.js';
 import { describe, expect, it } from 'bun:test';
 import { DevicesCodecs, DevicesModule } from '../src/devices.js';
-import { GiftsCodecs, GiftsModule } from '../src/gifts.js';
-import { listHouseholdShopping, managedHouseholdApplication } from '../examples/household-contexts.js';
+import { GroceriesDefinition, GroceriesModule } from '../src/groceries.js';
+import { listHouseholdShoppingItems, managedHouseholdApplication } from '../examples/household-contexts.js';
 import { resolveModuleContextRoles, resolveModuleGraph } from '@enbox/dwn-sdk-js';
 
 async function usingApplication(
@@ -35,40 +35,57 @@ async function usingApplication(
 }
 
 describe('functional module applications', () => {
-  it('links private gift planning to a wishlist item without duplicating product metadata', async () => {
-    const application = defineApplicationManifest({ modules: [GiftsModule, ShoppingWishlistsModule] });
+  it('links documents and income records to files without duplicating payloads or cascading deletes across links', async () => {
+    const application = defineApplicationManifest({ modules: [DocumentsModule, IncomeModule, FilesModule] });
     await usingApplication(application, async ({ enbox }): Promise<void> => {
-      const list = await enbox.using(ShoppingWishlistsModule).records.create('list', { data: { name: 'Ideas' } });
-      const product = await enbox.using(ShoppingWishlistsModule).records.create('list/item', {
-        parentContextId : list.contextId,
-        data            : { name: 'Cookbook', state: 'wanted' },
+      const file = await enbox.using(FilesModule).records.create('file', {
+        data: { name: 'msa-2026.pdf', mediaType: 'application/pdf' },
       });
-      const plan = await enbox.using(GiftsModule).records.create('plan', { data: { name: 'Birthday', recipientName: 'Sam' } });
-      const idea = await enbox.using(GiftsModule).records.create('plan/idea', {
-        parentContextId : plan.contextId,
-        data            : { wishlistItem: { recordId: product.id, moduleUri: ShoppingWishlistsModule.definition.module }, state: 'idea' },
+      const contract = await enbox.using(DocumentsModule).records.create('document', {
+        data: {
+          title : 'Consulting Services Agreement',
+          kind  : 'contract',
+          state : 'active',
+          files : [{ recordId: file.id, moduleUri: FilesModule.definition.module }],
+        },
       });
-      expect((await idea.value()).wishlistItem!.recordId).toBe(product.id);
-      expect(() => GiftsCodecs.idea.encode({ name: 'Duplicated title', wishlistItem: { recordId: product.id }, state: 'idea' })).toThrow();
-      await plan.delete({ prune: true });
-      expect(await enbox.using(ShoppingWishlistsModule).records.read('list/item', product.id)).toBeDefined();
+      const amendment = await enbox.using(DocumentsModule).records.create('document/amendment', {
+        parentContextId : contract.contextId,
+        data            : { title: '2027 Renewal', kind: 'renewal', effectiveOn: '2027-01-15' },
+      });
+      const stream = await enbox.using(IncomeModule).records.create('stream', {
+        data: {
+          name      : 'Northwind Retainer',
+          kind      : 'freelance',
+          state     : 'active',
+          documents : [{ recordId: contract.id, moduleUri: DocumentsModule.definition.module }],
+        },
+      });
+      const payment = await enbox.using(IncomeModule).records.create('stream/payment', {
+        parentContextId : stream.contextId,
+        data            : { receivedOn: '2026-02-01', grossAmount: { amount: '5000', currency: 'USD' } },
+      });
+      expect((await amendment.value()).kind).toBe('renewal');
+      expect((await payment.value()).grossAmount.amount).toBe('5000');
+      await contract.delete({ prune: true });
+      expect(await enbox.using(FilesModule).records.read('file', file.id)).toBeDefined();
     });
   }, 30_000);
 
   it('lets independent household clients share the same list records and canonical payload contract', async () => {
     await usingApplication(managedHouseholdApplication, async ({ enbox, session }): Promise<void> => {
       const created = await createHousehold(enbox, 'Home');
-      expect(await listHouseholdShopping(enbox, created.contextId)).toEqual([created.listId]);
+      expect(await listHouseholdShoppingItems(enbox, created.listContextId)).toEqual([created.itemId]);
       const otherClient = Enbox.fromSession(session);
       try {
-        const item = await otherClient.using(GroceriesModule).records.read('space/list/item', created.itemId);
+        const item = await otherClient.using(GroceriesModule).records.read('list/item', created.itemId);
         expect((await item!.value()).name).toBe('Oat milk');
         await item!.update({ data: { name: 'Oat milk', state: 'purchased' } });
-        expect((await (await enbox.using(GroceriesModule).records.read('space/list/item', created.itemId))!.value()).state).toBe(
+        expect((await (await enbox.using(GroceriesModule).records.read('list/item', created.itemId))!.value()).state).toBe(
           'purchased',
         );
-        const graph = resolveModuleGraph(CollaborationDefinition, (): undefined => undefined, { requireKeyAgreement: false });
-        expect(resolveModuleContextRoles(graph, 'space')).toEqual(['space/admin', 'space/editor', 'space/viewer']);
+        const graph = resolveModuleGraph(GroceriesDefinition, (): undefined => undefined, { requireKeyAgreement: false });
+        expect(resolveModuleContextRoles(graph, 'list')).toEqual(['list/editor', 'list/viewer']);
       } finally {
         otherClient.close();
       }

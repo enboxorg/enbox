@@ -180,6 +180,12 @@
     },
     "source": {
       "$ref": "#/definitions/annotationProvenance"
+    },
+    "notes": {
+      "$ref": "#/definitions/annotationNoteText"
+    },
+    "labels": {
+      "$ref": "#/definitions/annotationLabels"
     }
   },
   "required": [
@@ -359,6 +365,21 @@
         "recordId"
       ],
       "description": "A DWN record link. An omitted tenantDid means the DID owning the referring record. A link grants no access."
+    },
+    "annotationNoteText": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 32768
+    },
+    "annotationLabels": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 80
+      },
+      "uniqueItems": true,
+      "maxItems": 64
     }
   }
 }

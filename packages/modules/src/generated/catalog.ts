@@ -29,6 +29,8 @@ import { DebtsLoansCatalog } from './debts-loans.js';
 import { DebtsLoansModule } from './debts-loans.js';
 import { DevicesCatalog } from './devices.js';
 import { DevicesModule } from './devices.js';
+import { DocumentsCatalog } from './documents.js';
+import { DocumentsModule } from './documents.js';
 import { EventsCatalog } from './events.js';
 import { EventsModule } from './events.js';
 import { ExpensesCatalog } from './expenses.js';
@@ -37,12 +39,8 @@ import { FilesCatalog } from './files.js';
 import { FilesModule } from './files.js';
 import { FinancialAccountsCatalog } from './financial-accounts.js';
 import { FinancialAccountsModule } from './financial-accounts.js';
-import { FlashcardsCatalog } from './flashcards.js';
-import { FlashcardsModule } from './flashcards.js';
 import { FoodDiaryCatalog } from './food-diary.js';
 import { FoodDiaryModule } from './food-diary.js';
-import { GiftsCatalog } from './gifts.js';
-import { GiftsModule } from './gifts.js';
 import { GoalsCatalog } from './goals.js';
 import { GoalsModule } from './goals.js';
 import { GroceriesCatalog } from './groceries.js';
@@ -55,14 +53,14 @@ import { HousingCatalog } from './housing.js';
 import { HousingModule } from './housing.js';
 import { IdentityDocumentsCatalog } from './identity-documents.js';
 import { IdentityDocumentsModule } from './identity-documents.js';
+import { IncomeCatalog } from './income.js';
+import { IncomeModule } from './income.js';
 import { InsuranceCatalog } from './insurance.js';
 import { InsuranceModule } from './insurance.js';
 import { InvestmentHoldingsCatalog } from './investment-holdings.js';
 import { InvestmentHoldingsModule } from './investment-holdings.js';
 import { JournalCatalog } from './journal.js';
 import { JournalModule } from './journal.js';
-import { LearningPlansCatalog } from './learning-plans.js';
-import { LearningPlansModule } from './learning-plans.js';
 import { MaintenanceCatalog } from './maintenance.js';
 import { MaintenanceModule } from './maintenance.js';
 import { MealPlansCatalog } from './meal-plans.js';
@@ -83,8 +81,6 @@ import { NotebookRealtimeCatalog } from './notebook-realtime.js';
 import { NotebookRealtimeModule } from './notebook-realtime.js';
 import { OnlineAccountsCatalog } from './online-accounts.js';
 import { OnlineAccountsModule } from './online-accounts.js';
-import { PackingCatalog } from './packing.js';
-import { PackingModule } from './packing.js';
 import { PantryCatalog } from './pantry.js';
 import { PantryModule } from './pantry.js';
 import { PersonalProjectsCatalog } from './personal-projects.js';
@@ -93,8 +89,6 @@ import { PetCareCatalog } from './pet-care.js';
 import { PetCareModule } from './pet-care.js';
 import { PlacesCatalog } from './places.js';
 import { PlacesModule } from './places.js';
-import { PlantsCatalog } from './plants.js';
-import { PlantsModule } from './plants.js';
 import { PreferencesCatalog } from './preferences.js';
 import { PreferencesModule } from './preferences.js';
 import { ProfileCatalog } from './profile.js';
@@ -109,8 +103,6 @@ import { RelationshipsCatalog } from './relationships.js';
 import { RelationshipsModule } from './relationships.js';
 import { ReservationsCatalog } from './reservations.js';
 import { ReservationsModule } from './reservations.js';
-import { RoutesCatalog } from './routes.js';
-import { RoutesModule } from './routes.js';
 import { SharedExpensesCatalog } from './shared-expenses.js';
 import { SharedExpensesModule } from './shared-expenses.js';
 import { ShoppingWishlistsCatalog } from './shopping-wishlists.js';
@@ -125,14 +117,10 @@ import { SymptomsCatalog } from './symptoms.js';
 import { SymptomsModule } from './symptoms.js';
 import { TasksCatalog } from './tasks.js';
 import { TasksModule } from './tasks.js';
-import { TimeEntriesCatalog } from './time-entries.js';
-import { TimeEntriesModule } from './time-entries.js';
 import { TransactionsCatalog } from './transactions.js';
 import { TransactionsModule } from './transactions.js';
 import { TripsCatalog } from './trips.js';
 import { TripsModule } from './trips.js';
-import { UtilitiesCatalog } from './utilities.js';
-import { UtilitiesModule } from './utilities.js';
 import { VehiclesCatalog } from './vehicles.js';
 import { VehiclesModule } from './vehicles.js';
 import { WarrantiesCatalog } from './warranties.js';
@@ -155,23 +143,22 @@ export const moduleCatalog: readonly ModuleCatalogEntry[] = Object.freeze([
   CycleTrackingCatalog,
   DebtsLoansCatalog,
   DevicesCatalog,
+  DocumentsCatalog,
   EventsCatalog,
   ExpensesCatalog,
   FilesCatalog,
   FinancialAccountsCatalog,
-  FlashcardsCatalog,
   FoodDiaryCatalog,
-  GiftsCatalog,
   GoalsCatalog,
   GroceriesCatalog,
   HabitsCatalog,
   HealthProfileCatalog,
   HousingCatalog,
   IdentityDocumentsCatalog,
+  IncomeCatalog,
   InsuranceCatalog,
   InvestmentHoldingsCatalog,
   JournalCatalog,
-  LearningPlansCatalog,
   MaintenanceCatalog,
   MealPlansCatalog,
   MeasurementsCatalog,
@@ -182,12 +169,10 @@ export const moduleCatalog: readonly ModuleCatalogEntry[] = Object.freeze([
   NotebookCatalog,
   NotebookRealtimeCatalog,
   OnlineAccountsCatalog,
-  PackingCatalog,
   PantryCatalog,
   PersonalProjectsCatalog,
   PetCareCatalog,
   PlacesCatalog,
-  PlantsCatalog,
   PreferencesCatalog,
   ProfileCatalog,
   PurchasesCatalog,
@@ -195,7 +180,6 @@ export const moduleCatalog: readonly ModuleCatalogEntry[] = Object.freeze([
   RecipesCatalog,
   RelationshipsCatalog,
   ReservationsCatalog,
-  RoutesCatalog,
   SharedExpensesCatalog,
   ShoppingWishlistsCatalog,
   SleepCatalog,
@@ -203,10 +187,8 @@ export const moduleCatalog: readonly ModuleCatalogEntry[] = Object.freeze([
   SubscriptionsCatalog,
   SymptomsCatalog,
   TasksCatalog,
-  TimeEntriesCatalog,
   TransactionsCatalog,
   TripsCatalog,
-  UtilitiesCatalog,
   VehiclesCatalog,
   WarrantiesCatalog,
   WorkoutsCatalog,
@@ -226,23 +208,22 @@ export const standardModules: readonly TypedModule[] = Object.freeze([
   CycleTrackingModule,
   DebtsLoansModule,
   DevicesModule,
+  DocumentsModule,
   EventsModule,
   ExpensesModule,
   FilesModule,
   FinancialAccountsModule,
-  FlashcardsModule,
   FoodDiaryModule,
-  GiftsModule,
   GoalsModule,
   GroceriesModule,
   HabitsModule,
   HealthProfileModule,
   HousingModule,
   IdentityDocumentsModule,
+  IncomeModule,
   InsuranceModule,
   InvestmentHoldingsModule,
   JournalModule,
-  LearningPlansModule,
   MaintenanceModule,
   MealPlansModule,
   MeasurementsModule,
@@ -253,12 +234,10 @@ export const standardModules: readonly TypedModule[] = Object.freeze([
   NotebookModule,
   NotebookRealtimeModule,
   OnlineAccountsModule,
-  PackingModule,
   PantryModule,
   PersonalProjectsModule,
   PetCareModule,
   PlacesModule,
-  PlantsModule,
   PreferencesModule,
   ProfileModule,
   PurchasesModule,
@@ -266,7 +245,6 @@ export const standardModules: readonly TypedModule[] = Object.freeze([
   RecipesModule,
   RelationshipsModule,
   ReservationsModule,
-  RoutesModule,
   SharedExpensesModule,
   ShoppingWishlistsModule,
   SleepModule,
@@ -274,10 +252,8 @@ export const standardModules: readonly TypedModule[] = Object.freeze([
   SubscriptionsModule,
   SymptomsModule,
   TasksModule,
-  TimeEntriesModule,
   TransactionsModule,
   TripsModule,
-  UtilitiesModule,
   VehiclesModule,
   WarrantiesModule,
   WorkoutsModule,

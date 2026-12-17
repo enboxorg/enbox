@@ -51,6 +51,15 @@
         "minLength": 1,
         "maxLength": 2048
       }
+    },
+    "notes": {
+      "$ref": "https://enbox.id/schemas/common/note-text/v1"
+    },
+    "source": {
+      "$ref": "https://enbox.id/schemas/common/provenance/v1"
+    },
+    "labels": {
+      "$ref": "https://enbox.id/schemas/common/labels/v1"
     }
   },
   "required": [

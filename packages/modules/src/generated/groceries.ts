@@ -2,7 +2,6 @@ import type { ModuleDefinition } from '@enbox/dwn-sdk-js';
 import type { RecordValidator } from '@enbox/api';
 import type { ModuleCatalogEntry, PayloadSchema } from '../catalog-types.js';
 
-import { CollaborationModule as moduleDependency0 } from './collaboration.js';
 import { defineModule, recordCodecs } from '@enbox/api';
 
 /**
@@ -270,10 +269,7 @@ export const GroceriesDefinition = {
     title       : 'Groceries',
     description : 'Food and household consumables the user wants to buy for a shopping trip.',
     agentGuidance:
-      'Record shopping intent, then update purchase state when known; link purchases and pantry items instead of copying their histories. Match the selected list and item, including quantity/variant distinctions. Prepare one item per stated product under the selected list. Already owned quantities belong to Pantry. Create a list only for an explicit new list or a confirmed choice of parent. Use the selected Collaboration space and the parent record at this path. Keep independent and household instances separate when resolving a match. Out of scope: Existing pantry inventory or an aspirational gift wishlist.',
-  },
-  uses: {
-    collaboration: 'https://enbox.id/modules/collaboration/v1',
+      'Record shopping intent, then update purchase state when known; link purchases and pantry items instead of copying their histories. Match the selected list and item, including quantity/variant distinctions. Prepare one item per stated product under the selected list. Already owned quantities belong to Pantry. Create a list only for an explicit new list or a confirmed choice of parent. Share a list via its inline list/editor and list/viewer roles. Out of scope: Existing pantry inventory or an aspirational wishlist.',
   },
   types: {
     list: {
@@ -364,47 +360,6 @@ export const GroceriesDefinition = {
         ],
       },
     },
-    space: {
-      $ref : 'collaboration:space',
-      list : {
-        $size: {
-          max: 1048576,
-        },
-        $actions: [
-          {
-            role : 'collaboration:space/admin',
-            can  : ['create', 'read', 'co-update', 'co-delete'],
-          },
-          {
-            role : 'collaboration:space/editor',
-            can  : ['create', 'read', 'co-update', 'delete'],
-          },
-          {
-            role : 'collaboration:space/viewer',
-            can  : ['read'],
-          },
-        ],
-        item: {
-          $size: {
-            max: 1048576,
-          },
-          $actions: [
-            {
-              role : 'collaboration:space/admin',
-              can  : ['create', 'read', 'co-update', 'co-delete'],
-            },
-            {
-              role : 'collaboration:space/editor',
-              can  : ['create', 'read', 'co-update', 'co-delete'],
-            },
-            {
-              role : 'collaboration:space/viewer',
-              can  : ['read'],
-            },
-          ],
-        },
-      },
-    },
   },
 } as const satisfies ModuleDefinition;
 
@@ -429,11 +384,8 @@ export const GroceriesCodecs = {
 // ---------------------------------------------------------------------------
 
 export const GroceriesModule = defineModule({
-  definition   : GroceriesDefinition,
-  codecs       : GroceriesCodecs,
-  dependencies : {
-    collaboration: moduleDependency0,
-  },
+  definition : GroceriesDefinition,
+  codecs     : GroceriesCodecs,
 });
 
 export const GroceriesSchemas: Readonly<Record<string, PayloadSchema>> = {
@@ -883,16 +835,12 @@ export const GroceriesCatalog: ModuleCatalogEntry = {
     captureExamples : ['We need milk, oats, and two lemons.'],
     capture         : {
       identity : 'Match the selected list and item, including quantity/variant distinctions.',
-      exclude  : ['Existing pantry inventory or an aspirational gift wishlist.'],
+      exclude  : ['Existing pantry inventory or an aspirational wishlist.'],
       workflow:
         'Record shopping intent, then update purchase state when known; link purchases and pantry items instead of copying their histories.',
     },
-    notes: [
-      'The same module and payload schemas support two ownership choices. Use list for an independent record or space/list when the user selects an existing Collaboration space. The selected space supplies its membership.',
-    ],
-    dependencies: {
-      collaboration: 'https://enbox.id/modules/collaboration/v1',
-    },
+    notes        : [],
+    dependencies : {},
   },
   definition : GroceriesDefinition,
   records    : [
@@ -972,46 +920,6 @@ export const GroceriesCatalog: ModuleCatalogEntry = {
       },
       schema: GroceriesSchemas['viewer'],
     },
-    {
-      ...{
-        path               : 'space/list',
-        type               : 'list',
-        dataFormats        : ['application/json'],
-        encryptionRequired : true,
-        role               : false,
-        immutable          : false,
-        singleton          : false,
-        schemaUri          : 'https://enbox.id/modules/groceries/v1/schemas/list',
-        squashable         : false,
-        maxBytes           : 1048576,
-        actions            : [
-          { role: 'collaboration:space/admin', can: ['create', 'read', 'co-update', 'co-delete'] },
-          { role: 'collaboration:space/editor', can: ['create', 'read', 'co-update', 'delete'] },
-          { role: 'collaboration:space/viewer', can: ['read'] },
-        ],
-      },
-      schema: GroceriesSchemas['list'],
-    },
-    {
-      ...{
-        path               : 'space/list/item',
-        type               : 'item',
-        dataFormats        : ['application/json'],
-        encryptionRequired : true,
-        role               : false,
-        immutable          : false,
-        singleton          : false,
-        schemaUri          : 'https://enbox.id/modules/groceries/v1/schemas/item',
-        squashable         : false,
-        maxBytes           : 1048576,
-        actions            : [
-          { role: 'collaboration:space/admin', can: ['create', 'read', 'co-update', 'co-delete'] },
-          { role: 'collaboration:space/editor', can: ['create', 'read', 'co-update', 'co-delete'] },
-          { role: 'collaboration:space/viewer', can: ['read'] },
-        ],
-      },
-      schema: GroceriesSchemas['item'],
-    },
   ],
   examples: [
     {
@@ -1042,25 +950,6 @@ export const GroceriesCatalog: ModuleCatalogEntry = {
       path     : 'list/viewer',
       encoding : 'json',
       data     : {},
-    },
-    {
-      path     : 'space/list',
-      encoding : 'json',
-      data     : {
-        name: 'Weekly groceries',
-      },
-    },
-    {
-      path     : 'space/list/item',
-      encoding : 'json',
-      data     : {
-        name     : 'Lemons',
-        quantity : {
-          value : '2',
-          unit  : 'piece',
-        },
-        state: 'needed',
-      },
     },
   ],
 };

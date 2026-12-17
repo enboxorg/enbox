@@ -65,6 +65,15 @@
       "items": {
         "$ref": "#/definitions/registrationRecordReference"
       }
+    },
+    "notes": {
+      "$ref": "https://enbox.id/schemas/common/note-text/v1"
+    },
+    "source": {
+      "$ref": "#/definitions/registrationSource"
+    },
+    "labels": {
+      "$ref": "https://enbox.id/schemas/common/labels/v1"
     }
   },
   "required": [
@@ -85,6 +94,9 @@
   "definitions": {
     "registrationRecordReference": {
       "$ref": "https://enbox.id/schemas/common/record-reference/v1"
+    },
+    "registrationSource": {
+      "$ref": "https://enbox.id/schemas/common/provenance/v1"
     }
   },
   "examples": [

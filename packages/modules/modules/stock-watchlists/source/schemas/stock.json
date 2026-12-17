@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://enbox.id/modules/stock-watchlists/v2/schemas/stock",
+  "$id": "https://enbox.id/modules/stock-watchlists/v1/schemas/stock",
   "title": "StockData",
   "description": "A stock (or fund, ETF or coin) on a watchlist: one record per ticker, saved inside its watchlist.",
   "type": "object",

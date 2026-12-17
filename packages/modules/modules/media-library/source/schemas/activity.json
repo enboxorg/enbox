@@ -172,6 +172,9 @@
     },
     "notes": {
       "$ref": "https://enbox.id/schemas/common/note-text/v1"
+    },
+    "labels": {
+      "$ref": "https://enbox.id/schemas/common/labels/v1"
     }
   },
   "required": [

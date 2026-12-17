@@ -47,4 +47,28 @@ describe('JSON Resume v1.0.0 career interchange', () => {
     await expect(importJsonResume([])).rejects.toThrow('Expected a JSON Resume object');
     await expect(exportJsonResume({ otherSections: { education: [] } })).rejects.toThrow('unrelated');
   });
+
+  it('accepts optional Enbox source, notes, and labels on Career History entries and strips them on JSON Resume export', async () => {
+    const exported = await exportJsonResume({
+      work: [{
+        name      : 'Cedar Maps',
+        position  : 'Lead',
+        startDate : '2024-01',
+        notes     : 'Internal career note',
+        labels    : ['engineering'],
+        source    : { kind: 'user-statement' },
+      }],
+      education: [{
+        institution : 'North Coast',
+        studyType   : 'BA',
+        notes       : 'Honors',
+        labels      : ['degree'],
+        source      : { kind: 'user-statement' },
+      }],
+    });
+    expect(exported).toEqual({
+      work      : [{ name: 'Cedar Maps', position: 'Lead', startDate: '2024-01' }],
+      education : [{ institution: 'North Coast', studyType: 'BA' }],
+    });
+  });
 });

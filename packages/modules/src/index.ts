@@ -88,6 +88,13 @@ export { DebtsLoansModule, DebtsLoansDefinition, DebtsLoansCodecs, DebtsLoansSch
 export type { LoanData as DebtsLoansLoanData, RepaymentData as DebtsLoansRepaymentData } from './debts-loans.js';
 export { DevicesModule, DevicesDefinition, DevicesCodecs, DevicesSchemas, DevicesCatalog } from './devices.js';
 export type { DeviceData as DevicesDeviceData, ConfigurationData as DevicesConfigurationData } from './devices.js';
+export { DocumentsModule, DocumentsDefinition, DocumentsCodecs, DocumentsSchemas, DocumentsCatalog } from './documents.js';
+export type {
+  DocumentData as DocumentsDocumentData,
+  AmendmentData as DocumentsAmendmentData,
+  EditorData as DocumentsEditorData,
+  ViewerData as DocumentsViewerData,
+} from './documents.js';
 export { EventsModule, EventsDefinition, EventsCodecs, EventsSchemas, EventsCatalog } from './events.js';
 export type {
   EventData as EventsEventData,
@@ -115,21 +122,8 @@ export {
   FinancialAccountsCatalog,
 } from './financial-accounts.js';
 export type { AccountData as FinancialAccountsAccountData } from './financial-accounts.js';
-export { FlashcardsModule, FlashcardsDefinition, FlashcardsCodecs, FlashcardsSchemas, FlashcardsCatalog } from './flashcards.js';
-export type {
-  CardData as FlashcardsCardData,
-  DeckData as FlashcardsDeckData,
-  EntryData as FlashcardsEntryData,
-  StudySetData as FlashcardsStudySetData,
-  CardStateData as FlashcardsCardStateData,
-  ReviewData as FlashcardsReviewData,
-  EditorData as FlashcardsEditorData,
-  ViewerData as FlashcardsViewerData,
-} from './flashcards.js';
 export { FoodDiaryModule, FoodDiaryDefinition, FoodDiaryCodecs, FoodDiarySchemas, FoodDiaryCatalog } from './food-diary.js';
 export type { EntryData as FoodDiaryEntryData } from './food-diary.js';
-export { GiftsModule, GiftsDefinition, GiftsCodecs, GiftsSchemas, GiftsCatalog } from './gifts.js';
-export type { PlanData as GiftsPlanData, IdeaData as GiftsIdeaData } from './gifts.js';
 export { GoalsModule, GoalsDefinition, GoalsCodecs, GoalsSchemas, GoalsCatalog } from './goals.js';
 export type { GoalData as GoalsGoalData, ProgressData as GoalsProgressData } from './goals.js';
 export { GroceriesModule, GroceriesDefinition, GroceriesCodecs, GroceriesSchemas, GroceriesCatalog } from './groceries.js';
@@ -171,6 +165,8 @@ export type {
   ExtractionData as IdentityDocumentsExtractionData,
   ReviewData as IdentityDocumentsReviewData,
 } from './identity-documents.js';
+export { IncomeModule, IncomeDefinition, IncomeCodecs, IncomeSchemas, IncomeCatalog } from './income.js';
+export type { StreamData as IncomeStreamData, PaymentData as IncomePaymentData, TaxFilingData as IncomeTaxFilingData } from './income.js';
 export { InsuranceModule, InsuranceDefinition, InsuranceCodecs, InsuranceSchemas, InsuranceCatalog } from './insurance.js';
 export type {
   PolicyData as InsurancePolicyData,
@@ -191,18 +187,6 @@ export type {
 } from './investment-holdings.js';
 export { JournalModule, JournalDefinition, JournalCodecs, JournalSchemas, JournalCatalog } from './journal.js';
 export type { EntryData as JournalEntryData } from './journal.js';
-export {
-  LearningPlansModule,
-  LearningPlansDefinition,
-  LearningPlansCodecs,
-  LearningPlansSchemas,
-  LearningPlansCatalog,
-} from './learning-plans.js';
-export type {
-  PlanData as LearningPlansPlanData,
-  ActivityData as LearningPlansActivityData,
-  ProgressData as LearningPlansProgressData,
-} from './learning-plans.js';
 export { MaintenanceModule, MaintenanceDefinition, MaintenanceCodecs, MaintenanceSchemas, MaintenanceCatalog } from './maintenance.js';
 export type { PlanData as MaintenancePlanData, ServiceData as MaintenanceServiceData } from './maintenance.js';
 export { MealPlansModule, MealPlansDefinition, MealPlansCodecs, MealPlansSchemas, MealPlansCatalog } from './meal-plans.js';
@@ -280,14 +264,6 @@ export {
   OnlineAccountsCatalog,
 } from './online-accounts.js';
 export type { AccountData as OnlineAccountsAccountData, IdentityLinkData as OnlineAccountsIdentityLinkData } from './online-accounts.js';
-export { PackingModule, PackingDefinition, PackingCodecs, PackingSchemas, PackingCatalog } from './packing.js';
-export type {
-  ListData as PackingListData,
-  BagData as PackingBagData,
-  ItemData as PackingItemData,
-  EditorData as PackingEditorData,
-  ViewerData as PackingViewerData,
-} from './packing.js';
 export { PantryModule, PantryDefinition, PantryCodecs, PantrySchemas, PantryCatalog } from './pantry.js';
 export type {
   PantryData as PantryPantryData,
@@ -319,13 +295,6 @@ export type {
 } from './pet-care.js';
 export { PlacesModule, PlacesDefinition, PlacesCodecs, PlacesSchemas, PlacesCatalog } from './places.js';
 export type { PlaceData as PlacesPlaceData, EditorData as PlacesEditorData, ViewerData as PlacesViewerData } from './places.js';
-export { PlantsModule, PlantsDefinition, PlantsCodecs, PlantsSchemas, PlantsCatalog } from './plants.js';
-export type {
-  PlantData as PlantsPlantData,
-  CareData as PlantsCareData,
-  EditorData as PlantsEditorData,
-  ViewerData as PlantsViewerData,
-} from './plants.js';
 export * from './preferences.js';
 export * from './profile.js';
 export { PurchasesModule, PurchasesDefinition, PurchasesCodecs, PurchasesSchemas, PurchasesCatalog } from './purchases.js';
@@ -367,14 +336,6 @@ export {
   ReservationsCatalog,
 } from './reservations.js';
 export type { ReservationData as ReservationsReservationData, ChangeData as ReservationsChangeData } from './reservations.js';
-export { RoutesModule, RoutesDefinition, RoutesCodecs, RoutesSchemas, RoutesCatalog } from './routes.js';
-export type {
-  RouteData as RoutesRouteData,
-  WaypointData as RoutesWaypointData,
-  TrackData as RoutesTrackData,
-  EditorData as RoutesEditorData,
-  ViewerData as RoutesViewerData,
-} from './routes.js';
 export {
   SharedExpensesModule,
   SharedExpensesDefinition,
@@ -436,8 +397,6 @@ export type {
   EditorData as TasksEditorData,
   ViewerData as TasksViewerData,
 } from './tasks.js';
-export { TimeEntriesModule, TimeEntriesDefinition, TimeEntriesCodecs, TimeEntriesSchemas, TimeEntriesCatalog } from './time-entries.js';
-export type { EntryData as TimeEntriesEntryData } from './time-entries.js';
 export {
   TransactionsModule,
   TransactionsDefinition,
@@ -453,12 +412,6 @@ export type {
   EditorData as TripsEditorData,
   ViewerData as TripsViewerData,
 } from './trips.js';
-export { UtilitiesModule, UtilitiesDefinition, UtilitiesCodecs, UtilitiesSchemas, UtilitiesCatalog } from './utilities.js';
-export type {
-  AccountData as UtilitiesAccountData,
-  MeterData as UtilitiesMeterData,
-  ReadingData as UtilitiesReadingData,
-} from './utilities.js';
 export { VehiclesModule, VehiclesDefinition, VehiclesCodecs, VehiclesSchemas, VehiclesCatalog } from './vehicles.js';
 export type {
   VehicleData as VehiclesVehicleData,

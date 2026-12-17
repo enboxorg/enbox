@@ -1,6 +1,7 @@
 import type { ModuleTestActor } from './utils/module-test-world.js';
-import type { RecordsWriteMessage } from '@enbox/dwn-sdk-js';
+import type { ModuleDefinition, RecordsWriteMessage } from '@enbox/dwn-sdk-js';
 
+import { addModuleAttachment } from '../src/authoring/attachments.js';
 import { ModuleTestWorld } from './utils/module-test-world.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { CollaborationCodecs, CollaborationDefinition } from '../src/collaboration.js';
@@ -8,6 +9,27 @@ import { DataStream, RecordsDelete, RecordsRead, RecordsWrite } from '@enbox/dwn
 import { GroceriesCodecs, GroceriesDefinition } from '../src/groceries.js';
 import { MealPlansCodecs, MealPlansDefinition } from '../src/meal-plans.js';
 import { TasksCodecs, TasksDefinition } from '../src/tasks.js';
+
+function attachToSpace(source: ModuleDefinition, root: string): ModuleDefinition {
+  return addModuleAttachment({
+    source,
+    root,
+    provider     : CollaborationDefinition,
+    parentPath   : 'space',
+    alias        : 'collaboration',
+    attachment   : 'space',
+    roleBindings : { [`${root}/editor`]: ['space/admin', 'space/editor'], [`${root}/viewer`]: ['space/viewer'] },
+    rootActions  : [
+      { role: 'collaboration:space/admin', can: ['create', 'read', 'co-update', 'co-delete'] },
+      { role: 'collaboration:space/editor', can: ['create', 'read', 'co-update', 'delete'] },
+      { role: 'collaboration:space/viewer', can: ['read'] },
+    ],
+  });
+}
+
+const SpaceGroceriesDefinition = attachToSpace(GroceriesDefinition, 'list');
+const SpaceMealPlansDefinition = attachToSpace(MealPlansDefinition, 'plan');
+const SpaceTasksDefinition = attachToSpace(TasksDefinition, 'task');
 
 describe('shared household membership', () => {
   let world: ModuleTestWorld;
@@ -35,9 +57,9 @@ describe('shared household membership', () => {
   beforeAll(async () => {
     world = await ModuleTestWorld.create([
       CollaborationDefinition,
-      GroceriesDefinition,
-      MealPlansDefinition,
-      TasksDefinition,
+      SpaceGroceriesDefinition,
+      SpaceMealPlansDefinition,
+      SpaceTasksDefinition,
     ]);
     [owner, admin, editor, viewer] = world.actors;
     for (const name of ['Home', 'Other household']) {
@@ -59,7 +81,7 @@ describe('shared household membership', () => {
     viewerRole = await world.assign(CollaborationDefinition, 'space/viewer', space.contextId!, viewer);
     const shopping = await world.write({
       actor           : owner,
-      definition      : GroceriesDefinition,
+      definition      : SpaceGroceriesDefinition,
       path            : 'space/list',
       parentContextId : space.contextId,
       data            : (await GroceriesCodecs.list.encode({ name: 'Groceries' })).data,
@@ -67,7 +89,7 @@ describe('shared household membership', () => {
     list = shopping.message!;
     const meals = await world.write({
       actor           : owner,
-      definition      : MealPlansDefinition,
+      definition      : SpaceMealPlansDefinition,
       path            : 'space/plan',
       parentContextId : space.contextId,
       data            : (await MealPlansCodecs.plan.encode({ name: 'This week' })).data,
@@ -76,10 +98,10 @@ describe('shared household membership', () => {
     for (const parent of [space, sibling]) {
       const created = await world.write({
         actor           : owner,
-        definition      : TasksDefinition,
+        definition      : SpaceTasksDefinition,
         path            : 'space/task',
         parentContextId : parent.contextId,
-        data            : (await TasksCodecs.task.encode({ title: 'Water plants', state: 'todo' })).data,
+        data            : (await TasksCodecs.task.encode({ title: 'Water garden', state: 'todo' })).data,
       });
       expect(created.reply.status.code, created.reply.status.detail).toBe(202);
       if (parent === space) {
@@ -104,12 +126,12 @@ describe('shared household membership', () => {
 
   it('keeps a space membership scoped away from independently owned tasks in the same module', async () => {
     const independent = await world.write({
-      actor      : owner, definition : TasksDefinition, path       : 'task',
+      actor      : owner, definition : SpaceTasksDefinition, path       : 'task',
       data       : (await TasksCodecs.task.encode({ title: 'Private task', state: 'todo' })).data,
     });
     expect(independent.reply.status.code).toBe(202);
     expect(await read(viewer, independent.message!, 'collaboration:space/viewer')).toBe(401);
-    await world.assign(TasksDefinition, 'task/viewer', independent.message!.contextId!, viewer);
+    await world.assign(SpaceTasksDefinition, 'task/viewer', independent.message!.contextId!, viewer);
     expect(await read(viewer, independent.message!, 'task/viewer')).toBe(200);
     expect(await read(viewer, task, 'task/viewer')).toBe(401);
   });
@@ -117,7 +139,7 @@ describe('shared household membership', () => {
   it('encrypts member-authored shopping items through the shared provider and decrypts them for another member', async () => {
     const result = await world.write({
       actor           : editor,
-      definition      : GroceriesDefinition,
+      definition      : SpaceGroceriesDefinition,
       path            : 'space/list/item',
       parentContextId : list.contextId,
       moduleRole      : 'collaboration:space/editor',
@@ -164,7 +186,7 @@ describe('shared household membership', () => {
   it('distinguishes author deletion, content moderation and owner-only pruning', async () => {
     const created = await world.write({
       actor           : editor,
-      definition      : TasksDefinition,
+      definition      : SpaceTasksDefinition,
       path            : 'space/task',
       parentContextId : space.contextId,
       moduleRole      : 'collaboration:space/editor',
@@ -181,14 +203,14 @@ describe('shared household membership', () => {
   it('keeps personal state private despite linking a shared record', async () => {
     const state = await world.write({
       actor      : owner,
-      definition : TasksDefinition,
+      definition : SpaceTasksDefinition,
       path       : 'state',
-      data       : (await TasksCodecs.state.encode({ task: { recordId: task.recordId, moduleUri: TasksDefinition.module }, pinned: true }))
+      data       : (await TasksCodecs.state.encode({ task: { recordId: task.recordId, moduleUri: SpaceTasksDefinition.module }, pinned: true }))
         .data,
     });
     expect(state.reply.status.code).toBe(202);
     expect(await read(viewer, state.message!)).toBe(401);
-    expect(TasksDefinition.structure.space).not.toHaveProperty('state');
+    expect(SpaceTasksDefinition.structure.space).not.toHaveProperty('state');
   });
 
   it('lets recipients leave and lets owner pruning follow the physical subtree across modules', async () => {
