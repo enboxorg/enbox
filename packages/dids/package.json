@@ -1,6 +1,6 @@
 {
   "name": "@enbox/dids",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "description": "TBD DIDs library",
   "type": "module",
   "main": "./dist/esm/index.js",
