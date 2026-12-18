@@ -174,7 +174,7 @@ export const config = {
 
   /**
    * WebAuthn Relying Party ID for admin passkey authentication. Typically
-   * the hostname of the DWN server (e.g. `dev.aws.dwn.enbox.id`). When not
+   * the hostname of the DWN server (e.g. `dev.dwn.enbox.id`). When not
    * set, the hostname is extracted from `DWN_BASE_URL` at runtime.
    *
    * @see https://github.com/enboxorg/enbox/issues/546

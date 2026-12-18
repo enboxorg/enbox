@@ -98,7 +98,7 @@ const application = defineApplicationManifest({
 const store = createConnectionStore({
   application,
   password     : userPassword,
-  dwnEndpoints : ['https://enbox-dwn.fly.dev'],
+  dwnEndpoints : ['https://dev.dwn.enbox.id'],
 });
 
 let snapshot = await store.initialize();
@@ -157,8 +157,7 @@ Use the preview endpoints only for development:
 
 | Node | URL | Notes |
 |---|---|---|
-| Fly.io | `https://enbox-dwn.fly.dev` | SQLite-backed preview node |
-| AWS | `https://dev.aws.dwn.enbox.id` | Aurora PostgreSQL preview node |
+| Cloudflare Dev | `https://dev.dwn.enbox.id` | Open-auth (`provider-auth-v0`) Cloudflare Workers + DO SQLite + R2 preview node |
 
 Run your own node with `@enbox/dwn-server`:
 

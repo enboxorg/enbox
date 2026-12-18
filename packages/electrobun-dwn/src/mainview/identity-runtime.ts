@@ -10,7 +10,7 @@ import { ProfileDefinition, ProfileModule } from '@enbox/modules';
 import { getAppStore } from './state/app-store.js';
 import { createResolutionErrorResult, errorMessage, normalizeEndpointList, normalizeOptionalString } from './utils/identity-helpers.js';
 
-const defaultDwnEndpoint = 'https://enbox-dwn.fly.dev';
+const defaultDwnEndpoint = 'https://dev.dwn.enbox.id';
 const localEndpointCacheMs = 5_000;
 
 export const identityRuntimeWindowKey = '__identityRuntime';

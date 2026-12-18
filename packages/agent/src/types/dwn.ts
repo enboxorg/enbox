@@ -66,7 +66,7 @@ import {
  * const service: DwnDidService = {
  *   id: 'did:example:123#dwn',
  *   type: 'DecentralizedWebNode',
- *   serviceEndpoint: 'https://enbox-dwn.fly.dev'
+ *   serviceEndpoint: 'https://dev.dwn.enbox.id'
  * }
  * ```
  *

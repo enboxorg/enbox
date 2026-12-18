@@ -272,7 +272,7 @@ import { manifest } from './manifest.js';
 const store = createConnectionStore({
   application: manifest,
   password     : userPassword,
-  dwnEndpoints : ['https://enbox-dwn.fly.dev'],
+  dwnEndpoints : ['https://dev.dwn.enbox.id'],
 });
 
 let snapshot = await store.initialize();
