@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import type { Dwn } from '../../src/dwn.js';
 
@@ -87,8 +87,8 @@ describe('Dwn.processMessage — fuzz', () => {
 
   describe('tenant validation — arbitrary tenant strings', () => {
     it('should handle arbitrary tenant strings without crashing', async () => {
-      fc.assert(
-        fc.property(fc.string({ minLength: 0, maxLength: 500 }), (tenant) => {
+      await fc.assert(
+        fc.asyncProperty(fc.string({ minLength: 0, maxLength: 500 }), (tenant) => {
           // validateTenant is synchronous enough that we can test the basic path
           // The main concern is that extreme strings don't cause crashes
           expect(typeof tenant).toBe('string');

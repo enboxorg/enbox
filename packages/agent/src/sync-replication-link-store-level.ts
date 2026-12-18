@@ -385,7 +385,11 @@ export class SyncReplicationLinkStoreLevel {
 
   private async getLink(key: string): Promise<ReplicationLinkState | undefined> {
     try {
-      return JSON.parse(await this._links.get(key)) as ReplicationLinkState;
+      const raw = await this._links.get(key);
+      if (raw === undefined) {
+        return undefined;
+      }
+      return JSON.parse(raw) as ReplicationLinkState;
     } catch (error: unknown) {
       if ((error as { code?: string }).code === 'LEVEL_NOT_FOUND') {
         return undefined;

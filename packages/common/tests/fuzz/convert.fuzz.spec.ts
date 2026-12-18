@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { Convert } from '../../src/convert.js';
 
@@ -9,9 +9,9 @@ const numRuns = Number(process.env.FAST_CHECK_NUM_RUNS) || 100;
 describe('Convert — fuzz', () => {
 
   describe('Uint8Array -> Base64Url -> Uint8Array roundtrip', () => {
-    it('should return identical bytes', () => {
-      fc.assert(
-        fc.property(
+    it('should return identical bytes', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.uint8Array({ minLength: 0, maxLength: 2048 }),
           (bytes) => {
             const encoded = Convert.uint8Array(bytes).toBase64Url();
@@ -25,9 +25,9 @@ describe('Convert — fuzz', () => {
   });
 
   describe('Uint8Array -> Hex -> Uint8Array roundtrip', () => {
-    it('should return identical bytes', () => {
-      fc.assert(
-        fc.property(
+    it('should return identical bytes', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.uint8Array({ minLength: 0, maxLength: 2048 }),
           (bytes) => {
             const encoded = Convert.uint8Array(bytes).toHex();
@@ -41,9 +41,9 @@ describe('Convert — fuzz', () => {
   });
 
   describe('Uint8Array -> Base58Btc -> Uint8Array roundtrip', () => {
-    it('should return identical bytes', () => {
-      fc.assert(
-        fc.property(
+    it('should return identical bytes', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.uint8Array({ minLength: 0, maxLength: 512 }),
           (bytes) => {
             const encoded = Convert.uint8Array(bytes).toBase58Btc();
@@ -57,9 +57,9 @@ describe('Convert — fuzz', () => {
   });
 
   describe('Uint8Array -> Base32Z -> Uint8Array roundtrip', () => {
-    it('should return identical bytes', () => {
-      fc.assert(
-        fc.property(
+    it('should return identical bytes', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.uint8Array({ minLength: 0, maxLength: 512 }),
           (bytes) => {
             const encoded = Convert.uint8Array(bytes).toBase32Z();
@@ -73,9 +73,9 @@ describe('Convert — fuzz', () => {
   });
 
   describe('String -> Uint8Array -> String roundtrip', () => {
-    it('should return identical strings', () => {
-      fc.assert(
-        fc.property(
+    it('should return identical strings', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.string({ minLength: 0, maxLength: 500 }),
           (str) => {
             const bytes = Convert.string(str).toUint8Array();
@@ -89,9 +89,9 @@ describe('Convert — fuzz', () => {
   });
 
   describe('Object -> Base64Url -> Object roundtrip', () => {
-    it('should return equivalent objects for JSON-serializable inputs', () => {
-      fc.assert(
-        fc.property(
+    it('should return equivalent objects for JSON-serializable inputs', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.dictionary(
             fc.string({ minLength: 1, maxLength: 10 }),
             fc.oneof(fc.string(), fc.integer(), fc.boolean(), fc.constant(null)),
@@ -109,9 +109,9 @@ describe('Convert — fuzz', () => {
   });
 
   describe('Hex encoding — always produces even-length lowercase hex', () => {
-    it('should produce a string of length 2 * bytes.length', () => {
-      fc.assert(
-        fc.property(
+    it('should produce a string of length 2 * bytes.length', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.uint8Array({ minLength: 0, maxLength: 256 }),
           (bytes) => {
             const hex = Convert.uint8Array(bytes).toHex();

@@ -6,33 +6,31 @@
     "build": "next build",
     "dev": "next dev",
     "deploy": "wrangler pages deploy out --project-name=enbox-docs",
-    "start": "vite preview --outDir out",
-    "types:check": "fumadocs-mdx && next typegen && tsc --noEmit",
-    "postinstall": "fumadocs-mdx",
+    "start": "bun scripts/preview.mjs",
+    "types:check": "next typegen && tsc --noEmit",
     "lint": "biome lint --error-on-warnings",
     "format": "biome format --write"
   },
   "dependencies": {
-    "fumadocs-core": "16.17.7",
-    "fumadocs-mdx": "15.4.9",
-    "fumadocs-ui": "16.17.7",
-    "lucide-react": "0.575.0",
-    "next": "16.4.5",
-    "react": "19.2.4",
-    "react-dom": "19.2.4",
-    "tailwind-merge": "3.5.0"
+    "fumadocs-core": "17.0.2",
+    "fumadocs-mdx": "16.1.5",
+    "fumadocs-ui": "17.0.2",
+    "lucide-react": "1.94.0",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwind-merge": "3.7.3"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "4.2.1",
-    "@types/mdx": "2.0.13",
-    "@types/node": "25.3.5",
-    "@types/react": "19.2.14",
-    "@types/react-dom": "19.2.3",
-    "postcss": "8.5.23",
-    "tailwindcss": "4.2.1",
-    "typescript": "5.9.3",
-    "vite": "8.3.4",
-    "wrangler": "4.151.3",
-    "@biomejs/biome": "2.4.6"
+    "@tailwindcss/postcss": "4.3.5",
+    "@types/mdx": "2.0.14",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "postcss": "8.5.35",
+    "tailwindcss": "4.3.5",
+    "typescript": "6.0.3",
+    "wrangler": "4.176.0",
+    "@biomejs/biome": "2.6.11"
   }
 }

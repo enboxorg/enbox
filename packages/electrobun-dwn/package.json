@@ -15,7 +15,7 @@
     "lint:fix": "eslint . --fix --max-warnings 0"
   },
   "engines": {
-    "bun": ">=1.4.4"
+    "bun": ">=1.4.5"
   },
   "dependencies": {
     "@enbox/agent": "workspace:*",
@@ -25,15 +25,15 @@
     "@enbox/dids": "workspace:*",
     "@enbox/dwn-server": "workspace:*",
     "@enbox/modules": "workspace:*",
-    "@lit-labs/signals": "0.2.0",
+    "@lit-labs/signals": "0.3.0",
     "@lit/context": "1.1.6",
     "@vaadin/router": "2.0.1",
     "electrobun": "1.15.1",
     "hashvatar": "0.1.2",
-    "lit": "3.3.2",
+    "lit": "3.3.3",
     "syntax-highlight-element": "1.2.0"
   },
   "devDependencies": {
-    "@types/bun": "1.4.3"
+    "@types/bun": "1.4.5"
   }
 }

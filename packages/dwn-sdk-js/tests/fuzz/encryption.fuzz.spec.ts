@@ -2,7 +2,7 @@ import type { PublicKeyJwk } from '../../src/types/jose-types.js';
 
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { ArrayUtility } from '../../src/utils/array.js';
 import { Encoder } from '../../src/utils/encoder.js';

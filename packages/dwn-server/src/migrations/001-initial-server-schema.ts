@@ -1,5 +1,6 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
-import type { Kysely, Migration } from 'kysely';
+import type { Kysely } from 'kysely';
+import type { Migration } from 'kysely/migration';
 
 /**
  * Factory type for server migrations. Mirrors the `DwnMigrationFactory` from

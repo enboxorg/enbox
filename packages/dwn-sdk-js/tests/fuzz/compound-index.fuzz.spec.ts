@@ -3,7 +3,7 @@ import type { Filter, KeyValues, QueryOptions } from '../../src/types/query-type
 
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { SortDirection } from '../../src/types/query-types.js';
 import { buildCompoundKey, buildCompoundPrefix, COMPOUND_SEGMENT_SEPARATOR, selectCompoundIndex } from '../../src/store/index-level-compound.js';
@@ -41,9 +41,9 @@ describe('Compound index — fuzz', () => {
   const arbMessageCid = fc.stringMatching(/^[a-z0-9]{10,20}$/);
 
   describe('buildCompoundKey/buildCompoundPrefix consistency', () => {
-    it('should produce a key that starts with the corresponding prefix', () => {
-      fc.assert(
-        fc.property(
+    it('should produce a key that starts with the corresponding prefix', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.array(arbPropName, { minLength: 1, maxLength: 4 })
             .filter((props) => new Set(props).size === props.length),
           arbPropName.filter((s) => s.length > 0),
@@ -87,9 +87,9 @@ describe('Compound index — fuzz', () => {
   });
 
   describe('buildCompoundKey — returns undefined for missing properties', () => {
-    it('should return undefined when a required property is missing from indexes', () => {
-      fc.assert(
-        fc.property(
+    it('should return undefined when a required property is missing from indexes', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.array(arbPropName, { minLength: 2, maxLength: 4 })
             .filter((props) => new Set(props).size === props.length),
           arbPropName,
@@ -126,9 +126,9 @@ describe('Compound index — fuzz', () => {
   });
 
   describe('buildCompoundPrefix — returns undefined for non-equality filters', () => {
-    it('should return undefined when a property has an object filter (range)', () => {
-      fc.assert(
-        fc.property(
+    it('should return undefined when a property has an object filter (range)', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.array(arbPropName, { minLength: 1, maxLength: 3 })
             .filter((props) => new Set(props).size === props.length),
           arbPropName,
@@ -165,9 +165,9 @@ describe('Compound index — fuzz', () => {
   });
 
   describe('selectCompoundIndex — correctness', () => {
-    it('should select the compound index with the most matching properties', () => {
-      fc.assert(
-        fc.property(
+    it('should select the compound index with the most matching properties', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           arbPropName,
           arbPropName,
           arbPropName,
@@ -213,9 +213,9 @@ describe('Compound index — fuzz', () => {
       );
     });
 
-    it('should return undefined when no compound index matches sort property', () => {
-      fc.assert(
-        fc.property(
+    it('should return undefined when no compound index matches sort property', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           arbPropName,
           arbPropName,
           (prop, sortProp) => {
@@ -245,9 +245,9 @@ describe('Compound index — fuzz', () => {
   });
 
   describe('buildCompoundKey — key contains all segments in order', () => {
-    it('should encode property values in the compound key in definition order', () => {
-      fc.assert(
-        fc.property(
+    it('should encode property values in the compound key in definition order', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.array(arbPropName, { minLength: 1, maxLength: 4 })
             .filter((props) => new Set(props).size === props.length),
           arbPropName,

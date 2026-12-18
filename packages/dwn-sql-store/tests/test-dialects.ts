@@ -9,11 +9,17 @@ import { SqliteDialect } from '../src/dialect/sqlite-dialect.js';
 
 export const testMysqlDialect = new MysqlDialect({
   pool: async (): Promise<ReturnType<typeof createPool>> => createPool({
-    host     : 'localhost',
-    port     : 3306,
-    database : 'dwn',
-    user     : 'root',
-    password : 'dwn'
+    host                    : 'localhost',
+    port                    : 3306,
+    database                : 'dwn',
+    user                    : 'root',
+    password                : 'dwn',
+    // Local/CI MySQL 8 test containers run over loopback without TLS using
+    // caching_sha2_password; mysql2@3.27+ disables public-key retrieval by default.
+    allowPublicKeyRetrieval : true,
+    // Disable mysql2's setTimeout-based connectTimeout in tests so Sinon fake timer
+    // ticks (e.g. resumable-tasks tests) do not prematurely fire connect ETIMEDOUT.
+    connectTimeout          : 0,
   })
 });
 

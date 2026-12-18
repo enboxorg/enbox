@@ -1596,7 +1596,7 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
         go.disabled = true;
         go.textContent = 'Checking…';
         urlError.hidden = true;
-        let valid = false;
+        let valid: boolean;
         try {
           valid = await deps.validateWalletUrl(origin);
         } catch {

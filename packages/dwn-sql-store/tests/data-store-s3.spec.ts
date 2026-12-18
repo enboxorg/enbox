@@ -1,4 +1,3 @@
-/* eslint-disable mocha/no-top-level-hooks -- describe.skipIf() is not recognised by eslint-plugin-mocha */
 import type { DataStoreGetResult } from '@enbox/dwn-sdk-js';
 import type { DwnDatabaseType } from '../src/types.js';
 

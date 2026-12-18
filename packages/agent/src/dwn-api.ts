@@ -300,6 +300,7 @@ async function assertX25519RolePublicKey(jwk: PublicKeyJwk): Promise<void> {
     throw new Error(
       'AgentDwnApi: recipientRolePublicKey failed X25519 key agreement (e.g. a low-order point) and ' +
       `cannot wrap a delivery: ${detail}`,
+      { cause: error },
     );
   }
 }

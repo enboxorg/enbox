@@ -14,8 +14,6 @@ import path from 'node:path';
 import url from 'node:url';
 
 import Ajv from 'ajv/dist/2020.js';
-import * as mkdirpModule from 'mkdirp';
-const mkdirp = mkdirpModule.mkdirp ?? mkdirpModule.default ?? mkdirpModule;
 import standaloneCode from 'ajv/dist/standalone/index.js';
 
 import Authorization from '../json-schemas/authorization.json' with { type: 'json' };
@@ -113,23 +111,48 @@ for (const schemaName in schemas) {
 let moduleCode = standaloneCode(ajv);
 
 // Ajv standalone code generator emits `require()` calls for runtime helpers (e.g. `ucs2length`
-// used by `maxLength`) even when `esm: true` is set. Since this package uses `"type": "module"`,
-// Node's ESM loader rejects `require()`. Convert CJS requires to top-level ESM imports.
+// used by `maxLength`) even when `esm: true` is set. Inline the tiny `ucs2length` helper so
+// `@enbox/dwn-sdk-js` has zero runtime dependency on `ajv`, and convert any other CJS requires
+// to top-level ESM imports.
+const UCS2_LENGTH_HELPER = `function ucs2length(str) {
+  const len = str.length;
+  let length = 0;
+  let pos = 0;
+  let value;
+  while (pos < len) {
+    length++;
+    value = str.charCodeAt(pos++);
+    if (value >= 0xd800 && value <= 0xdbff && pos < len) {
+      value = str.charCodeAt(pos);
+      if ((value & 0xfc00) === 0xdc00) { pos++; }
+    }
+  }
+  return length;
+}`;
+let needsUcs2Length = false;
 const importStatements = [];
 moduleCode = moduleCode.replace(
   /(?:const|var)\s+(\w+)\s*=\s*require\("([^"]+)"\)\.default;/g,
   (_match, varName, modulePath) => {
+    if (modulePath === 'ajv/dist/runtime/ucs2length' || modulePath === 'ajv/dist/runtime/ucs2length.js') {
+      needsUcs2Length = true;
+      return `const ${varName} = ucs2length;`;
+    }
     const modAlias = `${varName}Mod`;
     const esmPath = modulePath.endsWith('.js') ? modulePath : `${modulePath}.js`;
     importStatements.push(`import ${modAlias} from "${esmPath}";`);
     return `const ${varName} = ${modAlias}.default ?? ${modAlias};`;
   }
 );
-if (importStatements.length > 0) {
-  moduleCode = importStatements.join('\n') + '\n' + moduleCode;
+const preamble = [
+  ...(needsUcs2Length ? [UCS2_LENGTH_HELPER] : []),
+  ...importStatements,
+];
+if (preamble.length > 0) {
+  moduleCode = preamble.join('\n') + '\n' + moduleCode;
 }
 
 const __dirname = url.fileURLToPath(new URL('.', import.meta.url));
 
-await mkdirp(path.join(__dirname, '../generated'));
+fs.mkdirSync(path.join(__dirname, '../generated'), { recursive: true });
 fs.writeFileSync(path.join(__dirname, '../generated/precompiled-validators.js'), moduleCode);

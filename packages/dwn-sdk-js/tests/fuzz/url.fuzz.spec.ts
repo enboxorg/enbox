@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { DwnError } from '../../src/core/dwn-error.js';
 import { normalizeModuleUrl, normalizeSchemaUrl, validateModuleUrlNormalized, validateSchemaUrlNormalized } from '../../src/utils/url.js';
@@ -10,9 +10,9 @@ const numRuns = Number(process.env.FAST_CHECK_NUM_RUNS) || 200;
 describe('URL utilities — fuzz', () => {
 
   describe('normalizeModuleUrl — crash resistance', () => {
-    it('should either return a string or throw DwnError on arbitrary input', () => {
-      fc.assert(
-        fc.property(fc.string({ minLength: 0, maxLength: 300 }), (str) => {
+    it('should either return a string or throw DwnError on arbitrary input', async () => {
+      await fc.assert(
+        fc.asyncProperty(fc.string({ minLength: 0, maxLength: 300 }), (str) => {
           try {
             const result = normalizeModuleUrl(str);
             expect(typeof result).toBe('string');
@@ -26,9 +26,9 @@ describe('URL utilities — fuzz', () => {
   });
 
   describe('normalizeSchemaUrl — crash resistance', () => {
-    it('should either return a string or throw DwnError on arbitrary input', () => {
-      fc.assert(
-        fc.property(fc.string({ minLength: 0, maxLength: 300 }), (str) => {
+    it('should either return a string or throw DwnError on arbitrary input', async () => {
+      await fc.assert(
+        fc.asyncProperty(fc.string({ minLength: 0, maxLength: 300 }), (str) => {
           try {
             const result = normalizeSchemaUrl(str);
             expect(typeof result).toBe('string');
@@ -42,9 +42,9 @@ describe('URL utilities — fuzz', () => {
   });
 
   describe('normalizeModuleUrl — idempotency', () => {
-    it('should produce the same result when applied twice to valid URLs', () => {
-      fc.assert(
-        fc.property(fc.webUrl(), (url) => {
+    it('should produce the same result when applied twice to valid URLs', async () => {
+      await fc.assert(
+        fc.asyncProperty(fc.webUrl(), (url) => {
           try {
             const once = normalizeModuleUrl(url);
             const twice = normalizeModuleUrl(once);
@@ -59,9 +59,9 @@ describe('URL utilities — fuzz', () => {
   });
 
   describe('normalizeSchemaUrl — idempotency', () => {
-    it('should produce the same result when applied twice to valid URLs', () => {
-      fc.assert(
-        fc.property(fc.webUrl(), (url) => {
+    it('should produce the same result when applied twice to valid URLs', async () => {
+      await fc.assert(
+        fc.asyncProperty(fc.webUrl(), (url) => {
           try {
             const once = normalizeSchemaUrl(url);
             const twice = normalizeSchemaUrl(once);
@@ -76,9 +76,9 @@ describe('URL utilities — fuzz', () => {
   });
 
   describe('validateModuleUrlNormalized — consistency with normalizeModuleUrl', () => {
-    it('should accept the output of normalizeModuleUrl', () => {
-      fc.assert(
-        fc.property(fc.webUrl(), (url) => {
+    it('should accept the output of normalizeModuleUrl', async () => {
+      await fc.assert(
+        fc.asyncProperty(fc.webUrl(), (url) => {
           let normalized: string;
           try {
             normalized = normalizeModuleUrl(url);
@@ -94,9 +94,9 @@ describe('URL utilities — fuzz', () => {
   });
 
   describe('validateSchemaUrlNormalized — consistency with normalizeSchemaUrl', () => {
-    it('should accept the output of normalizeSchemaUrl', () => {
-      fc.assert(
-        fc.property(fc.webUrl(), (url) => {
+    it('should accept the output of normalizeSchemaUrl', async () => {
+      await fc.assert(
+        fc.asyncProperty(fc.webUrl(), (url) => {
           let normalized: string;
           try {
             normalized = normalizeSchemaUrl(url);
@@ -112,9 +112,9 @@ describe('URL utilities — fuzz', () => {
   });
 
   describe('normalizeModuleUrl — strips query and fragment', () => {
-    it('should remove query strings and fragments from URLs', () => {
-      fc.assert(
-        fc.property(
+    it('should remove query strings and fragments from URLs', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.webUrl(),
           fc.string({ minLength: 1, maxLength: 30 }),
           fc.string({ minLength: 1, maxLength: 30 }),
@@ -135,9 +135,9 @@ describe('URL utilities — fuzz', () => {
   });
 
   describe('normalizeModuleUrl — no trailing slash', () => {
-    it('should not end with a trailing slash', () => {
-      fc.assert(
-        fc.property(fc.webUrl(), (url) => {
+    it('should not end with a trailing slash', async () => {
+      await fc.assert(
+        fc.asyncProperty(fc.webUrl(), (url) => {
           try {
             const normalized = normalizeModuleUrl(url);
             expect(normalized.endsWith('/')).toBe(false);

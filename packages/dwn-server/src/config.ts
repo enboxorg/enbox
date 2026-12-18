@@ -108,7 +108,7 @@ export const config = {
   maxInFlight: Number.parseInt(process.env.DWN_MAX_IN_FLIGHT || '32'),
 
   // whether to enable 'ws:'
-  webSocketSupport: { on: true, off: false }[process.env.DS_WEBSOCKET_SERVER] ?? true,
+  webSocketSupport: ({ on: true, off: false } as Record<string, boolean>)[process.env.DS_WEBSOCKET_SERVER ?? ''] ?? true,
 
   /**
    * Path to DWN EventBus plugin to use for cross-process durable-log wakes.

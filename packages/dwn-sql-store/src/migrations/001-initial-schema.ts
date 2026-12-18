@@ -1,6 +1,7 @@
 import type { Dialect } from '../dialect/dialect.js';
 import type { DwnMigrationFactory } from '../migration-provider.js';
-import type { Kysely, Migration, RawBuilder } from 'kysely';
+import type { Migration } from 'kysely/migration';
+import type { Kysely, RawBuilder } from 'kysely';
 
 import { sql } from 'kysely';
 

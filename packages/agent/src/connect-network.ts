@@ -54,6 +54,7 @@ async function settleConnectNetworkOperation<T>(
     if (timeout.aborted && error === timeout.reason) {
       throw new Error(
         `${description} timed out after ${CONNECT_DID_RESOLUTION_TIMEOUT_MS}ms.`,
+        { cause: error },
       );
     }
     throw error;

@@ -454,7 +454,7 @@ export class DwnServer {
       const deliveryResolver = this.didResolver ?? new UniversalResolver({
         didResolvers: [DidDht, DidJwk, DidKey, DidWeb],
       });
-      const deliveryService = DeliveryService.create(this.dwn, deliveryResolver, this.config);
+      const deliveryService = DeliveryService.create(this.dwn!, deliveryResolver, this.config);
       messageProcessedHooks.push(deliveryService);
       log.info(`Delivery service enabled (forwarding: ${this.config.forwardingEnabled}, delivery: ${this.config.deliveryEnabled})`);
     }

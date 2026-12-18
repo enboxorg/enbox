@@ -53,7 +53,8 @@ export function testResumableTasks(): void {
 
     beforeEach(async () => {
       sinon.restore(); // wipe all previous stubs/spies/mocks/fakes/clock
-      clock = useFakeTimers({ shouldAdvanceTime: true }); // IMPORTANT: MUST be called AFTER `sinon.restore()` because `sinon.restore()`
+      // IMPORTANT: MUST be called AFTER `sinon.restore()` because `sinon.restore()` restores the clock
+      clock = useFakeTimers({ shouldAdvanceTime: true, shouldClearNativeTimers: true });
 
       // clean up before each test rather than after so that a test does not depend on other tests to do the clean up
       await messageStore.clear();

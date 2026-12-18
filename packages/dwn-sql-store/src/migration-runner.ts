@@ -1,10 +1,11 @@
 import type { Dialect } from './dialect/dialect.js';
 import type { DwnMigrationFactory } from './migration-provider.js';
-import type { Kysely, MigrationResultSet } from 'kysely';
+import type { Kysely } from 'kysely';
+import type { MigrationResultSet } from 'kysely/migration';
 
 import { allDwnMigrations } from './migrations/index.js';
 import { DwnMigrationProvider } from './migration-provider.js';
-import { Migrator } from 'kysely';
+import { Migrator } from 'kysely/migration';
 
 /**
  * Convenience function to run all DWN store migrations against a database.

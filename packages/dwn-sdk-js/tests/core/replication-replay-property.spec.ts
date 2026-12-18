@@ -4,7 +4,7 @@ import type { GenerateRecordsWriteOutput, Persona } from '../utils/test-data-gen
 import type { MessagesQueryReply, MessagesQueryReplyEntry } from '../../src/types/messages-types.js';
 import type { ModuleDefinition, RecordsQueryReply } from '../../src/index.js';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { rm } from 'node:fs/promises';
 
 import { TestDataGenerator } from '../utils/test-data-generator.js';

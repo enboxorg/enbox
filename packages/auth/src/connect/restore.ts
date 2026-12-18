@@ -690,7 +690,7 @@ async function retryEntryRevocations(
   userAgent: EnboxUserAgent,
   entry: RetryEntry,
 ): Promise<string[]> {
-  let remoteDwnUrls: string[] = [];
+  let remoteDwnUrls: string[];
   try {
     remoteDwnUrls = await userAgent.dwn.getRemoteDwnEndpointUrls(entry.connectedDid);
   } catch {

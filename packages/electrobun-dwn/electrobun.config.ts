@@ -43,7 +43,7 @@ export default {
     exitOnLastWindowClosed: false,
   },
   build: {
-    bunVersion : '1.4.4',
+    bunVersion : '1.4.5',
     views      : {
       mainview: {
         entrypoint : 'src/mainview/index.ts',

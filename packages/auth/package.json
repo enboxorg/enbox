@@ -67,7 +67,7 @@
     "access": "public"
   },
   "engines": {
-    "bun": ">=1.4.4"
+    "bun": ">=1.4.5"
   },
   "dependencies": {
     "@enbox/agent": "workspace:*",
@@ -77,13 +77,13 @@
     "@enbox/dids": "workspace:*",
     "@enbox/dwn-clients": "workspace:*",
     "@enbox/dwn-sdk-js": "workspace:*",
-    "level": "8.0.1"
+    "level": "10.0.0"
   },
   "devDependencies": {
-    "@types/node": "22.19.15",
-    "@types/sinon": "17.0.3",
-    "bun-types": "1.4.3",
-    "sinon": "18.0.0",
-    "typescript": "5.9.3"
+    "@types/node": "26.6.12",
+    "@types/sinon": "22.0.2",
+    "bun-types": "1.4.5",
+    "sinon": "22.1.0",
+    "typescript": "6.0.3"
   }
 }

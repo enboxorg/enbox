@@ -67,7 +67,7 @@ export class ProofOfWork {
 
     let iterations = 1;
     let randomNonce;
-    let qualifiedSolutionNonceFound = false;
+    let qualifiedSolutionNonceFound: boolean;
     do {
       randomNonce = this.generateNonce();
       const computedHash = this.computeHash({

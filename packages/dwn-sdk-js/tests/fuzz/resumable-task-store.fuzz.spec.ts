@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { ResumableTaskStoreLevel } from '../../src/store/resumable-task-store-level.js';
 
@@ -157,8 +157,8 @@ describe('ResumableTaskStoreLevel — fuzz', () => {
 
   describe('read — returns undefined for non-existent tasks', () => {
     it('should return undefined for random task IDs', async () => {
-      fc.assert(
-        fc.property(
+      await fc.assert(
+        fc.asyncProperty(
           fc.stringMatching(/^[0-9a-f]{10,40}$/),
           (taskId) => {
             // Synchronous property — we can't await here, but the read is deterministic

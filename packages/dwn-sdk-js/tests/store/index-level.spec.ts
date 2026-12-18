@@ -10,8 +10,9 @@ import { lexicographicalCompare } from '../../src/utils/string.js';
 import { SortDirection } from '../../src/types/query-types.js';
 import { TestDataGenerator } from '../utils/test-data-generator.js';
 import { Time } from '../../src/utils/time.js';
-import { v4 as uuid } from 'uuid';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+
+const uuid = (): string => crypto.randomUUID();
 
 describe('IndexLevel', () => {
   let testIndex: IndexLevel;

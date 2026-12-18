@@ -430,7 +430,7 @@ export class DidKey extends DidMethod {
 
     } catch (error: any) {
       // Rethrow any unexpected errors that are not a `DidError`.
-      if (!(error instanceof DidError)) {throw new Error(error);}
+      if (!(error instanceof DidError)) { throw new Error(String(error), { cause: error }); }
 
       // Return a DID Resolution Result with the appropriate error code.
       return {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { isEmptyObject, removeEmptyObjects, removeUndefinedProperties } from '@enbox/common';
 
@@ -49,9 +49,9 @@ function hasNoUndefined(obj: Record<string, unknown>): boolean {
 describe('Object utilities — fuzz', () => {
 
   describe('isEmptyObject', () => {
-    it('should return false for all primitives', () => {
-      fc.assert(
-        fc.property(
+    it('should return false for all primitives', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.oneof(
             fc.string(),
             fc.integer(),
@@ -69,9 +69,9 @@ describe('Object utilities — fuzz', () => {
   });
 
   describe('removeUndefinedProperties — idempotency', () => {
-    it('should produce the same result when applied twice', () => {
-      fc.assert(
-        fc.property(
+    it('should produce the same result when applied twice', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           nestedObject(),
           (obj) => {
             const clone1 = structuredClone(obj);
@@ -88,9 +88,9 @@ describe('Object utilities — fuzz', () => {
       );
     });
 
-    it('should leave no undefined properties after one pass', () => {
-      fc.assert(
-        fc.property(
+    it('should leave no undefined properties after one pass', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           nestedObject(),
           (obj) => {
             removeUndefinedProperties(obj);
@@ -103,9 +103,9 @@ describe('Object utilities — fuzz', () => {
   });
 
   describe('removeEmptyObjects — idempotency', () => {
-    it('should produce the same result when applied twice', () => {
-      fc.assert(
-        fc.property(
+    it('should produce the same result when applied twice', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           nestedObject(),
           (obj) => {
             const clone1 = structuredClone(obj);
@@ -124,9 +124,9 @@ describe('Object utilities — fuzz', () => {
   });
 
   describe('removeUndefinedProperties then removeEmptyObjects — clean result', () => {
-    it('should leave an object with no undefined properties and no empty objects', () => {
-      fc.assert(
-        fc.property(
+    it('should leave an object with no undefined properties and no empty objects', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           nestedObject(),
           (obj) => {
             removeUndefinedProperties(obj);

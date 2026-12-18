@@ -1587,7 +1587,7 @@ describe('DwnApi', () => {
       });
 
       it('sorts results based on provided query sort parameter', async () => {
-        const clock = sinon.useFakeTimers();
+        const clock = sinon.useFakeTimers({ toFake: ['Date'] });
 
         const items = [];
         const publishedItems = [];

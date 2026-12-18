@@ -1,5 +1,6 @@
 import { IndexLevel } from '../../../dist/esm/src/store/index-level.js';
-import { v4 as uuid } from 'uuid';
+
+const uuid = () => crypto.randomUUID();
 
 const tenant = 'did:xyz:alice';
 

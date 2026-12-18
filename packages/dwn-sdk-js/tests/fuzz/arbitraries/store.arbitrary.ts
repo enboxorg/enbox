@@ -6,7 +6,7 @@ import type { Arbitrary } from 'fast-check';
 import type { GenericMessage } from '../../../src/types/message-types.js';
 import type { KeyValues } from '../../../src/types/query-types.js';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 /**
  * Generates a hex string of a given length range.

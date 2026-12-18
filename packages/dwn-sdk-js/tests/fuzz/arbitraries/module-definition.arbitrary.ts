@@ -6,7 +6,7 @@
 import type { Arbitrary } from 'fast-check';
 import type { ModuleAction, ModuleActionRule, ModuleDefinition, ModuleRuleSet, ModuleType } from '../../../src/types/modules-types.js';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 /** Simple identifier names used as type/path keys in module definitions. */
 const typeNames = ['post', 'comment', 'reply', 'thread', 'image', 'profile', 'message', 'attachment', 'reaction', 'vote'];

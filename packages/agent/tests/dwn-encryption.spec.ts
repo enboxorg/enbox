@@ -1829,7 +1829,6 @@ describe('dwn-encryption', () => {
             entries : [{ descriptor: { definition: moduleDefinition } }],
           },
         });
-        nextCallIndex++;
       }
       const mockAgent = {
         did: {

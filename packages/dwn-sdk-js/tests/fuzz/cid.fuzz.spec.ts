@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { Cid } from '../../src/utils/cid.js';
 
@@ -78,9 +78,9 @@ describe('Cid — fuzz', () => {
   });
 
   describe('parseCid — crash resistance', () => {
-    it('should throw on arbitrary strings without crashing', () => {
-      fc.assert(
-        fc.property(fc.string({ minLength: 0, maxLength: 200 }), (str) => {
+    it('should throw on arbitrary strings without crashing', async () => {
+      await fc.assert(
+        fc.asyncProperty(fc.string({ minLength: 0, maxLength: 200 }), (str) => {
           try {
             Cid.parseCid(str);
             // If it parses, it should return a CID object
