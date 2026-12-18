@@ -9,7 +9,7 @@ on:
       dwn_url:
         description: 'DWN server URL to test against'
         required: false
-        default: 'https://dev.aws.dwn.enbox.id'
+        default: 'https://dev.dwn.enbox.id'
       use_local_server:
         description: 'Start a local DWN server instead of using a remote one'
         required: false

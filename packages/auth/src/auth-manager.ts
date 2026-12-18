@@ -154,7 +154,7 @@ function assertRestoreFromPhraseOptions(options: unknown): asserts options is Re
  * ```ts
  * const session = await auth.walletConnect({
  *   displayName: 'My App',
- *   connectServerUrl: 'https://enbox-dwn.fly.dev/connect',
+ *   connectServerUrl: 'https://dev.dwn.enbox.id/connect',
  *   permissionRequests: [{ moduleDefinition: MyModule.definition }],
  *   onWalletUriReady: (uri) => showQRCode(uri),
  *   onVerificationReady: (symbols) => showVerificationSymbols(symbols),

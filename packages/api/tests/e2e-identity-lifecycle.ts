@@ -15,7 +15,7 @@
  * LevelDB locks are fully released between the "destroy" and "recover" steps.
  *
  * Usage:
- *   TEST_DWN_URL=https://dev.aws.dwn.enbox.id bun run tests/e2e-identity-lifecycle.ts
+ *   TEST_DWN_URL=https://dev.dwn.enbox.id bun run tests/e2e-identity-lifecycle.ts
  *
  * Env vars:
  *   TEST_DWN_URL         — DWN server to test against (default: http://localhost:3000)

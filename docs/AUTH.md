@@ -158,7 +158,7 @@ processes permission grants.
 ```ts
 const session = await auth.walletConnect({
   displayName     : 'Notes',
-  connectServerUrl: 'https://enbox-dwn.fly.dev/connect',
+  connectServerUrl: 'https://dev.dwn.enbox.id/connect',
   permissionRequests: [
     { moduleDefinition: NotesModule.definition },
   ],
@@ -235,7 +235,7 @@ const auth = await AuthManager.create({
 
 await auth.registerDwnTenants({
   dids: [identity.did.uri],
-  dwnEndpoints: ['https://enbox-dwn.fly.dev'],
+  dwnEndpoints: ['https://dev.dwn.enbox.id'],
 });
 ```
 
