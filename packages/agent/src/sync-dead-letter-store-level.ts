@@ -28,7 +28,10 @@ export class SyncDeadLetterStoreLevel {
   ): Promise<boolean> {
     const key = buildSyncMessageStoreLevelKey(tenantDid, messageCid, remoteEndpoint);
     try {
-      await this.deadLetters.get(key);
+      const existing = await this.deadLetters.get(key);
+      if (existing === undefined) {
+        return false;
+      }
     } catch (error: unknown) {
       if (isSyncMessageStoreLevelNotFound(error)) {
         return false;
@@ -47,6 +50,9 @@ export class SyncDeadLetterStoreLevel {
   public async get(tenantDid: string, messageCid: string, remoteEndpoint: string): Promise<DeadLetterEntry | undefined> {
     try {
       const value = await this.deadLetters.get(buildSyncMessageStoreLevelKey(tenantDid, messageCid, remoteEndpoint));
+      if (value === undefined) {
+        return undefined;
+      }
       return JSON.parse(value) as DeadLetterEntry;
     } catch (error: unknown) {
       if (isSyncMessageStoreLevelNotFound(error)) {

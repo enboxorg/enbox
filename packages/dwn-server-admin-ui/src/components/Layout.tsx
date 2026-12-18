@@ -1,5 +1,4 @@
-import { useState, useEffect } from 'preact/hooks';
-import Router from 'preact-router';
+import { LocationProvider, Route, Router, useLocation } from 'preact-iso';
 import { clearToken } from '../lib/api';
 import { Overview } from '../views/Overview';
 import { Tenants } from '../views/Tenants';
@@ -28,18 +27,8 @@ const navItems: NavItem[] = [
   { path: '/admin/audit',       label: 'Audit Log' },
 ];
 
-export function Layout({ onLogout }: LayoutProps) {
-  const [currentUrl, setCurrentUrl] = useState(window.location.pathname);
-
-  useEffect(() => {
-    const onPopState = () => setCurrentUrl(window.location.pathname);
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
-  }, []);
-
-  const handleRouteChange = (e: { url: string }) => {
-    setCurrentUrl(e.url);
-  };
+function LayoutContent({ onLogout }: LayoutProps) {
+  const { path: currentUrl } = useLocation();
 
   const handleLogout = () => {
     clearToken();
@@ -77,16 +66,26 @@ export function Layout({ onLogout }: LayoutProps) {
         </div>
       </aside>
       <main class="main-content">
-        <Router onChange={handleRouteChange}>
-          <Overview path="/admin/" />
-          <Tenants path="/admin/tenants/:did?" />
-          <Connections path="/admin/connections" />
-          <Events path="/admin/events" />
-          <Configuration path="/admin/config" />
-          <Passkeys path="/admin/passkeys" />
-          <AuditLog path="/admin/audit" />
+        <Router>
+          <Route path="/admin" component={Overview} />
+          <Route path="/admin/" component={Overview} />
+          <Route path="/admin/tenants" component={Tenants} />
+          <Route path="/admin/tenants/:did" component={Tenants} />
+          <Route path="/admin/connections" component={Connections} />
+          <Route path="/admin/events" component={Events} />
+          <Route path="/admin/config" component={Configuration} />
+          <Route path="/admin/passkeys" component={Passkeys} />
+          <Route path="/admin/audit" component={AuditLog} />
         </Router>
       </main>
     </div>
+  );
+}
+
+export function Layout({ onLogout }: LayoutProps) {
+  return (
+    <LocationProvider>
+      <LayoutContent onLogout={onLogout} />
+    </LocationProvider>
   );
 }

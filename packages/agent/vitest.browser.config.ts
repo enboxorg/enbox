@@ -29,7 +29,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      'bun:test' : resolve(__dirname, '../../testing/bun-test-shim.ts'),
+      'bun:test' : resolve(import.meta.dirname, '../../testing/bun-test-shim.ts'),
       // Polyfill Node events module for browser (used by dwn-sdk-js)
       'events'   : 'eventemitter3',
     },

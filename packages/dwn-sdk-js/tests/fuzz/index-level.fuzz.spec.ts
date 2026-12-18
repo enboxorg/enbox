@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { IndexLevel } from '../../src/store/index-level.js';
 import { SortDirection } from '../../src/types/query-types.js';
@@ -27,9 +27,9 @@ describe('IndexLevel — fuzz', () => {
   });
 
   describe('encodeNumberValue — order preservation', () => {
-    it('should preserve order for any two integers: a < b implies encode(a) < encode(b)', () => {
-      fc.assert(
-        fc.property(
+    it('should preserve order for any two integers: a < b implies encode(a) < encode(b)', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.integer({ min: Number.MIN_SAFE_INTEGER, max: Number.MAX_SAFE_INTEGER }),
           fc.integer({ min: Number.MIN_SAFE_INTEGER, max: Number.MAX_SAFE_INTEGER }),
           (a, b) => {
@@ -48,9 +48,9 @@ describe('IndexLevel — fuzz', () => {
       );
     });
 
-    it('should produce consistent results for the same input', () => {
-      fc.assert(
-        fc.property(
+    it('should produce consistent results for the same input', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.integer({ min: Number.MIN_SAFE_INTEGER, max: Number.MAX_SAFE_INTEGER }),
           (n) => {
             expect(IndexLevel.encodeNumberValue(n)).toBe(IndexLevel.encodeNumberValue(n));
@@ -62,9 +62,9 @@ describe('IndexLevel — fuzz', () => {
   });
 
   describe('encodeValue — type consistency', () => {
-    it('should return a string for any supported value type', () => {
-      fc.assert(
-        fc.property(
+    it('should return a string for any supported value type', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.oneof(
             fc.string({ minLength: 0, maxLength: 50 }),
             fc.integer({ min: -10000, max: 10000 }),

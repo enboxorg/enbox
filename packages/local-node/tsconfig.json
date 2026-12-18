@@ -3,7 +3,11 @@
   "compilerOptions": {
     "declarationDir": "dist/types",
     "outDir": "dist/esm",
-    "target": "ES2022"
+    "target": "ES2022",
+    "rootDir": "src",
+    "types": [
+      "node"
+    ]
   },
   "include": [
     "src"

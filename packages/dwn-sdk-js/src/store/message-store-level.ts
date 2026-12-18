@@ -179,6 +179,7 @@ export class MessageStoreLevel implements MessageStore {
   config: MessageStoreLevelConfig;
 
   private readonly wakePublisher?: WakePublisher;
+  private rootPromise?: Promise<LevelWrapper<string>>;
   private partitionsPromise?: Promise<StorePartitions>;
   private epochPromise?: Promise<string>;
 
@@ -202,8 +203,9 @@ export class MessageStoreLevel implements MessageStore {
   }
 
   async open(): Promise<void> {
-    const partitions = await this.partitions();
-    await partitions.root.open();
+    const root = await this.getRoot();
+    await root.open();
+    await this.partitions();
     const lockName = `enbox:dwn-message-store-initialize:${JSON.stringify(this.config.location!)}`;
     await runWithCrossContextLock(lockName, async (): Promise<void> => {
       await this.getEpoch();
@@ -211,16 +213,41 @@ export class MessageStoreLevel implements MessageStore {
   }
 
   async close(): Promise<void> {
-    if (this.partitionsPromise === undefined) {
+    const rootPromise = this.rootPromise;
+    if (rootPromise === undefined) {
       return;
     }
 
-    const partitions = await this.partitionsPromise;
-    await partitions.root.close();
+    this.partitionsPromise = undefined;
+    this.indexPromise = undefined;
+    this.epochPromise = undefined;
+
+    const root = await rootPromise;
+    await root.close();
   }
 
   /**
-   * Lazily creates the single Level root and its partition handles.
+   * Lazily creates the single Level root wrapper, retained across close/reopen cycles.
+   */
+  private async getRoot(): Promise<LevelWrapper<string>> {
+    this.rootPromise ??= this.createRoot().catch((error) => {
+      this.rootPromise = undefined;
+      throw error;
+    });
+    return this.rootPromise;
+  }
+
+  private async createRoot(): Promise<LevelWrapper<string>> {
+    const location = this.config.location!;
+    const db = await this.config.createLevelDatabase!<string>(location, { keyEncoding: 'utf8', valueEncoding: 'utf8' });
+    return new LevelWrapper<string>(
+      { location, createLevelDatabase: this.config.createLevelDatabase, keyEncoding: 'utf8', valueEncoding: 'utf8' },
+      db
+    );
+  }
+
+  /**
+   * Lazily creates the partition handles over the single Level root.
    */
   private async partitions(): Promise<StorePartitions> {
     this.partitionsPromise ??= this.createPartitions().catch((error) => {
@@ -231,19 +258,14 @@ export class MessageStoreLevel implements MessageStore {
   }
 
   private async createPartitions(): Promise<StorePartitions> {
+    const root = await this.getRoot();
     const location = this.config.location!;
-    const db = await this.config.createLevelDatabase!<string>(location, { keyEncoding: 'utf8', valueEncoding: 'utf8' });
-
-    const root = new LevelWrapper<string>(
-      { location, createLevelDatabase: this.config.createLevelDatabase, keyEncoding: 'utf8', valueEncoding: 'utf8' },
-      db
-    );
 
     // A binary-valued view over the same underlying Level instance — its partitions carry their
     // own value encoding, so block bytes and JSON strings coexist in one atomic batch domain.
     const binaryView = new LevelWrapper<Uint8Array>(
       { location, createLevelDatabase: this.config.createLevelDatabase as never, keyEncoding: 'utf8', valueEncoding: 'binary' },
-      db as unknown as LevelDatabase<Uint8Array>
+      root.db as unknown as LevelDatabase<Uint8Array>
     );
 
     return {

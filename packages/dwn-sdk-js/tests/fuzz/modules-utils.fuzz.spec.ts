@@ -1,7 +1,7 @@
 import type { ModuleDefinition } from '../../src/types/modules-types.js';
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import {
   authoredModuleDefinitionsEqual,
@@ -18,9 +18,9 @@ const numRuns = Number(process.env.FAST_CHECK_NUM_RUNS) || 100;
 describe('Module utility functions — fuzz', () => {
 
   describe('parseCrossModuleRef / isCrossModuleRef consistency', () => {
-    it('should agree on whether a string is a cross-module reference', () => {
-      fc.assert(
-        fc.property(
+    it('should agree on whether a string is a cross-module reference', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.string({ minLength: 0, maxLength: 50 }),
           (ref) => {
             const parsed = parseCrossModuleRef(ref);
@@ -34,9 +34,9 @@ describe('Module utility functions — fuzz', () => {
   });
 
   describe('parseCrossModuleRef — roundtrip reconstruction', () => {
-    it('should reconstruct the original string from alias + colon + modulePath', () => {
-      fc.assert(
-        fc.property(
+    it('should reconstruct the original string from alias + colon + modulePath', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.string({ minLength: 0, maxLength: 20 }).filter((s) => !s.includes(':')),
           fc.string({ minLength: 0, maxLength: 20 }),
           (alias, path) => {
@@ -52,9 +52,9 @@ describe('Module utility functions — fuzz', () => {
   });
 
   describe('isCrossModuleRef — strings without colon are never cross-module', () => {
-    it('should return false for strings without a colon', () => {
-      fc.assert(
-        fc.property(
+    it('should return false for strings without a colon', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.string({ minLength: 0, maxLength: 30 }).filter((s) => !s.includes(':')),
           (ref) => {
             expect(isCrossModuleRef(ref)).toBe(false);
@@ -66,9 +66,9 @@ describe('Module utility functions — fuzz', () => {
   });
 
   describe('getTypeName — last segment of module path', () => {
-    it('should return the last segment after splitting on /', () => {
-      fc.assert(
-        fc.property(
+    it('should return the last segment after splitting on /', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.array(
             fc.string({ minLength: 1, maxLength: 10 }).filter((s) => !s.includes('/')),
             { minLength: 1, maxLength: 5 },

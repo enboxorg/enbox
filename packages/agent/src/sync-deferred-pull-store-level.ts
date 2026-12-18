@@ -49,6 +49,9 @@ export class SyncDeferredPullStoreLevel {
   ): Promise<SyncDeferredPullState | undefined> {
     try {
       const value = await this.deferredPulls.get(buildSyncMessageStoreLevelKey(tenantDid, messageCid, remoteEndpoint));
+      if (value === undefined) {
+        return undefined;
+      }
       return JSON.parse(value) as SyncDeferredPullState;
     } catch (error: unknown) {
       if (isSyncMessageStoreLevelNotFound(error)) {

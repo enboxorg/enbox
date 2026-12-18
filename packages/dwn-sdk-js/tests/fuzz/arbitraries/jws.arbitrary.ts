@@ -4,7 +4,7 @@
 import type { Arbitrary } from 'fast-check';
 import type { GeneralJws, SignatureEntry } from '../../../src/types/jws-types.js';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 /**
  * Generates a base64url-encoded string (valid base64url alphabet: A-Z, a-z, 0-9, -, _).

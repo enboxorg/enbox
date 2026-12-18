@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    "lib": ["DOM", "ES6"],
+    "lib": ["DOM", "ES2022"],
     "allowJs": true,
     "target": "ESNext",
     "module": "NodeNext",
@@ -8,11 +8,13 @@
     "declarationMap": true,
     "rootDir": ".",
     "outDir": "./dist/esm",
+    "types": ["bun-types", "node"],
     "sourceMap": true,
     "moduleResolution": "NodeNext",
     "declarationDir": "./dist/types",
     "resolveJsonModule": true,
     "esModuleInterop": true,
+    "strict": false,
     "strictNullChecks": true,
     "skipLibCheck": true
   },

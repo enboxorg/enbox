@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'preact/hooks';
-import { route } from 'preact-router';
+import { useLocation } from 'preact-iso';
 
 import { api } from '../lib/api';
 import { formatBytes, formatNumber, formatTimestamp, truncateDid } from '../lib/format';
@@ -528,6 +528,7 @@ function MessageBrowser({ did }: { did: string }) {
 // ---------------------------------------------------------------------------
 
 function TenantDetail({ did }: { did: string }) {
+  const { route } = useLocation();
   const [tenant, setTenant] = useState<any>(null);
   const [quota, setQuota] = useState<any>(null);
   const [modules, setModules] = useState<any>(null);

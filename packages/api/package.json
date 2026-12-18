@@ -85,7 +85,7 @@
     "access": "public"
   },
   "engines": {
-    "bun": ">=1.4.4"
+    "bun": ">=1.4.5"
   },
   "dependencies": {
     "@enbox/agent": "workspace:*",
@@ -97,16 +97,16 @@
   },
   "devDependencies": {
     "@enbox/crypto": "workspace:*",
-    "@types/node": "22.19.15",
-    "@types/sinon": "17.0.3",
-    "@typescript-eslint/eslint-plugin": "8.72.0",
-    "@typescript-eslint/parser": "8.72.0",
-    "@vitest/browser-playwright": "4.1.12",
-    "@vitest/coverage-istanbul": "4.1.12",
-    "bun-types": "1.4.3",
-    "eslint": "9.7.0",
-    "sinon": "18.0.0",
-    "typescript": "5.9.3",
-    "vitest": "4.1.12"
+    "@types/node": "26.6.12",
+    "@types/sinon": "22.0.2",
+    "@typescript-eslint/eslint-plugin": "8.76.0",
+    "@typescript-eslint/parser": "8.76.0",
+    "@vitest/browser-playwright": "5.1.2",
+    "@vitest/coverage-istanbul": "5.1.2",
+    "bun-types": "1.4.5",
+    "eslint": "10.17.0",
+    "sinon": "22.1.0",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
   }
 }

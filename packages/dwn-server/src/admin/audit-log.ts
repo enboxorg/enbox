@@ -1,5 +1,5 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
-import type { Kysely } from 'kysely';
+import type { Generated, Kysely } from 'kysely';
 
 import log from 'loglevel';
 import { sql } from 'kysely';
@@ -284,7 +284,7 @@ export class AuditLog {
 // ---------------------------------------------------------------------------
 
 interface AuditLogRow {
-  id : number;
+  id : Generated<number>;
   timestamp : string;
   actor : string;
   action : string;

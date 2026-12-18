@@ -755,13 +755,14 @@ class AdmitClosureContext {
 }
 
 async function replayableDataStream(entry: SyncMessageEntry): Promise<ReadableStream<Uint8Array> | undefined> {
-  if (entry.bufferedData === undefined) {
+  const bufferedData = entry.bufferedData;
+  if (bufferedData === undefined) {
     return entry.dataStreamFactory === undefined ? entry.dataStream : entry.dataStreamFactory();
   }
 
   return new ReadableStream<Uint8Array>({
     start(controller): void {
-      controller.enqueue(entry.bufferedData);
+      controller.enqueue(bufferedData);
       controller.close();
     }
   });

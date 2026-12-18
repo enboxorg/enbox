@@ -29,7 +29,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      'bun:test' : resolve(__dirname, '../../testing/bun-test-shim.ts'),
+      'bun:test' : resolve(import.meta.dirname, '../../testing/bun-test-shim.ts'),
       // Polyfill Node events module for transitive dependencies that may use it.
       'events'   : 'eventemitter3',
     },
@@ -51,12 +51,10 @@ export default defineConfig({
       'abstract-level',
       'ajv',
       'ajv/dist/2020.js',
-      'ajv/dist/runtime/ucs2length.js',
       'eventemitter3',
       'interface-store',
       'level',
       'sinon',
-      'uuid',
 
       // --- CJS transitive deps discovered via noDiscovery testing ---
       // ipfs / blockstore packages pull in CJS deps (err-code, etc.)
@@ -66,10 +64,6 @@ export default defineConfig({
 
       // --- Dual-format packages (CJS default, ESM via exports) ---
       // Pre-bundling these avoids edge cases where Vite picks the CJS entry.
-      '@noble/ciphers/aes.js',
-      '@noble/ciphers/chacha.js',
-      '@noble/ciphers/crypto.js',
-      '@noble/ciphers/utils.js',
       '@noble/curves/ed25519.js',
       '@noble/curves/nist.js',
       '@noble/curves/secp256k1.js',

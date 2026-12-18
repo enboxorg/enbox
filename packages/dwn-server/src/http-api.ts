@@ -30,7 +30,7 @@ import log from 'loglevel';
 
 import { Convert } from '@enbox/common';
 import { isX25519PublicJwk } from '@enbox/crypto';
-import { register } from 'prom-client';
+import { register } from '@prometheus-io/client';
 import {
   createJsonRpcErrorResponse,
   isHttpDwnRpcContentType,
@@ -715,9 +715,9 @@ export class HttpApi {
       maxInFlight              : this.#config.maxInFlight,
       registrationRequirements : registrationRequirements,
       server                   : this.#packageInfo.server,
-      sdkVersion               : this.#packageInfo.sdkVersion,
+      sdkVersion               : this.#packageInfo.sdkVersion as string,
       url                      : this.#config.baseUrl,
-      version                  : this.#packageInfo.version,
+      version                  : this.#packageInfo.version as string,
       webSocketSupport         : this.#config.webSocketSupport,
     };
 
@@ -737,8 +737,8 @@ export class HttpApi {
 
     if (this.#config.providerAuthEnabled) {
       serverInfo.providerAuth = {
-        authorizeUrl  : this.#config.providerAuthAuthorizeUrl,
-        tokenUrl      : this.#config.providerAuthTokenUrl,
+        authorizeUrl  : this.#config.providerAuthAuthorizeUrl as string,
+        tokenUrl      : this.#config.providerAuthTokenUrl as string,
         refreshUrl    : this.#config.providerAuthRefreshUrl,
         managementUrl : this.#config.providerAuthManagementUrl,
       };
@@ -1058,7 +1058,7 @@ export class HttpApi {
 
   #readReplyToResponse(reply: RecordsReadReply): Response {
     if (reply.status.code === 200) {
-      if (reply?.entry?.data) {
+      if (reply?.entry?.data && reply.entry.recordsWrite) {
         return new Response(reply.entry.data, {
           headers: {
             'content-type' : reply.entry.recordsWrite.descriptor.dataFormat,
@@ -1118,7 +1118,7 @@ export class HttpApi {
       const { entries, status } = await this.dwn.processMessage(did, query.message);
 
       if (status.code === 200) {
-        if (entries[0]) {
+        if (entries?.[0]) {
           const record = await RecordsRead.create({
             filter: { recordId: entries[0].recordId },
           });
@@ -1146,7 +1146,7 @@ export class HttpApi {
       });
       const { entries, status } = await this.dwn.processMessage(did, query.message);
       if (status.code === 200) {
-        if (entries.length) {
+        if (entries?.length) {
           return Response.json(entries[0], { status: status.code });
         } else {
           return new Response(null, { status: 404 });

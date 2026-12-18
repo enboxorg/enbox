@@ -4,7 +4,7 @@
  */
 import type { Arbitrary } from 'fast-check';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 /** The set of valid DWN interface names. */
 const dwnInterfaces = ['Records', 'Modules', 'Messages'] as const;

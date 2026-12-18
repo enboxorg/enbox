@@ -404,7 +404,11 @@ export class SyncNextProgressStore {
     key: string,
   ): Promise<T | undefined> {
     try {
-      return JSON.parse(await store.get(key)) as T;
+      const raw = await store.get(key);
+      if (raw === undefined) {
+        return undefined;
+      }
+      return JSON.parse(raw) as T;
     } catch (error: unknown) {
       if (SyncNextProgressStore.isNotFound(error)) {
         return undefined;

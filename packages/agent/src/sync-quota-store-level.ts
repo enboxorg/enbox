@@ -24,7 +24,10 @@ export class SyncQuotaStoreLevel implements SyncQuotaStore {
   public async delete(tenantDid: string, linkKey: string, messageCid: string): Promise<boolean> {
     const key = SyncQuotaStoreLevel.buildKey(tenantDid, linkKey, messageCid);
     try {
-      await this.blocks.get(key);
+      const existing = await this.blocks.get(key);
+      if (existing === undefined) {
+        return false;
+      }
     } catch (error: unknown) {
       if (SyncQuotaStoreLevel.isNotFound(error)) {
         return false;
@@ -69,7 +72,11 @@ export class SyncQuotaStoreLevel implements SyncQuotaStore {
   ): Promise<SyncQuotaBlockState | undefined> {
     const key = SyncQuotaStoreLevel.buildKey(tenantDid, linkKey, messageCid);
     try {
-      return JSON.parse(await this.blocks.get(key)) as SyncQuotaBlockState;
+      const raw = await this.blocks.get(key);
+      if (raw === undefined) {
+        return undefined;
+      }
+      return JSON.parse(raw) as SyncQuotaBlockState;
     } catch (error: unknown) {
       if (SyncQuotaStoreLevel.isNotFound(error)) {
         return undefined;

@@ -105,7 +105,11 @@ export class AudienceKeyDeliveryStoreLevel implements AudienceKeyDeliveryStore {
 
   private async getEntry(key: string): Promise<AudienceKeyDeliveryState | undefined> {
     try {
-      return AudienceKeyDeliveryStoreLevel.parseEntry(await this._states.get(key));
+      const serialized = await this._states.get(key);
+      if (serialized === undefined) {
+        return undefined;
+      }
+      return AudienceKeyDeliveryStoreLevel.parseEntry(serialized);
     } catch (error: unknown) {
       if ((error as { code?: string }).code === 'LEVEL_NOT_FOUND') {
         return undefined;

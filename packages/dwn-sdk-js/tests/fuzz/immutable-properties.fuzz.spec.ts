@@ -2,7 +2,7 @@ import type { RecordsWriteMessage } from '../../src/types/records-types.js';
 
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { DwnErrorCode } from '../../src/core/dwn-error.js';
 import { verifyEqualityOfImmutableProperties } from '../../src/interfaces/records-write-query.js';
@@ -38,9 +38,9 @@ function wrapMessage(descriptor: Record<string, unknown>): RecordsWriteMessage {
 describe('verifyEqualityOfImmutableProperties — fuzz', () => {
 
   describe('reflexivity', () => {
-    it('should never throw when comparing a message with itself', () => {
-      fc.assert(
-        fc.property(
+    it('should never throw when comparing a message with itself', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           recordsWriteDescriptor(),
           (descriptor) => {
             const msg = wrapMessage(descriptor);
@@ -53,9 +53,9 @@ describe('verifyEqualityOfImmutableProperties — fuzz', () => {
   });
 
   describe('symmetry', () => {
-    it('should succeed in both directions when only mutable fields differ', () => {
-      fc.assert(
-        fc.property(
+    it('should succeed in both directions when only mutable fields differ', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           recordsWriteDescriptor(),
           recordsWriteDescriptor(),
           (desc1, desc2) => {
@@ -79,9 +79,9 @@ describe('verifyEqualityOfImmutableProperties — fuzz', () => {
   });
 
   describe('mutable properties are free', () => {
-    it('should not throw when only mutable properties are changed', () => {
-      fc.assert(
-        fc.property(
+    it('should not throw when only mutable properties are changed', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           recordsWriteDescriptor(),
           fc.string({ minLength: 5, maxLength: 40 }),
           fc.integer({ min: 0, max: 100000 }),
@@ -107,11 +107,11 @@ describe('verifyEqualityOfImmutableProperties — fuzz', () => {
   });
 
   describe('immutable properties are strict', () => {
-    it('should throw when any immutable property is changed', () => {
+    it('should throw when any immutable property is changed', async () => {
       const immutableProps = ['interface', 'method', 'module', 'modulePath', 'schema', 'dateCreated'];
 
-      fc.assert(
-        fc.property(
+      await fc.assert(
+        fc.asyncProperty(
           recordsWriteDescriptor(),
           fc.constantFrom(...immutableProps),
           fc.string({ minLength: 1, maxLength: 10 }),

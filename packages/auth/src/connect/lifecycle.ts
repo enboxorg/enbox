@@ -791,7 +791,7 @@ export async function importDelegateAndSetupSync(params: {
     }
 
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`[@enbox/auth] ${flowName} failed: ${message}`);
+    throw new Error(`[@enbox/auth] ${flowName} failed: ${message}`, { cause: error });
   }
 }
 

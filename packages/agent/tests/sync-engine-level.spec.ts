@@ -1084,7 +1084,10 @@ describe('SyncEngineLevel', () => {
           options : { modules: 'all' },
         });
 
-        const clock = sinon.useFakeTimers({ shouldClearNativeTimers: true });
+        const clock = sinon.useFakeTimers({
+          shouldClearNativeTimers : true,
+          toFake                  : ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+        });
         // Stub getSyncTargets to simulate a slow sync
         const getSyncTargetsStub = sinon.stub(syncEngine as any, 'getSyncTargets');
         getSyncTargetsStub.returns(new Promise<any[]>((resolve) => {
@@ -1126,7 +1129,10 @@ describe('SyncEngineLevel', () => {
 
     describe('drainTo()', () => {
       it('throws an error if a drain is currently already running', async () => {
-        const clock = sinon.useFakeTimers({ shouldClearNativeTimers: true });
+        const clock = sinon.useFakeTimers({
+          shouldClearNativeTimers : true,
+          toFake                  : ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+        });
         const drainStub = sinon.stub((syncEngine as any)._drainCoordinator, 'drain');
         drainStub.returns(new Promise<any>((resolve) => {
           clock.setTimeout(() => {
@@ -2513,7 +2519,10 @@ describe('SyncEngineLevel', () => {
         getSyncTargetsStub.resolves([]);
         const settleStub = sinon.stub((testHarness.agent.sync as any)._runCoordinator, 'settle').resolves();
 
-        const clock = sinon.useFakeTimers({ shouldClearNativeTimers: true });
+        const clock = sinon.useFakeTimers({
+          shouldClearNativeTimers : true,
+          toFake                  : ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+        });
 
         await testHarness.agent.sync.startSync({ interval: '1s' });
 
@@ -2562,7 +2571,10 @@ describe('SyncEngineLevel', () => {
         const syncEngine = testHarness.agent.sync as SyncEngineLevel;
         syncEngine['_connectivityManager'].recordSuccess();
 
-        const clock = sinon.useFakeTimers({ shouldClearNativeTimers: true });
+        const clock = sinon.useFakeTimers({
+          shouldClearNativeTimers : true,
+          toFake                  : ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+        });
 
         await testHarness.agent.sync.startSync({ interval: '1s' });
 
@@ -2611,7 +2623,10 @@ describe('SyncEngineLevel', () => {
         const getSyncTargetsStub = sinon.stub(SyncEngineLevel.prototype as any, 'getSyncTargets');
         getSyncTargetsStub.resolves([{} as never]);
 
-        const clock = sinon.useFakeTimers({ shouldClearNativeTimers: true });
+        const clock = sinon.useFakeTimers({
+          shouldClearNativeTimers : true,
+          toFake                  : ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+        });
 
         // Subscription opening outlives several intervals (a 15s cadence is
         // shorter than the WebSocket response timeout): no settle pass may
@@ -2641,7 +2656,10 @@ describe('SyncEngineLevel', () => {
           options : { modules: 'all' },
         });
 
-        const clock = sinon.useFakeTimers({ shouldClearNativeTimers: true });
+        const clock = sinon.useFakeTimers({
+          shouldClearNativeTimers : true,
+          toFake                  : ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+        });
 
         let resolveSettle!: () => void;
         const settle = new Promise<void>((resolve) => {
@@ -2687,7 +2705,10 @@ describe('SyncEngineLevel', () => {
         getSyncTargetsStub.resolves([]);
         const settleStub = sinon.stub((testHarness.agent.sync as any)._runCoordinator, 'settle').resolves();
 
-        const clock = sinon.useFakeTimers({ shouldClearNativeTimers: true });
+        const clock = sinon.useFakeTimers({
+          shouldClearNativeTimers : true,
+          toFake                  : ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+        });
 
         await testHarness.agent.sync.startSync({ interval: '2s' });
 
@@ -2724,7 +2745,10 @@ describe('SyncEngineLevel', () => {
           options : { modules: 'all' },
         });
 
-        const clock = sinon.useFakeTimers({ shouldClearNativeTimers: true });
+        const clock = sinon.useFakeTimers({
+          shouldClearNativeTimers : true,
+          toFake                  : ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+        });
         const settleStub = sinon.stub((testHarness.agent.sync as any)._runCoordinator, 'settle');
         settleStub.resolves();
         const unexpected = new Error('local store failed', { cause: new Error('disk unavailable') });
@@ -2813,7 +2837,10 @@ describe('SyncEngineLevel', () => {
         );
         initStub.onSecondCall().resolves({ status: 'active', durableLinkIdentityKey: 'key' });
 
-        const clock = sinon.useFakeTimers({ shouldClearNativeTimers: true });
+        const clock = sinon.useFakeTimers({
+          shouldClearNativeTimers : true,
+          toFake                  : ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+        });
         const pending = (syncEngine as any).initializeLinkTargetWithRetry(target);
         await clock.tickAsync(2_000); // advance the first backoff step
         const result = await pending;
@@ -2851,7 +2878,10 @@ describe('SyncEngineLevel', () => {
         getSyncTargetsStub.resolves([]);
         const settleStub = sinon.stub((testHarness.agent.sync as any)._runCoordinator, 'settle').resolves();
 
-        const clock = sinon.useFakeTimers({ shouldClearNativeTimers: true });
+        const clock = sinon.useFakeTimers({
+          shouldClearNativeTimers : true,
+          toFake                  : ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+        });
 
         // '0s' parses to 0ms, which would tick every macrotask — the engine
         // clamps the settle-check cadence to the one-second floor instead.
@@ -2879,7 +2909,10 @@ describe('SyncEngineLevel', () => {
           options : { modules: 'all' },
         });
 
-        const clock = sinon.useFakeTimers({ shouldClearNativeTimers: true });
+        const clock = sinon.useFakeTimers({
+          shouldClearNativeTimers : true,
+          toFake                  : ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+        });
 
         const getSyncTargetsStub = sinon.stub(SyncEngineLevel.prototype as any, 'getSyncTargets');
         getSyncTargetsStub.resolves([]);
@@ -2909,7 +2942,10 @@ describe('SyncEngineLevel', () => {
           options : { modules: 'all' },
         });
 
-        const clock = sinon.useFakeTimers({ shouldClearNativeTimers: true });
+        const clock = sinon.useFakeTimers({
+          shouldClearNativeTimers : true,
+          toFake                  : ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+        });
 
         const getSyncTargetsStub = sinon.stub(SyncEngineLevel.prototype as any, 'getSyncTargets');
         getSyncTargetsStub.resolves([]);
@@ -2949,7 +2985,10 @@ describe('SyncEngineLevel', () => {
           options : { modules: 'all' },
         });
 
-        const clock = sinon.useFakeTimers({ shouldClearNativeTimers: true });
+        const clock = sinon.useFakeTimers({
+          shouldClearNativeTimers : true,
+          toFake                  : ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+        });
 
         const getSyncTargetsStub = sinon.stub(SyncEngineLevel.prototype as any, 'getSyncTargets');
         getSyncTargetsStub.resolves([]);
@@ -2984,7 +3023,10 @@ describe('SyncEngineLevel', () => {
           options : { modules: 'all' },
         });
 
-        const clock = sinon.useFakeTimers({ shouldClearNativeTimers: true });
+        const clock = sinon.useFakeTimers({
+          shouldClearNativeTimers : true,
+          toFake                  : ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+        });
 
         const getSyncTargetsStub = sinon.stub(SyncEngineLevel.prototype as any, 'getSyncTargets');
         getSyncTargetsStub.resolves([]);
@@ -4142,7 +4184,10 @@ describe('SyncEngineLevel', () => {
       const getSyncTargetsStub = sinon.stub(SyncEngineLevel.prototype as any, 'getSyncTargets');
       getSyncTargetsStub.resolves([]);
       const settleStub = sinon.stub((syncEngine as any)._runCoordinator, 'settle').resolves();
-      const clock = sinon.useFakeTimers({ shouldClearNativeTimers: true });
+      const clock = sinon.useFakeTimers({
+        shouldClearNativeTimers : true,
+        toFake                  : ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+      });
 
       await syncEngine.startSync({ interval: '1s' });
 

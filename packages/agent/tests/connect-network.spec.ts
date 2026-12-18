@@ -56,16 +56,22 @@ describe('connect network resolution', () => {
       resolveConnectDelegateEncryptionKeyInfo(delegateAgent, 'did:dht:delegate')
         .catch((error: unknown) => error),
     ]);
-    endpointTimeout.abort(new DOMException('The operation timed out', 'TimeoutError'));
-    delegateTimeout.abort(new DOMException('The operation timed out', 'TimeoutError'));
+    const endpointCause = new DOMException('The operation timed out', 'TimeoutError');
+    const delegateCause = new DOMException('The operation timed out', 'TimeoutError');
+    endpointTimeout.abort(endpointCause);
+    delegateTimeout.abort(delegateCause);
     const [endpointError, delegateError] = await outcomes;
 
     expect(endpointError).toEqual(new Error(
       `Connect DWN endpoint resolution for 'did:example:alice' timed out after ${CONNECT_DID_RESOLUTION_TIMEOUT_MS}ms.`,
+      { cause: endpointCause },
     ));
+    expect((endpointError as Error).cause).toBe(endpointCause);
     expect(delegateError).toEqual(new Error(
       `Connect delegate encryption key resolution for 'did:dht:delegate' timed out after ${CONNECT_DID_RESOLUTION_TIMEOUT_MS}ms.`,
+      { cause: delegateCause },
     ));
+    expect((delegateError as Error).cause).toBe(delegateCause);
     expect(timeoutStub.callCount).toBe(2);
     expect(timeoutStub.alwaysCalledWith(CONNECT_DID_RESOLUTION_TIMEOUT_MS)).toBe(true);
   });

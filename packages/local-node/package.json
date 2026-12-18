@@ -41,18 +41,18 @@
     "access": "public"
   },
   "engines": {
-    "bun": ">=1.4.4"
+    "bun": ">=1.4.5"
   },
   "dependencies": {
     "@enbox/agent": "workspace:*",
     "@enbox/dwn-server": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "22.19.15",
-    "@typescript-eslint/eslint-plugin": "8.72.0",
-    "@typescript-eslint/parser": "8.72.0",
-    "bun-types": "1.4.3",
-    "eslint": "9.7.0",
-    "typescript": "5.9.3"
+    "@types/node": "26.6.12",
+    "@typescript-eslint/eslint-plugin": "8.76.0",
+    "@typescript-eslint/parser": "8.76.0",
+    "bun-types": "1.4.5",
+    "eslint": "10.17.0",
+    "typescript": "6.0.3"
   }
 }

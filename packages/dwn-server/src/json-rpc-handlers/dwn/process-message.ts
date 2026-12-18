@@ -122,7 +122,7 @@ export const handleDwnProcessMessage: JsonRpcHandler = async (
     }
 
     if (subscriptionRequest !== undefined) {
-      subscription = socketConnection.beginSubscription(subscriptionRequest.id);
+      subscription = socketConnection!.beginSubscription(subscriptionRequest.id);
     }
 
     const limitsResult = await enforceInboundDwnMessageLimits({ context, message, requestId, target });
@@ -141,16 +141,17 @@ export const handleDwnProcessMessage: JsonRpcHandler = async (
     const { entry } = reply;
     // RecordsRead or MessagesRead messages optionally return data as a stream to accommodate large amounts of data.
     // Remove it from the serialized reply; HTTP returns it as the response body, while WebSocket releases it below.
-    let recordDataStream: ReadableStream<Uint8Array>;
+    let recordDataStream: ReadableStream<Uint8Array> | undefined;
     if (entry !== undefined && entry.data !== undefined) {
       recordDataStream = entry.data;
-      delete reply.entry.data; // not serializable via JSON
+      delete reply.entry!.data; // not serializable via JSON
     }
 
     if (subscription !== undefined && reply.subscription !== undefined) {
       await subscription.register(reply.subscription.close);
       subscription.signal.throwIfAborted();
-      delete reply.subscription.close; // delete the close method from the reply as it's not JSON serializable and has a held reference.
+      // Delete the close method from the reply as it is not JSON serializable and holds a reference.
+      delete (reply.subscription as { close?: unknown }).close;
     }
 
     const jsonRpcResponse = createJsonRpcSuccessResponse(requestId, { reply });

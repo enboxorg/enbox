@@ -4,7 +4,7 @@ import type { ModuleRuleSet, ModuleTypes } from '../../src/types/modules-types.j
 
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { DwnErrorCode } from '../../src/core/dwn-error.js';
 import { verifySizeLimit, verifyType } from '../../src/core/module-authorization-validation.js';
@@ -55,9 +55,9 @@ function stubRecordsWriteMessage(opts: {
 describe('Module validation — fuzz', () => {
 
   describe('verifySizeLimit — boundary behavior', () => {
-    it('should accept dataSize within [min, max]', () => {
-      fc.assert(
-        fc.property(
+    it('should accept dataSize within [min, max]', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.integer({ min: 0, max: 10000 }),
           fc.integer({ min: 0, max: 10000 }),
           (minSize, extraMax) => {
@@ -72,9 +72,9 @@ describe('Module validation — fuzz', () => {
       );
     });
 
-    it('should reject dataSize below min', () => {
-      fc.assert(
-        fc.property(
+    it('should reject dataSize below min', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.integer({ min: 1, max: 10000 }),
           fc.integer({ min: 0, max: 9999 }),
           (minSize, belowOffset) => {
@@ -92,9 +92,9 @@ describe('Module validation — fuzz', () => {
       );
     });
 
-    it('should reject dataSize above max', () => {
-      fc.assert(
-        fc.property(
+    it('should reject dataSize above max', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.integer({ min: 0, max: 10000 }),
           fc.integer({ min: 1, max: 10000 }),
           (maxSize, overAmount) => {
@@ -109,9 +109,9 @@ describe('Module validation — fuzz', () => {
       );
     });
 
-    it('should accept any dataSize when max is undefined (only min enforced)', () => {
-      fc.assert(
-        fc.property(
+    it('should accept any dataSize when max is undefined (only min enforced)', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.integer({ min: 0, max: 1000 }),
           fc.integer({ min: 0, max: 1000000 }),
           (minSize, extra) => {
@@ -127,9 +127,9 @@ describe('Module validation — fuzz', () => {
   });
 
   describe('verifyType — dataFormats and schema consistency', () => {
-    it('should accept when dataFormat matches one of the allowed formats', () => {
-      fc.assert(
-        fc.property(
+    it('should accept when dataFormat matches one of the allowed formats', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.array(fc.string({ minLength: 3, maxLength: 30 }), { minLength: 1, maxLength: 5 }),
           fc.nat(),
           (formats, indexSeed) => {
@@ -150,9 +150,9 @@ describe('Module validation — fuzz', () => {
       );
     });
 
-    it('should reject when dataFormat does not match any allowed format', () => {
-      fc.assert(
-        fc.property(
+    it('should reject when dataFormat does not match any allowed format', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.array(fc.string({ minLength: 3, maxLength: 30 }), { minLength: 1, maxLength: 5 }),
           fc.string({ minLength: 3, maxLength: 30 }),
           (formats, rogue) => {
@@ -177,9 +177,9 @@ describe('Module validation — fuzz', () => {
       );
     });
 
-    it('should accept any dataFormat when dataFormats is undefined', () => {
-      fc.assert(
-        fc.property(
+    it('should accept any dataFormat when dataFormats is undefined', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.string({ minLength: 1, maxLength: 30 }),
           (dataFormat) => {
             const typeName = 'testType';
@@ -198,9 +198,9 @@ describe('Module validation — fuzz', () => {
       );
     });
 
-    it('should reject when schema does not match', () => {
-      fc.assert(
-        fc.property(
+    it('should reject when schema does not match', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.string({ minLength: 5, maxLength: 40 }),
           fc.string({ minLength: 5, maxLength: 40 }),
           (requiredSchema, actualSchema) => {
@@ -225,9 +225,9 @@ describe('Module validation — fuzz', () => {
       );
     });
 
-    it('should reject when typeName is not in moduleTypes', () => {
-      fc.assert(
-        fc.property(
+    it('should reject when typeName is not in moduleTypes', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           modulePath,
           moduleSegment,
           (declaredType, existingType) => {

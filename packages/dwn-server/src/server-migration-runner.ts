@@ -1,9 +1,10 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
+import type { Kysely } from 'kysely';
 import type { ServerMigrationFactory } from './migrations/index.js';
-import type { Kysely, Migration, MigrationProvider, MigrationResultSet } from 'kysely';
+import type { Migration, MigrationProvider, MigrationResultSet } from 'kysely/migration';
 
 import { allServerMigrations } from './migrations/index.js';
-import { Migrator } from 'kysely';
+import { Migrator } from 'kysely/migration';
 
 /**
  * {@link MigrationProvider} for server migrations. Wraps an ordered list of

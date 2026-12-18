@@ -68,7 +68,7 @@ deployments must include `pg` and `pg-cursor`, MySQL deployments must include
 
 ### Runtime security updates
 
-Use Bun **1.4.4 or newer**. The repository pins the tested version in
+Use Bun **1.4.5 or newer**. The repository pins the tested version in
 `package.json`, CI, the desktop bundle configuration, and both Dockerfiles.
 The Docker base images also pin multi-platform image digests. When upgrading
 Bun, update these together and resolve the new image digests from the official

@@ -76,7 +76,7 @@ jobs:
         if: github.event_name == 'pull_request' && github.head_ref == 'changeset-release/main'
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
 
       - name: Verify version-only release changes
         id: release-metadata
@@ -310,7 +310,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
 
       - name: Restore bun cache
         uses: actions/cache@v6
@@ -344,7 +344,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
 
       - name: Restore bun cache
         uses: actions/cache@v6
@@ -401,7 +401,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -443,7 +443,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
 
       - name: Restore bun cache
         uses: actions/cache@v6
@@ -512,7 +512,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
 
       - name: Restore bun cache
         uses: actions/cache@v6
@@ -589,7 +589,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
 
       - name: Restore bun cache
         uses: actions/cache@v6
@@ -738,7 +738,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
 
       - name: Restore bun cache
         uses: actions/cache@v6
@@ -874,7 +874,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
 
       - name: Restore bun cache
         uses: actions/cache@v6
@@ -1003,7 +1003,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
 
       - name: Restore bun cache
         uses: actions/cache@v6
@@ -1072,7 +1072,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
 
       - name: Restore bun cache
         uses: actions/cache@v6
@@ -1150,7 +1150,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
 
       # Merge coverage only when at least one test job actually produced LCOV.
       - name: Check for coverage-producing test jobs
@@ -1466,7 +1466,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     container:
-      image: mcr.microsoft.com/playwright:v1.55.1-noble@sha256:2f29369043d81d6d69a815ceb80760f55e85f5020371ad06a4d996f18503ad1c
+      image: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
       options: --ipc=host
     defaults:
       run:
@@ -1498,7 +1498,7 @@ jobs:
       # The Playwright image lacks unzip, which setup-bun requires. The official
       # npm distribution installs the same pinned runtime without apt.
       - name: Setup Bun
-        run: npm install --global bun@1.4.4
+        run: npm install --global bun@1.4.5
 
       # Actions mounts a home directory owned by the runner's host user. Firefox
       # requires it to belong to the user running the browser in the container.

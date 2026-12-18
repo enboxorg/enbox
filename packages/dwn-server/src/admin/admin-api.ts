@@ -741,6 +741,10 @@ export class AdminApi {
       return { tenantDids: result.tenants.map((t): string => t.did), nextCursor: result.cursor };
     }
 
+    if (!this.#adminStore) {
+      return { tenantDids: [], nextCursor: undefined };
+    }
+
     const result = await this.#adminStore.getDistinctTenants({
       cursor : listOptions.cursor,
       limit  : listOptions.limit,

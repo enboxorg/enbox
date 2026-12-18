@@ -19,7 +19,7 @@ export async function requireDwnServer(url: string = testDwnUrl): Promise<void> 
   if (reachable === true) {
     return;
   }
-  let isReachable = false;
+  let isReachable: boolean;
   try {
     const response = await fetch(`${url}/info`, { signal: AbortSignal.timeout(2000) });
     isReachable = response.ok;

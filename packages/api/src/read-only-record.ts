@@ -283,7 +283,7 @@ export class ReadOnlyRecord {
       return reply.entry.data;
     } catch (error: unknown) {
       const message = (error instanceof Error) ? error.message : 'Unknown error';
-      throw new Error(`ReadOnlyRecord: Error reading data for record '${this._recordId}': ${message}`);
+      throw new Error(`ReadOnlyRecord: Error reading data for record '${this._recordId}': ${message}`, { cause: error });
     }
   }
 }

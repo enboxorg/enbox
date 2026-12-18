@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { DwnError } from '../../src/core/dwn-error.js';
 import { validateJsonSchema } from '../../src/schema-validator.js';
@@ -11,9 +11,9 @@ const numRuns = Number(process.env.FAST_CHECK_NUM_RUNS) || 200;
 describe('Module definition validation — fuzz', () => {
 
   describe('ModuleDefinition schema — crash resistance with plausible definitions', () => {
-    it('should not crash on generated module definitions', () => {
-      fc.assert(
-        fc.property(moduleDefinition(), (definition) => {
+    it('should not crash on generated module definitions', async () => {
+      await fc.assert(
+        fc.asyncProperty(moduleDefinition(), (definition) => {
           try {
             validateJsonSchema('ModuleDefinition', definition);
           } catch (error) {
@@ -27,9 +27,9 @@ describe('Module definition validation — fuzz', () => {
   });
 
   describe('ModuleDefinition schema — crash resistance with adversarial definitions', () => {
-    it('should not crash on adversarial module definitions', () => {
-      fc.assert(
-        fc.property(adversarialModuleDefinition(), (definition) => {
+    it('should not crash on adversarial module definitions', async () => {
+      await fc.assert(
+        fc.asyncProperty(adversarialModuleDefinition(), (definition) => {
           try {
             validateJsonSchema('ModuleDefinition', definition);
           } catch (error) {
@@ -42,9 +42,9 @@ describe('Module definition validation — fuzz', () => {
   });
 
   describe('ModuleRuleSet schema — crash resistance', () => {
-    it('should not crash on arbitrary objects validated as ModuleRuleSet', () => {
-      fc.assert(
-        fc.property(
+    it('should not crash on arbitrary objects validated as ModuleRuleSet', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.oneof(
             fc.dictionary(
               fc.string({ minLength: 1, maxLength: 20 }),
@@ -68,9 +68,9 @@ describe('Module definition validation — fuzz', () => {
   });
 
   describe('ModulesConfigure schema — crash resistance with full message structures', () => {
-    it('should not crash on objects shaped like ModulesConfigure messages', () => {
-      fc.assert(
-        fc.property(
+    it('should not crash on objects shaped like ModulesConfigure messages', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           moduleDefinition(),
           fc.string({ minLength: 10, maxLength: 50 }),
           (definition, timestamp) => {
@@ -95,9 +95,9 @@ describe('Module definition validation — fuzz', () => {
   });
 
   describe('Module definition — deeply nested structure trees', () => {
-    it('should handle deeply nested module structures without stack overflow', () => {
-      fc.assert(
-        fc.property(
+    it('should handle deeply nested module structures without stack overflow', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.integer({ min: 10, max: 50 }),
           (depth) => {
             // Build a deeply nested structure
@@ -128,9 +128,9 @@ describe('Module definition validation — fuzz', () => {
   });
 
   describe('Module definition — wide structure trees', () => {
-    it('should handle module definitions with many types and structure entries', () => {
-      fc.assert(
-        fc.property(
+    it('should handle module definitions with many types and structure entries', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.integer({ min: 10, max: 50 }),
           (width) => {
             const types: Record<string, object> = {};
@@ -163,12 +163,12 @@ describe('Module definition validation — fuzz', () => {
   });
 
   describe('Module definition — random action rule combinations', () => {
-    it('should handle module definitions with varied action rules', () => {
+    it('should handle module definitions with varied action rules', async () => {
       const actors = ['anyone', 'author', 'recipient', 'unknown_actor'];
       const actions = ['create', 'read', 'update', 'delete', 'co-update', 'co-delete', 'prune', 'co-prune', 'squash', 'invalid_action'];
 
-      fc.assert(
-        fc.property(
+      await fc.assert(
+        fc.asyncProperty(
           fc.array(
             fc.record({
               who : fc.constantFrom(...actors),

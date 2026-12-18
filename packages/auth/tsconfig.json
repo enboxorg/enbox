@@ -6,11 +6,13 @@
       "ES2022"
     ],
     "types": [
-      "bun-types"
+      "bun-types",
+      "node"
     ],
     "strict": true,
     "declarationDir": "dist/types",
-    "outDir": "dist/esm"
+    "outDir": "dist/esm",
+    "rootDir": "src"
   },
   "include": [
     "src"

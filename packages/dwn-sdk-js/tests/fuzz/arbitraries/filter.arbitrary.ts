@@ -5,7 +5,7 @@
 import type { Arbitrary } from 'fast-check';
 import type { EqualFilter, Filter, KeyValues, OneOfFilter, RangeFilter } from '../../../src/types/query-types.js';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 /**
  * Generates an EqualFilter value (string, number, or boolean).

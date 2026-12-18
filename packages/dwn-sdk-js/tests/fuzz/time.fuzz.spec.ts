@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { DwnError } from '../../src/core/dwn-error.js';
 import { Time } from '../../src/utils/time.js';
@@ -10,9 +10,9 @@ const numRuns = Number(process.env.FAST_CHECK_NUM_RUNS) || 200;
 describe('Time — fuzz', () => {
 
   describe('validateTimestamp — crash resistance', () => {
-    it('should throw DwnError (not a raw Error) on arbitrary invalid strings', () => {
-      fc.assert(
-        fc.property(fc.string({ minLength: 0, maxLength: 200 }), (str) => {
+    it('should throw DwnError (not a raw Error) on arbitrary invalid strings', async () => {
+      await fc.assert(
+        fc.asyncProperty(fc.string({ minLength: 0, maxLength: 200 }), (str) => {
           try {
             Time.validateTimestamp(str);
             // If it doesn't throw, the string was a valid timestamp — that's fine
@@ -26,9 +26,9 @@ describe('Time — fuzz', () => {
   });
 
   describe('createTimestamp — roundtrip with validateTimestamp', () => {
-    it('should produce timestamps that always pass validation', () => {
-      fc.assert(
-        fc.property(
+    it('should produce timestamps that always pass validation', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.record({
             year        : fc.integer({ min: 1, max: 9999 }),
             month       : fc.integer({ min: 1, max: 12 }),
@@ -50,11 +50,11 @@ describe('Time — fuzz', () => {
   });
 
   describe('createTimestamp — format consistency', () => {
-    it('should always produce ISO-8601 timestamps ending with Z (UTC) and microsecond precision', () => {
+    it('should always produce ISO-8601 timestamps ending with Z (UTC) and microsecond precision', async () => {
       // Pattern: YYYY-MM-DDTHH:MM:SS.xxxxxxZ
       const isoPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
-      fc.assert(
-        fc.property(
+      await fc.assert(
+        fc.asyncProperty(
           fc.record({
             year        : fc.integer({ min: 1, max: 9999 }),
             month       : fc.integer({ min: 1, max: 12 }),
@@ -76,9 +76,9 @@ describe('Time — fuzz', () => {
   });
 
   describe('createOffsetTimestamp — monotonicity', () => {
-    it('should produce a later timestamp for positive offsets and earlier for negative offsets', () => {
-      fc.assert(
-        fc.property(
+    it('should produce a later timestamp for positive offsets and earlier for negative offsets', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.record({
             year        : fc.integer({ min: 100, max: 9000 }),
             month       : fc.integer({ min: 1, max: 12 }),

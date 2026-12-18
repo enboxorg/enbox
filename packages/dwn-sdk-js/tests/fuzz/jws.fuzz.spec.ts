@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { DwnError } from '../../src/core/dwn-error.js';
 import { Encoder } from '../../src/utils/encoder.js';
@@ -12,9 +12,9 @@ const numRuns = Number(process.env.FAST_CHECK_NUM_RUNS) || 200;
 describe('Jws — fuzz', () => {
 
   describe('decodePlainObjectPayload — crash resistance with random JWS', () => {
-    it('should throw DwnError on malformed JWS payloads, never an unhandled error', () => {
-      fc.assert(
-        fc.property(generalJws(), (jws) => {
+    it('should throw DwnError on malformed JWS payloads, never an unhandled error', async () => {
+      await fc.assert(
+        fc.asyncProperty(generalJws(), (jws) => {
           try {
             Jws.decodePlainObjectPayload(jws);
             // If it succeeds, the decoded value should be a plain object
@@ -28,9 +28,9 @@ describe('Jws — fuzz', () => {
   });
 
   describe('decodePlainObjectPayload — crash resistance with malformed JWS', () => {
-    it('should handle completely malformed JWS-like structures', () => {
-      fc.assert(
-        fc.property(malformedJws(), (jws) => {
+    it('should handle completely malformed JWS-like structures', async () => {
+      await fc.assert(
+        fc.asyncProperty(malformedJws(), (jws) => {
           try {
             Jws.decodePlainObjectPayload(jws as any);
           } catch (error) {
@@ -44,9 +44,9 @@ describe('Jws — fuzz', () => {
   });
 
   describe('decodePlainObjectPayload — roundtrip with valid encoded objects', () => {
-    it('should decode a payload that was properly base64url-encoded from a plain object', () => {
-      fc.assert(
-        fc.property(
+    it('should decode a payload that was properly base64url-encoded from a plain object', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.dictionary(
             fc.string({ minLength: 1, maxLength: 20 }),
             fc.oneof(fc.string(), fc.integer(), fc.boolean(), fc.constant(null)),
@@ -65,9 +65,9 @@ describe('Jws — fuzz', () => {
   });
 
   describe('decodePlainObjectPayload — rejects non-object payloads', () => {
-    it('should throw DwnError when the decoded payload is not a plain object', () => {
-      fc.assert(
-        fc.property(
+    it('should throw DwnError when the decoded payload is not a plain object', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.oneof(
             fc.string(),
             fc.integer(),
@@ -95,9 +95,9 @@ describe('Jws — fuzz', () => {
   });
 
   describe('getKid — roundtrip with valid protected headers', () => {
-    it('should extract kid from a properly encoded protected header', () => {
-      fc.assert(
-        fc.property(
+    it('should extract kid from a properly encoded protected header', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.string({ minLength: 1, maxLength: 50 }),
           (kid) => {
             const protectedHeader = Encoder.stringToBase64Url(JSON.stringify({ kid }));
@@ -111,9 +111,9 @@ describe('Jws — fuzz', () => {
   });
 
   describe('extractDid — property', () => {
-    it('should extract the part before # from a kid string', () => {
-      fc.assert(
-        fc.property(
+    it('should extract the part before # from a kid string', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.string({ minLength: 1, maxLength: 50 }).filter((s) => !s.includes('#')),
           fc.string({ minLength: 1, maxLength: 20 }),
           (did, fragment) => {
@@ -126,9 +126,9 @@ describe('Jws — fuzz', () => {
       );
     });
 
-    it('should return the full string if there is no # separator', () => {
-      fc.assert(
-        fc.property(
+    it('should return the full string if there is no # separator', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.string({ minLength: 1, maxLength: 50 }).filter((s) => !s.includes('#')),
           (kid) => {
             const extracted = Jws.extractDid(kid);
