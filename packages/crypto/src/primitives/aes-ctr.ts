@@ -20,6 +20,47 @@ import { computeJwkThumbprint, isOctPrivateJwk } from '../jose/jwk.js';
  * @see {@link https://doi.org/10.6028/NIST.SP.800-38A | NIST SP 800-38A}
  */
 const AES_BLOCK_SIZE = 128;
+const AES_BLOCK_SIZE_BYTES = AES_BLOCK_SIZE / 8;
+const STREAM_SLICE_BYTES = 64 * 1024;
+const ZERO_AES_BLOCK = new Uint8Array(AES_BLOCK_SIZE_BYTES);
+
+/**
+ * Increments the rightmost `counterBitLength` bits of a 16-byte big-endian AES-CTR counter block
+ * in place by `blocks` modulo `2^counterBitLength`, leaving the leftmost nonce bits untouched.
+ */
+function incrementCounterBigEndian(counter: Uint8Array, blocks: number, counterBitLength: number): void {
+  const fullBytes = Math.floor(counterBitLength / 8);
+  const remainderBits = counterBitLength % 8;
+  let carry = blocks;
+
+  for (let i = counter.byteLength - 1; i >= counter.byteLength - fullBytes && carry > 0; i--) {
+    const sum = counter[i] + (carry % 256);
+    counter[i] = sum & 0xff;
+    carry = Math.floor(carry / 256) + (sum >> 8);
+  }
+
+  if (remainderBits > 0 && carry > 0) {
+    const partialIndex = counter.byteLength - fullBytes - 1;
+    const mask = (1 << remainderBits) - 1;
+    const highBits = counter[partialIndex] & ~mask;
+    const lowBits = (counter[partialIndex] + carry) & mask;
+    counter[partialIndex] = highBits | lowBits;
+  }
+}
+
+function xorWithKeystream(
+  input: Uint8Array,
+  inputOffset: number,
+  keystream: Uint8Array,
+  keystreamOffset: number,
+  length: number,
+): Uint8Array {
+  const output = new Uint8Array(length);
+  for (let i = 0; i < length; i++) {
+    output[i] = input[inputOffset + i] ^ keystream[keystreamOffset + i];
+  }
+  return output;
+}
 
 /**
  * Constant defining the AES key length values in bits.
@@ -172,15 +213,7 @@ export class AesCtr {
     counter: Uint8Array;
     length: number;
   }): Promise<Uint8Array> {
-    // Validate the initial counter block length matches the AES block size.
-    if (counter.byteLength !== AES_BLOCK_SIZE / 8) {
-      throw new TypeError(`The counter must be ${AES_BLOCK_SIZE} bits in length`);
-    }
-
-    // Validate the length of the counter.
-    if (length === 0 || length > COUNTER_MAX_LENGTH) {
-      throw new TypeError(`The 'length' property must be in the range 1 to ${COUNTER_MAX_LENGTH}`);
-    }
+    AesCtr.validateCtrParams(counter, length);
 
     // Get the Web Crypto API interface.
     const webCrypto = getWebcryptoSubtle();
@@ -199,6 +232,27 @@ export class AesCtr {
     const plaintext = new Uint8Array(plaintextBuffer);
 
     return plaintext;
+  }
+
+  /**
+   * Decrypts a stream of data using AES in Counter (CTR) mode with O(1) memory across arbitrary
+   * chunk boundaries.
+   *
+   * @param params - The parameters for the streaming decryption operation.
+   * @param params.key - The key to use for decryption, represented in JWK format.
+   * @param params.data - The encrypted stream to decrypt.
+   * @param params.counter - The initial 16-byte (128-bit) counter block.
+   * @param params.length - The number of rightmost bits in the counter block used for the counter (1..128).
+   *
+   * @returns A Promise that resolves to a ReadableStream emitting decrypted Uint8Array chunks.
+   */
+  public static async decryptStream({ key, data, counter, length }: {
+    key: Jwk;
+    data: ReadableStream<Uint8Array>;
+    counter: Uint8Array;
+    length: number;
+  }): Promise<ReadableStream<Uint8Array>> {
+    return AesCtr.transformStream({ counter, data, key, length, operation: 'decrypt' });
   }
 
   /**
@@ -237,15 +291,7 @@ export class AesCtr {
     counter: Uint8Array;
     length: number;
   }): Promise<Uint8Array> {
-    // Validate the initial counter block value length.
-    if (counter.byteLength !== AES_BLOCK_SIZE / 8) {
-      throw new TypeError(`The counter must be ${AES_BLOCK_SIZE} bits in length`);
-    }
-
-    // Validate the length of the counter.
-    if (length === 0 || length > COUNTER_MAX_LENGTH) {
-      throw new TypeError(`The 'length' property must be in the range 1 to ${COUNTER_MAX_LENGTH}`);
-    }
+    AesCtr.validateCtrParams(counter, length);
 
     // Get the Web Crypto API interface.
     const webCrypto = getWebcryptoSubtle();
@@ -264,6 +310,27 @@ export class AesCtr {
     const ciphertext = new Uint8Array(ciphertextBuffer);
 
     return ciphertext;
+  }
+
+  /**
+   * Encrypts a stream of data using AES in Counter (CTR) mode with O(1) memory across arbitrary
+   * chunk boundaries.
+   *
+   * @param params - The parameters for the streaming encryption operation.
+   * @param params.key - The key to use for encryption, represented in JWK format.
+   * @param params.data - The plaintext stream to encrypt.
+   * @param params.counter - The initial 16-byte (128-bit) counter block.
+   * @param params.length - The number of rightmost bits in the counter block used for the counter (1..128).
+   *
+   * @returns A Promise that resolves to a ReadableStream emitting encrypted Uint8Array chunks.
+   */
+  public static async encryptStream({ key, data, counter, length }: {
+    key: Jwk;
+    data: ReadableStream<Uint8Array>;
+    counter: Uint8Array;
+    length: number;
+  }): Promise<ReadableStream<Uint8Array>> {
+    return AesCtr.transformStream({ counter, data, key, length, operation: 'encrypt' });
   }
 
   /**
@@ -348,5 +415,158 @@ export class AesCtr {
     const privateKeyBytes = Convert.base64Url(privateKey.k).toUint8Array();
 
     return privateKeyBytes;
+  }
+
+  private static validateCtrParams(counter: Uint8Array, length: number): void {
+    // Validate the initial counter block length matches the AES block size.
+    if (counter.byteLength !== AES_BLOCK_SIZE_BYTES) {
+      throw new TypeError(`The counter must be ${AES_BLOCK_SIZE} bits in length`);
+    }
+
+    // Validate the length of the counter.
+    if (!Number.isInteger(length) || length < 1 || length > COUNTER_MAX_LENGTH) {
+      throw new TypeError(`The 'length' property must be in the range 1 to ${COUNTER_MAX_LENGTH}`);
+    }
+  }
+
+  private static async transformStream({ counter, data, key, length, operation }: {
+    counter: Uint8Array;
+    data: ReadableStream<Uint8Array>;
+    key: Jwk;
+    length: number;
+    operation: 'encrypt' | 'decrypt';
+  }): Promise<ReadableStream<Uint8Array>> {
+    AesCtr.validateCtrParams(counter, length);
+
+    const webCrypto = getWebcryptoSubtle();
+    const webCryptoKey = await webCrypto.importKey('jwk', key, { name: 'AES-CTR' }, false, [operation]);
+
+    const currentCounter = new Uint8Array(counter);
+    const maxBlocks = length < 53 ? 2 ** length : undefined;
+    const reader = data.getReader();
+    let blocksProcessed = 0;
+    let keystreamBlock: Uint8Array | undefined;
+    let blockOffset = 0;
+    let canceled = false;
+    let released = false;
+
+    const clearKeystream = (): void => {
+      keystreamBlock?.fill(0);
+      keystreamBlock = undefined;
+      blockOffset = 0;
+    };
+
+    const cleanup = (): void => {
+      clearKeystream();
+      if (!released) {
+        released = true;
+        reader.releaseLock();
+      }
+    };
+
+    const processAligned = async (input: Uint8Array): Promise<Uint8Array> => {
+      const blockCount = input.byteLength / AES_BLOCK_SIZE_BYTES;
+      if (maxBlocks !== undefined && blocksProcessed + blockCount > maxBlocks) {
+        throw new Error(`AesCtr: Data exceeds the maximum of ${maxBlocks} blocks for a ${length}-bit counter.`);
+      }
+
+      const slice = input.buffer instanceof ArrayBuffer
+        ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+        : new Uint8Array(input);
+      const outputBuffer = await webCrypto[operation](
+        { name: 'AES-CTR', counter: new Uint8Array(currentCounter), length },
+        webCryptoKey,
+        slice,
+      );
+      blocksProcessed += blockCount;
+      incrementCounterBigEndian(currentCounter, blockCount, length);
+      return new Uint8Array(outputBuffer);
+    };
+
+    return new ReadableStream<Uint8Array>({
+      async pull(controller): Promise<void> {
+        try {
+          for (;;) {
+            const { done, value: chunk } = await reader.read();
+            if (canceled) {
+              cleanup();
+              return;
+            }
+            if (done) {
+              cleanup();
+              controller.close();
+              return;
+            }
+            if (chunk.byteLength === 0) {
+              continue;
+            }
+
+            let pos = 0;
+
+            if (blockOffset > 0 && keystreamBlock !== undefined) {
+              const toConsume = Math.min(AES_BLOCK_SIZE_BYTES - blockOffset, chunk.byteLength);
+              controller.enqueue(xorWithKeystream(chunk, 0, keystreamBlock, blockOffset, toConsume));
+              blockOffset += toConsume;
+              pos = toConsume;
+              if (blockOffset === AES_BLOCK_SIZE_BYTES) {
+                clearKeystream();
+              }
+            }
+
+            const remaining = chunk.byteLength - pos;
+            const alignedEnd = pos + (remaining - (remaining % AES_BLOCK_SIZE_BYTES));
+            while (pos < alignedEnd) {
+              const sliceEnd = Math.min(pos + STREAM_SLICE_BYTES, alignedEnd);
+              const output = await processAligned(chunk.subarray(pos, sliceEnd));
+              if (canceled) {
+                cleanup();
+                return;
+              }
+              controller.enqueue(output);
+              pos = sliceEnd;
+            }
+
+            const tailLength = chunk.byteLength - pos;
+            if (tailLength > 0) {
+              const nextKeystreamBlock = await processAligned(ZERO_AES_BLOCK);
+              if (canceled) {
+                nextKeystreamBlock.fill(0);
+                cleanup();
+                return;
+              }
+              keystreamBlock = nextKeystreamBlock;
+              controller.enqueue(xorWithKeystream(chunk, pos, keystreamBlock, 0, tailLength));
+              blockOffset = tailLength;
+            }
+
+            return;
+          }
+        } catch (error) {
+          try {
+            if (!released) {
+              await reader.cancel(error);
+            }
+          } catch {
+            // Ignore upstream cancel errors so the original error is preserved.
+          } finally {
+            cleanup();
+          }
+          if (!canceled) {
+            controller.error(error);
+          }
+        }
+      },
+
+      async cancel(reason): Promise<void> {
+        canceled = true;
+        try {
+          if (!released) {
+            await reader.cancel(reason);
+          }
+        } finally {
+          cleanup();
+        }
+      },
+    });
   }
 }
