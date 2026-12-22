@@ -455,7 +455,8 @@ describe('AesCtr', () => {
       const key = await AesCtr.generateKey({ length: 256 });
       const counter = new Uint8Array(16);
 
-      // length = 2 permits at most 4 blocks (64 bytes).
+      // length = 2 permits at most 4 blocks (64 bytes). Compare against length = 128 because
+      // counters 0..3 do not wrap and Firefox/NSS rejects single-shot calls at 2^length blocks.
       const valid64 = new Uint8Array(64).fill(0xaa);
       const validOut = await collectStream(await AesCtr.encryptStream({
         counter,
@@ -463,7 +464,7 @@ describe('AesCtr', () => {
         key,
         length : 2,
       }));
-      expect(validOut).toEqual(await AesCtr.encrypt({ counter, data: valid64, key, length: 2 }));
+      expect(validOut).toEqual(await AesCtr.encrypt({ counter, data: valid64, key, length: 128 }));
 
       // 65 bytes requires 5 blocks -> exceeds 2^2 blocks.
       const oversized65 = new Uint8Array(65).fill(0xaa);
