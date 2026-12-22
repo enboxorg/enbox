@@ -551,6 +551,8 @@ export class Encryption {
       );
       try {
         await cipherReader.cancel(sizeError);
+      } catch {
+        // Ignore upstream cancel errors so the size mismatch error is preserved.
       } finally {
         releaseReader();
       }

@@ -1277,6 +1277,33 @@ describe('Encryption', () => {
         await expect(DataStream.toBytes(oversizedStream)).rejects.toThrow(DwnErrorCode.RecordsWriteDataSizeMismatch);
         expect(upstreamCanceled).toBe(true);
 
+        // Oversized stream whose upstream cancel() throws still surfaces RecordsWriteDataSizeMismatch
+        let throwingCancelCalled = false;
+        let throwingPullStep = 0;
+        const oversizedThrowingCancelUpstream = new ReadableStream<Uint8Array>({
+          pull(controller): void {
+            if (throwingPullStep === 0) {
+              controller.enqueue(ciphertext.subarray(0, 64));
+            } else {
+              controller.enqueue(new Uint8Array([1]));
+            }
+            throwingPullStep++;
+          },
+          cancel(): void {
+            throwingCancelCalled = true;
+            throw new Error('upstream cancel failed');
+          },
+        });
+        const oversizedThrowingStream = await Encryption.decryptStream(
+          ContentEncryptionAlgorithm.A256CTR,
+          key,
+          iv,
+          oversizedThrowingCancelUpstream,
+          64,
+        );
+        await expect(DataStream.toBytes(oversizedThrowingStream)).rejects.toThrow(DwnErrorCode.RecordsWriteDataSizeMismatch);
+        expect(throwingCancelCalled).toBe(true);
+
         // Upstream error propagates to consumer
         const erroredUpstream = new ReadableStream<Uint8Array>({
           start(controller): void {
@@ -1529,6 +1556,228 @@ describe('Encryption', () => {
         await expect(
           Records.decryptPublic(plaintextMessage, DataStream.fromBytes(TestDataGenerator.randomBytes(10)))
         ).rejects.toThrow(DwnErrorCode.RecordsDecryptNoMatchingKeyEncryptedFound);
+      });
+
+      it('should require published: true and matching contextKey on direct publicKeys, falling through to publishedAncestors', async () => {
+        const parentFixture = await createValidContextEncryption({
+          contextId         : 'workspace1',
+          contextPath       : 'workspace',
+          includePublicKeys : true,
+          module            : 'https://example.com/notebook',
+        });
+
+        const childPlaintext = Encoder.stringToBytes('nested publishable child under published parent');
+        const childCek = TestDataGenerator.randomBytes(32);
+        const childIv = TestDataGenerator.randomBytes(16);
+        const childCiphertext = await Encryption.encrypt(
+          ContentEncryptionAlgorithm.A256CTR, childCek, childIv, childPlaintext
+        );
+        const childContextKeyPair = await createCanonicalContextKeyPair();
+        const childSeal = await Encryption.wrapContextSeal({
+          privateKeyBytes : childContextKeyPair.privateKeyBytes,
+          keyInput        : {
+            algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+            contextId        : 'workspace1/page1',
+            contextKeyId     : childContextKeyPair.keyId,
+            contextPath      : 'workspace/page',
+            derivationScheme : CONTEXT_SEAL_DERIVATION_SCHEME,
+            keyId            : parentFixture.sealingKeyId,
+            module           : 'https://example.com/notebook',
+            publicKey        : parentFixture.sealingPublicKey,
+          },
+        });
+        const childEncryption = await Encryption.buildEncryptionProperty({
+          contextKey: {
+            keyId            : childContextKeyPair.keyId,
+            publicKeyJwk     : childContextKeyPair.publicKeyJwk,
+            sealedPrivateKey : childSeal,
+          },
+          initializationVector : childIv,
+          key                  : childCek,
+          keyEncryptionInputs  : [
+            {
+              algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+              contextId        : 'workspace1/page1',
+              contextPath      : 'workspace/page',
+              derivationScheme : CONTEXT_DERIVATION_SCHEME,
+              keyId            : childContextKeyPair.keyId,
+              module           : 'https://example.com/notebook',
+              publicKey        : childContextKeyPair.publicKeyJwk,
+            },
+            {
+              algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+              contextId        : 'workspace1',
+              contextPath      : 'workspace',
+              derivationScheme : CONTEXT_DERIVATION_SCHEME,
+              keyId            : parentFixture.contextKeyPair.keyId,
+              module           : 'https://example.com/notebook',
+              publicKey        : parentFixture.contextKeyPair.publicKeyJwk,
+            },
+          ],
+          publicKeys: [{
+            keyId         : childContextKeyPair.keyId,
+            privateKeyJwk : childContextKeyPair.privateKeyJwk,
+          }],
+        });
+
+        const baseChildMessage = {
+          recordId   : 'page1',
+          contextId  : 'workspace1/page1',
+          descriptor : {
+            dataCid          : await Cid.computeDagPbCidFromBytes(childCiphertext),
+            dataFormat       : 'text/plain',
+            dataSize         : childCiphertext.byteLength,
+            dateCreated      : '2024-01-01T00:00:01.000000Z',
+            interface        : 'Records',
+            messageTimestamp : '2024-01-01T00:00:01.000000Z',
+            method           : 'Write',
+            module           : 'https://example.com/notebook',
+            modulePath       : 'workspace/page',
+            parentId         : 'workspace1',
+            published        : false,
+          },
+          encryption: childEncryption,
+        } as unknown as RecordsWriteMessage;
+
+        // Unpublished record (published: false or omitted) must not resolve via direct publicKeys.
+        expect(Records.resolvePublicContextKey(baseChildMessage)).toBeUndefined();
+        await expect(
+          Records.decryptPublic(baseChildMessage, DataStream.fromBytes(childCiphertext))
+        ).rejects.toThrow(DwnErrorCode.RecordsDecryptNoMatchingKeyEncryptedFound);
+
+        const omittedPublishedMessage = structuredClone(baseChildMessage);
+        delete omittedPublishedMessage.descriptor.published;
+        expect(Records.resolvePublicContextKey(omittedPublishedMessage)).toBeUndefined();
+
+        // Published record missing contextKey or with mismatched contextKey.keyId must not resolve directly.
+        const missingContextKeyMessage = structuredClone(baseChildMessage);
+        missingContextKeyMessage.descriptor.published = true;
+        delete missingContextKeyMessage.encryption!.contextKey;
+        expect(Records.resolvePublicContextKey(missingContextKeyMessage)).toBeUndefined();
+
+        const mismatchedContextKeyMessage = structuredClone(baseChildMessage);
+        mismatchedContextKeyMessage.descriptor.published = true;
+        mismatchedContextKeyMessage.encryption!.contextKey!.keyId = 'Z'.repeat(43);
+        expect(Records.resolvePublicContextKey(mismatchedContextKeyMessage)).toBeUndefined();
+
+        // An unpublished nested $publishable: true child still falls through to a valid published ancestor.
+        const publishedParent = {
+          recordId   : 'workspace1',
+          contextId  : 'workspace1',
+          descriptor : {
+            module     : 'https://example.com/notebook',
+            modulePath : 'workspace',
+            published  : true,
+          },
+          encryption: parentFixture.encryption,
+        } as unknown as RecordsWriteMessage;
+
+        const match = Records.resolvePublicContextKey(baseChildMessage, [publishedParent]);
+        expect(match?.keyEncryption.contextId).toBe('workspace1');
+        expect(match?.disclosedKey.keyId).toBe(parentFixture.contextKeyPair.keyId);
+
+        const decryptedStream = await Records.decryptPublic(
+          baseChildMessage,
+          DataStream.fromBytes(childCiphertext),
+          [publishedParent],
+        );
+        expect(ArrayUtility.byteArraysEqual(await DataStream.toBytes(decryptedStream), childPlaintext)).toBe(true);
+      });
+
+      it('should skip unpublished, empty-contextId, and missing/mismatched contextKey entries in publishedAncestors', async () => {
+        const parentFixture = await createValidContextEncryption({
+          contextId         : 'rootPage1',
+          contextPath       : 'page',
+          includePublicKeys : true,
+          module            : 'https://example.com/notebook',
+        });
+
+        const childPlaintext = Encoder.stringToBytes('child payload');
+        const childCek = TestDataGenerator.randomBytes(32);
+        const childIv = TestDataGenerator.randomBytes(16);
+        const childCiphertext = await Encryption.encrypt(
+          ContentEncryptionAlgorithm.A256CTR, childCek, childIv, childPlaintext
+        );
+        const childEncryption = await Encryption.buildEncryptionProperty({
+          initializationVector : childIv,
+          key                  : childCek,
+          keyEncryptionInputs  : [{
+            algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+            contextId        : 'rootPage1',
+            contextPath      : 'page',
+            derivationScheme : CONTEXT_DERIVATION_SCHEME,
+            keyId            : parentFixture.contextKeyPair.keyId,
+            module           : 'https://example.com/notebook',
+            publicKey        : parentFixture.contextKeyPair.publicKeyJwk,
+          }],
+        });
+
+        const childMessage = {
+          recordId   : 'attachment1',
+          contextId  : 'rootPage1/attachment1',
+          descriptor : {
+            dataCid          : await Cid.computeDagPbCidFromBytes(childCiphertext),
+            dataFormat       : 'application/octet-stream',
+            dataSize         : childCiphertext.byteLength,
+            dateCreated      : '2024-01-01T00:00:01.000000Z',
+            interface        : 'Records',
+            messageTimestamp : '2024-01-01T00:00:01.000000Z',
+            method           : 'Write',
+            module           : 'https://example.com/notebook',
+            modulePath       : 'page/attachment',
+            parentId         : 'rootPage1',
+          },
+          encryption: childEncryption,
+        } as unknown as RecordsWriteMessage;
+
+        const validAncestor = {
+          recordId   : 'rootPage1',
+          contextId  : 'rootPage1',
+          descriptor : {
+            module     : 'https://example.com/notebook',
+            modulePath : 'page',
+            published  : true,
+          },
+          encryption: parentFixture.encryption,
+        } as unknown as RecordsWriteMessage;
+
+        const unpublishedFalseAncestor = structuredClone(validAncestor);
+        unpublishedFalseAncestor.descriptor.published = false;
+
+        const unpublishedOmittedAncestor = structuredClone(validAncestor);
+        delete unpublishedOmittedAncestor.descriptor.published;
+
+        const emptyContextIdAncestor = structuredClone(validAncestor);
+        emptyContextIdAncestor.contextId = '';
+
+        const missingContextKeyAncestor = structuredClone(validAncestor);
+        delete missingContextKeyAncestor.encryption!.contextKey;
+
+        const mismatchedContextKeyAncestor = structuredClone(validAncestor);
+        mismatchedContextKeyAncestor.encryption!.contextKey!.keyId = 'Z'.repeat(43);
+
+        const invalidAncestors = [
+          unpublishedFalseAncestor,
+          unpublishedOmittedAncestor,
+          emptyContextIdAncestor,
+          missingContextKeyAncestor,
+          mismatchedContextKeyAncestor,
+        ];
+
+        for (const badAncestor of invalidAncestors) {
+          expect(Records.resolvePublicContextKey(childMessage, [badAncestor])).toBeUndefined();
+          await expect(
+            Records.decryptPublic(childMessage, DataStream.fromBytes(childCiphertext), [badAncestor])
+          ).rejects.toThrow(DwnErrorCode.RecordsDecryptNoMatchingKeyEncryptedFound);
+        }
+
+        // Valid ancestor placed after invalid ancestors still resolves cleanly.
+        const decryptedStream = await Records.decryptPublic(
+          childMessage,
+          DataStream.fromBytes(childCiphertext),
+          [...invalidAncestors, validAncestor],
+        );
+        expect(ArrayUtility.byteArraysEqual(await DataStream.toBytes(decryptedStream), childPlaintext)).toBe(true);
       });
     });
   });

@@ -143,13 +143,7 @@ export class Records {
       return undefined;
     }
 
-    const directMatch = Records.findContextKeyMatch(
-      contextEntries,
-      recordsWrite.descriptor.module,
-      recordsWrite.descriptor.modulePath,
-      recordsWrite.contextId,
-      encryption.publicKeys,
-    );
+    const directMatch = Records.findContextKeyMatch(contextEntries, recordsWrite);
     if (directMatch !== undefined) {
       return directMatch;
     }
@@ -159,17 +153,11 @@ export class Records {
     }
 
     for (const ancestor of publishedAncestors) {
-      if (!recordsWrite.contextId.startsWith(`${ancestor.contextId}/`)) {
+      if (ancestor.contextId.length === 0 || !recordsWrite.contextId.startsWith(`${ancestor.contextId}/`)) {
         continue;
       }
 
-      const ancestorMatch = Records.findContextKeyMatch(
-        contextEntries,
-        ancestor.descriptor.module,
-        ancestor.descriptor.modulePath,
-        ancestor.contextId,
-        ancestor.encryption?.publicKeys,
-      );
+      const ancestorMatch = Records.findContextKeyMatch(contextEntries, ancestor);
       if (ancestorMatch !== undefined) {
         return ancestorMatch;
       }
@@ -180,20 +168,27 @@ export class Records {
 
   private static findContextKeyMatch(
     contextEntries: ContextKeyEncryption[],
-    module: string,
-    contextPath: string,
-    contextId: string,
-    publicKeys: DisclosedContextKey[] | undefined,
+    source: RecordsWriteMessage,
   ): PublicContextKeyMatch | undefined {
-    if (publicKeys === undefined) {
+    if (source.descriptor.published !== true) {
+      return undefined;
+    }
+
+    const contextKeyId = source.encryption?.contextKey?.keyId;
+    const publicKeys = source.encryption?.publicKeys;
+    if (contextKeyId === undefined || publicKeys === undefined) {
       return undefined;
     }
 
     for (const disclosedKey of publicKeys) {
+      if (disclosedKey.keyId !== contextKeyId) {
+        continue;
+      }
+
       const keyEncryption = contextEntries.find((entry): boolean =>
-        entry.module === module &&
-        entry.contextPath === contextPath &&
-        entry.contextId === contextId &&
+        entry.module === source.descriptor.module &&
+        entry.contextPath === source.descriptor.modulePath &&
+        entry.contextId === source.contextId &&
         entry.keyId === disclosedKey.keyId
       );
       if (keyEncryption !== undefined) {
