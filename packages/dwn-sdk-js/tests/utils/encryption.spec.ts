@@ -804,6 +804,36 @@ describe('Encryption', () => {
             keyId,
           },
         })).rejects.toThrow('Unsupported key agreement algorithm');
+
+        await expect(Encryption.unwrapContextSeal({
+          contextId           : 'ctx',
+          contextKeyId        : keyId,
+          contextPath         : 'page',
+          module              : 'https://example.com/m',
+          recipientPrivateKey : key,
+          seal                : {
+            algorithm          : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+            derivationScheme   : SEAL_DERIVATION_SCHEME as unknown as typeof CONTEXT_SEAL_DERIVATION_SCHEME,
+            encryptedKey       : 'AAAA',
+            ephemeralPublicKey : pub,
+            keyId,
+          },
+        })).rejects.toThrow('Unsupported context seal derivation scheme');
+
+        await expect(Encryption.unwrapSeal({
+          audienceKeyId       : keyId,
+          contextId           : 'ctx',
+          module              : 'https://example.com/m',
+          recipientPrivateKey : key,
+          rolePath            : 'member',
+          seal                : {
+            algorithm          : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+            derivationScheme   : CONTEXT_SEAL_DERIVATION_SCHEME as unknown as typeof SEAL_DERIVATION_SCHEME,
+            encryptedKey       : 'AAAA',
+            ephemeralPublicKey : pub,
+            keyId,
+          },
+        })).rejects.toThrow('Unsupported seal derivation scheme');
       });
     });
 

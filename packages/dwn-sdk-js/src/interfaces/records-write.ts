@@ -679,7 +679,8 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
 
     await this.validateEncryptionCidIntegrity(signaturePayload);
     if (this.message.encryption !== undefined) {
-      await Encryption.validateEncryptionIntegrity(this.message.encryption);
+      // `RecordsWrite.parse()` already validated synchronous encryption property format above.
+      await Encryption.validateEncryptionIntegrity(this.message.encryption, { skipPropertyValidation: true });
     }
 
     validateModuleUrlNormalized(this.message.descriptor.module);

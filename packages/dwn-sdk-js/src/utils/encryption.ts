@@ -1,7 +1,16 @@
 import type { Jwk } from '@enbox/crypto';
 import type { PrivateKeyJwk, PublicKeyJwk } from '../types/jose-types.js';
 
-import { AesCtr, AesKw, computeJwkThumbprint, Hkdf, X25519 } from '@enbox/crypto';
+import {
+  AesCtr,
+  AesKw,
+  computeJwkThumbprint,
+  CryptoUtils,
+  Hkdf,
+  isX25519PrivateJwk,
+  isX25519PublicJwk,
+  X25519,
+} from '@enbox/crypto';
 
 import { Encoder } from './encoder.js';
 import { KeyDerivationScheme } from './hd-key.js';
@@ -23,37 +32,9 @@ export const CONTEXT_SEAL_DERIVATION_SCHEME = 'contextSeal';
 const AES_256_KEY_LENGTH_BYTES = 32;
 const AES_CTR_COUNTER_LENGTH_BYTES = 16;
 const AES_CTR_COUNTER_LENGTH_BITS = 128;
-const X25519_KEY_LENGTH_BYTES = 32;
-const STREAM_DECRYPT_SLICE_BYTES = 64 * 1024;
-const ZERO_AES_BLOCK = new Uint8Array(AES_CTR_COUNTER_LENGTH_BYTES);
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
 const BASE64URL_43_CHAR_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const KEK_INFO_PREFIX = KeyAgreementAlgorithm.X25519HkdfSha256A256Kw;
-
-function concatBytes(...arrays: Uint8Array[]): Uint8Array {
-  const byteLength = arrays.reduce((total, array): number => total + array.byteLength, 0);
-  const result = new Uint8Array(byteLength);
-  let offset = 0;
-
-  for (const array of arrays) {
-    result.set(array, offset);
-    offset += array.byteLength;
-  }
-
-  return result;
-}
-
-/**
- * Increments a 16-byte (128-bit) big-endian AES-CTR counter block in place by `blocks` modulo 2^128.
- */
-function incrementCounter128BigEndian(counter: Uint8Array, blocks: number): void {
-  let carry = blocks;
-  for (let i = counter.byteLength - 1; i >= 0 && carry > 0; i--) {
-    const sum = counter[i] + (carry % 256);
-    counter[i] = sum & 0xff;
-    carry = Math.floor(carry / 256) + (sum >> 8);
-  }
-}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -87,174 +68,12 @@ function isValidBase64Url(value: unknown): value is string {
   }
 }
 
-function isCanonicalBase64Url32Bytes(value: unknown): value is string {
-  if (typeof value !== 'string' || !BASE64URL_43_CHAR_PATTERN.test(value)) {
-    return false;
-  }
-
-  try {
-    const bytes = Encoder.base64UrlToBytes(value);
-    return bytes.byteLength === X25519_KEY_LENGTH_BYTES && Encoder.bytesToBase64Url(bytes) === value;
-  } catch {
-    return false;
-  }
-}
-
-function xorWithKeystream(
-  input: Uint8Array,
-  inputOffset: number,
-  keystream: Uint8Array,
-  keystreamOffset: number,
-  length: number,
-): Uint8Array {
-  const output = new Uint8Array(length);
-  for (let i = 0; i < length; i++) {
-    output[i] = input[inputOffset + i] ^ keystream[keystreamOffset + i];
-  }
-  return output;
-}
-
 function isCanonicalX25519PublicJwk(value: unknown): value is { kty: 'OKP'; crv: 'X25519'; x: string } {
-  return (
-    isPlainObject(value) &&
-    hasExactKeys(value, ['kty', 'crv', 'x']) &&
-    value.kty === 'OKP' &&
-    value.crv === 'X25519' &&
-    isCanonicalBase64Url32Bytes(value.x)
-  );
+  return isX25519PublicJwk(value) && hasExactKeys(value as Record<string, unknown>, ['kty', 'crv', 'x']);
 }
 
 function isCanonicalX25519PrivateJwk(value: unknown): value is { kty: 'OKP'; crv: 'X25519'; x: string; d: string } {
-  return (
-    isPlainObject(value) &&
-    hasExactKeys(value, ['kty', 'crv', 'x', 'd']) &&
-    value.kty === 'OKP' &&
-    value.crv === 'X25519' &&
-    isCanonicalBase64Url32Bytes(value.x) &&
-    isCanonicalBase64Url32Bytes(value.d)
-  );
-}
-
-function isValidX25519EphemeralPublicJwk(value: unknown): value is PublicKeyJwk {
-  return (
-    isPlainObject(value) &&
-    value.kty === 'OKP' &&
-    value.crv === 'X25519' &&
-    !('d' in value) &&
-    isCanonicalBase64Url32Bytes(value.x)
-  );
-}
-
-/**
- * O(1)-memory incremental AES-256-CTR decryptor maintaining a 128-bit big-endian counter
- * and at most one 16-byte keystream block for intra-block offsets.
- */
-class AesCtrStreamDecryptor {
-  private readonly _subtle: SubtleCrypto;
-  private readonly _cryptoKey: CryptoKey;
-  private readonly _counter: Uint8Array;
-  private _currentKeystreamBlock: Uint8Array | undefined;
-  private _blockOffset = 0;
-
-  public constructor(subtle: SubtleCrypto, cryptoKey: CryptoKey, initializationVector: Uint8Array) {
-    this._subtle = subtle;
-    this._cryptoKey = cryptoKey;
-    this._counter = new Uint8Array(initializationVector);
-  }
-
-  public reset(): void {
-    this._currentKeystreamBlock = undefined;
-    this._blockOffset = 0;
-  }
-
-  public async decryptChunk(
-    chunk: Uint8Array,
-    onOutput: (output: Uint8Array) => void,
-    isCanceled: () => boolean,
-  ): Promise<void> {
-    let pos = this.consumePartialBlock(chunk, onOutput);
-    pos = await this.decryptAlignedBlocks(chunk, pos, onOutput, isCanceled);
-    if (isCanceled()) {
-      return;
-    }
-    await this.consumeTrailingBlock(chunk, pos, onOutput, isCanceled);
-  }
-
-  private consumePartialBlock(chunk: Uint8Array, onOutput: (output: Uint8Array) => void): number {
-    if (this._blockOffset === 0 || this._currentKeystreamBlock === undefined) {
-      return 0;
-    }
-
-    const toConsume = Math.min(AES_CTR_COUNTER_LENGTH_BYTES - this._blockOffset, chunk.byteLength);
-    onOutput(xorWithKeystream(chunk, 0, this._currentKeystreamBlock, this._blockOffset, toConsume));
-    this._blockOffset += toConsume;
-    if (this._blockOffset === AES_CTR_COUNTER_LENGTH_BYTES) {
-      this._blockOffset = 0;
-      this._currentKeystreamBlock = undefined;
-    }
-    return toConsume;
-  }
-
-  private async decryptAlignedBlocks(
-    chunk: Uint8Array,
-    startPos: number,
-    onOutput: (output: Uint8Array) => void,
-    isCanceled: () => boolean,
-  ): Promise<number> {
-    const remaining = chunk.byteLength - startPos;
-    const alignedLength = remaining - (remaining % AES_CTR_COUNTER_LENGTH_BYTES);
-    const alignedEnd = startPos + alignedLength;
-    let pos = startPos;
-
-    while (pos < alignedEnd) {
-      const sliceEnd = Math.min(pos + STREAM_DECRYPT_SLICE_BYTES, alignedEnd);
-      const decryptedSlice = await this.decryptAligned(chunk.subarray(pos, sliceEnd));
-      if (isCanceled()) {
-        return pos;
-      }
-      onOutput(decryptedSlice);
-      pos = sliceEnd;
-    }
-
-    return pos;
-  }
-
-  private async consumeTrailingBlock(
-    chunk: Uint8Array,
-    startPos: number,
-    onOutput: (output: Uint8Array) => void,
-    isCanceled: () => boolean,
-  ): Promise<void> {
-    const tailLength = chunk.byteLength - startPos;
-    if (tailLength === 0) {
-      return;
-    }
-
-    this._currentKeystreamBlock = await this.decryptAligned(ZERO_AES_BLOCK);
-    if (isCanceled()) {
-      return;
-    }
-    onOutput(xorWithKeystream(chunk, startPos, this._currentKeystreamBlock, 0, tailLength));
-    this._blockOffset = tailLength;
-  }
-
-  private async decryptAligned(data: Uint8Array): Promise<Uint8Array> {
-    const blockCount = data.byteLength / AES_CTR_COUNTER_LENGTH_BYTES;
-    const input = data.buffer instanceof ArrayBuffer
-      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-      : new Uint8Array(data);
-    const plaintextBuffer = await this._subtle.decrypt(
-      {
-        name    : 'AES-CTR',
-        counter : new Uint8Array(this._counter),
-        length  : AES_CTR_COUNTER_LENGTH_BITS,
-      },
-      this._cryptoKey,
-      input,
-    );
-    incrementCounter128BigEndian(this._counter, blockCount);
-    return new Uint8Array(plaintextBuffer);
-  }
+  return isX25519PrivateJwk(value) && hasExactKeys(value as Record<string, unknown>, ['kty', 'crv', 'x', 'd']);
 }
 
 export type X25519KeyEncryptionBase = {
@@ -465,18 +284,22 @@ export class Encryption {
     initializationVector: Uint8Array,
     plaintextStream: ReadableStream<Uint8Array>,
   ): Promise<ReadableStream<Uint8Array>> {
-    const plaintext = await Encryption.readStream(plaintextStream);
-    const ciphertext = await Encryption.encrypt(algorithm, keyBytes, initializationVector, plaintext);
-    return Encryption.toStream(ciphertext);
+    Encryption.validateContentEncryptionParameters(algorithm, keyBytes, initializationVector);
+    return AesCtr.encryptStream({
+      counter : initializationVector,
+      data    : plaintextStream,
+      key     : Encryption.toA256CtrJwk(keyBytes),
+      length  : AES_CTR_COUNTER_LENGTH_BITS,
+    });
   }
 
   /**
    * Streams AES-256-CTR decryption with O(1) memory across arbitrary chunk splits.
    *
-   * Increments the 128-bit big-endian counter per 16-byte block and maintains at most one
-   * 16-byte keystream block for intra-block offsets. When `expectedDataSize` is provided,
-   * errors the stream with `DwnErrorCode.RecordsWriteDataSizeMismatch` if the ciphertext
-   * stream exceeds `expectedDataSize` or ends short of `expectedDataSize`.
+   * Delegates CTR keystream generation to `@enbox/crypto` `AesCtr.decryptStream`.
+   * When `expectedDataSize` is provided, enforces exact byte length and errors the stream
+   * with `DwnErrorCode.RecordsWriteDataSizeMismatch` if the ciphertext stream exceeds
+   * `expectedDataSize` or ends short of `expectedDataSize`.
    */
   public static async decryptStream(
     algorithm: ContentEncryptionAlgorithm,
@@ -488,21 +311,16 @@ export class Encryption {
     Encryption.validateContentEncryptionParameters(algorithm, keyBytes, initializationVector);
     Encryption.validateExpectedDataSize(expectedDataSize);
 
-    const subtle = globalThis.crypto?.subtle;
-    if (!subtle) {
-      throw new Error('crypto.subtle must be defined');
-    }
+    const boundedStream = expectedDataSize === undefined
+      ? cipherStream
+      : Encryption.withExpectedByteLength(cipherStream, expectedDataSize);
 
-    const cryptoKey = await subtle.importKey(
-      'raw',
-      new Uint8Array(keyBytes),
-      { name: 'AES-CTR' },
-      false,
-      ['decrypt'],
-    );
-
-    const decryptor = new AesCtrStreamDecryptor(subtle, cryptoKey, initializationVector);
-    return Encryption.createDecryptedReadableStream(cipherStream, decryptor, expectedDataSize);
+    return AesCtr.decryptStream({
+      counter : initializationVector,
+      data    : boundedStream,
+      key     : Encryption.toA256CtrJwk(keyBytes),
+      length  : AES_CTR_COUNTER_LENGTH_BITS,
+    });
   }
 
   private static validateExpectedDataSize(expectedDataSize: number | undefined): void {
@@ -514,64 +332,46 @@ export class Encryption {
     }
   }
 
-  private static createDecryptedReadableStream(
-    cipherStream: ReadableStream<Uint8Array>,
-    decryptor: AesCtrStreamDecryptor,
-    expectedDataSize: number | undefined,
+  private static withExpectedByteLength(
+    source: ReadableStream<Uint8Array>,
+    expectedDataSize: number,
   ): ReadableStream<Uint8Array> {
-    const cipherReader = cipherStream.getReader();
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     let totalBytes = 0;
     let released = false;
     let canceled = false;
 
     const releaseReader = (): void => {
-      decryptor.reset();
-      if (!released) {
+      if (reader !== undefined && !released) {
         released = true;
-        cipherReader.releaseLock();
+        reader.releaseLock();
       }
     };
 
-    const handleStreamEnd = (controller: ReadableStreamDefaultController<Uint8Array>): void => {
-      releaseReader();
-      if (expectedDataSize !== undefined && totalBytes !== expectedDataSize) {
-        controller.error(new DwnError(
-          DwnErrorCode.RecordsWriteDataSizeMismatch,
-          `actual data size ${totalBytes} bytes does not match expected dataSize: ${expectedDataSize}`
-        ));
-        return;
-      }
-      controller.close();
-    };
-
-    const handleOversizedStream = async (controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> => {
-      const sizeError = new DwnError(
-        DwnErrorCode.RecordsWriteDataSizeMismatch,
-        `actual data size exceeds expected dataSize: ${expectedDataSize}`
-      );
-      try {
-        await cipherReader.cancel(sizeError);
-      } catch {
-        // Ignore upstream cancel errors so the size mismatch error is preserved.
-      } finally {
-        releaseReader();
-      }
-      if (!canceled) {
-        controller.error(sizeError);
-      }
+    const getReader = (): ReadableStreamDefaultReader<Uint8Array> => {
+      reader ??= source.getReader();
+      return reader;
     };
 
     return new ReadableStream<Uint8Array>({
       async pull(controller): Promise<void> {
         try {
           for (;;) {
-            const { done, value: chunk } = await cipherReader.read();
+            const { done, value: chunk } = await getReader().read();
             if (canceled) {
               releaseReader();
               return;
             }
             if (done) {
-              handleStreamEnd(controller);
+              releaseReader();
+              if (totalBytes !== expectedDataSize) {
+                controller.error(new DwnError(
+                  DwnErrorCode.RecordsWriteDataSizeMismatch,
+                  `actual data size ${totalBytes} bytes does not match expected dataSize: ${expectedDataSize}`
+                ));
+                return;
+              }
+              controller.close();
               return;
             }
             if (chunk.byteLength === 0) {
@@ -579,19 +379,25 @@ export class Encryption {
             }
 
             totalBytes += chunk.byteLength;
-            if (expectedDataSize !== undefined && totalBytes > expectedDataSize) {
-              await handleOversizedStream(controller);
+            if (totalBytes > expectedDataSize) {
+              const sizeError = new DwnError(
+                DwnErrorCode.RecordsWriteDataSizeMismatch,
+                `actual data size exceeds expected dataSize: ${expectedDataSize}`
+              );
+              try {
+                await reader!.cancel(sizeError);
+              } catch {
+                // Ignore upstream cancel errors so the size mismatch error is preserved.
+              } finally {
+                releaseReader();
+              }
+              if (!canceled) {
+                controller.error(sizeError);
+              }
               return;
             }
 
-            await decryptor.decryptChunk(
-              chunk,
-              (output): void => controller.enqueue(output),
-              (): boolean => canceled,
-            );
-            if (canceled) {
-              releaseReader();
-            }
+            controller.enqueue(chunk);
             return;
           }
         } catch (error) {
@@ -605,8 +411,10 @@ export class Encryption {
       async cancel(reason): Promise<void> {
         canceled = true;
         try {
-          if (!released) {
-            await cipherReader.cancel(reason);
+          if (reader === undefined) {
+            await source.cancel(reason);
+          } else if (!released) {
+            await reader.cancel(reason);
           }
         } finally {
           releaseReader();
@@ -616,38 +424,40 @@ export class Encryption {
   }
 
   public static async wrapKey(input: X25519KeyWrapInput): Promise<{ encryptedKey: Uint8Array; ephemeralPublicKey: PublicKeyJwk }> {
-    if (Encryption.isX25519KeyAgreementAlgorithm(input.keyInput.algorithm)) {
-      return Encryption.wrapX25519Key(input);
-    }
-
-    throw new Error(Encryption.unsupportedKeyAgreementAlgorithmMessage(input.keyInput.algorithm));
+    return Encryption.wrapX25519KeyBytes(input.cek, input.keyInput);
   }
 
   public static async wrapSeal(input: SealWrapInput): Promise<SealKeyWrap> {
-    const wrapped = await Encryption.wrapRawPrivateKeyBytes(input.privateKeyBytes, input.keyInput);
+    const { encryptedKey, ephemeralPublicKey } = await Encryption.wrapX25519KeyBytes(input.privateKeyBytes, input.keyInput);
     return {
-      ...wrapped,
-      derivationScheme: SEAL_DERIVATION_SCHEME,
+      algorithm        : input.keyInput.algorithm,
+      derivationScheme : SEAL_DERIVATION_SCHEME,
+      encryptedKey     : Encoder.bytesToBase64Url(encryptedKey),
+      ephemeralPublicKey,
+      keyId            : input.keyInput.keyId,
     };
   }
 
   public static async wrapContextSeal(input: ContextSealWrapInput): Promise<ContextSealKeyWrap> {
-    const wrapped = await Encryption.wrapRawPrivateKeyBytes(input.privateKeyBytes, input.keyInput);
+    const { encryptedKey, ephemeralPublicKey } = await Encryption.wrapX25519KeyBytes(input.privateKeyBytes, input.keyInput);
     return {
-      ...wrapped,
-      derivationScheme: CONTEXT_SEAL_DERIVATION_SCHEME,
+      algorithm        : input.keyInput.algorithm,
+      derivationScheme : CONTEXT_SEAL_DERIVATION_SCHEME,
+      encryptedKey     : Encoder.bytesToBase64Url(encryptedKey),
+      ephemeralPublicKey,
+      keyId            : input.keyInput.keyId,
     };
   }
 
-  private static async wrapRawPrivateKeyBytes(
-    privateKeyBytes: Uint8Array,
-    keyInput: SealKeyWrapInput | ContextSealKeyWrapInput,
-  ): Promise<X25519KeyEncryptionBase> {
+  private static async wrapX25519KeyBytes(
+    keyBytes: Uint8Array,
+    keyInput: X25519KeyEncryptionInput | SealKeyWrapInput | ContextSealKeyWrapInput,
+  ): Promise<{ encryptedKey: Uint8Array; ephemeralPublicKey: PublicKeyJwk }> {
     if (!Encryption.isX25519KeyAgreementAlgorithm(keyInput.algorithm)) {
       throw new Error(Encryption.unsupportedKeyAgreementAlgorithmMessage(keyInput.algorithm));
     }
 
-    Encryption.validateContentEncryptionKey(privateKeyBytes);
+    Encryption.validateContentEncryptionKey(keyBytes);
 
     const privateKey = await X25519.generateKey();
     const publicKey = await X25519.getPublicKey({ key: privateKey }) as PublicKeyJwk;
@@ -656,33 +466,10 @@ export class Encryption {
       publicKeyB  : keyInput.publicKey as Jwk,
     });
     const kek = await Encryption.deriveKek(sharedSecret, keyInput);
-    const unwrappedKey = await AesKw.bytesToPrivateKey({ privateKeyBytes });
     const encryptedKey = await AesKw.wrapKey({
-      encryptionKey: Encryption.toA256KwJwk(kek),
-      unwrappedKey,
+      encryptionKey : Encryption.toA256KwJwk(kek),
+      unwrappedKey  : Encryption.toA256KwJwk(keyBytes),
     });
-
-    return {
-      algorithm          : keyInput.algorithm,
-      encryptedKey       : Encoder.bytesToBase64Url(encryptedKey),
-      ephemeralPublicKey : publicKey,
-      keyId              : keyInput.keyId,
-    };
-  }
-
-  private static async wrapX25519Key(input: X25519KeyWrapInput): Promise<{ encryptedKey: Uint8Array; ephemeralPublicKey: PublicKeyJwk }> {
-    Encryption.validateContentEncryptionKey(input.cek);
-
-    const privateKey = await X25519.generateKey();
-    const publicKey = await X25519.getPublicKey({ key: privateKey }) as PublicKeyJwk;
-    const sharedSecret = await X25519.sharedSecret({
-      privateKeyA : privateKey,
-      publicKeyB  : input.keyInput.publicKey as Jwk,
-    });
-    const kek = await Encryption.deriveKek(sharedSecret, input.keyInput);
-    const cekJwk = Encryption.toA256CtrJwk(input.cek);
-    const kekJwk: Jwk = { alg: 'A256KW', k: Encoder.bytesToBase64Url(kek), kty: 'oct' };
-    const encryptedKey = await AesKw.wrapKey({ encryptionKey: kekJwk, unwrappedKey: cekJwk });
 
     return { encryptedKey, ephemeralPublicKey: publicKey };
   }
@@ -691,22 +478,23 @@ export class Encryption {
     recipientPrivateKey: Jwk,
     keyEncryption: X25519KeyEncryption,
   ): Promise<Uint8Array> {
-    if (Encryption.isX25519KeyAgreementAlgorithm(keyEncryption.algorithm)) {
-      return Encryption.unwrapX25519Key(recipientPrivateKey, keyEncryption);
-    }
-
-    throw new Error(Encryption.unsupportedKeyAgreementAlgorithmMessage(keyEncryption.algorithm));
+    return Encryption.unwrapX25519KeyBytes(recipientPrivateKey, keyEncryption);
   }
 
   public static async unwrapSeal(input: SealUnwrapInput): Promise<Uint8Array> {
+    if (input.seal.derivationScheme !== SEAL_DERIVATION_SCHEME) {
+      throw new Error(`Unsupported seal derivation scheme: ${String(input.seal.derivationScheme)}`);
+    }
+
     const keyEncryption: SealKeyUnwrapInfo = {
       ...input.seal,
-      audienceKeyId : input.audienceKeyId,
-      contextId     : input.contextId,
-      module        : input.module,
-      rolePath      : input.rolePath,
+      derivationScheme : SEAL_DERIVATION_SCHEME,
+      audienceKeyId    : input.audienceKeyId,
+      contextId        : input.contextId,
+      module           : input.module,
+      rolePath         : input.rolePath,
     };
-    return Encryption.unwrapRawPrivateKeyBytes(input.recipientPrivateKey, keyEncryption);
+    return Encryption.unwrapX25519KeyBytes(input.recipientPrivateKey, keyEncryption);
   }
 
   public static async unwrapContextSeal(input: ContextSealUnwrapInput): Promise<Uint8Array> {
@@ -722,12 +510,12 @@ export class Encryption {
       contextPath      : input.contextPath,
       module           : input.module,
     };
-    return Encryption.unwrapRawPrivateKeyBytes(input.recipientPrivateKey, keyEncryption);
+    return Encryption.unwrapX25519KeyBytes(input.recipientPrivateKey, keyEncryption);
   }
 
-  private static async unwrapRawPrivateKeyBytes(
+  private static async unwrapX25519KeyBytes(
     recipientPrivateKey: Jwk,
-    keyEncryption: SealKeyUnwrapInfo | ContextSealKeyUnwrapInfo,
+    keyEncryption: X25519KeyEncryption | SealKeyUnwrapInfo | ContextSealKeyUnwrapInfo,
   ): Promise<Uint8Array> {
     if (!Encryption.isX25519KeyAgreementAlgorithm(keyEncryption.algorithm)) {
       throw new Error(Encryption.unsupportedKeyAgreementAlgorithmMessage(keyEncryption.algorithm));
@@ -745,25 +533,6 @@ export class Encryption {
     });
 
     return AesKw.privateKeyToBytes({ privateKey: unwrappedKey });
-  }
-
-  private static async unwrapX25519Key(
-    recipientPrivateKey: Jwk,
-    keyEncryption: X25519KeyEncryption,
-  ): Promise<Uint8Array> {
-    const sharedSecret = await X25519.sharedSecret({
-      privateKeyA : recipientPrivateKey,
-      publicKeyB  : keyEncryption.ephemeralPublicKey as Jwk,
-    });
-    const kek = await Encryption.deriveKek(sharedSecret, keyEncryption);
-    const kekJwk: Jwk = { alg: 'A256KW', k: Encoder.bytesToBase64Url(kek), kty: 'oct' };
-    const unwrappedJwk = await AesKw.unwrapKey({
-      decryptionKey       : kekJwk,
-      wrappedKeyAlgorithm : ContentEncryptionAlgorithm.A256CTR,
-      wrappedKeyBytes     : Encoder.base64UrlToBytes(keyEncryption.encryptedKey),
-    });
-
-    return Encoder.base64UrlToBytes(unwrappedJwk.k!);
   }
 
   public static async buildEncryptionProperty(
@@ -836,15 +605,22 @@ export class Encryption {
   /**
    * Asynchronous cryptographic integrity validation of a `RecordsWrite.encryption` property.
    *
-   * Performs all synchronous checks from `validateEncryptionProperty`, then verifies:
+   * Performs synchronous checks from `validateEncryptionProperty` unless `skipPropertyValidation`
+   * is set, then verifies:
    * - `contextKey`: non-low-order X25519 point on `publicKeyJwk` and `sealedPrivateKey.ephemeralPublicKey`,
    *   and `Encryption.getKeyId(contextKey.publicKeyJwk) === contextKey.keyId`.
    * - `publicKeys`: derives public key directly from `d` via `X25519.computePublicKey` (never `getPublicKey`),
    *   and verifies derived `x === privateKeyJwk.x === contextKey.publicKeyJwk.x` and matching `keyId`.
    * - `keyEncryption` `context` entries: non-low-order X25519 point on `ephemeralPublicKey`.
    */
-  public static async validateEncryptionIntegrity(encryption: DwnEncryption): Promise<void> {
-    Encryption.validateEncryptionProperty(encryption);
+  public static async validateEncryptionIntegrity(
+    encryption: DwnEncryption,
+    options?: { skipPropertyValidation?: boolean },
+  ): Promise<void> {
+    if (options?.skipPropertyValidation !== true) {
+      Encryption.validateEncryptionProperty(encryption);
+    }
+
     await Encryption.validateContextEntriesIntegrity(encryption.keyEncryption);
 
     if (encryption.contextKey !== undefined) {
@@ -859,7 +635,7 @@ export class Encryption {
   private static async validateContextEntriesIntegrity(keyEncryption: X25519KeyEncryption[]): Promise<void> {
     for (const entry of keyEncryption) {
       if (entry.derivationScheme === CONTEXT_DERIVATION_SCHEME) {
-        await Encryption.assertNonLowOrderX25519PublicKey(
+        await Encryption.assertValidX25519PublicKey(
           entry.ephemeralPublicKey,
           DwnErrorCode.RecordsWriteValidateIntegrityEncryptionEphemeralPublicKeyInvalid,
           'context keyEncryption ephemeralPublicKey',
@@ -869,7 +645,7 @@ export class Encryption {
   }
 
   private static async validateContextKeyIntegrity(contextKey: ContextKeyBundle): Promise<void> {
-    await Encryption.assertNonLowOrderX25519PublicKey(
+    await Encryption.assertValidX25519PublicKey(
       contextKey.publicKeyJwk,
       DwnErrorCode.RecordsWriteValidateIntegrityEncryptionContextKeyInvalid,
       'contextKey.publicKeyJwk',
@@ -883,7 +659,7 @@ export class Encryption {
       );
     }
 
-    await Encryption.assertNonLowOrderX25519PublicKey(
+    await Encryption.assertValidX25519PublicKey(
       contextKey.sealedPrivateKey.ephemeralPublicKey,
       DwnErrorCode.RecordsWriteValidateIntegrityEncryptionContextKeyInvalid,
       'contextKey.sealedPrivateKey.ephemeralPublicKey',
@@ -1007,7 +783,7 @@ export class Encryption {
       return;
     }
 
-    if (!isValidX25519EphemeralPublicJwk(entry.ephemeralPublicKey)) {
+    if (!isX25519PublicJwk(entry.ephemeralPublicKey)) {
       throw new DwnError(
         DwnErrorCode.RecordsWriteValidateIntegrityEncryptionEphemeralPublicKeyInvalid,
         'context keyEncryption ephemeralPublicKey must be a valid OKP X25519 public key with canonical 32-byte x.'
@@ -1067,7 +843,7 @@ export class Encryption {
       typeof sealedPrivateKey.keyId !== 'string' ||
       !BASE64URL_43_CHAR_PATTERN.test(sealedPrivateKey.keyId) ||
       !isValidBase64Url(sealedPrivateKey.encryptedKey) ||
-      !isValidX25519EphemeralPublicJwk(sealedPrivateKey.ephemeralPublicKey)
+      !isX25519PublicJwk(sealedPrivateKey.ephemeralPublicKey)
     ) {
       throw new DwnError(
         DwnErrorCode.RecordsWriteValidateIntegrityEncryptionContextKeyInvalid,
@@ -1118,28 +894,15 @@ export class Encryption {
     }
   }
 
-  private static async assertNonLowOrderX25519PublicKey(
+  private static async assertValidX25519PublicKey(
     publicKeyJwk: PublicKeyJwk,
     errorCode: DwnErrorCode,
     label: string,
   ): Promise<void> {
-    let sharedSecret: Uint8Array;
     try {
-      const targetX = publicKeyJwk.kty === 'OKP' ? publicKeyJwk.x : undefined;
-      let probePrivateKey = await X25519.generateKey();
-      if (probePrivateKey.x === targetX) {
-        probePrivateKey = await X25519.generateKey();
-      }
-      sharedSecret = await X25519.sharedSecret({
-        privateKeyA : probePrivateKey,
-        publicKeyB  : publicKeyJwk as Jwk,
-      });
+      await X25519.validatePublicKey({ key: publicKeyJwk });
     } catch {
-      throw new DwnError(errorCode, `${label} is not a valid X25519 public key.`);
-    }
-
-    if (sharedSecret.every((byte): boolean => byte === 0)) {
-      throw new DwnError(errorCode, `${label} must not be a low-order X25519 point.`);
+      throw new DwnError(errorCode, `${label} must be a valid non-low-order X25519 public key.`);
     }
   }
 
@@ -1228,7 +991,7 @@ export class Encryption {
   }
 
   private static validateSharedSecret(sharedSecret: Uint8Array): void {
-    if (sharedSecret.every((byte): boolean => byte === 0)) {
+    if (CryptoUtils.isAllZeroBytes(sharedSecret)) {
       throw new Error('X25519 shared secret MUST NOT be all zeros.');
     }
   }
@@ -1247,27 +1010,5 @@ export class Encryption {
 
   private static toA256KwJwk(keyBytes: Uint8Array): Jwk {
     return { alg: 'A256KW', k: Encoder.bytesToBase64Url(keyBytes), kty: 'oct' };
-  }
-
-  private static async readStream(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
-    const reader = stream.getReader();
-    const chunks: Uint8Array[] = [];
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      chunks.push(value);
-    }
-    return concatBytes(...chunks);
-  }
-
-  private static toStream(data: Uint8Array): ReadableStream<Uint8Array> {
-    return new ReadableStream<Uint8Array>({
-      start(controller): void {
-        controller.enqueue(data);
-        controller.close();
-      }
-    });
   }
 }

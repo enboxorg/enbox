@@ -87,39 +87,23 @@ export class Records {
     keyDecrypter: KeyDecrypter,
     cipherStream: ReadableStream<Uint8Array>,
   ): Promise<ReadableStream<Uint8Array>> {
-    const { encryption } = recordsWrite;
-    if (encryption === undefined) {
-      throw new DwnError(
-        DwnErrorCode.RecordsDecryptNoMatchingKeyEncryptedFound,
-        'Message does not have an encryption property.'
-      );
-    }
+    return Records.decryptWithCek(recordsWrite, cipherStream, async (): Promise<Uint8Array> => {
+      const { fullDerivationPath, matchingKeyEncryption } =
+        await Records.findMatchingKeyEncryption(recordsWrite, keyDecrypter);
 
-    const ciphertext = await DataStream.toBytes(cipherStream);
-    const actualDataCid = await Cid.computeDagPbCidFromBytes(ciphertext);
-    Records.validateEncryptedDataIntegrity(recordsWrite, actualDataCid, ciphertext.byteLength);
+      if (matchingKeyEncryption === undefined) {
+        throw new DwnError(
+          DwnErrorCode.RecordsDecryptNoMatchingKeyEncryptedFound,
+          `Unable to find a matching key encryption entry for '${keyDecrypter.rootKeyId}' and '${keyDecrypter.derivationScheme}'.`
+        );
+      }
 
-    const { fullDerivationPath, matchingKeyEncryption } =
-      await Records.findMatchingKeyEncryption(recordsWrite, keyDecrypter);
-
-    if (matchingKeyEncryption === undefined) {
-      throw new DwnError(
-        DwnErrorCode.RecordsDecryptNoMatchingKeyEncryptedFound,
-        `Unable to find a matching key encryption entry for '${keyDecrypter.rootKeyId}' and '${keyDecrypter.derivationScheme}'.`
-      );
-    }
-
-    const cek = await keyDecrypter.decrypt(fullDerivationPath, {
-      encryptedKey       : Encoder.base64UrlToBytes(matchingKeyEncryption.encryptedKey),
-      ephemeralPublicKey : matchingKeyEncryption.ephemeralPublicKey,
-      keyEncryption      : matchingKeyEncryption,
+      return keyDecrypter.decrypt(fullDerivationPath, {
+        encryptedKey       : Encoder.base64UrlToBytes(matchingKeyEncryption.encryptedKey),
+        ephemeralPublicKey : matchingKeyEncryption.ephemeralPublicKey,
+        keyEncryption      : matchingKeyEncryption,
+      });
     });
-
-    const iv = Encoder.base64UrlToBytes(encryption.initializationVector);
-    const plaintext = await Encryption.decrypt(encryption.algorithm, cek, iv, ciphertext);
-    const plaintextStream = DataStream.fromBytes(plaintext);
-
-    return plaintextStream;
   }
 
   /**
@@ -211,6 +195,24 @@ export class Records {
     cipherStream: ReadableStream<Uint8Array>,
     publishedAncestors?: RecordsWriteMessage[],
   ): Promise<ReadableStream<Uint8Array>> {
+    return Records.decryptWithCek(recordsWrite, cipherStream, async (): Promise<Uint8Array> => {
+      const match = Records.resolvePublicContextKey(recordsWrite, publishedAncestors);
+      if (match === undefined) {
+        throw new DwnError(
+          DwnErrorCode.RecordsDecryptNoMatchingKeyEncryptedFound,
+          'Unable to find a matching disclosed context key in encryption.publicKeys or publishedAncestors.'
+        );
+      }
+
+      return Encryption.unwrapKey(match.disclosedKey.privateKeyJwk, match.keyEncryption);
+    });
+  }
+
+  private static async decryptWithCek(
+    recordsWrite: RecordsWriteMessage,
+    cipherStream: ReadableStream<Uint8Array>,
+    resolveCek: () => Promise<Uint8Array>,
+  ): Promise<ReadableStream<Uint8Array>> {
     const { encryption } = recordsWrite;
     if (encryption === undefined) {
       throw new DwnError(
@@ -223,15 +225,7 @@ export class Records {
     const actualDataCid = await Cid.computeDagPbCidFromBytes(ciphertext);
     Records.validateEncryptedDataIntegrity(recordsWrite, actualDataCid, ciphertext.byteLength);
 
-    const match = Records.resolvePublicContextKey(recordsWrite, publishedAncestors);
-    if (match === undefined) {
-      throw new DwnError(
-        DwnErrorCode.RecordsDecryptNoMatchingKeyEncryptedFound,
-        'Unable to find a matching disclosed context key in encryption.publicKeys or publishedAncestors.'
-      );
-    }
-
-    const cek = await Encryption.unwrapKey(match.disclosedKey.privateKeyJwk, match.keyEncryption);
+    const cek = await resolveCek();
     const iv = Encoder.base64UrlToBytes(encryption.initializationVector);
     const plaintext = await Encryption.decrypt(encryption.algorithm, cek, iv, ciphertext);
 
