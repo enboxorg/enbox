@@ -98,6 +98,8 @@ export type SubscriptionEvent = {
   module? : string;
   /** Base64url-encoded inline data carried beside the message payload. */
   encodedData? : string;
+  /** Latest published ancestor headers carrying disclosed context keys covering this event. */
+  publishedAncestors? : RecordsWriteMessage[];
 };
 
 /**

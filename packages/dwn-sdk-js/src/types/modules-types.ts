@@ -193,6 +193,15 @@ export type ModuleRecordLimitDefinition = {
 export type ModuleDeliveryStrategy = 'direct' | 'subscribe';
 
 /**
+ * Selective public publication policy for an encrypted module path.
+ *
+ * - `true`      — Marks a directly publishable context root that mints a `contextKey`.
+ * - `'inherit'` — Inherits public visibility and context key wrapping from contiguous
+ *                 `$publishable: true` ancestors.
+ */
+export type ModulePublishablePolicy = true | 'inherit';
+
+/**
  * Tag rules for records at a given module path. Each non-`$`-prefixed property
  * is a JSON Schema object constraining that tag's value.
  */
@@ -333,6 +342,14 @@ export type ModuleRuleSet = {
    * permission never authorizes a squash.
    */
   $squash?: boolean;
+
+  /**
+   * Selective public publication policy for encrypted paths.
+   *
+   * - `true`      — Directly publishable context root (mints `contextKey`; can set `published: true`).
+   * - `'inherit'` — Inherits public visibility and context key wrapping from contiguous `$publishable: true` ancestors.
+   */
+  $publishable?: ModulePublishablePolicy;
 
   /**
    * Non-`$`-prefixed keys are nested child `ModuleRuleSet` entries.

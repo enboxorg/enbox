@@ -188,6 +188,8 @@ export type RecordsQueryMessage = GenericMessage & {
 export type RecordsQueryReply = GenericMessageReply & {
   entries?: RecordsQueryReplyEntry[];
   cursor?: PaginationCursor;
+  /** Latest published ancestor headers carrying disclosed context keys covering returned entries. */
+  publishedAncestors?: RecordsWriteMessage[];
 };
 
 export type RecordEvent = {
@@ -208,6 +210,8 @@ export type RecordsSubscribeReply = GenericMessageReply & {
   subscription?: MessageSubscription;
   entries?: RecordsQueryReplyEntry[];
   cursor?: PaginationCursor;
+  /** Latest published ancestor headers carrying disclosed context keys covering returned entries. */
+  publishedAncestors?: RecordsWriteMessage[];
   /** Present when status.code is 410 — structured gap metadata. */
   error?: { code: 'ProgressGap' } & ProgressGapInfo;
 };
@@ -232,6 +236,9 @@ export type RecordsReadReply = GenericMessageReply & {
 
   /** @internal Active role assignment that authorized the read. */
   roleRecordId?: string;
+
+  /** Latest published ancestor headers carrying disclosed context keys covering the returned entry. */
+  publishedAncestors?: RecordsWriteMessage[];
 };
 
 /**

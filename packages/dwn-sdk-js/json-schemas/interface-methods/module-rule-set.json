@@ -164,6 +164,17 @@
       "type": "boolean",
       "enum": [true]
     },
+    "$publishable": {
+      "$comment": "Selective public publication policy for encrypted paths: `true` marks a directly publishable context root; `'inherit'` inherits public visibility from contiguous publishable ancestors.",
+      "oneOf": [
+        {
+          "const": true
+        },
+        {
+          "const": "inherit"
+        }
+      ]
+    },
     "$tags": {
       "type": "object",
       "minProperties": 1,

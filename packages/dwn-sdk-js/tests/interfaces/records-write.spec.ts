@@ -1,5 +1,5 @@
+import type { ContextKeyBundle, DisclosedContextKey, DwnEncryption, MessageSigner, PermissionScope, PrivateKeyJwk, PublicKeyJwk } from '../../src/index.js';
 import type { EncryptionInput, RecordsWriteOptions } from '../../src/interfaces/records-write.js';
-import type { MessageSigner, PermissionScope, PublicKeyJwk } from '../../src/index.js';
 
 import sinon from 'sinon';
 import { beforeEach, describe, expect, it } from 'bun:test';
@@ -17,6 +17,8 @@ import { X25519 } from '@enbox/crypto';
 
 import {
   ContentEncryptionAlgorithm,
+  CONTEXT_DERIVATION_SCHEME,
+  CONTEXT_SEAL_DERIVATION_SCHEME,
   DwnInterfaceName,
   DwnMethodName,
   Encoder,
@@ -573,9 +575,289 @@ describe('RecordsWrite', () => {
       );
       expect(await DataStream.toBytes(decryptedStream)).toEqual(plaintext);
     });
+
+    it('should override encryption on metadata-only publish and withdraw updates via createFrom({ encryption })', async () => {
+      const alice = await TestDataGenerator.generatePersona();
+      const module = 'https://example.com/notebook';
+      const modulePath = 'page';
+      const plaintext = Encoder.stringToBytes('private page turned public and withdrawn');
+      const cek = TestDataGenerator.randomBytes(32);
+      const iv = TestDataGenerator.randomBytes(16);
+      const ciphertext = await Encryption.encrypt(ContentEncryptionAlgorithm.A256CTR, cek, iv, plaintext);
+
+      const contextGenerated = await X25519.generateKey();
+      const contextPublicKeyJwk: PublicKeyJwk = { kty: 'OKP', crv: 'X25519', x: contextGenerated.x! };
+      const contextPrivateKeyJwk: PrivateKeyJwk = {
+        kty : 'OKP',
+        crv : 'X25519',
+        x   : contextGenerated.x!,
+        d   : contextGenerated.d!,
+      };
+      const contextKeyId = await Encryption.getKeyId(contextPublicKeyJwk);
+      const contextPrivateKeyBytes = await X25519.privateKeyToBytes({ privateKey: contextPrivateKeyJwk });
+
+      const sealingPublicKey = alice.encryptionKeyPair.publicJwk;
+      const sealingKeyId = await Encryption.getKeyId(sealingPublicKey);
+
+      const dateCreated = Time.getCurrentTimestamp();
+      const unsignedDescriptor = await RecordsWrite.createDescriptor({
+        data             : ciphertext,
+        dataFormat       : 'text/plain',
+        dateCreated,
+        messageTimestamp : dateCreated,
+        module,
+        modulePath,
+      });
+      const recordId = await RecordsWrite.getEntryId(alice.did, unsignedDescriptor);
+      const contextId = recordId;
+
+      const sealedPrivateKey = await Encryption.wrapContextSeal({
+        privateKeyBytes : contextPrivateKeyBytes,
+        keyInput        : {
+          algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+          contextId,
+          contextKeyId,
+          contextPath      : modulePath,
+          derivationScheme : CONTEXT_SEAL_DERIVATION_SCHEME,
+          keyId            : sealingKeyId,
+          module,
+          publicKey        : sealingPublicKey,
+        },
+      });
+
+      const contextKey: ContextKeyBundle = {
+        keyId        : contextKeyId,
+        publicKeyJwk : contextPublicKeyJwk,
+        sealedPrivateKey,
+      };
+      const disclosedKey: DisclosedContextKey = {
+        keyId         : contextKeyId,
+        privateKeyJwk : contextPrivateKeyJwk,
+      };
+
+      const initialWrite = await RecordsWrite.create({
+        data            : ciphertext,
+        dataFormat      : 'text/plain',
+        dateCreated,
+        encryptionInput : {
+          contextKey,
+          initializationVector : iv,
+          key                  : cek,
+          keyEncryptionInputs  : [
+            {
+              algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+              derivationScheme : KeyDerivationScheme.ModulePath,
+              keyId            : sealingKeyId,
+              publicKey        : sealingPublicKey,
+            },
+            {
+              algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+              contextId,
+              contextPath      : modulePath,
+              derivationScheme : CONTEXT_DERIVATION_SCHEME,
+              keyId            : contextKeyId,
+              module,
+              publicKey        : contextPublicKeyJwk,
+            },
+          ],
+        },
+        messageTimestamp : dateCreated,
+        module,
+        modulePath,
+        signer           : Jws.createSigner(alice),
+      });
+
+      await RecordsWrite.parse(initialWrite.message);
+      expect(initialWrite.message.encryption?.publicKeys).toBeUndefined();
+
+      // Metadata-only publish update: attach publicKeys via `encryption` override.
+      const publishedEncryption: DwnEncryption = {
+        ...initialWrite.message.encryption!,
+        publicKeys: [disclosedKey],
+      };
+      const publishWrite = await RecordsWrite.createFrom({
+        encryption          : publishedEncryption,
+        published           : true,
+        recordsWriteMessage : initialWrite.message,
+        signer              : Jws.createSigner(alice),
+      });
+
+      await RecordsWrite.parse(publishWrite.message);
+      expect(publishWrite.message.descriptor.published).toBe(true);
+      expect(publishWrite.message.descriptor.dataCid).toBe(initialWrite.message.descriptor.dataCid);
+      expect(publishWrite.message.descriptor.dataSize).toBe(initialWrite.message.descriptor.dataSize);
+      expect(publishWrite.message.encryption?.publicKeys).toEqual([disclosedKey]);
+      expect(publishWrite.signaturePayload!.encryptionCid).not.toBe(initialWrite.signaturePayload!.encryptionCid);
+
+      const decryptedStream = await Records.decryptPublic(publishWrite.message, DataStream.fromBytes(ciphertext));
+      expect(await DataStream.toBytes(decryptedStream)).toEqual(plaintext);
+
+      // Metadata-only withdraw update: strip publicKeys via `encryption` override.
+      const { publicKeys: _stripped, ...withdrawnEncryption } = publishWrite.message.encryption!;
+      const withdrawWrite = await RecordsWrite.createFrom({
+        encryption          : withdrawnEncryption,
+        published           : false,
+        recordsWriteMessage : publishWrite.message,
+        signer              : Jws.createSigner(alice),
+      });
+
+      await RecordsWrite.parse(withdrawWrite.message);
+      expect(withdrawWrite.message.descriptor.published).toBe(false);
+      expect(withdrawWrite.message.descriptor.datePublished).toBeUndefined();
+      expect(withdrawWrite.message.encryption?.contextKey).toEqual(contextKey);
+      expect(withdrawWrite.message.encryption?.publicKeys).toBeUndefined();
+      expect(withdrawWrite.signaturePayload!.encryptionCid).toBe(initialWrite.signaturePayload!.encryptionCid);
+    });
+
+    it('should reject createFrom() when both encryption and encryptionInput are provided', async () => {
+      const { author, recordsWrite } = await TestDataGenerator.generateRecordsWrite();
+      const publicKey = author.encryptionKeyPair.publicJwk;
+      const keyId = await Encryption.getKeyId(publicKey);
+      const encryptionInput: EncryptionInput = {
+        initializationVector : TestDataGenerator.randomBytes(16),
+        key                  : TestDataGenerator.randomBytes(32),
+        keyEncryptionInputs  : [{
+          algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+          derivationScheme : KeyDerivationScheme.ModulePath,
+          keyId,
+          publicKey,
+        }],
+      };
+      const builtEncryption = await Encryption.buildEncryptionProperty(encryptionInput);
+
+      await expect(RecordsWrite.createFrom({
+        encryption          : builtEncryption,
+        encryptionInput,
+        recordsWriteMessage : recordsWrite.message,
+        signer              : Jws.createSigner(author),
+      })).rejects.toThrow(DwnErrorCode.RecordsWriteCreateEncryptionAndEncryptionInputMutuallyExclusive);
+    });
   });
 
   describe('parse()', () => {
+    it('should reject signed RecordsWrite messages failing async encryption integrity checks', async () => {
+      const alice = await TestDataGenerator.generatePersona();
+      const module = 'https://example.com/notebook';
+      const modulePath = 'page';
+      const sealingPublicKey = alice.encryptionKeyPair.publicJwk;
+      const sealingKeyId = await Encryption.getKeyId(sealingPublicKey);
+
+      const contextGenerated = await X25519.generateKey();
+      const contextPublicKeyJwk: PublicKeyJwk = { kty: 'OKP', crv: 'X25519', x: contextGenerated.x! };
+      const contextKeyId = await Encryption.getKeyId(contextPublicKeyJwk);
+      const contextPrivateKeyBytes = await X25519.privateKeyToBytes({ privateKey: contextGenerated });
+
+      const sealedPrivateKey = await Encryption.wrapContextSeal({
+        privateKeyBytes : contextPrivateKeyBytes,
+        keyInput        : {
+          algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+          contextId        : 'ctx1',
+          contextKeyId,
+          contextPath      : modulePath,
+          derivationScheme : CONTEXT_SEAL_DERIVATION_SCHEME,
+          keyId            : sealingKeyId,
+          module,
+          publicKey        : sealingPublicKey,
+        },
+      });
+
+      const baseEncryption = await Encryption.buildEncryptionProperty({
+        contextKey: {
+          keyId        : contextKeyId,
+          publicKeyJwk : contextPublicKeyJwk,
+          sealedPrivateKey,
+        },
+        initializationVector : TestDataGenerator.randomBytes(16),
+        key                  : TestDataGenerator.randomBytes(32),
+        keyEncryptionInputs  : [{
+          algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+          contextId        : 'ctx1',
+          contextPath      : modulePath,
+          derivationScheme : CONTEXT_DERIVATION_SCHEME,
+          keyId            : contextKeyId,
+          module,
+          publicKey        : contextPublicKeyJwk,
+        }],
+      });
+
+      // 1. Forged `d` with valid `x` matching contextKey.publicKeyJwk.x
+      const otherKey = await X25519.generateKey();
+      const forgedWrite = await RecordsWrite.create({
+        data       : TestDataGenerator.randomBytes(32),
+        dataFormat : 'application/octet-stream',
+        encryption : {
+          ...structuredClone(baseEncryption),
+          publicKeys: [{
+            keyId         : contextKeyId,
+            privateKeyJwk : { kty: 'OKP', crv: 'X25519', x: contextPublicKeyJwk.x!, d: otherKey.d! },
+          }],
+        },
+        module,
+        modulePath,
+        published : true,
+        signer    : Jws.createSigner(alice),
+      });
+      await expect(RecordsWrite.parse(forgedWrite.message)).rejects.toThrow(
+        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionPublicKeyInvalid
+      );
+
+      // 2. Low-order X25519 point in contextKey.publicKeyJwk
+      const zeroPub: PublicKeyJwk = { kty: 'OKP', crv: 'X25519', x: Encoder.bytesToBase64Url(new Uint8Array(32)) };
+      const zeroKeyId = await Encryption.getKeyId(zeroPub);
+      const lowOrderWrite = await RecordsWrite.create({
+        data       : TestDataGenerator.randomBytes(32),
+        dataFormat : 'application/octet-stream',
+        encryption : {
+          ...structuredClone(baseEncryption),
+          contextKey: {
+            keyId        : zeroKeyId,
+            publicKeyJwk : zeroPub,
+            sealedPrivateKey,
+          },
+        },
+        module,
+        modulePath,
+        signer: Jws.createSigner(alice),
+      });
+      await expect(RecordsWrite.parse(lowOrderWrite.message)).rejects.toThrow(
+        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionContextKeyInvalid
+      );
+
+      // 3. Duplicate context keyEncryption tuple
+      const duplicateEncryption = structuredClone(baseEncryption);
+      duplicateEncryption.keyEncryption.push(structuredClone(duplicateEncryption.keyEncryption[0]));
+      const duplicateWrite = await RecordsWrite.create({
+        data       : TestDataGenerator.randomBytes(32),
+        dataFormat : 'application/octet-stream',
+        encryption : duplicateEncryption,
+        module,
+        modulePath,
+        signer     : Jws.createSigner(alice),
+      });
+      await expect(RecordsWrite.parse(duplicateWrite.message)).rejects.toThrow(
+        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionContextEntryDuplicate
+      );
+
+      // 4. publicKeys without contextKey
+      const noContextKeyEncryption = structuredClone(baseEncryption);
+      delete noContextKeyEncryption.contextKey;
+      noContextKeyEncryption.publicKeys = [{
+        keyId         : contextKeyId,
+        privateKeyJwk : { kty: 'OKP', crv: 'X25519', x: contextGenerated.x!, d: contextGenerated.d! },
+      }];
+      const missingContextKeyWrite = await RecordsWrite.create({
+        data       : TestDataGenerator.randomBytes(32),
+        dataFormat : 'application/octet-stream',
+        encryption : noContextKeyEncryption,
+        module,
+        modulePath,
+        published  : true,
+        signer     : Jws.createSigner(alice),
+      });
+      await expect(RecordsWrite.parse(missingContextKeyWrite.message)).rejects.toThrow(
+        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionPublicKeyInvalid
+      );
+    });
     it('should invoke JSON schema validation when parsing a RecordsWrite', async () => {
       const alice = await TestDataGenerator.generatePersona();
 

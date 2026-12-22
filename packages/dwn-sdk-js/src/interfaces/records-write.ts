@@ -95,6 +95,7 @@ export type RecordsWriteOptions = {
 };
 
 export type {
+  ContextKeyEncryptionInput,
   EncryptionInput,
   ModulePathKeyEncryptionInput,
   SourceRoleAudienceKeyEncryptionInput,
@@ -127,6 +128,12 @@ export type CreateFromOptions = {
   delegatedGrant?: DataEncodedRecordsWriteMessage;
 
   attestationSigners?: MessageSigner[];
+  /**
+   * Explicit pre-built encryption envelope overriding `recordsWriteMessage.encryption`
+   * (e.g. attaching or stripping `publicKeys` on metadata-only publish/withdraw updates).
+   * Mutually exclusive with `encryptionInput`.
+   */
+  encryption?: DwnEncryption;
   encryptionInput?: EncryptionInput;
   moduleRole?: string;
 };
@@ -449,6 +456,13 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
       }
     }
 
+    let encryption: DwnEncryption | undefined;
+    if (options.encryption !== undefined) {
+      encryption = options.encryption;
+    } else if (options.encryptionInput === undefined && options.data === undefined) {
+      encryption = sourceMessage.encryption;
+    }
+
     const createOptions: RecordsWriteOptions = {
       // immutable properties below, just copy from the source message
       recipient          : sourceMessage.descriptor.recipient,
@@ -472,7 +486,7 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
       // finally still need signers
       signer             : options.signer,
       attestationSigners : options.attestationSigners,
-      encryption         : options.encryptionInput === undefined && options.data === undefined ? sourceMessage.encryption : undefined,
+      encryption,
       encryptionInput    : options.encryptionInput,
     };
 
@@ -664,6 +678,9 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
     }
 
     await this.validateEncryptionCidIntegrity(signaturePayload);
+    if (this.message.encryption !== undefined) {
+      await Encryption.validateEncryptionIntegrity(this.message.encryption);
+    }
 
     validateModuleUrlNormalized(this.message.descriptor.module);
     if (this.message.descriptor.schema !== undefined) {

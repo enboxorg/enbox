@@ -233,5 +233,24 @@ describe('ModulesConfigure schema definition', () => {
         }).toThrow('/$actions/0');
       }
     });
+
+    it('should allow $publishable: true and $publishable: "inherit" on ModuleRuleSet', () => {
+      expect(() => validateJsonSchema('ModuleRuleSet', { $publishable: true })).not.toThrow();
+      expect(() => validateJsonSchema('ModuleRuleSet', { $publishable: 'inherit' })).not.toThrow();
+      expect(() => validateJsonSchema('ModuleRuleSet', {
+        $publishable : true,
+        child        : {
+          $publishable: 'inherit',
+        },
+      })).not.toThrow();
+    });
+
+    it('should reject invalid $publishable values on ModuleRuleSet', () => {
+      for (const invalidValue of [false, 'true', 'false', 'always', '', 1, null, {}]) {
+        expect(() => {
+          validateJsonSchema('ModuleRuleSet', { $publishable: invalidValue });
+        }).toThrow('/$publishable');
+      }
+    });
   });
 });

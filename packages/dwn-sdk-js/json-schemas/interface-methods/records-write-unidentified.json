@@ -53,28 +53,7 @@
                     "const": "modulePath"
                   },
                   "ephemeralPublicKey": {
-                    "allOf": [
-                      {
-                        "$ref": "https://identity.foundation/dwn/json-schemas/public-jwk.json"
-                      }
-                    ],
-                    "type": "object",
-                    "required": [
-                      "kty",
-                      "crv",
-                      "x"
-                    ],
-                    "properties": {
-                      "kty": {
-                        "const": "OKP"
-                      },
-                      "crv": {
-                        "const": "X25519"
-                      },
-                      "x": {
-                        "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/base64url"
-                      }
-                    }
+                    "$ref": "#/$defs/x25519EphemeralPublicKey"
                   },
                   "encryptedKey": {
                     "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/base64url"
@@ -112,28 +91,7 @@
                     "type": "string"
                   },
                   "ephemeralPublicKey": {
-                    "allOf": [
-                      {
-                        "$ref": "https://identity.foundation/dwn/json-schemas/public-jwk.json"
-                      }
-                    ],
-                    "type": "object",
-                    "required": [
-                      "kty",
-                      "crv",
-                      "x"
-                    ],
-                    "properties": {
-                      "kty": {
-                        "const": "OKP"
-                      },
-                      "crv": {
-                        "const": "X25519"
-                      },
-                      "x": {
-                        "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/base64url"
-                      }
-                    }
+                    "$ref": "#/$defs/x25519EphemeralPublicKey"
                   },
                   "encryptedKey": {
                     "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/base64url"
@@ -149,8 +107,127 @@
                   "ephemeralPublicKey",
                   "encryptedKey"
                 ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "algorithm": {
+                    "type": "string",
+                    "enum": [
+                      "X25519-HKDF-SHA256+A256KW"
+                    ]
+                  },
+                  "keyId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{43}$"
+                  },
+                  "derivationScheme": {
+                    "const": "context"
+                  },
+                  "module": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "contextPath": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "contextId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "ephemeralPublicKey": {
+                    "$ref": "#/$defs/x25519EphemeralPublicKey"
+                  },
+                  "encryptedKey": {
+                    "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/base64url"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "algorithm",
+                  "keyId",
+                  "derivationScheme",
+                  "module",
+                  "contextPath",
+                  "contextId",
+                  "ephemeralPublicKey",
+                  "encryptedKey"
+                ]
               }
             ]
+          }
+        },
+        "contextKey": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "keyId",
+            "publicKeyJwk",
+            "sealedPrivateKey"
+          ],
+          "properties": {
+            "keyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{43}$"
+            },
+            "publicKeyJwk": {
+              "$ref": "#/$defs/canonicalX25519PublicKey"
+            },
+            "sealedPrivateKey": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "algorithm",
+                "derivationScheme",
+                "keyId",
+                "ephemeralPublicKey",
+                "encryptedKey"
+              ],
+              "properties": {
+                "algorithm": {
+                  "type": "string",
+                  "enum": [
+                    "X25519-HKDF-SHA256+A256KW"
+                  ]
+                },
+                "derivationScheme": {
+                  "const": "contextSeal"
+                },
+                "keyId": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{43}$"
+                },
+                "ephemeralPublicKey": {
+                  "$ref": "#/$defs/x25519EphemeralPublicKey"
+                },
+                "encryptedKey": {
+                  "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/base64url"
+                }
+              }
+            }
+          }
+        },
+        "publicKeys": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "keyId",
+              "privateKeyJwk"
+            ],
+            "properties": {
+              "keyId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{43}$"
+              },
+              "privateKeyJwk": {
+                "$ref": "#/$defs/canonicalX25519PrivateKey"
+              }
+            }
           }
         }
       },
@@ -326,6 +403,76 @@
           ]
         }
       ]
+    }
+  },
+  "$defs": {
+    "x25519EphemeralPublicKey": {
+      "allOf": [
+        {
+          "$ref": "https://identity.foundation/dwn/json-schemas/public-jwk.json"
+        }
+      ],
+      "type": "object",
+      "required": [
+        "kty",
+        "crv",
+        "x"
+      ],
+      "properties": {
+        "kty": {
+          "const": "OKP"
+        },
+        "crv": {
+          "const": "X25519"
+        },
+        "x": {
+          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/base64url"
+        }
+      }
+    },
+    "canonicalX25519PublicKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kty",
+        "crv",
+        "x"
+      ],
+      "properties": {
+        "kty": {
+          "const": "OKP"
+        },
+        "crv": {
+          "const": "X25519"
+        },
+        "x": {
+          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/base64url"
+        }
+      }
+    },
+    "canonicalX25519PrivateKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kty",
+        "crv",
+        "x",
+        "d"
+      ],
+      "properties": {
+        "kty": {
+          "const": "OKP"
+        },
+        "crv": {
+          "const": "X25519"
+        },
+        "x": {
+          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/base64url"
+        },
+        "d": {
+          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/base64url"
+        }
+      }
     }
   }
 }

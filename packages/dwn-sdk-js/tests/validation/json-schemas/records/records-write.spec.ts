@@ -530,4 +530,169 @@ describe('RecordsWrite schema definition', () => {
       Message.validateJsonSchema(invalidMessage);
     }).toThrow('must have required property \'published\'');
   });
+
+  describe('selective publication encryption schema', () => {
+    const validKeyId = 'A'.repeat(43);
+    const validBase64Url32 = 'B'.repeat(43);
+
+    const buildEncryptedMessage = (encryption: Record<string, unknown>): Record<string, unknown> => ({
+      recordId   : 'anyRecordId',
+      contextId  : 'anyContextId',
+      descriptor : {
+        interface        : 'Records',
+        method           : 'Write',
+        module           : 'http://example.com/module',
+        modulePath       : 'page',
+        dataCid          : 'anyCid',
+        dataFormat       : 'application/json',
+        dataSize         : 123,
+        dateCreated      : '2022-12-19T10:20:30.123456Z',
+        messageTimestamp : '2022-12-19T10:20:30.123456Z',
+      },
+      encryption,
+      authorization: TestDataGenerator.generateAuthorization(),
+    });
+
+    const validContextKeyEncryption = (): Record<string, unknown> => ({
+      algorithm          : 'X25519-HKDF-SHA256+A256KW',
+      keyId              : validKeyId,
+      derivationScheme   : 'context',
+      module             : 'http://example.com/module',
+      contextPath        : 'page',
+      contextId          : 'anyContextId',
+      ephemeralPublicKey : { kty: 'OKP', crv: 'X25519', x: validBase64Url32 },
+      encryptedKey       : 'encryptedKeyValue',
+    });
+
+    const validContextKey = (): Record<string, unknown> => ({
+      keyId            : validKeyId,
+      publicKeyJwk     : { kty: 'OKP', crv: 'X25519', x: validBase64Url32 },
+      sealedPrivateKey : {
+        algorithm          : 'X25519-HKDF-SHA256+A256KW',
+        derivationScheme   : 'contextSeal',
+        keyId              : validKeyId,
+        ephemeralPublicKey : { kty: 'OKP', crv: 'X25519', x: validBase64Url32 },
+        encryptedKey       : 'sealedKeyValue',
+      },
+    });
+
+    const validPublicKeyEntry = (): Record<string, unknown> => ({
+      keyId         : validKeyId,
+      privateKeyJwk : { kty: 'OKP', crv: 'X25519', x: validBase64Url32, d: validBase64Url32 },
+    });
+
+    it('should allow valid context keyEncryption, contextKey, and publicKeys', () => {
+      const message = buildEncryptedMessage({
+        algorithm            : 'A256CTR',
+        initializationVector : 'AAAAAAAAAAAAAAAAAAAAAA',
+        keyEncryption        : [validContextKeyEncryption()],
+        contextKey           : validContextKey(),
+        publicKeys           : [validPublicKeyEntry()],
+      });
+
+      expect(() => Message.validateJsonSchema(message)).not.toThrow();
+    });
+
+    it('should reject context keyEncryption with empty fields, wrong keyId length, or additional properties', () => {
+      for (const field of ['module', 'contextPath', 'contextId']) {
+        const entry = validContextKeyEncryption();
+        entry[field] = '';
+        expect(() => Message.validateJsonSchema(buildEncryptedMessage({
+          algorithm            : 'A256CTR',
+          initializationVector : 'AAAAAAAAAAAAAAAAAAAAAA',
+          keyEncryption        : [entry],
+        }))).toThrow();
+      }
+
+      const shortKeyIdEntry = validContextKeyEncryption();
+      shortKeyIdEntry.keyId = 'A'.repeat(42);
+      expect(() => Message.validateJsonSchema(buildEncryptedMessage({
+        algorithm            : 'A256CTR',
+        initializationVector : 'AAAAAAAAAAAAAAAAAAAAAA',
+        keyEncryption        : [shortKeyIdEntry],
+      }))).toThrow();
+
+      const extraPropEntry = { ...validContextKeyEncryption(), unexpected: true };
+      expect(() => Message.validateJsonSchema(buildEncryptedMessage({
+        algorithm            : 'A256CTR',
+        initializationVector : 'AAAAAAAAAAAAAAAAAAAAAA',
+        keyEncryption        : [extraPropEntry],
+      }))).toThrow();
+    });
+
+    it('should reject non-canonical contextKey.publicKeyJwk and invalid sealedPrivateKey', () => {
+      const publicKeyWithKid = validContextKey();
+      publicKeyWithKid.publicKeyJwk = { kty: 'OKP', crv: 'X25519', x: validBase64Url32, kid: validKeyId };
+      expect(() => Message.validateJsonSchema(buildEncryptedMessage({
+        algorithm            : 'A256CTR',
+        initializationVector : 'AAAAAAAAAAAAAAAAAAAAAA',
+        keyEncryption        : [validContextKeyEncryption()],
+        contextKey           : publicKeyWithKid,
+      }))).toThrow('must NOT have additional properties');
+
+      const publicKeyWithD = validContextKey();
+      publicKeyWithD.publicKeyJwk = { kty: 'OKP', crv: 'X25519', x: validBase64Url32, d: validBase64Url32 };
+      expect(() => Message.validateJsonSchema(buildEncryptedMessage({
+        algorithm            : 'A256CTR',
+        initializationVector : 'AAAAAAAAAAAAAAAAAAAAAA',
+        keyEncryption        : [validContextKeyEncryption()],
+        contextKey           : publicKeyWithD,
+      }))).toThrow('must NOT have additional properties');
+
+      const wrongSealScheme = validContextKey();
+      (wrongSealScheme.sealedPrivateKey as Record<string, unknown>).derivationScheme = 'seal';
+      expect(() => Message.validateJsonSchema(buildEncryptedMessage({
+        algorithm            : 'A256CTR',
+        initializationVector : 'AAAAAAAAAAAAAAAAAAAAAA',
+        keyEncryption        : [validContextKeyEncryption()],
+        contextKey           : wrongSealScheme,
+      }))).toThrow();
+
+      const extraContextKeyProp = { ...validContextKey(), extra: 'nope' };
+      expect(() => Message.validateJsonSchema(buildEncryptedMessage({
+        algorithm            : 'A256CTR',
+        initializationVector : 'AAAAAAAAAAAAAAAAAAAAAA',
+        keyEncryption        : [validContextKeyEncryption()],
+        contextKey           : extraContextKeyProp,
+      }))).toThrow('must NOT have additional properties');
+    });
+
+    it('should enforce publicKeys array length [1, 1] and canonical privateKeyJwk shape', () => {
+      expect(() => Message.validateJsonSchema(buildEncryptedMessage({
+        algorithm            : 'A256CTR',
+        initializationVector : 'AAAAAAAAAAAAAAAAAAAAAA',
+        keyEncryption        : [validContextKeyEncryption()],
+        contextKey           : validContextKey(),
+        publicKeys           : [],
+      }))).toThrow();
+
+      expect(() => Message.validateJsonSchema(buildEncryptedMessage({
+        algorithm            : 'A256CTR',
+        initializationVector : 'AAAAAAAAAAAAAAAAAAAAAA',
+        keyEncryption        : [validContextKeyEncryption()],
+        contextKey           : validContextKey(),
+        publicKeys           : [validPublicKeyEntry(), validPublicKeyEntry()],
+      }))).toThrow();
+
+      const privateKeyWithKid = validPublicKeyEntry();
+      privateKeyWithKid.privateKeyJwk = { kty: 'OKP', crv: 'X25519', x: validBase64Url32, d: validBase64Url32, kid: validKeyId };
+      expect(() => Message.validateJsonSchema(buildEncryptedMessage({
+        algorithm            : 'A256CTR',
+        initializationVector : 'AAAAAAAAAAAAAAAAAAAAAA',
+        keyEncryption        : [validContextKeyEncryption()],
+        contextKey           : validContextKey(),
+        publicKeys           : [privateKeyWithKid],
+      }))).toThrow('must NOT have additional properties');
+
+      const privateKeyMissingD = validPublicKeyEntry();
+      privateKeyMissingD.privateKeyJwk = { kty: 'OKP', crv: 'X25519', x: validBase64Url32 };
+      expect(() => Message.validateJsonSchema(buildEncryptedMessage({
+        algorithm            : 'A256CTR',
+        initializationVector : 'AAAAAAAAAAAAAAAAAAAAAA',
+        keyEncryption        : [validContextKeyEncryption()],
+        contextKey           : validContextKey(),
+        publicKeys           : [privateKeyMissingD],
+      }))).toThrow();
+    });
+  });
 });

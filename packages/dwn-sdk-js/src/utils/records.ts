@@ -1,7 +1,7 @@
 import type { DerivedPrivateJwk } from './hd-key.js';
 import type { KeyDecrypter } from '../types/encryption-types.js';
 import type { ModulesConfigureMessage } from '../types/modules-types.js';
-import type { X25519KeyEncryption } from './encryption.js';
+import type { ContextKeyEncryption, DisclosedContextKey, X25519KeyEncryption } from './encryption.js';
 import type { Filter, KeyValues, StartsWithFilter } from '../types/query-types.js';
 import type { GenericMessage, GenericSignaturePayload, MessageSort } from '../types/message-types.js';
 import type { MessagesQueryMessage, MessagesSubscribeMessage } from '../types/messages-types.js';
@@ -19,9 +19,9 @@ import { PermissionGrant } from '../modules/permission-grant.js';
 import { removeUndefinedProperties } from '@enbox/common';
 import { SortDirection } from '../types/query-types.js';
 import { X25519 } from '@enbox/crypto';
+import { CONTEXT_DERIVATION_SCHEME, Encryption, ROLE_AUDIENCE_DERIVATION_SCHEME } from './encryption.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
-import { Encryption, ROLE_AUDIENCE_DERIVATION_SCHEME } from './encryption.js';
 import { ENCRYPTION_CONTROL_PATHS, isEncryptionControlPath } from '../core/constants.js';
 import { HdKey, KeyDerivationScheme } from './hd-key.js';
 import { normalizeModuleUrl, normalizeSchemaUrl } from './url.js';
@@ -36,6 +36,11 @@ type AuthorDelegableMessage =
   | RecordsReadMessage
   | RecordsSubscribeMessage
   | RecordsWriteMessage;
+
+export type PublicContextKeyMatch = {
+  disclosedKey: DisclosedContextKey;
+  keyEncryption: ContextKeyEncryption;
+};
 
 /**
  * Class containing useful utilities related to the Records interface.
@@ -115,6 +120,127 @@ export class Records {
     const plaintextStream = DataStream.fromBytes(plaintext);
 
     return plaintextStream;
+  }
+
+  /**
+   * Resolves a disclosed context private key and its matching `derivationScheme: 'context'`
+   * key-encryption entry from `recordsWrite.encryption.publicKeys` (direct publication) or
+   * from a proper `/`-delimited ancestor in `publishedAncestors` (inherited publication).
+   */
+  public static resolvePublicContextKey(
+    recordsWrite: RecordsWriteMessage,
+    publishedAncestors?: RecordsWriteMessage[],
+  ): PublicContextKeyMatch | undefined {
+    const { encryption } = recordsWrite;
+    if (encryption === undefined) {
+      return undefined;
+    }
+
+    const contextEntries = encryption.keyEncryption.filter(
+      (entry): entry is ContextKeyEncryption => entry.derivationScheme === CONTEXT_DERIVATION_SCHEME
+    );
+    if (contextEntries.length === 0) {
+      return undefined;
+    }
+
+    const directMatch = Records.findContextKeyMatch(
+      contextEntries,
+      recordsWrite.descriptor.module,
+      recordsWrite.descriptor.modulePath,
+      recordsWrite.contextId,
+      encryption.publicKeys,
+    );
+    if (directMatch !== undefined) {
+      return directMatch;
+    }
+
+    if (publishedAncestors === undefined) {
+      return undefined;
+    }
+
+    for (const ancestor of publishedAncestors) {
+      if (!recordsWrite.contextId.startsWith(`${ancestor.contextId}/`)) {
+        continue;
+      }
+
+      const ancestorMatch = Records.findContextKeyMatch(
+        contextEntries,
+        ancestor.descriptor.module,
+        ancestor.descriptor.modulePath,
+        ancestor.contextId,
+        ancestor.encryption?.publicKeys,
+      );
+      if (ancestorMatch !== undefined) {
+        return ancestorMatch;
+      }
+    }
+
+    return undefined;
+  }
+
+  private static findContextKeyMatch(
+    contextEntries: ContextKeyEncryption[],
+    module: string,
+    contextPath: string,
+    contextId: string,
+    publicKeys: DisclosedContextKey[] | undefined,
+  ): PublicContextKeyMatch | undefined {
+    if (publicKeys === undefined) {
+      return undefined;
+    }
+
+    for (const disclosedKey of publicKeys) {
+      const keyEncryption = contextEntries.find((entry): boolean =>
+        entry.module === module &&
+        entry.contextPath === contextPath &&
+        entry.contextId === contextId &&
+        entry.keyId === disclosedKey.keyId
+      );
+      if (keyEncryption !== undefined) {
+        return { disclosedKey, keyEncryption };
+      }
+    }
+
+    return undefined;
+  }
+
+  /**
+   * Decrypts a publicly-disclosed encrypted record after buffering the ciphertext and
+   * verifying `dataCid` and `dataSize` integrity before releasing any plaintext.
+   *
+   * Resolves the disclosed context private key from `recordsWrite.encryption.publicKeys`
+   * (direct publication) or from `publishedAncestors` (inherited publication).
+   */
+  public static async decryptPublic(
+    recordsWrite: RecordsWriteMessage,
+    cipherStream: ReadableStream<Uint8Array>,
+    publishedAncestors?: RecordsWriteMessage[],
+  ): Promise<ReadableStream<Uint8Array>> {
+    const { encryption } = recordsWrite;
+    if (encryption === undefined) {
+      throw new DwnError(
+        DwnErrorCode.RecordsDecryptNoMatchingKeyEncryptedFound,
+        'Message does not have an encryption property.'
+      );
+    }
+
+    const ciphertext = await DataStream.toBytes(cipherStream);
+    const actualDataCid = await Cid.computeDagPbCidFromBytes(ciphertext);
+    Records.validateEncryptedDataIntegrity(recordsWrite, actualDataCid, ciphertext.byteLength);
+
+    const match = Records.resolvePublicContextKey(recordsWrite, publishedAncestors);
+    if (match === undefined) {
+      throw new DwnError(
+        DwnErrorCode.RecordsDecryptNoMatchingKeyEncryptedFound,
+        'Unable to find a matching disclosed context key in encryption.publicKeys or publishedAncestors.'
+      );
+    }
+
+    const cek = await Encryption.unwrapKey(match.disclosedKey.privateKeyJwk, match.keyEncryption);
+    const iv = Encoder.base64UrlToBytes(encryption.initializationVector);
+    const plaintext = await Encryption.decrypt(encryption.algorithm, cek, iv, ciphertext);
+
+    return DataStream.fromBytes(plaintext);
   }
 
   private static async findMatchingKeyEncryption(
