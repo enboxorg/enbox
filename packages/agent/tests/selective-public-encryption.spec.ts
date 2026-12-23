@@ -155,13 +155,16 @@ describe('Selective public encryption (disclosedCek) in @enbox/agent', () => {
     await harness.clearStorage();
     await harness.createAgentDid();
 
+    const inProcessRpc = createInProcessRpc(harness);
+    harness.agent.rpc = inProcessRpc;
+
     aliceDid = await createBearerIdentity(harness, 'Alice');
     bobDid = await createBearerIdentity(harness, 'Bob');
     carolDid = await createBearerIdentity(harness, 'Carol');
 
     anonymousDwn = new AnonymousDwnApi({
       didResolver : harness.agent.did,
-      rpcClient   : createInProcessRpc(harness),
+      rpcClient   : inProcessRpc,
     });
   });
 
