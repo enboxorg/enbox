@@ -20,7 +20,7 @@ import { validateModuleDefinitionSchema } from '../schema-validator.js';
 import { validateModuleTagSchemaDefinition } from '../utils/module-tags.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
-import { getRuleSetAtPath, isCrossModuleRef, parseCrossModuleRef } from '../utils/modules.js';
+import { getPublishableAncestorPath, getRuleSetAtPath, getTypeName, isCrossModuleRef, parseCrossModuleRef } from '../utils/modules.js';
 import { ModuleAction, ModuleActor } from '../types/modules-types.js';
 import { normalizeModuleUrl, normalizeSchemaUrl, validateModuleUrlNormalized, validateSchemaUrlNormalized } from '../utils/url.js';
 
@@ -333,6 +333,7 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     ModulesConfigure.validateTagSchemas(ruleSet, modulePath);
     ModulesConfigure.validateActionRules(input);
     ModulesConfigure.validateEncryptedRecordRules(input);
+    ModulesConfigure.validatePublishableRules(input);
     ModulesConfigure.warnConflictingDirectives(ruleSet, modulePath);
 
     for (const recordType in ruleSet) {
@@ -615,6 +616,144 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     }
   }
 
+  private static readonly publishableWriteActions: ReadonlySet<string> = new Set<string>([
+    ModuleAction.Create,
+    ModuleAction.Update,
+    ModuleAction.CoUpdate,
+    ModuleAction.Squash,
+  ]);
+
+  private static validatePublishableRules(input: RuleSetValidationInput): void {
+    const { ruleSet, modulePath, types, rootStructure } = input;
+    if (modulePath === '' || ruleSet.$ref !== undefined || ruleSet.$publishable === undefined) {
+      return;
+    }
+
+    // `$publishable` is forbidden on `$role: true` paths.
+    if (ruleSet.$role === true) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublishableRole,
+        `'$publishable' cannot be used on role path '${modulePath}'.`
+      );
+    }
+
+    // `$publishable` is allowed only on encrypted paths (`encryptionRequired: true`).
+    if (types[getTypeName(modulePath)]?.encryptionRequired !== true) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublishableRequiresEncryption,
+        `'$publishable' on module path '${modulePath}' requires encryptionRequired: true.`
+      );
+    }
+
+    // `$publishable` is scoped to a single module in v1: forbid any descendant under `$ref`.
+    if (ModulesConfigure.pathStartsAtReference(modulePath, rootStructure)) {
+      if (ruleSet.$publishable === 'inherit') {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigureInvalidPublishableInheritWithoutAncestor,
+          `'$publishable: inherit' at module path '${modulePath}' cannot inherit across a '$ref' boundary.`
+        );
+      }
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidRefModulePath,
+        `'$publishable: true' is not allowed under '$ref' module path '${modulePath}'.`
+      );
+    }
+
+    if (ruleSet.$publishable === 'inherit') {
+      ModulesConfigure.validatePublishableInheritRuleSet(ruleSet, modulePath, rootStructure);
+      return;
+    }
+
+    ModulesConfigure.validatePublishableTrueRuleSet(ruleSet, modulePath, rootStructure);
+  }
+
+  /** Validates `$publishable: true`: single publisher per chain and tenant/delegate-only writes. */
+  private static validatePublishableTrueRuleSet(
+    ruleSet: ModuleRuleSet,
+    modulePath: string,
+    rootStructure: ModuleDefinition['structure'],
+  ): void {
+    const segments = modulePath.split('/');
+    for (let depth = segments.length - 1; depth >= 1; depth -= 1) {
+      const ancestorPath = segments.slice(0, depth).join('/');
+      if (getRuleSetAtPath(ancestorPath, rootStructure)?.$publishable !== undefined) {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigureInvalidPublishableNested,
+          `'$publishable: true' at module path '${modulePath}' cannot be nested under publishable ancestor '${ancestorPath}'.`
+        );
+      }
+    }
+
+    for (const actionRule of ruleSet.$actions ?? []) {
+      if (actionRule.can.some((action: string): boolean => ModulesConfigure.publishableWriteActions.has(action))) {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigureInvalidPublishableNonOwnerWrite,
+          `'$publishable: true' module path '${modulePath}' cannot grant write actions ` +
+          `(${JSON.stringify(actionRule)}) to non-owner actors or roles.`
+        );
+      }
+    }
+  }
+
+  /**
+   * Validates `$publishable: 'inherit'`: immediate publishable parent in the same module,
+   * and every non-owner write rule must guarantee `read` on the single `$publishable: true` ancestor.
+   */
+  private static validatePublishableInheritRuleSet(
+    ruleSet: ModuleRuleSet,
+    modulePath: string,
+    rootStructure: ModuleDefinition['structure'],
+  ): void {
+    const ancestorPath = getPublishableAncestorPath({ structure: rootStructure }, modulePath);
+    if (ancestorPath === undefined) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublishableInheritWithoutAncestor,
+        `'$publishable: inherit' at module path '${modulePath}' requires an immediate same-module parent ` +
+        `declaring $publishable: true or $publishable: 'inherit'.`
+      );
+    }
+
+    const ancestorActions = getRuleSetAtPath(ancestorPath, rootStructure)?.$actions ?? [];
+    for (const actionRule of ruleSet.$actions ?? []) {
+      if (!actionRule.can.some((action: string): boolean => ModulesConfigure.publishableWriteActions.has(action))) {
+        continue;
+      }
+
+      if (!ModulesConfigure.actionGuaranteesPublishableAncestorRead(actionRule, ancestorPath, ancestorActions)) {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigureInvalidPublishableWriterMissingParentRead,
+          `write rule ${JSON.stringify(actionRule)} on $publishable: 'inherit' path '${modulePath}' ` +
+          `does not guarantee read access to $publishable: true ancestor '${ancestorPath}'.`
+        );
+      }
+    }
+  }
+
+  private static actionGuaranteesPublishableAncestorRead(
+    actionRule: ModuleActionRule,
+    ancestorPath: string,
+    ancestorActions: readonly ModuleActionRule[],
+  ): boolean {
+    if (actionRule.role !== undefined) {
+      return ancestorActions.some((rule): boolean =>
+        rule.can.includes(ModuleAction.Read) && rule.role === actionRule.role
+      );
+    }
+
+    if (actionRule.of !== undefined) {
+      if (actionRule.of === ancestorPath) {
+        return true;
+      }
+      return ancestorActions.some((rule): boolean =>
+        rule.can.includes(ModuleAction.Read) &&
+        rule.who === actionRule.who &&
+        rule.of === actionRule.of
+      );
+    }
+
+    return false;
+  }
+
   private static warnConflictingDirectives(ruleSet: ModuleRuleSet, modulePath: string): void {
     const actionRules = ruleSet.$actions ?? [];
     // Warn when `$delivery` is set without `$actions`.
@@ -701,7 +840,7 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     }
 
     // validate that `$ref` nodes do not have other directives
-    const forbiddenDirectives = ['$role', '$size', '$tags', '$keyAgreement', '$encryption', '$recordLimit', '$immutable', '$delivery', '$squash'] as const;
+    const forbiddenDirectives = ['$role', '$size', '$tags', '$keyAgreement', '$encryption', '$recordLimit', '$immutable', '$delivery', '$squash', '$publishable'] as const;
     for (const directive of forbiddenDirectives) {
       if (ruleSet[directive] !== undefined) {
         throw new DwnError(

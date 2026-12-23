@@ -70,7 +70,7 @@ describe('RecordsWrite', () => {
         validationStateReader : createTestValidationStateReader({ messageStore: messageStoreStub }),
         dataStore             : {} as any,
       });
-      await (handler as any).authorizeRecordsWrite(alice.did, recordsWrite);
+      await (handler as any).authorizeRecordsWrite(alice.did, recordsWrite, {});
     });
 
     it('should include permissionGrantId in the descriptor when provided', async () => {

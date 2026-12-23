@@ -1,4 +1,4 @@
-import type { ModuleDefinition, ModuleRuleSet, ModulesConfigureDescriptor, ModulesConfigureMessage } from '../../src/index.js';
+import type { ModuleDefinition, ModuleKeyAgreement, ModuleRuleSet, ModulesConfigureDescriptor, ModulesConfigureMessage } from '../../src/index.js';
 
 import dexModuleDefinition from '../vectors/module-definitions/dex.json' with { type: 'json' };
 import { Jws } from '../../src/utils/jws.js';
@@ -14,6 +14,7 @@ import {
   DwnInterfaceName,
   DwnMethodName,
   enforcedModuleDefinitionsEqual,
+  getPublishableAncestorPath,
   Message,
   Modules,
 } from '../../src/index.js';
@@ -1396,6 +1397,234 @@ describe('ModulesConfigure', () => {
           expect(authoredModuleDefinitionsEqual(withTopMeta, encryptedWithMeta, { includeMetadata: true })).toBe(true);
           expect(authoredModuleDefinitionsEqual(plainV1, withTopMeta, { includeMetadata: true })).toBe(false);
           expect(authoredModuleDefinitionsEqual(withTopMeta, withDifferentTopMeta, { includeMetadata: true })).toBe(false);
+        });
+      });
+
+      describe('$publishable policy rules (single-root, same-module v1)', () => {
+        const keyAgreement: ModuleKeyAgreement = { publicKeyJwk: { kty: 'OKP', crv: 'X25519', x: 'a'.repeat(43) } };
+
+        it('accepts realistic single-root Enbox module shapes and resolves getPublishableAncestorPath', () => {
+          const notebook: ModuleDefinition = {
+            module    : 'https://example.com/modules/notebook',
+            published : true,
+            types     : {
+              editor      : {},
+              privateNote : { dataFormats: ['text/plain'], encryptionRequired: true },
+              page        : { dataFormats: ['text/markdown'], encryptionRequired: true },
+              delta       : { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+              attachment  : { dataFormats: ['image/png'], encryptionRequired: true },
+            },
+            structure: {
+              editor      : { $role: true },
+              privateNote : {},
+              page        : {
+                $publishable : true,
+                $actions     : [{ role: 'editor', can: [ModuleAction.Read, ModuleAction.CoDelete] }],
+                delta        : {
+                  $publishable : 'inherit',
+                  $actions     : [{ role: 'editor', can: [ModuleAction.Create, ModuleAction.Update, ModuleAction.Read] }],
+                },
+                attachment: {
+                  $publishable : 'inherit',
+                  $actions     : [{ who: 'recipient', of: 'page', can: [ModuleAction.Create] }],
+                },
+              },
+            },
+          };
+          expect(() => ModulesConfigure.validateModuleDefinition(notebook, { requireKeyAgreement: false })).not.toThrow();
+          expect(getPublishableAncestorPath(notebook, 'page')).toBeUndefined();
+          expect(getPublishableAncestorPath(notebook, 'privateNote')).toBeUndefined();
+          expect(getPublishableAncestorPath(notebook, 'page/delta')).toBe('page');
+          expect(getPublishableAncestorPath(notebook, 'page/attachment')).toBe('page');
+
+          // 2-level inheritance (media-library: series -> episode -> annotation) + non-publishable workspace parent.
+          const mediaLibrary: ModuleDefinition = {
+            module    : 'https://example.com/modules/media-library',
+            published : true,
+            types     : {
+              workspace  : { encryptionRequired: true },
+              series     : { encryptionRequired: true },
+              episode    : { encryptionRequired: true },
+              annotation : { encryptionRequired: true },
+              privateLog : { encryptionRequired: true },
+            },
+            structure: {
+              workspace: {
+                series: {
+                  $publishable : true,
+                  $actions     : [{ who: 'recipient', of: 'workspace', can: [ModuleAction.Read] }],
+                  episode      : {
+                    $publishable : 'inherit',
+                    annotation   : {
+                      $publishable : 'inherit',
+                      $actions     : [{ who: 'recipient', of: 'workspace', can: [ModuleAction.Create] }],
+                    },
+                  },
+                  privateLog: {},
+                },
+              },
+            },
+          };
+          expect(() => ModulesConfigure.validateModuleDefinition(mediaLibrary, { requireKeyAgreement: false })).not.toThrow();
+          expect(getPublishableAncestorPath(mediaLibrary, 'workspace/series')).toBeUndefined();
+          expect(getPublishableAncestorPath(mediaLibrary, 'workspace/series/episode')).toBe('workspace/series');
+          expect(getPublishableAncestorPath(mediaLibrary, 'workspace/series/episode/annotation')).toBe('workspace/series');
+          expect(getPublishableAncestorPath(mediaLibrary, 'workspace/series/privateLog/missing')).toBeUndefined();
+          expect(getPublishableAncestorPath(mediaLibrary, 'nonexistent/child')).toBeUndefined();
+        });
+
+        it('rejects $publishable on plaintext paths, $role paths, $ref nodes, and descendants under $ref', () => {
+          const plaintextDef: ModuleDefinition = {
+            module    : 'https://example.com/publishable/plaintext',
+            published : true,
+            types     : { page: { dataFormats: ['text/plain'] } },
+            structure : { page: { $publishable: true } },
+          };
+          expect(() => ModulesConfigure.validateModuleDefinition(plaintextDef, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidPublishableRequiresEncryption);
+
+          const roleDef: ModuleDefinition = {
+            module        : 'https://example.com/publishable/role',
+            published     : true,
+            $keyAgreement : keyAgreement,
+            types         : { editor: { encryptionRequired: true } },
+            structure     : { editor: { $role: true, $publishable: true, $keyAgreement: keyAgreement } },
+          };
+          expect(() => ModulesConfigure.validateModuleDefinition(roleDef, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidPublishableRole);
+
+          const refNodeDef: ModuleDefinition = {
+            module    : 'https://example.com/publishable/ref-node',
+            published : true,
+            uses      : { base: 'https://example.com/publishable/base' },
+            types     : { child: { encryptionRequired: true } },
+            structure : { page: { $ref: 'base:page', $publishable: true, child: {} } },
+          };
+          expect(() => ModulesConfigure.validateModuleDefinition(refNodeDef, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidRefNodeHasDirectives);
+
+          const refChildTrueDef: ModuleDefinition = {
+            module    : 'https://example.com/publishable/ref-child-true',
+            published : true,
+            uses      : { base: 'https://example.com/publishable/base' },
+            types     : { child: { encryptionRequired: true } },
+            structure : { page: { $ref: 'base:page', child: { $publishable: true } } },
+          };
+          expect(() => ModulesConfigure.validateModuleDefinition(refChildTrueDef, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidRefModulePath);
+
+          const refChildInheritDef: ModuleDefinition = {
+            module    : 'https://example.com/publishable/ref-child-inherit',
+            published : true,
+            uses      : { base: 'https://example.com/publishable/base' },
+            types     : { child: { encryptionRequired: true } },
+            structure : { page: { $ref: 'base:page', child: { $publishable: 'inherit' } } },
+          };
+          expect(() => ModulesConfigure.validateModuleDefinition(refChildInheritDef, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidPublishableInheritWithoutAncestor);
+          expect(getPublishableAncestorPath(refChildInheritDef, 'page/child')).toBeUndefined();
+        });
+
+        it('rejects nested $publishable: true and orphan $publishable: inherit paths', () => {
+          const nestedDirect: ModuleDefinition = {
+            module    : 'https://example.com/publishable/nested-direct',
+            published : true,
+            types     : {
+              workspace : { encryptionRequired: true },
+              page      : { encryptionRequired: true },
+            },
+            structure: {
+              workspace: { $publishable: true, page: { $publishable: true } },
+            },
+          };
+          expect(() => ModulesConfigure.validateModuleDefinition(nestedDirect, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidPublishableNested);
+
+          const nestedAcrossGap: ModuleDefinition = {
+            module    : 'https://example.com/publishable/nested-gap',
+            published : true,
+            types     : {
+              workspace : { encryptionRequired: true },
+              section   : { encryptionRequired: true },
+              page      : { encryptionRequired: true },
+            },
+            structure: {
+              workspace: { $publishable: true, section: { page: { $publishable: true } } },
+            },
+          };
+          expect(() => ModulesConfigure.validateModuleDefinition(nestedAcrossGap, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidPublishableNested);
+
+          const rootInherit: ModuleDefinition = {
+            module    : 'https://example.com/publishable/root-inherit',
+            published : true,
+            types     : { page: { encryptionRequired: true } },
+            structure : { page: { $publishable: 'inherit' } },
+          };
+          expect(() => ModulesConfigure.validateModuleDefinition(rootInherit, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidPublishableInheritWithoutAncestor);
+
+          const gapInherit: ModuleDefinition = {
+            module    : 'https://example.com/publishable/gap-inherit',
+            published : true,
+            types     : {
+              page    : { encryptionRequired: true },
+              section : { encryptionRequired: true },
+              delta   : { encryptionRequired: true },
+            },
+            structure: {
+              page: { $publishable: true, section: { delta: { $publishable: 'inherit' } } },
+            },
+          };
+          expect(() => ModulesConfigure.validateModuleDefinition(gapInherit, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidPublishableInheritWithoutAncestor);
+        });
+
+        it('rejects non-owner write actions on $publishable: true and inherit writers lacking ancestor read', () => {
+          for (const actions of [
+            [{ who: 'anyone', can: [ModuleAction.Create] }],
+            [{ role: 'editor', can: [ModuleAction.Create, ModuleAction.Update] }],
+            [{ role: 'editor', can: [ModuleAction.CoUpdate] }],
+            [{ role: 'editor', can: [ModuleAction.Squash] }],
+          ] as Array<ModuleRuleSet['$actions']>) {
+            const def: ModuleDefinition = {
+              module    : 'https://example.com/publishable/non-owner-write',
+              published : true,
+              types     : { editor: {}, page: { encryptionRequired: true } },
+              structure : { editor: { $role: true }, page: { $publishable: true, $actions: actions } },
+            };
+            expect(() => ModulesConfigure.validateModuleDefinition(def, { requireKeyAgreement: false }))
+              .toThrow(DwnErrorCode.ModulesConfigureInvalidPublishableNonOwnerWrite);
+          }
+
+          for (const childActions of [
+            [{ who: 'anyone', can: [ModuleAction.Create] }],
+            [{ who: 'recipient', can: [ModuleAction.CoUpdate] }],
+            [{ role: 'editor', can: [ModuleAction.Create] }],
+            [{ who: 'recipient', of: 'workspace', can: [ModuleAction.Create] }],
+          ] as Array<ModuleRuleSet['$actions']>) {
+            const def: ModuleDefinition = {
+              module    : 'https://example.com/publishable/missing-parent-read',
+              published : true,
+              types     : {
+                editor    : {},
+                workspace : { encryptionRequired: true },
+                page      : { encryptionRequired: true },
+                delta     : { encryptionRequired: true },
+              },
+              structure: {
+                editor    : { $role: true },
+                workspace : {
+                  page: {
+                    $publishable : true,
+                    delta        : { $publishable: 'inherit', $actions: childActions },
+                  },
+                },
+              },
+            };
+            expect(() => ModulesConfigure.validateModuleDefinition(def, { requireKeyAgreement: false }))
+              .toThrow(DwnErrorCode.ModulesConfigureInvalidPublishableWriterMissingParentRead);
+          }
         });
       });
     });

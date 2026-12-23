@@ -3,6 +3,7 @@ import type { MessageStore } from '../types/message-store.js';
 import type { RecordsWrite } from './records-write.js';
 import type { InternalRecordsWriteMessage, RecordsWriteMessage } from '../types/records-types.js';
 
+import { canonicalJsonStringify } from '@enbox/common';
 import { Jws } from '../utils/jws.js';
 import { Message } from '../core/message.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
@@ -59,6 +60,21 @@ export function verifyEqualityOfImmutableProperties(
           `${descriptorPropertyName} is an immutable property: cannot change '${valueInExistingWrite}' to '${valueInNewMessage}'`
         );
       }
+    }
+  }
+
+  const existingContextKey = existingWriteMessage.encryption?.contextKey;
+  const newContextKey = newMessage.encryption?.contextKey;
+  if (existingContextKey !== undefined || newContextKey !== undefined) {
+    if (
+      existingContextKey === undefined ||
+      newContextKey === undefined ||
+      canonicalJsonStringify(existingContextKey) !== canonicalJsonStringify(newContextKey)
+    ) {
+      throw new DwnError(
+        DwnErrorCode.ModuleAuthorizationEncryptionContextKeyImmutable,
+        'encryption.contextKey is an immutable property and cannot be changed on updates.'
+      );
     }
   }
 

@@ -86,7 +86,7 @@ export class RecordsWriteHandler implements MethodHandler {
     // authentication & authorization
     try {
       await authenticate(message.authorization, this.deps.didResolver, message.attestation);
-      await this.authorizeRecordsWrite(tenant, recordsWrite);
+      await this.authorizeRecordsWrite(tenant, recordsWrite, moduleRuleSet);
     } catch (e) {
       return messageReplyFromError(e, 401);
     }
@@ -624,6 +624,7 @@ export class RecordsWriteHandler implements MethodHandler {
 
       if (error.code === DwnErrorCode.RecordsWriteGetInitialWriteNotFound ||
         error.code === DwnErrorCode.RecordsWriteImmutablePropertyChanged ||
+        error.code === DwnErrorCode.ModuleAuthorizationEncryptionContextKeyImmutable ||
         error.code === DwnErrorCode.RecordsWriteMissingEncodedDataInPrevious ||
         error.code === DwnErrorCode.RecordsWriteMissingDataInPrevious ||
         error.code === DwnErrorCode.RecordsWriteNotAllowedAfterDelete ||
@@ -953,7 +954,11 @@ export class RecordsWriteHandler implements MethodHandler {
     }
   }
 
-  private async authorizeRecordsWrite(tenant: string, recordsWrite: RecordsWrite): Promise<void> {
+  private async authorizeRecordsWrite(
+    tenant: string,
+    recordsWrite: RecordsWrite,
+    moduleRuleSet: ModuleRuleSet,
+  ): Promise<void> {
     // if owner signature is given (`owner` is not `undefined`), it must be the same as the tenant DID
     if (recordsWrite.owner !== undefined && recordsWrite.owner !== tenant) {
       throw new DwnError(
@@ -965,6 +970,17 @@ export class RecordsWriteHandler implements MethodHandler {
     if (EncryptionControl.isControlMessage(recordsWrite.message)) {
       await EncryptionControl.authorizeWrite(tenant, recordsWrite, this.deps.validationStateReader);
       return;
+    }
+
+    // Encrypted `$publishable: true` paths require `author === tenant` (direct tenant signature or
+    // embedded `authorDelegatedGrant` granted by tenant, both signing `encryptionCid`, `recordId`,
+    // and `contextId`). Reject non-tenant authors even when `ownerSignature`, `ownerDelegatedGrant`,
+    // third-party `permissionGrantId`, or a non-owner role is supplied.
+    if (moduleRuleSet.$publishable === true && recordsWrite.author !== tenant) {
+      throw new DwnError(
+        DwnErrorCode.ModuleAuthorizationPublishableWriteRequiresTenantAuthor,
+        `writes to $publishable: true module path '${recordsWrite.message.descriptor.modulePath}' require author to be the tenant.`
+      );
     }
 
     if (recordsWrite.isSignedByAuthorDelegate) {

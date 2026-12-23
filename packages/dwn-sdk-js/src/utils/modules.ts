@@ -132,6 +132,34 @@ export function getRuleSetAtPath(modulePath: string, structure: { [key: string]:
 }
 
 /**
+ * Returns the single `$publishable: true` ancestor path governing `modulePath` within `definition`,
+ * walking upward from the direct parent while ancestors declare `$publishable: 'inherit'` or `true`.
+ *
+ * Returns `undefined` when `modulePath` is at root, under a `$ref`, or has no contiguous
+ * `$publishable: true` ancestor.
+ */
+export function getPublishableAncestorPath(
+  definition: Pick<ModuleDefinition, 'structure'>,
+  modulePath: string,
+): string | undefined {
+  const segments = modulePath.split('/');
+  for (let depth = segments.length - 1; depth >= 1; depth -= 1) {
+    const ancestorPath = segments.slice(0, depth).join('/');
+    const ruleSet = getRuleSetAtPath(ancestorPath, definition.structure);
+    if (ruleSet === undefined || ruleSet.$ref !== undefined) {
+      return undefined;
+    }
+    if (ruleSet.$publishable === true) {
+      return ancestorPath;
+    }
+    if (ruleSet.$publishable !== 'inherit') {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Walks every non-directive rule set in a module structure in pre-order,
  * visiting each node with its slash-joined module path. Recursion into a
  * node is skipped when its value is not a plain record, so malformed input

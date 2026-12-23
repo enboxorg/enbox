@@ -40,6 +40,7 @@ import { testRecordsSubscribeHandler } from './handlers/records-subscribe.spec.j
 import { testRecordsTags } from './features/records-tags.spec.js';
 import { testRecordsWriteHandler } from './handlers/records-write.spec.js';
 import { testResumableTasks } from './features/resumable-tasks.spec.js';
+import { testSelectivePublishAdmission } from './features/selective-publish-admission.spec.js';
 import { TestStores } from './test-stores.js';
 import { testSubscriptionScenarios } from './scenarios/subscriptions.spec.js';
 
@@ -108,6 +109,7 @@ export class TestSuite {
     testRecordsSquash();
     testRecordsTags();
     testResumableTasks();
+    testSelectivePublishAdmission();
 
     // scenario tests
     testDeletedRecordScenarios();

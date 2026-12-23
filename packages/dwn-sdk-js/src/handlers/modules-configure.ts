@@ -3,7 +3,7 @@ import type { RecordsWriteMessage } from '../types/records-types.js';
 import type { ValidationStateReader } from '../types/validation-state-reader.js';
 import type { GenericMessage, GenericMessageReply } from '../types/message-types.js';
 import type { HandlerDependencies, MethodHandler } from '../types/method-handler.js';
-import type { ModuleDefinition, ModulesConfigureMessage } from '../types/modules-types.js';
+import type { ModuleDefinition, ModuleRuleSet, ModulesConfigureMessage } from '../types/modules-types.js';
 
 import { authenticate } from '../core/auth.js';
 import { isEncryptionControlPath } from '../core/constants.js';
@@ -19,7 +19,7 @@ import { resolveModuleGraph } from '../core/module-graph.js';
 import { StorageController } from '../store/storage-controller.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
-import { enforcedModuleDefinitionsEqual, getRuleSetAtPath, getTypeName } from '../utils/modules.js';
+import { enforcedModuleDefinitionsEqual, getRuleSetAtPath, getTypeName, walkModuleRuleSets } from '../utils/modules.js';
 import { validateImportedModuleContracts, validateModuleUpgrade } from '../core/module-upgrade.js';
 
 type StoredInitialWriteConfigValidity = 'valid' | 'invalid' | 'unknown';
@@ -27,9 +27,18 @@ type StoredInitialWriteConfigValidity = 'valid' | 'invalid' | 'unknown';
 const STORED_INITIAL_WRITE_CONFIG_INVALID_CODES = new Set<string>([
   DwnErrorCode.EncryptionControlValidateAudienceRolePathInvalid,
   DwnErrorCode.EncryptionControlValidateAudienceSealKeyIdMismatch,
+  DwnErrorCode.ModuleAuthorizationEncryptionContextEntryMissing,
+  DwnErrorCode.ModuleAuthorizationEncryptionContextEntryNotAllowed,
+  DwnErrorCode.ModuleAuthorizationEncryptionContextKeyMismatch,
+  DwnErrorCode.ModuleAuthorizationEncryptionContextKeyMissing,
+  DwnErrorCode.ModuleAuthorizationEncryptionContextKeyNotAllowed,
+  DwnErrorCode.ModuleAuthorizationEncryptionContextKeySealMismatch,
   DwnErrorCode.ModuleAuthorizationEncryptionKeyAgreementMissing,
   DwnErrorCode.ModuleAuthorizationEncryptionModulePathEntryMissing,
   DwnErrorCode.ModuleAuthorizationEncryptionNotAllowed,
+  DwnErrorCode.ModuleAuthorizationEncryptionPublicKeysMissing,
+  DwnErrorCode.ModuleAuthorizationEncryptionPublicKeysNotAllowed,
+  DwnErrorCode.ModuleAuthorizationEncryptionPublishNotAllowed,
   DwnErrorCode.ModuleAuthorizationEncryptionRequired,
   DwnErrorCode.ModuleAuthorizationEncryptionRoleAudienceEntryMissing,
   DwnErrorCode.ModuleAuthorizationIncorrectDataFormat,
@@ -105,6 +114,10 @@ export class ModulesConfigureHandler implements MethodHandler {
     let newestMessage = await Message.getNewestMessage(existingMessages) as ModulesConfigureMessage | undefined;
     let prefetchedRecordsWrites: RecordsWriteMessage[] | undefined;
     try {
+      ModulesConfigureHandler.validatePublishablePolicyIsImmutable(
+        message.descriptor.definition,
+        newestMessage,
+      );
       prefetchedRecordsWrites = await this.validateEncryptionPolicyIsImmutable(
         tenant,
         message.descriptor.definition,
@@ -148,6 +161,38 @@ export class ModulesConfigureHandler implements MethodHandler {
 
     return messageReply;
   };
+
+  /**
+   * Rejects any change to `$publishable` on a path declared in the active module configuration.
+   * Brand-new paths not present in the active configuration are allowed.
+   */
+  private static validatePublishablePolicyIsImmutable(
+    incomingDefinition: ModuleDefinition,
+    newestMessage: ModulesConfigureMessage | undefined,
+  ): void {
+    if (newestMessage === undefined) {
+      return;
+    }
+
+    const activeStructure = newestMessage.descriptor.definition.structure;
+    walkModuleRuleSets(incomingDefinition.structure as ModuleRuleSet, (modulePath, ruleSet): void => {
+      if (ruleSet.$ref !== undefined) {
+        return;
+      }
+      const activeRuleSet = getRuleSetAtPath(modulePath, activeStructure);
+      if (activeRuleSet === undefined || activeRuleSet.$ref !== undefined) {
+        return;
+      }
+      if (activeRuleSet.$publishable !== ruleSet.$publishable) {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigurePublishablePolicyImmutable,
+          `cannot change $publishable policy for module path '${modulePath}' ` +
+          `from ${String(activeRuleSet.$publishable)} to ${String(ruleSet.$publishable)}; ` +
+          'install the changed definition under a new module URI.'
+        );
+      }
+    });
+  }
 
   private static isMetadataOnlyLatestUpdate(
     incomingMessageIsNewest: boolean,

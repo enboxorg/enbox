@@ -1,19 +1,26 @@
 import type { RecordsWrite } from '../interfaces/records-write.js';
 import type { RecordsWriteMessage } from '../types/records-types.js';
 import type { ResolvedModuleNode } from './module-graph.js';
-import type { SourceRoleAudienceKeyEncryption } from '../utils/encryption.js';
 import type { ValidationStateReader } from '../types/validation-state-reader.js';
+import type { ContextKeyEncryption, SourceRoleAudienceKeyEncryption } from '../utils/encryption.js';
 import type { ModuleDefinition, ModuleRuleSet, ModuleType, ModuleTypes } from '../types/modules-types.js';
 
 import { getRoleAudienceContextId } from './module-role-records.js';
-import { getTypeName } from '../utils/modules.js';
 import { KeyDerivationScheme } from '../utils/hd-key.js';
 import { ModuleAction } from '../types/modules-types.js';
 import { Records } from '../utils/records.js';
 import { validateModuleTags } from '../utils/module-tags.js';
+import { CONTEXT_DERIVATION_SCHEME, Encryption, ROLE_AUDIENCE_DERIVATION_SCHEME } from '../utils/encryption.js';
 import { DwnError, DwnErrorCode } from './dwn-error.js';
-import { Encryption, ROLE_AUDIENCE_DERIVATION_SCHEME } from '../utils/encryption.js';
 import { ENCRYPTION_MODULE_GRANT_KEY_PATH, ENCRYPTION_MODULE_URI } from './constants.js';
+import { getPublishableAncestorPath, getTypeName } from '../utils/modules.js';
+
+type ExpectedContextWrap = {
+  module: string;
+  contextPath: string;
+  contextId: string;
+  keyId?: string;
+};
 
 type ResolvedRoleAudience = {
   contextId: string;
@@ -146,6 +153,7 @@ export async function verifyModulePathEncryptionIfNeeded(
     const usesDynamicCoreRecipientKey = moduleDefinition.module === ENCRYPTION_MODULE_URI &&
       inboundMessage.descriptor.modulePath === ENCRYPTION_MODULE_GRANT_KEY_PATH;
     if (usesDynamicCoreRecipientKey) {
+      verifyPublishableEncryptionPolicy(inboundMessage, moduleDefinition, resolvedNode, undefined);
       return;
     }
 
@@ -168,7 +176,250 @@ export async function verifyModulePathEncryptionIfNeeded(
     );
   }
 
+  verifyPublishableEncryptionPolicy(inboundMessage, moduleDefinition, resolvedNode, keyId);
   await verifyRoleAudienceEncryptionIfNeeded(tenant, inboundMessage, resolvedNode, validationStateReader);
+}
+
+/**
+ * Config-owned publishable encryption checks shared by live admission and stored-initial-write
+ * revalidation. Performs zero parent store reads — derives the single expected context wrap purely
+ * from `moduleDefinition` and `inboundMessage.contextId`.
+ */
+function verifyPublishableEncryptionPolicy(
+  inboundMessage: RecordsWriteMessage,
+  moduleDefinition: ModuleDefinition,
+  resolvedNode: ResolvedModuleNode,
+  pathKeyAgreementKeyId: string | undefined,
+): void {
+  const encryption = inboundMessage.encryption!;
+  const publishable = resolvedNode.ruleSet.$publishable;
+  const contextEntries = encryption.keyEncryption.filter(
+    (entry): entry is ContextKeyEncryption => entry.derivationScheme === CONTEXT_DERIVATION_SCHEME
+  );
+
+  if (publishable !== true) {
+    const modulePath = inboundMessage.descriptor.modulePath;
+    const reason = publishable === 'inherit'
+      ? `$publishable: 'inherit' module path '${modulePath}'`
+      : `encrypted module path '${modulePath}' without $publishable: true`;
+    verifyDisallowedPublishableFields(inboundMessage, reason);
+
+    if (publishable === undefined) {
+      if (contextEntries.length > 0) {
+        throw new DwnError(
+          DwnErrorCode.ModuleAuthorizationEncryptionContextEntryNotAllowed,
+          `derivationScheme: 'context' keyEncryption entries are not allowed on module path '${modulePath}' without $publishable.`
+        );
+      }
+      return;
+    }
+
+    const expectedAncestor = buildExpectedAncestorContextWrap(inboundMessage, moduleDefinition, resolvedNode);
+    verifySingleContextWrap(contextEntries, expectedAncestor, modulePath);
+    return;
+  }
+
+  verifyDirectPublishableEncryption(inboundMessage, contextEntries, pathKeyAgreementKeyId);
+}
+
+function verifyDisallowedPublishableFields(
+  inboundMessage: RecordsWriteMessage,
+  reason: string,
+): void {
+  const encryption = inboundMessage.encryption!;
+  if (inboundMessage.descriptor.published === true) {
+    throw new DwnError(
+      DwnErrorCode.ModuleAuthorizationEncryptionPublishNotAllowed,
+      `published: true is not allowed on ${reason}.`
+    );
+  }
+  if (encryption.contextKey !== undefined) {
+    throw new DwnError(
+      DwnErrorCode.ModuleAuthorizationEncryptionContextKeyNotAllowed,
+      `encryption.contextKey is not allowed on ${reason}.`
+    );
+  }
+}
+
+function verifyDirectPublishableEncryption(
+  inboundMessage: RecordsWriteMessage,
+  contextEntries: readonly ContextKeyEncryption[],
+  pathKeyAgreementKeyId: string | undefined,
+): void {
+  const encryption = inboundMessage.encryption!;
+  const modulePath = inboundMessage.descriptor.modulePath;
+  const contextKey = encryption.contextKey;
+  if (contextKey === undefined) {
+    throw new DwnError(
+      DwnErrorCode.ModuleAuthorizationEncryptionContextKeyMissing,
+      `encrypted $publishable: true record at '${modulePath}' is missing encryption.contextKey.`
+    );
+  }
+
+  if (contextKey.sealedPrivateKey.keyId !== pathKeyAgreementKeyId) {
+    throw new DwnError(
+      DwnErrorCode.ModuleAuthorizationEncryptionContextKeySealMismatch,
+      `encryption.contextKey.sealedPrivateKey.keyId '${contextKey.sealedPrivateKey.keyId}' ` +
+      `does not match $keyAgreement keyId '${pathKeyAgreementKeyId}' for module path '${modulePath}'.`
+    );
+  }
+
+  if (inboundMessage.descriptor.published === true) {
+    const publicKeys = encryption.publicKeys;
+    if (publicKeys === undefined || publicKeys.length === 0 || !publicKeys.every((pk): boolean => pk.keyId === contextKey.keyId)) {
+      throw new DwnError(
+        DwnErrorCode.ModuleAuthorizationEncryptionPublicKeysMissing,
+        `published: true on encrypted $publishable: true path '${modulePath}' requires encryption.publicKeys matching contextKey.keyId.`
+      );
+    }
+  } else if (encryption.publicKeys !== undefined) {
+    throw new DwnError(
+      DwnErrorCode.ModuleAuthorizationEncryptionPublicKeysNotAllowed,
+      `encryption.publicKeys is not allowed when descriptor.published is not true on '${modulePath}'.`
+    );
+  }
+
+  verifySingleContextWrap(contextEntries, {
+    module      : inboundMessage.descriptor.module,
+    contextPath : modulePath,
+    contextId   : inboundMessage.contextId,
+    keyId       : contextKey.keyId,
+  }, modulePath);
+}
+
+function buildExpectedAncestorContextWrap(
+  inboundMessage: RecordsWriteMessage,
+  moduleDefinition: ModuleDefinition,
+  resolvedNode: ResolvedModuleNode,
+): ExpectedContextWrap {
+  const modulePath = inboundMessage.descriptor.modulePath;
+  const ancestorPath = getPublishableAncestorPath(moduleDefinition, modulePath);
+  if (ancestorPath === undefined) {
+    throw new DwnError(
+      DwnErrorCode.ModuleAuthorizationEncryptionContextEntryNotAllowed,
+      `$publishable: 'inherit' module path '${modulePath}' has no publishable ancestor.`
+    );
+  }
+
+  const segments = inboundMessage.contextId.split('/');
+  if (segments.length !== resolvedNode.physicalDepth || segments.includes('')) {
+    if (inboundMessage.descriptor.parentId === undefined && resolvedNode.expectedParent !== undefined) {
+      throw new DwnError(
+        DwnErrorCode.ModuleAuthorizationParentlessIncorrectModulePath,
+        `declared module path '${modulePath}' requires a physical parent.`
+      );
+    }
+    throw new DwnError(
+      DwnErrorCode.ModuleAuthorizationIncorrectContextId,
+      `declared contextId '${inboundMessage.contextId}' does not match expected depth ${resolvedNode.physicalDepth}.`
+    );
+  }
+
+  const ancestorDepth = ancestorPath.split('/').length;
+  return {
+    module      : inboundMessage.descriptor.module,
+    contextPath : ancestorPath,
+    contextId   : segments.slice(0, ancestorDepth).join('/'),
+  };
+}
+
+function verifySingleContextWrap(
+  contextEntries: readonly ContextKeyEncryption[],
+  expected: ExpectedContextWrap,
+  modulePath: string,
+): void {
+  if (contextEntries.length === 0) {
+    throw new DwnError(
+      DwnErrorCode.ModuleAuthorizationEncryptionContextEntryMissing,
+      `missing required derivationScheme: 'context' keyEncryption entry for ` +
+      `(${expected.module}, ${expected.contextPath}, ${expected.contextId}) on module path '${modulePath}'.`
+    );
+  }
+
+  if (contextEntries.length > 1) {
+    throw new DwnError(
+      DwnErrorCode.ModuleAuthorizationEncryptionContextEntryNotAllowed,
+      `expected exactly one derivationScheme: 'context' keyEncryption entry on module path '${modulePath}'.`
+    );
+  }
+
+  const [entry] = contextEntries;
+  if (
+    entry.module !== expected.module ||
+    entry.contextPath !== expected.contextPath ||
+    entry.contextId !== expected.contextId
+  ) {
+    throw new DwnError(
+      DwnErrorCode.ModuleAuthorizationEncryptionContextEntryNotAllowed,
+      `unexpected derivationScheme: 'context' keyEncryption entry for ` +
+      `(${entry.module}, ${entry.contextPath}, ${entry.contextId}) on module path '${modulePath}'.`
+    );
+  }
+
+  if (expected.keyId !== undefined && entry.keyId !== expected.keyId) {
+    throw new DwnError(
+      DwnErrorCode.ModuleAuthorizationEncryptionContextKeyMismatch,
+      `context keyEncryption entry for '${modulePath}' (${entry.contextId}) has keyId '${entry.keyId}' ` +
+      `which does not match encryption.contextKey.keyId '${expected.keyId}'.`
+    );
+  }
+}
+
+/**
+ * Live-ancestry `keyId` binding check for the single `$publishable: true` ancestor of a
+ * `$publishable: 'inherit'` record.
+ *
+ * Runs strictly AFTER `verifyModulePathAndContextId` during live admission (`validateReferentialIntegrity`)
+ * and NEVER during stored-initial-write config repair (`validateStoredInitialWrite`).
+ * Reads the ancestor's retained `initialWrite` directly via `fetchInitialWrite` so admission works
+ * identically when the ancestor is a dataless `204` ancestry stub or soft-deleted (`prune: false`).
+ */
+export async function verifyPublishableAncestorKeyBindingIfNeeded(
+  tenant: string,
+  inboundMessage: RecordsWriteMessage,
+  moduleDefinition: ModuleDefinition,
+  resolvedNode: ResolvedModuleNode,
+  moduleType: ModuleType,
+  validationStateReader: ValidationStateReader,
+): Promise<void> {
+  if (moduleType.encryptionRequired !== true || resolvedNode.ruleSet.$publishable !== 'inherit') {
+    return;
+  }
+
+  const ancestorPath = getPublishableAncestorPath(moduleDefinition, inboundMessage.descriptor.modulePath);
+  if (ancestorPath === undefined) {
+    return;
+  }
+
+  const ancestorDepth = ancestorPath.split('/').length;
+  const segments = inboundMessage.contextId.split('/');
+  const ancestorRecordId = segments[ancestorDepth - 1];
+  const ancestorContextId = segments.slice(0, ancestorDepth).join('/');
+
+  const ancestorInitialWrite = await validationStateReader.fetchInitialWrite(tenant, ancestorRecordId);
+  if (ancestorInitialWrite === undefined) {
+    throw new DwnError(
+      DwnErrorCode.ModuleAuthorizationParentNotFoundConstructingRecordChain,
+      `no publishable ancestor found with ID ${ancestorRecordId} when verifying context key binding.`
+    );
+  }
+
+  const expectedKeyId = ancestorInitialWrite.encryption?.contextKey?.keyId;
+  const contextEntry = inboundMessage.encryption!.keyEncryption.find(
+    (entry): entry is ContextKeyEncryption => entry.derivationScheme === CONTEXT_DERIVATION_SCHEME
+  );
+
+  if (
+    expectedKeyId === undefined ||
+    ancestorInitialWrite.contextId !== ancestorContextId ||
+    contextEntry?.keyId !== expectedKeyId
+  ) {
+    throw new DwnError(
+      DwnErrorCode.ModuleAuthorizationEncryptionContextKeyMismatch,
+      `context keyEncryption entry for publishable ancestor '${ancestorPath}' (${ancestorContextId}) ` +
+      `has keyId '${contextEntry?.keyId}' which does not match ancestor contextKey.keyId '${expectedKeyId}'.`
+    );
+  }
 }
 
 async function verifyRoleAudienceEncryptionIfNeeded(

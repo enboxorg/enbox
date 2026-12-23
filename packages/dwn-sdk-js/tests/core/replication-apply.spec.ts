@@ -1,10 +1,11 @@
-import type { ModuleDefinition } from '../../src/index.js';
+import type { ModuleDefinition, ValidationStateReader } from '../../src/index.js';
 
 import { describe, expect, it } from 'bun:test';
 
 import { resolveModuleGraph } from '../../src/core/module-graph.js';
 import { TestDataGenerator } from '../utils/test-data-generator.js';
-import { DwnErrorCode, ENCRYPTION_CONTROL_AUDIENCE_PATH, ENCRYPTION_CONTROL_DELIVERY_PATH, EncryptionModule, PermissionsModule, replicationApplyResultFromReply, ROLE_AUDIENCE_DERIVATION_SCHEME } from '../../src/index.js';
+import { DwnErrorCode, ENCRYPTION_CONTROL_AUDIENCE_PATH, ENCRYPTION_CONTROL_DELIVERY_PATH, EncryptionModule, PermissionsModule, ROLE_AUDIENCE_DERIVATION_SCHEME } from '../../src/index.js';
+import { parentRecordPrunedFromReply, replicationApplyResultFromReply } from '../../src/core/replication-apply.js';
 
 function roleDefinition(module: string): ModuleDefinition {
   return {
@@ -98,6 +99,51 @@ describe('replicationApplyResultFromReply', () => {
         detail : `${DwnErrorCode.ModuleAuthorizationParentRecordNotFound}: parent record 'parent-record' was not found`,
       },
     }, { parentRecordPruned: true })).toEqual({ kind: 'Superseded' });
+
+    expect(replicationApplyResultFromReply(message, {
+      status: {
+        code   : 400,
+        detail : `${DwnErrorCode.ModuleAuthorizationParentNotFoundConstructingRecordChain}: ` +
+          'no parent found with ID grandparent-record when constructing record chain.',
+      },
+    }, { parentRecordPruned: true })).toEqual({ kind: 'Superseded' });
+
+    expect(replicationApplyResultFromReply(message, {
+      status: {
+        code   : 400,
+        detail : `${DwnErrorCode.ModuleAuthorizationParentNotFoundConstructingRecordChain}: ` +
+          'no parent found with ID grandparent-record when constructing record chain.',
+      },
+    }, { parentRecordPruned: false })).toEqual({
+      kind    : 'Incomplete',
+      missing : [{ type: 'Ancestor', recordId: 'grandparent-record' }],
+    });
+  });
+
+  it('detects pruned higher ancestors in parentRecordPrunedFromReply for record-chain construction failures', async () => {
+    const module = 'https://example.com/module';
+    const { message } = await TestDataGenerator.generateRecordsWrite({
+      module,
+      modulePath      : 'workspace/page/delta',
+      parentContextId : 'workspace-id/page-id',
+    });
+
+    const chainFailureReply = {
+      status: {
+        detail: `${DwnErrorCode.ModuleAuthorizationParentNotFoundConstructingRecordChain}: ` +
+          `Unexpected error that should never trigger: no parent found with ID workspace-id when constructing record chain.`,
+      },
+    };
+
+    const prunedReader = {
+      isRecordPruned: async (_tenant: string, recordId: string): Promise<boolean> => recordId === 'workspace-id',
+    } as unknown as ValidationStateReader;
+    expect(await parentRecordPrunedFromReply('did:example:alice', message, chainFailureReply, prunedReader)).toBe(true);
+
+    const absentReader = {
+      isRecordPruned: async (): Promise<boolean> => false,
+    } as unknown as ValidationStateReader;
+    expect(await parentRecordPrunedFromReply('did:example:alice', message, chainFailureReply, absentReader)).toBe(false);
   });
 
   it('does not guess ancestor ownership without resolved graph metadata', async () => {

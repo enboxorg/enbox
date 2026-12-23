@@ -6,6 +6,7 @@ import type {
   ModuleDefinition,
   ModuleRuleSet,
   ModulesConfigureDescriptor,
+  ModulesConfigureMessage,
   ResumableTaskStore,
 } from '../../src/index.js';
 import type { GenerateModulesConfigureOutput, GenerateRecordsWriteOutput, Persona } from '../utils/test-data-generator.js';
@@ -2767,6 +2768,88 @@ export function testModulesConfigureHandler(): void {
           expect(recordsReply.status.code).toBe(200);
           expect(recordsReply.entries).toHaveLength(1);
           expect(recordsReply.entries![0].recordId).toBe(note.message.recordId);
+        });
+      });
+
+      describe('$publishable policy immutability', () => {
+        async function buildEncryptedConfig(
+          author: Persona,
+          definition: ModuleDefinition,
+          messageTimestamp: string,
+        ): Promise<ModulesConfigureMessage> {
+          const encrypted = await Modules.deriveAndInjectPublicEncryptionKeys(
+            definition,
+            TestDataGenerator.createModulePathKeyDeriver(author.keyId, author.encryptionKeyPair.privateJwk),
+          );
+          const config = await TestDataGenerator.generateModulesConfigure({
+            author,
+            moduleDefinition: encrypted,
+            messageTimestamp,
+          });
+          return config.message;
+        }
+
+        it('allows adding a brand-new publishable path while rejecting $publishable changes on existing paths', async () => {
+          const alice = await TestDataGenerator.generateDidKeyPersona();
+          const moduleUri = 'https://example.com/modules/notebook-immutable';
+
+          const v1: ModuleDefinition = {
+            module    : moduleUri,
+            published : true,
+            types     : {
+              page        : { dataFormats: ['text/markdown'], encryptionRequired: true },
+              privateNote : { dataFormats: ['text/plain'], encryptionRequired: true },
+            },
+            structure: {
+              page        : { $publishable: true },
+              privateNote : {},
+            },
+          };
+          expect((await dwn.processMessage(alice.did, await buildEncryptedConfig(alice, v1, '2025-05-01T00:00:00.000000Z'))).status.code).toBe(202);
+
+          // Adding brand-new `page/delta` (`$publishable: 'inherit'`) is allowed.
+          const v2: ModuleDefinition = {
+            ...v1,
+            types: {
+              ...v1.types,
+              delta: { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+            },
+            structure: {
+              page        : { $publishable: true, delta: { $publishable: 'inherit' } },
+              privateNote : {},
+            },
+          };
+          expect((await dwn.processMessage(alice.did, await buildEncryptedConfig(alice, v2, '2025-05-02T00:00:00.000000Z'))).status.code).toBe(202);
+
+          // Changing `privateNote` from omitted to `$publishable: true` is rejected.
+          const flipPrivate = await dwn.processMessage(alice.did, await buildEncryptedConfig(alice, {
+            ...v2,
+            structure: {
+              ...v2.structure,
+              privateNote: { $publishable: true },
+            },
+          }, '2025-05-03T00:00:00.000000Z'));
+          expect(flipPrivate.status.code).toBe(400);
+          expect(flipPrivate.status.detail).toContain(DwnErrorCode.ModulesConfigurePublishablePolicyImmutable);
+
+          // Changing `page/delta` from `'inherit'` to omitted is rejected.
+          const flipInherit = await dwn.processMessage(alice.did, await buildEncryptedConfig(alice, {
+            ...v2,
+            structure: {
+              page        : { $publishable: true, delta: {} },
+              privateNote : {},
+            },
+          }, '2025-05-04T00:00:00.000000Z'));
+          expect(flipInherit.status.code).toBe(400);
+          expect(flipInherit.status.detail).toContain(DwnErrorCode.ModulesConfigurePublishablePolicyImmutable);
+
+          // Conflicting historical import is also rejected against active policy.
+          const conflictingHistorical = await dwn.processMessage(alice.did, await buildEncryptedConfig(alice, {
+            ...v1,
+            structure: { page: {}, privateNote: {} },
+          }, '2025-04-01T00:00:00.000000Z'));
+          expect(conflictingHistorical.status.code).toBe(400);
+          expect(conflictingHistorical.status.detail).toContain(DwnErrorCode.ModulesConfigurePublishablePolicyImmutable);
         });
       });
     });

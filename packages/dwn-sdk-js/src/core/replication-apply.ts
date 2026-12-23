@@ -117,9 +117,12 @@ export function replicationApplyResultFromReply(
     return { kind: 'Deferred', reason: 'resolver-unavailable' };
   }
 
+  const errorCode = getDwnErrorCode(detail);
   if (
-    context.parentRecordPruned === true
-    && getDwnErrorCode(detail) === DwnErrorCode.ModuleAuthorizationParentRecordNotFound
+    context.parentRecordPruned === true && (
+      errorCode === DwnErrorCode.ModuleAuthorizationParentRecordNotFound ||
+      errorCode === DwnErrorCode.ModuleAuthorizationParentNotFoundConstructingRecordChain
+    )
   ) {
     return { kind: 'Superseded' };
   }
@@ -244,8 +247,8 @@ function toRefList(ref: DependencyRef | undefined): DependencyRef[] {
 }
 
 /**
- * Whether a parent-missing reply is terminal because the referenced parent record is pruned
- * locally. Returns `false` for any other reply. The receiver calls this so it can classify a
+ * Whether a parent- or ancestor-missing reply is terminal because a referenced ancestor record is
+ * pruned locally. Returns `false` for any other reply. The receiver calls this so it can classify a
  * generic on-wire missing-parent error as terminal without the error code itself revealing that a
  * tombstone exists.
  */
@@ -257,19 +260,24 @@ export async function parentRecordPrunedFromReply(
 ): Promise<boolean> {
   const detail = reply.status.detail ?? '';
   const errorCode = getDwnErrorCode(detail);
-  if (errorCode !== DwnErrorCode.ModuleAuthorizationParentRecordNotFound) {
+
+  let namedRecordId: string | undefined;
+  if (errorCode === DwnErrorCode.ModuleAuthorizationParentRecordNotFound) {
+    namedRecordId = parentRecordIdFromMessage(message, detail);
+  } else if (errorCode === DwnErrorCode.ModuleAuthorizationParentNotFoundConstructingRecordChain) {
+    namedRecordId = ancestorRecordIdFromDetail(detail);
+  } else {
     return false;
   }
 
-  const parentId = parentRecordIdFromMessage(message, detail);
-  if (parentId === undefined) {
+  if (namedRecordId === undefined) {
     return false;
   }
 
   const contextId = (message as { contextId?: unknown }).contextId;
   const ancestorRecordIds = typeof contextId === 'string'
-    ? contextId.split('/').slice(0, -1)
-    : [parentId];
+    ? [...new Set([...contextId.split('/').slice(0, -1), namedRecordId])]
+    : [namedRecordId];
   for (const ancestorRecordId of ancestorRecordIds) {
     if (await validationStateReader.isRecordPruned(tenant, ancestorRecordId)) {
       return true;

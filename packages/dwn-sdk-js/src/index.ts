@@ -121,6 +121,7 @@ export {
   Modules,
   authoredModuleDefinitionsEqual,
   enforcedModuleDefinitionsEqual,
+  getPublishableAncestorPath,
   getRecordsWriteRoleIdentity,
   getRoleAudienceContextId,
   getRoleContextPrefix,

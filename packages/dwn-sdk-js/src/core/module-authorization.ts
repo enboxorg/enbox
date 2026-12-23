@@ -26,6 +26,7 @@ import {
   verifyImmutability,
   verifyModulePathAndContextId,
   verifyModulePathEncryptionIfNeeded,
+  verifyPublishableAncestorKeyBindingIfNeeded,
   verifySizeLimit,
   verifySquashEligibility,
   verifyTagsIfNeeded,
@@ -63,6 +64,9 @@ export class ModuleAuthorization {
       tenant, incomingMessage.message, moduleDefinition, resolvedNode, moduleType, validationStateReader,
     );
     await verifyModulePathAndContextId(tenant, incomingMessage, validationStateReader, resolvedNode);
+    await verifyPublishableAncestorKeyBindingIfNeeded(
+      tenant, incomingMessage.message, moduleDefinition, resolvedNode, moduleType, validationStateReader,
+    );
 
     // Validate as a role record if the incoming message is writing a role record
     await verifyAsRoleRecordIfNeeded(
@@ -358,7 +362,7 @@ export class ModuleAuthorization {
     ruleSet: ModuleRuleSet,
     graph: ResolvedModuleGraph,
   ): void {
-    if (ModuleAuthorization.isStoredInitialWriteDirectlyAuthorized(tenant, incomingMessage)) {
+    if (ModuleAuthorization.isStoredInitialWriteDirectlyAuthorized(tenant, incomingMessage, ruleSet)) {
       return;
     }
 
@@ -432,7 +436,15 @@ export class ModuleAuthorization {
     return rule.who === ModuleActor.Anyone || rule.who === ModuleActor.Author || rule.who === ModuleActor.Recipient;
   }
 
-  private static isStoredInitialWriteDirectlyAuthorized(tenant: string, incomingMessage: RecordsWrite): boolean {
+  private static isStoredInitialWriteDirectlyAuthorized(
+    tenant: string,
+    incomingMessage: RecordsWrite,
+    ruleSet: ModuleRuleSet,
+  ): boolean {
+    if (ruleSet.$publishable === true) {
+      return incomingMessage.author === tenant;
+    }
+
     return incomingMessage.owner !== undefined ||
       incomingMessage.author === tenant ||
       incomingMessage.isSignedByAuthorDelegate ||
