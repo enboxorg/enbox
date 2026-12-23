@@ -259,47 +259,12 @@ type DwnApiCreateDwnParams = Omit<Partial<DwnConfig>, 'eventLog' | 'messageStore
  * the role-path child). Throws with a clear message on any violation.
  */
 async function assertX25519RolePublicKey(jwk: PublicKeyJwk): Promise<void> {
-  const { kty, crv, x, d } = jwk as { kty?: string; crv?: string; x?: string; d?: string };
-  if (kty !== 'OKP' || crv !== 'X25519') {
-    throw new Error(
-      `AgentDwnApi: recipientRolePublicKey must be an X25519 OKP public key (got kty='${kty}', ` +
-      `crv='${crv}'). The role-path key is a hardened X25519 derivation of the recipient's ` +
-      `encryption root and must not be an Ed25519 or otherwise non-X25519 key.`,
-    );
-  }
-  if (d !== undefined) {
-    throw new Error(
-      'AgentDwnApi: recipientRolePublicKey must be a PUBLIC key, but a private key (\'d\') was provided.',
-    );
-  }
-  let publicKeyBytes: Uint8Array | undefined;
   try {
-    publicKeyBytes = Convert.base64Url(x ?? '').toUint8Array();
-  } catch { /* reported as invalid below */ }
-  if (publicKeyBytes?.length !== 32) {
-    const detail = publicKeyBytes === undefined ? 'invalid base64url' : `${publicKeyBytes.length} bytes`;
-    throw new Error(
-      'AgentDwnApi: recipientRolePublicKey must have a 32-byte base64url \'x\' (X25519 public key); ' +
-      `got ${detail}.`,
-    );
-  }
-  if (Convert.uint8Array(publicKeyBytes).toBase64Url() !== x) {
-    throw new Error(
-      'AgentDwnApi: recipientRolePublicKey \'x\' is not canonical base64url; re-encode the 32-byte ' +
-      'X25519 public key without padding so its key id matches what the recipient derives.',
-    );
-  }
-  try {
-    // A low-order point (e.g. the all-zero key) produces a degenerate shared secret;
-    // the X25519 agreement rejects it here, so we never wrap a delivery to a key the
-    // recipient cannot decrypt.
-    const ephemeral = await X25519.generateKey();
-    await X25519.sharedSecret({ privateKeyA: ephemeral, publicKeyB: jwk });
+    await X25519.validatePublicKey({ key: jwk });
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(
-      'AgentDwnApi: recipientRolePublicKey failed X25519 key agreement (e.g. a low-order point) and ' +
-      `cannot wrap a delivery: ${detail}`,
+      `AgentDwnApi: recipientRolePublicKey is invalid (${detail}).`,
       { cause: error },
     );
   }
