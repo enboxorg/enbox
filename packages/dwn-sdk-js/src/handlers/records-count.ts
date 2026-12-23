@@ -9,12 +9,18 @@ import { Message } from '../core/message.js';
 import { messageReplyFromError } from '../core/message-reply.js';
 import { Records } from '../utils/records.js';
 import { RecordsCount } from '../interfaces/records-count.js';
-import { authorizeRecordsCollection, buildRecordsSnapshotFilters } from './records-collection.js';
+import {
+  authorizeRecordsCollection,
+  buildRecordsSnapshotFilters,
+  countPublicAudienceRecords,
+  resolvePublicAudienceCollectionPage,
+} from './records-collection.js';
 import {
   countRecordsWithRecordLimitOccupancy,
   queryRecordsWithRecordLimitOccupancy,
   resolveRecordLimitOccupancy,
 } from '../utils/record-limit-occupancy.js';
+import { isPublicAudiencePageEligible, opaquePublicAudienceNotFoundReply } from '../core/public-audience.js';
 
 export class RecordsCountHandler implements MethodHandler {
 
@@ -29,6 +35,10 @@ export class RecordsCountHandler implements MethodHandler {
       recordsCount = await RecordsCount.parse(message);
     } catch (error) {
       return messageReplyFromError(error, 400);
+    }
+
+    if (message.descriptor.publicAudience === true) {
+      return this.handlePublicAudienceCount(tenant, recordsCount);
     }
 
     const requester = Message.getRequester(recordsCount.message);
@@ -54,6 +64,33 @@ export class RecordsCountHandler implements MethodHandler {
     const count = recordsCount.author === tenant && requester === tenant
       ? await this.countProjectedRecords(tenant, filters, recordLimit)
       : await this.countProjectedRecordsForRequester(tenant, recordsCount, requester, filters, recordLimit);
+
+    return {
+      status: { code: 200, detail: 'OK' },
+      count,
+    };
+  }
+
+  private async handlePublicAudienceCount(
+    tenant: string,
+    recordsCount: RecordsCount,
+  ): Promise<RecordsCountReply> {
+    const resolution = await resolvePublicAudienceCollectionPage(tenant, recordsCount, this.deps);
+    if ('errorReply' in resolution) {
+      return resolution.errorReply;
+    }
+    const { resolvedPage } = resolution;
+
+    const count = await countPublicAudienceRecords({
+      deps    : this.deps,
+      request : recordsCount,
+      resolvedPage,
+      tenant,
+    });
+
+    if (!await isPublicAudiencePageEligible(tenant, resolvedPage, this.deps.validationStateReader)) {
+      return opaquePublicAudienceNotFoundReply();
+    }
 
     return {
       status: { code: 200, detail: 'OK' },

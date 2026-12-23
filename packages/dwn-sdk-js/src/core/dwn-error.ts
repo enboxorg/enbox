@@ -277,6 +277,8 @@ export enum DwnErrorCode {
   RecordsOwnerDelegatedGrantCidMismatch = 'RecordsOwnerDelegatedGrantCidMismatch',
   RecordsOwnerDelegatedGrantGrantedToAndOwnerSignatureMismatch = 'RecordsOwnerDelegatedGrantGrantedToAndOwnerSignatureMismatch',
   RecordsOwnerDelegatedGrantNotADelegatedGrant = 'RecordsOwnerDelegatedGrantNotADelegatedGrant',
+  RecordsPublicAudienceFilterInvalid = 'RecordsPublicAudienceFilterInvalid',
+  RecordsPublicAudienceRequestMustBeAnonymous = 'RecordsPublicAudienceRequestMustBeAnonymous',
   RecordsQueryFilterMissingRequiredProperties = 'RecordsQueryFilterMissingRequiredProperties',
   RecordsQueryNestedModulePathContextIdInvalid = 'RecordsQueryNestedModulePathContextIdInvalid',
 

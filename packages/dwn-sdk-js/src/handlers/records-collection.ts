@@ -1,8 +1,10 @@
+import type { GenericMessageReply } from '../types/message-types.js';
 import type { HandlerDependencies } from '../types/method-handler.js';
 import type { RecordsCount } from '../interfaces/records-count.js';
 import type { RecordsQuery } from '../interfaces/records-query.js';
 import type { RecordsSubscribe } from '../interfaces/records-subscribe.js';
 import type { ResolvedModuleRole } from '../core/module-authorization-action.js';
+import type { ResolvedPublicAudiencePage } from '../core/public-audience.js';
 import type { Filter, PaginationCursor } from '../types/query-types.js';
 import type { RecordsFilter, RecordsQueryReplyEntry } from '../types/records-types.js';
 
@@ -10,11 +12,23 @@ import { authenticate } from '../core/auth.js';
 import { DateSort } from '../types/records-types.js';
 import { EncryptionControl } from '../core/encryption-control.js';
 import { Message } from '../core/message.js';
+import { messageReplyFromError } from '../core/message-reply.js';
 import { ModuleAuthorization } from '../core/module-authorization.js';
 import { Records } from '../utils/records.js';
 import { RecordsGrantAuthorization } from '../core/records-grant-authorization.js';
+import {
+  buildPublicAudienceChildFilter,
+  matchesPublicAudienceMember,
+  opaquePublicAudienceNotFoundReply,
+  resolvePublicAudiencePage,
+} from '../core/public-audience.js';
+import {
+  countRecordsWithRecordLimitOccupancy,
+  queryRecordsWithRecordLimitOccupancy,
+  resolveRecordLimitOccupancy,
+} from '../utils/record-limit-occupancy.js';
+import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
-import { queryRecordsWithRecordLimitOccupancy, resolveRecordLimitOccupancy } from '../utils/record-limit-occupancy.js';
 
 type RecordsCollectionRequest = RecordsCount | RecordsQuery | RecordsSubscribe;
 
@@ -189,6 +203,105 @@ export async function queryVisibleRecordsPage(input: {
   } while (visibleMessages.length < pagination.limit && cursor !== undefined);
 
   return { messages: visibleMessages, cursor: nextCursor };
+}
+
+/**
+ * Resolves the governing `$publicAudience` root page for an anonymous collection request,
+ * mapping static/context filter mismatches to `400` and all unauthorized/unavailable page
+ * states to an opaque `404`.
+ */
+export async function resolvePublicAudienceCollectionPage(
+  tenant: string,
+  request: RecordsCollectionRequest,
+  deps: HandlerDependencies,
+): Promise<{ resolvedPage: ResolvedPublicAudiencePage } | { errorReply: GenericMessageReply }> {
+  try {
+    const resolvedPage = await resolvePublicAudiencePage({
+      message               : request.message,
+      tenant,
+      validationStateReader : deps.validationStateReader,
+    });
+    if (resolvedPage === undefined) {
+      return { errorReply: opaquePublicAudienceNotFoundReply() };
+    }
+    return { resolvedPage };
+  } catch (error) {
+    if (error instanceof DwnError && error.code === DwnErrorCode.RecordsPublicAudienceFilterInvalid) {
+      return { errorReply: messageReplyFromError(error, 400) };
+    }
+    throw error;
+  }
+}
+
+/**
+ * Queries one page of listed direct children under an authorized `$publicAudience` root page,
+ * applying the exact child scope, `$recordLimit` occupancy, sorting, and pagination without
+ * injecting direct `published: true` selection.
+ */
+export async function queryPublicAudienceRecordsPage(input: {
+  deps: HandlerDependencies;
+  request: RecordsQuery | RecordsSubscribe;
+  resolvedPage: ResolvedPublicAudiencePage;
+  tenant: string;
+}): Promise<{ messages: RecordsQueryReplyEntry[]; cursor?: PaginationCursor }> {
+  const { deps, request, resolvedPage, tenant } = input;
+  const { dateSort, filter, messageTimestamp, pagination } = request.message.descriptor;
+  const childFilter = buildPublicAudienceChildFilter({
+    dateSort,
+    filter,
+    purpose: 'snapshot',
+    resolvedPage,
+  });
+  const recordLimit = await resolveRecordLimitOccupancy({
+    validationStateReader : deps.validationStateReader,
+    tenant,
+    recordsFilter         : { ...filter, contextId: filter.contextId ?? resolvedPage.pageContextId },
+    messageTimestamp,
+  });
+  const messageSort = Records.convertDateSort(dateSort ?? DateSort.CreatedAscending);
+  const result = await queryRecordsWithRecordLimitOccupancy({
+    messageStore : deps.messageStore,
+    tenant,
+    filters      : [childFilter],
+    recordLimit,
+    messageSort,
+    pagination,
+  });
+  return {
+    messages : result.messages.filter((message): boolean => matchesPublicAudienceMember(message, resolvedPage)),
+    cursor   : result.cursor,
+  };
+}
+
+/**
+ * Counts listed direct children under an authorized `$publicAudience` root page,
+ * applying the exact child scope and `$recordLimit` occupancy without injecting `published: true`.
+ */
+export async function countPublicAudienceRecords(input: {
+  deps: HandlerDependencies;
+  request: RecordsCount;
+  resolvedPage: ResolvedPublicAudiencePage;
+  tenant: string;
+}): Promise<number> {
+  const { deps, request, resolvedPage, tenant } = input;
+  const { filter, messageTimestamp } = request.message.descriptor;
+  const childFilter = buildPublicAudienceChildFilter({
+    filter,
+    purpose: 'snapshot',
+    resolvedPage,
+  });
+  const recordLimit = await resolveRecordLimitOccupancy({
+    validationStateReader : deps.validationStateReader,
+    tenant,
+    recordsFilter         : { ...filter, contextId: filter.contextId ?? resolvedPage.pageContextId },
+    messageTimestamp,
+  });
+  return countRecordsWithRecordLimitOccupancy({
+    messageStore : deps.messageStore,
+    tenant,
+    filters      : [childFilter],
+    recordLimit,
+  });
 }
 
 /**

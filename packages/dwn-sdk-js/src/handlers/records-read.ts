@@ -1,4 +1,5 @@
 import type { ResolvedModuleRole } from '../core/module-authorization-action.js';
+import type { ResolvedPublicAudiencePage } from '../core/public-audience.js';
 import type { Filter, PaginationCursor } from '../types/query-types.js';
 import type { HandlerDependencies, MethodHandler } from '../types/method-handler.js';
 import type { RecordsDeleteMessage, RecordsQueryReplyEntry, RecordsReadMessage, RecordsReadReply } from '../types/records-types.js';
@@ -17,6 +18,13 @@ import { RecordsGrantAuthorization } from '../core/records-grant-authorization.j
 import { RecordsRead } from '../interfaces/records-read.js';
 import { RecordsReadReplicationSupport } from '../core/records-read-replication-support.js';
 import { RecordsWrite } from '../interfaces/records-write.js';
+import {
+  buildPublicAudienceChildFilter,
+  isPublicAudiencePageEligible,
+  matchesPublicAudienceMember,
+  opaquePublicAudienceNotFoundReply,
+  resolvePublicAudiencePage,
+} from '../core/public-audience.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
 
@@ -71,6 +79,10 @@ export class RecordsReadHandler implements MethodHandler {
       recordsRead = await RecordsRead.parse(message);
     } catch (e) {
       return messageReplyFromError(e, 400);
+    }
+
+    if (message.descriptor.publicAudience === true) {
+      return this.handlePublicAudienceRead(tenant, recordsRead);
     }
 
     // authentication
@@ -195,6 +207,69 @@ export class RecordsReadHandler implements MethodHandler {
     }
 
     return this.buildActiveRecordReply(tenant, recordsRead, candidate, resolvedRole);
+  }
+
+  /**
+   * Serves an anonymous `publicAudience: true` point read scoped to a single live, directly
+   * published `$publicAudience` root page. Returns an opaque `404` whenever the page or member
+   * is unavailable, deleted, withdrawn, or mismatched.
+   */
+  private async handlePublicAudienceRead(
+    tenant: string,
+    recordsRead: RecordsRead,
+  ): Promise<RecordsReadReply> {
+    let resolvedPage: ResolvedPublicAudiencePage | undefined;
+    try {
+      resolvedPage = await resolvePublicAudiencePage({
+        message               : recordsRead.message,
+        tenant,
+        validationStateReader : this.deps.validationStateReader,
+      });
+    } catch (error) {
+      if (error instanceof DwnError && error.code === DwnErrorCode.RecordsPublicAudienceFilterInvalid) {
+        return messageReplyFromError(error, 400);
+      }
+      throw error;
+    }
+
+    if (resolvedPage === undefined) {
+      return opaquePublicAudienceNotFoundReply();
+    }
+
+    const childQuery = buildPublicAudienceChildFilter({
+      dateSort : recordsRead.message.descriptor.dateSort,
+      filter   : recordsRead.message.descriptor.filter,
+      purpose  : 'snapshot',
+      resolvedPage,
+    });
+    const { messages } = await this.deps.messageStore.query(tenant, [childQuery], undefined, { limit: 1 });
+    const candidate = messages[0] as RecordsQueryReplyEntry | undefined;
+    if (
+      candidate === undefined ||
+      !Records.isRecordsWrite(candidate) ||
+      !matchesPublicAudienceMember(candidate, resolvedPage)
+    ) {
+      return opaquePublicAudienceNotFoundReply();
+    }
+
+    if (!await isRecordLimitOccupant({
+      messageStore          : this.deps.messageStore,
+      validationStateReader : this.deps.validationStateReader,
+      tenant,
+      message               : candidate,
+      messageTimestamp      : recordsRead.message.descriptor.messageTimestamp,
+    })) {
+      return opaquePublicAudienceNotFoundReply();
+    }
+
+    const reply = await this.buildActiveRecordReply(tenant, recordsRead, candidate, undefined);
+
+    if (!await isPublicAudiencePageEligible(tenant, resolvedPage, this.deps.validationStateReader)) {
+      await reply.entry?.data?.cancel().catch((): void => {});
+      return opaquePublicAudienceNotFoundReply();
+    }
+
+    return reply;
   }
 
   private async buildActiveRecordReply(

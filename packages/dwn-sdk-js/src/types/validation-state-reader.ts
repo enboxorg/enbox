@@ -2,7 +2,7 @@ import type { GenericMessage } from './message-types.js';
 import type { ModuleDefinition } from './modules-types.js';
 import type { PermissionGrant } from '../modules/permission-grant.js';
 import type { RecordsWrite } from '../interfaces/records-write.js';
-import type { RecordsWriteMessage } from './records-types.js';
+import type { RecordsDeleteMessage, RecordsWriteMessage } from './records-types.js';
 
 /**
  * The single narrow surface through which validation logic reads state.
@@ -107,6 +107,13 @@ export interface ValidationStateReader {
    * Grant activity checks compare the oldest revocation timestamp to the incoming message timestamp.
    */
   fetchOldestGrantRevocation(tenant: string, permissionGrantId: string): Promise<GenericMessage | undefined>;
+
+  /**
+   * Fetches the latest base state (`RecordsWrite` or `RecordsDelete`) for the given record ID,
+   * or `undefined` when no latest base state exists (e.g., record absent or only a dataless
+   * non-latest initial stub is stored).
+   */
+  fetchLatestRecordState(tenant: string, recordId: string): Promise<RecordsWriteMessage | RecordsDeleteMessage | undefined>;
 
   /**
    * Fetches the newest `RecordsWrite` associated with a record, used to authorize `Messages.Read`

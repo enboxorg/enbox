@@ -40,6 +40,9 @@
         },
         "permissionGrantId": {
           "type": "string"
+        },
+        "publicAudience": {
+          "const": true
         }
       }
     }

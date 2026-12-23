@@ -106,6 +106,7 @@ export type RecordsCountDescriptor = {
   messageTimestamp: string;
   filter: RecordsFilter;
   permissionGrantId?: string;
+  publicAudience?: true;
 };
 
 export type RecordsCountMessage = GenericMessage & {
@@ -122,6 +123,7 @@ export type RecordsQueryDescriptor = {
   messageTimestamp: string;
   filter: RecordsFilter;
   permissionGrantId?: string;
+  publicAudience?: true;
   dateSort?: DateSort;
   pagination?: Pagination;
 };
@@ -132,6 +134,7 @@ export type RecordsSubscribeDescriptor = {
   messageTimestamp: string;
   filter: RecordsFilter;
   permissionGrantId?: string;
+  publicAudience?: true;
   dateSort?: DateSort;
   pagination?: Pagination;
   /**
@@ -278,6 +281,7 @@ export type RecordsReadDescriptor = {
   permissionGrantId?: string;
   /** @internal Requests a bounded role-replication dependency closure. */
   includeReplicationSupport?: boolean;
+  publicAudience?: true;
   dateSort?: DateSort;
 };
 
