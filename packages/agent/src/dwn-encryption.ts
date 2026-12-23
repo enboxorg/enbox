@@ -1,3 +1,4 @@
+import type { DidResolver } from '@enbox/dids';
 import type {
   DataEncodedRecordsWriteMessage,
   DerivedPrivateJwk,
@@ -29,7 +30,6 @@ import type {
   ProcessDwnRequest,
 } from './types/dwn.js';
 
-import { logger } from '@enbox/common';
 import {
   assertWrappedGrantKeyEnvelope,
   authenticate,
@@ -66,6 +66,7 @@ import {
   Time,
   WRAPPED_GRANT_KEY_FORMAT,
 } from '@enbox/dwn-sdk-js';
+import { canonicalJsonStringify, logger } from '@enbox/common';
 import { Ed25519, isX25519PublicJwk, X25519 } from '@enbox/crypto';
 
 import type { RemoteReadOutcome } from './dwn-read-through.js';
@@ -1345,12 +1346,38 @@ export async function unsealPublicAudiencePrivateKey(params: {
 }
 
 /**
+ * Cryptographically verified context for an active, directly published
+ * `$publicAudience` root page. Held once per open reader view and passed into
+ * scoped `publicAudience: true` anonymous reads, queries, counts, and subscriptions.
+ */
+export type VerifiedPublicAudienceContext = {
+  /** Target tenant DID that owns the published page. */
+  tenantDid: string;
+  /** Canonical declaring module URI. */
+  module: string;
+  /** Declaring root module path (e.g. `'notebook/page'`). */
+  rootPath: string;
+  /** Stable `recordId` of the published root page. */
+  rootRecordId: string;
+  /** Full `contextId` of the published root page. */
+  rootContextId: string;
+  /** Thumbprint (`keyId`) of the page's `encryption.publicAudience` public key. */
+  keyId: string;
+  /** Verified 32-byte X25519 private key disclosed on the published page. */
+  audiencePrivateKeyBytes: Uint8Array;
+  /** The verified latest published root `RecordsWriteMessage`. */
+  recordsWrite: RecordsWriteMessage;
+  /** Optional list of declared direct child module paths permitted under this page. */
+  allowedMemberPaths?: readonly string[];
+};
+
+/**
  * Authenticates a retained or fetched `$publicAudience` root `RecordsWrite` and verifies tenant
  * authorship (direct tenant or valid embedded `authorDelegatedGrant`), exact module/path/recordId/contextId,
  * and a valid `encryption.publicAudience` bundle.
  */
 export async function verifyAuthenticatedPublicAudienceRootRecord(params: {
-  didResolver: EnboxPlatformAgent['did'];
+  didResolver: DidResolver;
   tenantDid: string;
   expectedModule: string;
   expectedRootPath: string;
@@ -1477,6 +1504,114 @@ async function verifyEmbeddedAuthorDelegatedGrant(params: {
       `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' violates its authorDelegatedGrant publication condition.`
     );
   }
+}
+
+/**
+ * Authenticates a directly published `$publicAudience` root `RecordsWrite` for anonymous readers.
+ *
+ * Reuses {@link verifyAuthenticatedPublicAudienceRootRecord} (including embedded
+ * `authorDelegatedGrant` verification and publication condition checks), enforces
+ * `descriptor.published === true`, validates `disclosedCek` and `disclosedAudienceKey`,
+ * checks that `disclosedAudienceKey` derives `publicAudience.publicKeyJwk` and `keyId`,
+ * and — when `initialWrite` is supplied — verifies that its `publicAudience` bundle matches.
+ */
+export async function verifyPublishedPublicAudienceRoot(params: {
+  recordsWrite: RecordsWriteMessage;
+  tenantDid: string;
+  expectedModule: string;
+  expectedRootPath: string;
+  expectedRecordId: string;
+  didResolver: DidResolver;
+  initialWrite?: RecordsWriteMessage;
+  allowedMemberPaths?: readonly string[];
+}): Promise<VerifiedPublicAudienceContext> {
+  const {
+    allowedMemberPaths,
+    didResolver,
+    expectedModule,
+    expectedRecordId,
+    expectedRootPath,
+    initialWrite,
+    recordsWrite,
+    tenantDid,
+  } = params;
+
+  const rootPathSegments = expectedRootPath.split('/');
+  const contextSegments = typeof recordsWrite.contextId === 'string'
+    ? recordsWrite.contextId.split('/')
+    : [];
+  const expectedParentId = rootPathSegments.length > 1
+    ? contextSegments.at(-2)
+    : undefined;
+  if (
+    contextSegments.length !== rootPathSegments.length ||
+    contextSegments.some((segment): boolean => segment.length === 0) ||
+    contextSegments.at(-1) !== expectedRecordId ||
+    recordsWrite.descriptor.parentId !== expectedParentId
+  ) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' has invalid contextId ` +
+      `'${recordsWrite.contextId}' or parentId '${recordsWrite.descriptor.parentId ?? ''}' for path '${expectedRootPath}'.`
+    );
+  }
+
+  const publicAudience = await verifyAuthenticatedPublicAudienceRootRecord({
+    didResolver,
+    expectedContextId : recordsWrite.contextId,
+    expectedModule,
+    expectedRecordId,
+    expectedRootPath,
+    message           : recordsWrite,
+    tenantDid,
+  });
+
+  if (recordsWrite.descriptor.published !== true) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' is not published.`
+    );
+  }
+
+  if (initialWrite !== undefined) {
+    const initialBundle = await verifyAuthenticatedPublicAudienceRootRecord({
+      didResolver,
+      expectedContextId : recordsWrite.contextId,
+      expectedModule,
+      expectedRecordId,
+      expectedRootPath,
+      message           : initialWrite,
+      tenantDid,
+    });
+    if (!await RecordsWrite.isInitialWrite(initialWrite)) {
+      throw new Error(
+        `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' attached initialWrite is not an initial write.`
+      );
+    }
+    if (canonicalJsonStringify(initialBundle) !== canonicalJsonStringify(publicAudience)) {
+      throw new Error(
+        `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' bundle does not match its retained initial write.`
+      );
+    }
+  }
+
+  // `verifyAuthenticatedPublicAudienceRootRecord` ran `RecordsWrite.parse`, which
+  // enforces both `disclosedCek` and `disclosedAudienceKey` whenever `published === true`
+  // and `publicAudience` is present. Decode both explicitly and verify the private key
+  // against the bundle's `publicKeyJwk` and `keyId`.
+  Records.getDisclosedCekBytes(recordsWrite);
+  const audiencePrivateKeyBytes = Records.getDisclosedAudienceKeyBytes(recordsWrite)!;
+  await verifyPublicAudiencePrivateKeyBytes(audiencePrivateKeyBytes, publicAudience);
+
+  return {
+    ...(allowedMemberPaths === undefined ? {} : { allowedMemberPaths: [...allowedMemberPaths] }),
+    audiencePrivateKeyBytes,
+    keyId         : publicAudience.keyId,
+    module        : recordsWrite.descriptor.module,
+    recordsWrite,
+    rootContextId : recordsWrite.contextId,
+    rootPath      : recordsWrite.descriptor.modulePath,
+    rootRecordId  : recordsWrite.recordId,
+    tenantDid,
+  };
 }
 
 /**
@@ -1688,6 +1823,19 @@ export async function decryptPublicRecordData(
   dataStream: ReadableStream<Uint8Array>,
 ): Promise<ReadableStream<Uint8Array>> {
   return Records.decryptPublic(recordsWrite, dataStream);
+}
+
+/**
+ * Decrypts a `$publicAudience` member record using the verified parent page's
+ * disclosed 32-byte X25519 audience private key.
+ * Buffers and verifies `dataCid` and `dataSize` before releasing plaintext.
+ */
+export async function decryptPublicAudienceRecordData(
+  recordsWrite: RecordsWriteMessage,
+  dataStream: ReadableStream<Uint8Array>,
+  audiencePrivateKeyBytes: Uint8Array,
+): Promise<ReadableStream<Uint8Array>> {
+  return Records.decryptWithPublicAudience(recordsWrite, dataStream, audiencePrivateKeyBytes);
 }
 
 /**

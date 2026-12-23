@@ -198,13 +198,19 @@ publication is withdrawn, the server cancels the underlying stream and returns
 `404`; it never serves raw ciphertext under a plaintext `Content-Type`.
 
 **Trusted-gateway vs verifying-RPC boundary:** HTTP `GET` routes operate as a
-trusted gateway that streams decrypted plaintext immediately and aborts the
-stream on truncated or oversized reads. JSON-RPC `POST /` and WebSocket
-`RecordsRead`, `RecordsQuery`, `RecordsCount`, and `RecordsSubscribe` remain
-strictly unchanged — they return the signed `RecordsWrite` carrying
-`disclosedCek` plus raw ciphertext so SDK clients (`DwnReaderApi`,
-`decryptPublicRecordData`) can verify `dataCid` and `dataSize` before releasing
-plaintext.
+trusted gateway for directly published records carrying `disclosedCek`
+(including a published `$publicAudience` root page itself), streaming decrypted
+plaintext immediately with `Cache-Control: no-store` and aborting on truncated
+or oversized reads. JSON-RPC `POST /` and WebSocket `RecordsRead`,
+`RecordsQuery`, `RecordsCount`, and `RecordsSubscribe` — including scoped
+`publicAudience: true` requests for `$publicAudience` child records — always
+return the signed messages and raw ciphertext so SDK clients (`DwnReaderApi`,
+`dwn.records.openPublicAudience()`, `decryptPublicRecordData`,
+`decryptPublicAudienceRecordData`) verify signatures, parent/context scope,
+audience wrap tuples, and `dataCid`/`dataSize` before releasing plaintext. On
+WebSocket `RecordsSubscribe` with `publicAudience: true`, withdrawing or
+deleting the root page emits `RecordsSubscribeDeliveryAuthorizationFailed` and
+closes the subscription immediately even when child records are idle.
 
 ### WebSocket
 

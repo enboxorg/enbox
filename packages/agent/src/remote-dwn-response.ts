@@ -1,9 +1,13 @@
 import type { DidResolver } from '@enbox/dids';
+import type { DwnSubscriptionHandler, DwnSubscriptionMessage } from '@enbox/dwn-clients';
 import type {
   GenericMessage,
   GenericMessageReply,
   ModulesQueryMessage,
   ModulesQueryReply,
+  PublicAudienceKeyEncryption,
+  RecordsCountMessage,
+  RecordsCountReply,
   RecordsDeleteMessage,
   RecordsFilter,
   RecordsQueryMessage,
@@ -14,8 +18,12 @@ import type {
   RecordsSubscribeMessage,
   RecordsSubscribeReply,
   RecordsWriteMessage,
+  SubscriptionEvent,
 } from '@enbox/dwn-sdk-js';
 
+import type { VerifiedPublicAudienceContext } from './dwn-encryption.js';
+
+import { SubscriptionHandlerTerminalError } from '@enbox/dwn-clients';
 import {
   authenticate,
   Cid,
@@ -26,10 +34,89 @@ import {
   FilterUtility,
   Message,
   ModulesConfigure,
+  PUBLIC_AUDIENCE_DERIVATION_SCHEME,
   Records,
   RecordsDelete,
   RecordsWrite,
 } from '@enbox/dwn-sdk-js';
+
+type ScopedPublicAudienceRecordsMessage =
+  | RecordsReadMessage
+  | RecordsQueryMessage
+  | RecordsCountMessage
+  | RecordsSubscribeMessage;
+
+/**
+ * Validates that an outbound anonymous `publicAudience: true` Records message targets
+ * the exact tenant, module, direct child path, and parent page proven in `publicAudienceContext`.
+ *
+ * @returns The exact verified member `modulePath`.
+ */
+export function assertPublicAudienceRequestMatchesContext(
+  targetDid: string,
+  message: GenericMessage,
+  publicAudienceContext: VerifiedPublicAudienceContext,
+): string {
+  const { interface: messageInterface, method } = message.descriptor;
+  const isScopedMethod = messageInterface === DwnInterfaceName.Records && (
+    method === DwnMethodName.Read ||
+    method === DwnMethodName.Query ||
+    method === DwnMethodName.Count ||
+    method === DwnMethodName.Subscribe
+  );
+  if (!isScopedMethod || (message.descriptor as { publicAudience?: true }).publicAudience !== true) {
+    throw verificationError('publicAudienceContext can only be used with publicAudience: true Records requests');
+  }
+  if (message.authorization !== undefined) {
+    throw verificationError('publicAudience requests must be anonymous');
+  }
+  if (targetDid !== publicAudienceContext.tenantDid) {
+    throw verificationError(
+      `publicAudience target '${targetDid}' does not match verified tenant '${publicAudienceContext.tenantDid}'`
+    );
+  }
+
+  const scopedMessage = message as ScopedPublicAudienceRecordsMessage;
+  const { filter } = scopedMessage.descriptor;
+  if (filter.module !== publicAudienceContext.module) {
+    throw verificationError(
+      `publicAudience filter.module '${filter.module ?? ''}' does not match verified module '${publicAudienceContext.module}'`
+    );
+  }
+  if (filter.parentId !== publicAudienceContext.rootRecordId) {
+    throw verificationError(
+      `publicAudience filter.parentId '${filter.parentId ?? ''}' does not match verified page '${publicAudienceContext.rootRecordId}'`
+    );
+  }
+
+  const memberPath = filter.modulePath;
+  if (typeof memberPath !== 'string' || !isDirectChildModulePath(publicAudienceContext.rootPath, memberPath)) {
+    throw verificationError(
+      `publicAudience filter.modulePath '${memberPath ?? ''}' is not a direct child of '${publicAudienceContext.rootPath}'`
+    );
+  }
+  if (
+    publicAudienceContext.allowedMemberPaths !== undefined &&
+    !publicAudienceContext.allowedMemberPaths.includes(memberPath)
+  ) {
+    throw verificationError(
+      `publicAudience filter.modulePath '${memberPath}' is not listed in the module's $publicAudience declaration`
+    );
+  }
+
+  if (filter.contextId !== undefined) {
+    const matchesRootContext = filter.contextId === publicAudienceContext.rootContextId;
+    const matchesChildContext = typeof filter.recordId === 'string' &&
+      filter.contextId === `${publicAudienceContext.rootContextId}/${filter.recordId}`;
+    if (!matchesRootContext && !matchesChildContext) {
+      throw verificationError(
+        `publicAudience filter.contextId '${filter.contextId}' does not match verified context '${publicAudienceContext.rootContextId}'`
+      );
+    }
+  }
+
+  return memberPath;
+}
 
 /**
  * Verifies signed artifacts carried by a remote DWN response.
@@ -43,15 +130,25 @@ import {
 export async function verifyRemoteDwnResponse({
   didResolver,
   message,
+  publicAudienceContext,
   reply,
   targetDid,
 }: {
   didResolver: DidResolver;
   message: GenericMessage;
+  publicAudienceContext?: VerifiedPublicAudienceContext;
   reply: GenericMessageReply;
   targetDid: string;
 }): Promise<void> {
   const { interface: messageInterface, method } = message.descriptor;
+  let expectedPublicAudienceModulePath: string | undefined;
+  if (publicAudienceContext !== undefined) {
+    expectedPublicAudienceModulePath = assertPublicAudienceRequestMatchesContext(
+      targetDid,
+      message,
+      publicAudienceContext,
+    );
+  }
 
   if (messageInterface === DwnInterfaceName.Modules && method === DwnMethodName.Query) {
     await verifyModulesQueryReply({
@@ -63,23 +160,117 @@ export async function verifyRemoteDwnResponse({
   } else if (messageInterface === DwnInterfaceName.Records && method === DwnMethodName.Query) {
     await verifyRecordsCollectionReply({
       didResolver,
+      expectedPublicAudienceModulePath,
       message : message as RecordsQueryMessage,
+      publicAudienceContext,
       reply   : reply as RecordsQueryReply,
     });
   } else if (messageInterface === DwnInterfaceName.Records && method === DwnMethodName.Subscribe) {
     await verifyRecordsSubscribeReply({
       didResolver,
+      expectedPublicAudienceModulePath,
       message : message as RecordsSubscribeMessage,
+      publicAudienceContext,
       reply   : reply as RecordsSubscribeReply,
     });
   } else if (messageInterface === DwnInterfaceName.Records && method === DwnMethodName.Read) {
     await verifyRecordsReadReply({
       didResolver,
+      expectedPublicAudienceModulePath,
       message : message as RecordsReadMessage,
+      publicAudienceContext,
       reply   : reply as RecordsReadReply,
+    });
+  } else if (messageInterface === DwnInterfaceName.Records && method === DwnMethodName.Count) {
+    verifyRecordsCountReply({
+      message : message as RecordsCountMessage,
+      publicAudienceContext,
+      reply   : reply as RecordsCountReply,
     });
   }
 
+}
+
+/**
+ * Wraps a subscription listener for an anonymous scoped `publicAudience: true`
+ * `RecordsSubscribe` so every incoming event is verified in arrival order before
+ * reaching the caller.
+ *
+ * Uses a serialized per-subscription promise queue and a `terminated` fence.
+ * When any frame fails verification, the wrapper notifies the caller with a
+ * synthetic `error` message and rejects with {@link SubscriptionHandlerTerminalError},
+ * causing the WebSocket client to close the subscription without ACKing or
+ * advancing its reconnect cursor.
+ */
+export function createVerifiedPublicAudienceSubscriptionHandler(params: {
+  didResolver: DidResolver;
+  handler: DwnSubscriptionHandler;
+  message: RecordsSubscribeMessage;
+  publicAudienceContext: VerifiedPublicAudienceContext;
+  targetDid: string;
+}): DwnSubscriptionHandler {
+  const { didResolver, handler, message, publicAudienceContext, targetDid } = params;
+  const expectedModulePath = assertPublicAudienceRequestMatchesContext(
+    targetDid,
+    message,
+    publicAudienceContext,
+  );
+
+  let queue: Promise<void> = Promise.resolve();
+  let terminated = false;
+
+  return (subscriptionMessage: DwnSubscriptionMessage): Promise<void> => {
+    const run = queue.then(async (): Promise<void> => {
+      if (terminated) {
+        if (subscriptionMessage.type === 'event' || subscriptionMessage.type === 'eose') {
+          throw new SubscriptionHandlerTerminalError(
+            'Remote DWN publicAudience subscription was terminated after a verification failure.',
+          );
+        }
+        return;
+      }
+
+      if (subscriptionMessage.type === 'event') {
+        try {
+          await verifyPublicAudienceSubscriptionEvent({
+            didResolver,
+            eventMessage     : subscriptionMessage,
+            expectedModulePath,
+            publicAudienceContext,
+            subscribeMessage : message,
+          });
+        } catch (error: unknown) {
+          terminated = true;
+          const detail = error instanceof Error ? error.message : String(error);
+          try {
+            await handler({
+              type   : 'error',
+              cursor : subscriptionMessage.cursor,
+              error  : {
+                code: 'PublicAudienceVerificationFailed',
+                detail,
+              },
+            } as unknown as DwnSubscriptionMessage);
+          } catch {
+            // Consumer error handling must not suppress terminal WebSocket teardown.
+          }
+          throw new SubscriptionHandlerTerminalError(detail);
+        }
+      }
+
+      try {
+        await handler(subscriptionMessage);
+      } catch (error: unknown) {
+        if (error instanceof SubscriptionHandlerTerminalError) {
+          terminated = true;
+        }
+        throw error;
+      }
+    });
+
+    queue = run.catch((): void => {});
+    return run;
+  };
 }
 
 async function verifyModulesQueryReply({
@@ -125,41 +316,65 @@ async function verifyModulesQueryReply({
 
 async function verifyRecordsCollectionReply({
   didResolver,
+  expectedPublicAudienceModulePath,
   message,
+  publicAudienceContext,
   reply,
 }: {
   didResolver: DidResolver;
+  expectedPublicAudienceModulePath?: string;
   message: RecordsQueryMessage | RecordsSubscribeMessage;
+  publicAudienceContext?: VerifiedPublicAudienceContext;
   reply: RecordsQueryReply | RecordsSubscribeReply;
 }): Promise<void> {
   const entries = reply.entries ?? [];
   if (reply.status.code !== 200 && entries.length > 0) {
     throw verificationError(`Records${message.descriptor.method} response used status ${reply.status.code} with entries`);
   }
+  if (message.descriptor.publicAudience === true && publicAudienceContext === undefined) {
+    if (reply.status.code === 200 || entries.length > 0) {
+      throw verificationError(
+        `Records${message.descriptor.method} publicAudience response cannot be verified without a VerifiedPublicAudienceContext`
+      );
+    }
+    return;
+  }
 
   for (const entry of entries) {
     await verifyRecordsWriteEntry({
       anonymous     : message.authorization === undefined,
+      dateSort      : message.descriptor.dateSort,
       didResolver,
       entry,
+      expectedPublicAudienceModulePath,
       filter        : message.descriptor.filter,
-      dateSort      : message.descriptor.dateSort,
-      publishedOnly : message.authorization === undefined,
+      publicAudienceContext,
+      publishedOnly : publicAudienceContext === undefined && message.authorization === undefined,
     });
   }
 }
 
 async function verifyRecordsSubscribeReply({
   didResolver,
+  expectedPublicAudienceModulePath,
   message,
+  publicAudienceContext,
   reply,
 }: {
   didResolver: DidResolver;
+  expectedPublicAudienceModulePath?: string;
   message: RecordsSubscribeMessage;
+  publicAudienceContext?: VerifiedPublicAudienceContext;
   reply: RecordsSubscribeReply;
 }): Promise<void> {
   try {
-    await verifyRecordsCollectionReply({ didResolver, message, reply });
+    await verifyRecordsCollectionReply({
+      didResolver,
+      expectedPublicAudienceModulePath,
+      message,
+      publicAudienceContext,
+      reply,
+    });
   } catch (error) {
     if (reply.subscription !== undefined) {
       await Promise.allSettled([reply.subscription.close()]);
@@ -168,16 +383,49 @@ async function verifyRecordsSubscribeReply({
   }
 }
 
+function verifyRecordsCountReply({
+  message,
+  publicAudienceContext,
+  reply,
+}: {
+  message: RecordsCountMessage;
+  publicAudienceContext?: VerifiedPublicAudienceContext;
+  reply: RecordsCountReply;
+}): void {
+  if (message.descriptor.publicAudience !== true) {
+    return;
+  }
+  if (reply.status.code !== 200 && reply.count !== undefined) {
+    throw verificationError(`RecordsCount response used status ${reply.status.code} with a count`);
+  }
+  if (publicAudienceContext === undefined && (reply.status.code === 200 || reply.count !== undefined)) {
+    throw verificationError('RecordsCount publicAudience response cannot be verified without a VerifiedPublicAudienceContext');
+  }
+  if (reply.status.code === 200 && (typeof reply.count !== 'number' || !Number.isInteger(reply.count) || reply.count < 0)) {
+    throw verificationError('successful RecordsCount response did not contain a valid count');
+  }
+}
+
 async function verifyRecordsReadReply({
   didResolver,
+  expectedPublicAudienceModulePath,
   message,
+  publicAudienceContext,
   reply,
 }: {
   didResolver: DidResolver;
+  expectedPublicAudienceModulePath?: string;
   message: RecordsReadMessage;
+  publicAudienceContext?: VerifiedPublicAudienceContext;
   reply: RecordsReadReply;
 }): Promise<void> {
   const entry = reply.entry;
+  if (message.descriptor.publicAudience === true && publicAudienceContext === undefined) {
+    if (reply.status.code === 200 || entry !== undefined) {
+      throw verificationError('RecordsRead publicAudience response cannot be verified without a VerifiedPublicAudienceContext');
+    }
+    return;
+  }
   if (entry === undefined) {
     if (reply.status.code === 200) {
       throw verificationError('successful RecordsRead response did not contain an entry');
@@ -189,7 +437,9 @@ async function verifyRecordsReadReply({
     await verifyRecordsWriteReadEntry({
       didResolver,
       entry,
+      expectedPublicAudienceModulePath,
       message,
+      publicAudienceContext,
       recordsWriteMessage: entry.recordsWrite,
       reply,
     });
@@ -200,7 +450,9 @@ async function verifyRecordsReadReply({
     await verifyRecordsDeleteReadEntry({
       didResolver,
       entry,
+      expectedPublicAudienceModulePath,
       message,
+      publicAudienceContext,
       recordsDeleteMessage: entry.recordsDelete,
       reply,
     });
@@ -213,13 +465,17 @@ async function verifyRecordsReadReply({
 async function verifyRecordsWriteReadEntry({
   didResolver,
   entry,
+  expectedPublicAudienceModulePath,
   message,
+  publicAudienceContext,
   recordsWriteMessage,
   reply,
 }: {
   didResolver: DidResolver;
   entry: NonNullable<RecordsReadReply['entry']>;
+  expectedPublicAudienceModulePath?: string;
   message: RecordsReadMessage;
+  publicAudienceContext?: VerifiedPublicAudienceContext;
   recordsWriteMessage: RecordsWriteMessage;
   reply: RecordsReadReply;
 }): Promise<void> {
@@ -233,7 +489,9 @@ async function verifyRecordsWriteReadEntry({
     dateSort                 : message.descriptor.dateSort,
     didResolver,
     entry                    : recordsWriteEntry,
+    expectedPublicAudienceModulePath,
     filter                   : message.descriptor.filter,
+    publicAudienceContext,
   });
 
   if (reply.status.code === 410) {
@@ -294,13 +552,17 @@ function verifiedDataStream(
 async function verifyRecordsDeleteReadEntry({
   didResolver,
   entry,
+  expectedPublicAudienceModulePath,
   message,
+  publicAudienceContext,
   recordsDeleteMessage,
   reply,
 }: {
   didResolver: DidResolver;
   entry: NonNullable<RecordsReadReply['entry']>;
+  expectedPublicAudienceModulePath?: string;
   message: RecordsReadMessage;
+  publicAudienceContext?: VerifiedPublicAudienceContext;
   recordsDeleteMessage: RecordsDeleteMessage;
   reply: RecordsReadReply;
 }): Promise<void> {
@@ -322,6 +584,10 @@ async function verifyRecordsDeleteReadEntry({
     );
   }
 
+  if (publicAudienceContext !== undefined) {
+    verifyPublicAudienceMemberWrite(initialWrite.message, publicAudienceContext, expectedPublicAudienceModulePath!);
+  }
+
   assertDeleteFilterVerifiable(message);
   const indexes = recordsDelete.constructIndexes(initialWrite.message, initialWrite.message);
   if (!FilterUtility.matchFilter(indexes, Records.convertFilter(message.descriptor.filter))) {
@@ -333,16 +599,20 @@ async function verifyRecordsWriteEntry({
   anonymous = false,
   didResolver,
   entry,
+  expectedPublicAudienceModulePath,
   filter,
   dateSort,
+  publicAudienceContext,
   publishedOnly = false,
   allowMissingInitialWrite = false,
 }: {
   anonymous?: boolean;
   didResolver: DidResolver;
   entry: RecordsQueryReplyEntry;
+  expectedPublicAudienceModulePath?: string;
   filter: RecordsFilter;
   dateSort?: RecordsQueryMessage['descriptor']['dateSort'];
+  publicAudienceContext?: VerifiedPublicAudienceContext;
   publishedOnly?: boolean;
   allowMissingInitialWrite?: boolean;
 }): Promise<RecordsWrite> {
@@ -353,11 +623,20 @@ async function verifyRecordsWriteEntry({
   if (!FilterUtility.matchFilter(indexes, Records.convertFilter(filter, dateSort))) {
     throw verificationError(`RecordsWrite '${entry.recordId}' does not match the request filter`);
   }
-  if (publishedOnly && recordsWrite.message.descriptor.published !== true) {
-    throw verificationError(`anonymous query returned unpublished RecordsWrite '${entry.recordId}'`);
-  }
-  if (anonymous && recordsWrite.message.encryption !== undefined && Records.getDisclosedCekBytes(recordsWrite.message) === undefined) {
-    throw verificationError(`anonymous response returned encrypted RecordsWrite '${entry.recordId}' without a valid disclosedCek`);
+
+  if (publicAudienceContext !== undefined) {
+    verifyPublicAudienceMemberWrite(
+      recordsWrite.message,
+      publicAudienceContext,
+      expectedPublicAudienceModulePath!,
+    );
+  } else {
+    if (publishedOnly && recordsWrite.message.descriptor.published !== true) {
+      throw verificationError(`anonymous query returned unpublished RecordsWrite '${entry.recordId}'`);
+    }
+    if (anonymous && recordsWrite.message.encryption !== undefined && Records.getDisclosedCekBytes(recordsWrite.message) === undefined) {
+      throw verificationError(`anonymous response returned encrypted RecordsWrite '${entry.recordId}' without a valid disclosedCek`);
+    }
   }
 
   if (entry.encodedData !== undefined) {
@@ -365,6 +644,134 @@ async function verifyRecordsWriteEntry({
   }
 
   return recordsWrite;
+}
+
+async function verifyPublicAudienceSubscriptionEvent({
+  didResolver,
+  eventMessage,
+  expectedModulePath,
+  publicAudienceContext,
+  subscribeMessage,
+}: {
+  didResolver: DidResolver;
+  eventMessage: SubscriptionEvent;
+  expectedModulePath: string;
+  publicAudienceContext: VerifiedPublicAudienceContext;
+  subscribeMessage: RecordsSubscribeMessage;
+}): Promise<void> {
+  const rawMessage = eventMessage.event.message;
+  if (Records.isRecordsWrite(rawMessage)) {
+    const entry: RecordsQueryReplyEntry = {
+      ...rawMessage,
+      ...(eventMessage.event.initialWrite === undefined ? {} : { initialWrite: eventMessage.event.initialWrite }),
+      ...(eventMessage.encodedData === undefined ? {} : { encodedData: eventMessage.encodedData }),
+    };
+    await verifyRecordsWriteEntry({
+      anonymous                        : true,
+      dateSort                         : subscribeMessage.descriptor.dateSort,
+      didResolver,
+      entry,
+      expectedPublicAudienceModulePath : expectedModulePath,
+      filter                           : subscribeMessage.descriptor.filter,
+      publicAudienceContext,
+    });
+    return;
+  }
+
+  if (
+    rawMessage.descriptor.interface === DwnInterfaceName.Records &&
+    rawMessage.descriptor.method === DwnMethodName.Delete
+  ) {
+    if (eventMessage.event.initialWrite === undefined) {
+      throw verificationError('publicAudience subscription RecordsDelete event did not include its initialWrite');
+    }
+    if (eventMessage.encodedData !== undefined) {
+      throw verificationError('publicAudience subscription RecordsDelete event unexpectedly contained encodedData');
+    }
+
+    const recordsDelete = await verifyRecordsDelete(rawMessage as RecordsDeleteMessage, didResolver);
+    const initialWrite = await verifyInitialWrite(eventMessage.event.initialWrite, didResolver);
+    if (recordsDelete.message.descriptor.recordId !== initialWrite.message.recordId) {
+      throw verificationError(
+        `RecordsDelete '${recordsDelete.message.descriptor.recordId}' was paired with initial write '${initialWrite.message.recordId}'`
+      );
+    }
+
+    verifyPublicAudienceMemberWrite(initialWrite.message, publicAudienceContext, expectedModulePath);
+
+    const indexes = recordsDelete.constructIndexes(initialWrite.message, initialWrite.message);
+    if (!FilterUtility.matchFilter(indexes, Records.convertFilter(subscribeMessage.descriptor.filter))) {
+      throw verificationError(
+        `RecordsDelete '${recordsDelete.message.descriptor.recordId}' does not match the subscription filter`
+      );
+    }
+    return;
+  }
+
+  throw verificationError(
+    `publicAudience subscription received unsupported message '${rawMessage.descriptor.interface}.${rawMessage.descriptor.method}'`
+  );
+}
+
+function verifyPublicAudienceMemberWrite(
+  recordsWrite: RecordsWriteMessage,
+  publicAudienceContext: VerifiedPublicAudienceContext,
+  expectedModulePath: string,
+): void {
+  const expectedContextId = `${publicAudienceContext.rootContextId}/${recordsWrite.recordId}`;
+  if (
+    recordsWrite.descriptor.module !== publicAudienceContext.module ||
+    recordsWrite.descriptor.modulePath !== expectedModulePath ||
+    recordsWrite.descriptor.parentId !== publicAudienceContext.rootRecordId ||
+    recordsWrite.contextId !== expectedContextId
+  ) {
+    throw verificationError(
+      `publicAudience member '${recordsWrite.recordId}' does not match verified page scope ` +
+      `(${publicAudienceContext.module}, ${expectedModulePath}, ${publicAudienceContext.rootRecordId}, ${expectedContextId})`
+    );
+  }
+
+  if (recordsWrite.descriptor.published === true) {
+    throw verificationError(`publicAudience member '${recordsWrite.recordId}' must not carry published: true`);
+  }
+
+  const { encryption } = recordsWrite;
+  if (encryption === undefined) {
+    throw verificationError(`publicAudience member '${recordsWrite.recordId}' is missing encryption`);
+  }
+
+  const publicAudienceEntries = encryption.keyEncryption.filter(
+    (entry): entry is PublicAudienceKeyEncryption => entry.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME,
+  );
+  if (publicAudienceEntries.length !== 1) {
+    throw verificationError(
+      `publicAudience member '${recordsWrite.recordId}' must contain exactly one publicAudience wrap ` +
+      `(found ${publicAudienceEntries.length})`
+    );
+  }
+
+  const [wrap] = publicAudienceEntries;
+  if (
+    wrap.module !== publicAudienceContext.module ||
+    wrap.rootPath !== publicAudienceContext.rootPath ||
+    wrap.rootContextId !== publicAudienceContext.rootContextId ||
+    wrap.keyId !== publicAudienceContext.keyId
+  ) {
+    throw verificationError(
+      `publicAudience member '${recordsWrite.recordId}' wrap tuple does not match verified page ` +
+      `(${publicAudienceContext.module}, ${publicAudienceContext.rootPath}, ` +
+      `${publicAudienceContext.rootContextId}, ${publicAudienceContext.keyId})`
+    );
+  }
+}
+
+function isDirectChildModulePath(rootPath: string, candidatePath: string): boolean {
+  const prefix = `${rootPath}/`;
+  if (!candidatePath.startsWith(prefix)) {
+    return false;
+  }
+  const remainder = candidatePath.slice(prefix.length);
+  return remainder.length > 0 && !remainder.includes('/');
 }
 
 async function verifyInitialWriteAttachment({

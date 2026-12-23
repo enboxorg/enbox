@@ -22,7 +22,8 @@ exports, lower-level imports, and persistent storage.
 
 | Export | Description |
 |---|---|
-| `Enbox` | High-level application API from `@enbox/api` |
+| `Enbox` | High-level application API from `@enbox/api` (including `Enbox.anonymous()`) |
+| `PublicAudienceView` | Verified read-only view for live `$publicAudience` pages via `dwn.records.openPublicAudience()` |
 | `defineStore()` | Named module resources and domain commands shared by UI and headless consumers |
 | `createApplication()` | Derives the feature manifest and owns the browser connection, feature instances, and resource cleanup |
 | `createConnectionStore()` | Application connection lifecycle and observable snapshots |

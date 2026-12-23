@@ -135,3 +135,41 @@ without re-uploading their ciphertext.
   `dataSize` before releasing plaintext, and `Encryption.decryptStream()`
   provides O(1)-memory AES-256-CTR streaming decryption with exact byte-length
   enforcement.
+
+## Public audience (`$publicAudience`)
+
+Set `$publicAudience` to a non-empty list of direct child names on a mutable,
+encrypted, `$publishable: true` root `ModuleRuleSet` when one owner-controlled
+publication switch should govern both the root record and its listed encrypted
+children (such as immutable CRDT deltas and attachments):
+
+- **Module contract:** every listed child must exist as a direct child of the
+  root, require encryption, and not be a `$role`, `$ref`, nested
+  `$publicAudience`, or independently `$publishable` path. Collaborators cannot
+  mutate the root, and role-based child writers must have read access on the
+  root so they can obtain the public wrapping key while the page is private.
+  The sorted `$publicAudience` member set is immutable for a given module URI.
+- **Wire fields and admission:** every root write carries an immutable
+  `encryption.publicAudience` bundle (`{ keyId, publicKeyJwk, sealedPrivateKey }`
+  sealed with `publicAudienceSeal`). While `descriptor.published === true`, the
+  root must carry both `encryption.disclosedCek` and
+  `encryption.disclosedAudienceKey`; when withdrawn, both disclosures are
+  stripped while `publicAudience` stays intact. Every write at a listed child
+  path (including `$squash: true` snapshots) must carry exactly one
+  `publicAudience` entry in `encryption.keyEncryption` bound to
+  `(module, rootPath, rootContextId, keyId)` with `published` unset or `false`.
+- **Scoped anonymous serving:** anonymous `RecordsRead`, `RecordsQuery`,
+  `RecordsCount`, and `RecordsSubscribe` accept `publicAudience: true` with an
+  exact `filter.module`, `filter.modulePath`, single string `filter.parentId`
+  (and `filter.recordId` on `RecordsRead`), forbidding `filter.published`,
+  `filter.datePublished`, and `datePublished` sorts. Handlers resolve the
+  tenant's live latest base state for the page via `fetchLatestRecordState`,
+  return an opaque `404` when the page is missing, deleted, or withdrawn, and
+  recheck eligibility after selection. `RecordsSubscribe` watches the parent
+  page internally, emits `RecordsSubscribeDeliveryAuthorizationFailed`, and
+  closes the subscription immediately upon withdrawal even when children are
+  idle.
+- **Decryption helpers:** `Records.getDisclosedAudienceKeyBytes()` decodes the
+  disclosed 32-byte X25519 private key from a published root, and
+  `Records.decryptWithPublicAudience()` verifies `dataCid` and `dataSize` before
+  unwrapping the child CEK and releasing plaintext.

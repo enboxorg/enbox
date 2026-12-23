@@ -54,13 +54,45 @@ path, `AgentDwnApi` manages `encryption.disclosedCek` automatically:
   `RecordsCount`, and `RecordsSubscribe` on published encrypted records,
   validating `disclosedCek` integrity on received messages.
 
+## Public audience (`$publicAudience`)
+
+For modules declaring `$publicAudience` on a `$publishable: true` root path,
+`AgentDwnApi` manages the full audience key lifecycle automatically:
+
+- **Create and write:** creating a root page generates a fresh per-page X25519
+  audience keypair and seals the private key to the tenant's root-path
+  `$keyAgreement` key. Writing a listed child (including offline editor deltas,
+  admin squashes, and attachments) resolves and authenticates the parent root's
+  bundle and appends the matching `publicAudience` CEK wrap without requiring
+  the owner to be online.
+- **Publish and withdraw:** publishing opens the page's seal using the owner
+  key or a covering read+write delegate (`grantKey`) whose grant permits
+  publication, attaching `disclosedCek` and `disclosedAudienceKey` in one
+  metadata-only page update with zero child writes. Withdrawing strips both
+  disclosures while keeping `publicAudience` intact so republishing reopens the
+  same seal.
+- **Verified anonymous reads and subscriptions:**
+  `verifyPublishedPublicAudienceRoot()` authenticates a published root page
+  (including embedded `authorDelegatedGrant` scope, active window, and
+  publication conditions) and validates `disclosedAudienceKey` against
+  `publicAudience`, returning a `VerifiedPublicAudienceContext`.
+  `AnonymousDwnApi` threads `publicAudience: true` and `publicAudienceContext`
+  through `recordsRead`, `recordsQuery`, `recordsCount`, and `recordsSubscribe`,
+  verifying every member's signature, parent/context scope, signed
+  `publicAudience` wrap tuple, and `dataCid`/`dataSize` — and closing
+  unverified WebSocket subscriptions without acknowledging or advancing their
+  cursor. `decryptPublicAudienceRecordData()` decrypts verified member streams
+  using the disclosed audience key.
+
 ## Key exports
 
 | Export | Description |
 |---|---|
 | `EnboxAgent` | The agent interface — DID and DWN operations |
-| `AnonymousDwnApi` | Read-only DWN API for unsigned queries |
-| `decryptPublicRecordData` | Verifying decryption helper for published encrypted records |
+| `AnonymousDwnApi` | Read-only DWN API for unsigned queries, reads, counts, and subscriptions |
+| `decryptPublicRecordData` | Verifying decryption helper for published encrypted records (`disclosedCek`) |
+| `decryptPublicAudienceRecordData` | Verifying decryption helper for `$publicAudience` member records |
+| `verifyPublishedPublicAudienceRoot` | Authenticates a published `$publicAudience` root page and returns a `VerifiedPublicAudienceContext` |
 | `DwnInterface` | Enum of DWN message types (RecordsWrite, RecordsQuery, etc.) |
 | `DwnResponseStatus` | Standard `{ code, detail }` response from DWN operations |
 | `DwnPaginationCursor` | Cursor type for paginated queries |

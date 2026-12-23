@@ -742,17 +742,87 @@ if (record !== undefined) {
 
 ### Multi-record sharing
 
-Publication is always per-record, never subtree-automatic. When sharing a
-multi-record entity, publish only the exact records meant for public readers:
+Single-record `$publishable: true` publication is always per-record, never
+subtree-automatic. When sharing a static multi-record entity, publish only the
+exact records meant for public readers — for example, a versioned `file` record
+together with its current `content` record rather than older revisions.
 
-- For a versioned file, publish the `file` record together with its current
-  `content` record rather than older revisions.
-- For a collaborative document with `$squash: true` history, squash to a
-  current snapshot first, then publish that squashed snapshot and only its
-  intended attachments.
+### Live read-only pages (`$publicAudience`)
 
-This avoids bulk re-upload of encrypted blobs while ensuring unpublished drafts
-and prior edit history are never disclosed.
+When a mutable root record owns a live collection of encrypted children that
+collaborators continue writing while the owner is offline (such as immutable
+CRDT deltas, `$squash: true` snapshots, and attachments), declare
+`$publicAudience` on the `$publishable: true` root path:
+
+```ts
+structure: {
+  notebook: {
+    page: {
+      $publishable    : true,
+      $publicAudience : ['delta', 'attachment'],
+      delta           : { $immutable: true, $squash: true },
+      attachment      : { $immutable: true },
+    },
+  },
+}
+```
+
+Publishing or withdrawing takes one page update and zero child writes. Existing
+child CIDs and ciphertext stay unchanged, sibling pages and unlisted child
+paths remain private, and collaborators keep writing with the same per-page
+public audience wrap even while the owner is offline:
+
+```ts
+// Owner (or authorized read+write delegate whose grant permits publication)
+await pageRecord.update({ published: true });
+
+// Anonymous reader — no wallet, vault, or signing keys required
+const { dwn } = Enbox.anonymous();
+const view = await dwn.records.openPublicAudience({
+  from     : ownerDid,
+  module   : NotebookModule,
+  recordId : pageRecord.id,
+});
+
+const metadata = await view.page.data.json();
+const firstPage = await view.query('delta', { pagination: { limit: 50 } });
+const { record: attachment } = await view.read('attachment', attachmentId);
+const { count } = await view.count('delta');
+const { subscription } = await view.subscribe('delta', async (event) => {
+  if (event.type === 'write') {
+    applyDelta(await event.record.data.bytes(), event.record.squash);
+  }
+});
+
+// Later, when done reading
+await view.close();
+
+// Owner withdraws in one write — closes live views and ends anonymous serving
+await pageRecord.update({ published: false });
+```
+
+`openPublicAudience()` fetches the root page anonymously, verifies its tenant
+signature (or embedded `authorDelegatedGrant`), publication state, audience
+bundle, and disclosed audience key against the known module definition, and
+binds every `query`, `read`, `count`, `subscribe`, and lazy `record.data.*`
+fetch to that verified page context. When the page is withdrawn, the serving
+DWN stops anonymous access (`404`) and emits
+`RecordsSubscribeDeliveryAuthorizationFailed`, causing `PublicAudienceView` to
+zero its active audience key and close all active subscriptions. On WebSocket
+reconnect, `PublicAudienceView` re-verifies the published page and closes
+itself if the page was withdrawn while disconnected.
+
+<Callout type="warn" title="Withdrawal guarantee and publish confirmation">
+Withdrawal immediately stops anonymous service on each DWN once the update is
+applied, closes active public views, and clears the view's in-memory key.
+However, anyone who previously retained the disclosed audience private key can
+still decrypt later ciphertext wrapped to that key if they obtain it. Treat a
+once-public page as unsuitable for subsequent confidential work and start a new
+private page for confidential content. Surface a confirmation before the first
+publication explaining that page metadata, retained edits, all attachments at
+listed paths (including those unreferenced in the current document), and future
+saved changes are readable while public.
+</Callout>
 
 ## Advanced entry points
 

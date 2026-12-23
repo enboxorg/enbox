@@ -41,6 +41,7 @@ export { defineModule } from './define-module.js';
 export * from './did-api.js';
 export { DwnResponseError, RecordParentNotFoundError, RecordSquashBackstopError } from './dwn-response-error.js';
 export * from './dwn-reader-api.js';
+export * from './public-audience-view.js';
 export * from './enbox.js';
 export type * from './enbox-types.js';
 export type {

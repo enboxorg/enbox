@@ -205,9 +205,12 @@ decrypted on DWN HTTP `GET` routes — are never cloned or stored in the DRL
 cache even when `onCacheCheck` returns a TTL, so revoking publication takes
 effect immediately (`404`) on the next fetch. See
 [Selective public encryption](/docs/packages/api#selective-public-encryption)
-for `$publishable: true`, `record.update({ published: true | false })`, and
-multi-record publishing guidance (such as publishing a `file` with its current
-`content`, or a squashed snapshot with only its intended attachments).
+for single-record `$publishable: true` sharing and
+[Live read-only pages (`$publicAudience`)](/docs/packages/api#live-read-only-pages-publicaudience)
+for wallet-free live document views via `dwn.records.openPublicAudience()`.
+When publishing a `$publicAudience` page, confirm the publication scope and
+withdrawal guarantee before the first publish and only offer the public link
+once the serving DWN serves the published page.
 
 Register and await the worker before initializing Enbox or rendering the app.
 This prevents the first screen from issuing DRLs before a worker controls the

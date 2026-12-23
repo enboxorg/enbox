@@ -1,13 +1,13 @@
 /// <reference types="@enbox/dwn-sdk-js" />
 
-import type { AnonymousDwnApi } from '@enbox/agent';
 import type { RecordData } from './record-data.js';
+import type { AnonymousDwnApi, VerifiedPublicAudienceContext } from '@enbox/agent';
 import type { RecordsWriteDescriptor, RecordsWriteMessage, RecordsWriteTags } from '@enbox/dwn-sdk-js';
 
 import { createRecordData } from './record-data.js';
 import { isNewerRecordsWrite } from './utils.js';
 import { Convert, Stream } from '@enbox/common';
-import { decryptPublicRecordData, getRecordAuthor } from '@enbox/agent';
+import { decryptPublicAudienceRecordData, decryptPublicRecordData, getRecordAuthor } from '@enbox/agent';
 
 /**
  * Construction options for a {@link ReadOnlyRecord}.
@@ -27,6 +27,13 @@ export type ReadOnlyRecordOptions = {
   remoteOrigin: string;
   /** The {@link AnonymousDwnApi} instance used to re-fetch data when needed. */
   anonymousDwn: AnonymousDwnApi;
+  /**
+   * Optional accessor returning the active verified public-audience context for
+   * `$publicAudience` member records. When provided, lazy data re-fetches use
+   * scoped `publicAudience: true` `RecordsRead` and decryption uses
+   * `decryptPublicAudienceRecordData` with the view's live key.
+   */
+  publicAudienceAccessor?: () => VerifiedPublicAudienceContext;
 };
 
 /**
@@ -47,6 +54,7 @@ export type ReadOnlyRecordOptions = {
 export class ReadOnlyRecord {
   // Private backing fields.
   private readonly _anonymousDwn: AnonymousDwnApi;
+  private readonly _publicAudienceAccessor?: () => VerifiedPublicAudienceContext;
   private readonly _remoteOrigin: string;
   private _rawMessage: RecordsWriteMessage;
   private _author: string;
@@ -62,9 +70,18 @@ export class ReadOnlyRecord {
   private _encryption?: RecordsWriteMessage['encryption'];
 
   constructor(options: ReadOnlyRecordOptions) {
-    const { rawMessage, initialWrite, encodedData, data, remoteOrigin, anonymousDwn } = options;
+    const {
+      rawMessage,
+      initialWrite,
+      encodedData,
+      data,
+      remoteOrigin,
+      anonymousDwn,
+      publicAudienceAccessor,
+    } = options;
 
     this._anonymousDwn = anonymousDwn;
+    this._publicAudienceAccessor = publicAudienceAccessor;
     this._remoteOrigin = remoteOrigin;
     this._rawMessage = rawMessage;
 
@@ -272,10 +289,21 @@ export class ReadOnlyRecord {
   // ---------------------------------------------------------------------------
 
   /**
-   * Decrypts a published encrypted record stream using `encryption.disclosedCek`;
+   * Decrypts a published encrypted record stream using `encryption.disclosedCek`,
+   * or a `$publicAudience` member stream using the bound view's verified audience key;
    * plaintext records pass through unchanged.
    */
   private async maybeDecryptData(stream: ReadableStream<Uint8Array>): Promise<ReadableStream<Uint8Array>> {
+    if (this._publicAudienceAccessor !== undefined) {
+      let context: VerifiedPublicAudienceContext;
+      try {
+        context = this._publicAudienceAccessor();
+      } catch (error) {
+        void stream.cancel().catch((): void => {});
+        throw error;
+      }
+      return decryptPublicAudienceRecordData(this._rawMessage, stream, context.audiencePrivateKeyBytes);
+    }
     if (this._rawMessage.encryption === undefined) {
       return stream;
     }
@@ -287,9 +315,22 @@ export class ReadOnlyRecord {
    */
   private async readRecordData(): Promise<ReadableStream<Uint8Array>> {
     try {
-      const reply = await this._anonymousDwn.recordsRead(this._remoteOrigin, {
-        filter: { recordId: this._recordId, dataCid: this.dataCid },
-      });
+      const publicAudienceContext = this._publicAudienceAccessor?.();
+      const reply = publicAudienceContext === undefined
+        ? await this._anonymousDwn.recordsRead(this._remoteOrigin, {
+          filter: { recordId: this._recordId, dataCid: this.dataCid },
+        })
+        : await this._anonymousDwn.recordsRead(this._remoteOrigin, {
+          filter: {
+            dataCid    : this.dataCid,
+            module     : publicAudienceContext.module,
+            modulePath : this._descriptor.modulePath,
+            parentId   : publicAudienceContext.rootRecordId,
+            recordId   : this._recordId,
+          },
+          publicAudience: true,
+          publicAudienceContext,
+        });
 
       if (reply.status.code !== 200 || !reply.entry?.recordsWrite || !reply.entry.data) {
         throw new Error(`${reply.status.code}: ${reply.status.detail}`);
