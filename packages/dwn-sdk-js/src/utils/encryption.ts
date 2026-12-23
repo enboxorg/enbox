@@ -336,28 +336,23 @@ export class Encryption {
     source: ReadableStream<Uint8Array>,
     expectedDataSize: number,
   ): ReadableStream<Uint8Array> {
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    const reader = source.getReader();
     let totalBytes = 0;
     let released = false;
     let canceled = false;
 
     const releaseReader = (): void => {
-      if (reader !== undefined && !released) {
+      if (!released) {
         released = true;
         reader.releaseLock();
       }
-    };
-
-    const getReader = (): ReadableStreamDefaultReader<Uint8Array> => {
-      reader ??= source.getReader();
-      return reader;
     };
 
     return new ReadableStream<Uint8Array>({
       async pull(controller): Promise<void> {
         try {
           for (;;) {
-            const { done, value: chunk } = await getReader().read();
+            const { done, value: chunk } = await reader.read();
             if (canceled) {
               releaseReader();
               return;
@@ -385,7 +380,7 @@ export class Encryption {
                 `actual data size exceeds expected dataSize: ${expectedDataSize}`
               );
               try {
-                await reader!.cancel(sizeError);
+                await reader.cancel(sizeError);
               } catch {
                 // Ignore upstream cancel errors so the size mismatch error is preserved.
               } finally {
@@ -411,9 +406,7 @@ export class Encryption {
       async cancel(reason): Promise<void> {
         canceled = true;
         try {
-          if (reader === undefined) {
-            await source.cancel(reason);
-          } else if (!released) {
+          if (!released) {
             await reader.cancel(reason);
           }
         } finally {
@@ -571,17 +564,10 @@ export class Encryption {
    * Synchronous structural and format validation of a `RecordsWrite.encryption` property.
    */
   public static validateEncryptionProperty(encryption: DwnEncryption): void {
-    let initializationVector: Uint8Array;
-    try {
-      initializationVector = Encoder.base64UrlToBytes(encryption.initializationVector);
-    } catch {
-      throw new DwnError(
-        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionInitializationVectorInvalid,
-        `A256CTR initializationVector must decode to ${AES_CTR_COUNTER_LENGTH_BYTES} bytes.`
-      );
-    }
-
-    if (initializationVector.byteLength !== AES_CTR_COUNTER_LENGTH_BYTES) {
+    const initializationVector = isValidBase64Url(encryption.initializationVector)
+      ? Encoder.base64UrlToBytes(encryption.initializationVector)
+      : undefined;
+    if (initializationVector?.byteLength !== AES_CTR_COUNTER_LENGTH_BYTES) {
       throw new DwnError(
         DwnErrorCode.RecordsWriteValidateIntegrityEncryptionInitializationVectorInvalid,
         `A256CTR initializationVector must decode to ${AES_CTR_COUNTER_LENGTH_BYTES} bytes.`

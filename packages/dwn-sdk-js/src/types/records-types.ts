@@ -210,8 +210,6 @@ export type RecordsSubscribeReply = GenericMessageReply & {
   subscription?: MessageSubscription;
   entries?: RecordsQueryReplyEntry[];
   cursor?: PaginationCursor;
-  /** Latest published ancestor headers carrying disclosed context keys covering returned entries. */
-  publishedAncestors?: RecordsWriteMessage[];
   /** Present when status.code is 410 — structured gap metadata. */
   error?: { code: 'ProgressGap' } & ProgressGapInfo;
 };

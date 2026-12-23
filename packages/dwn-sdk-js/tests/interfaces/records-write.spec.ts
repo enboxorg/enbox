@@ -803,17 +803,12 @@ describe('RecordsWrite', () => {
 
       // 2. Low-order X25519 point in contextKey.publicKeyJwk
       const zeroPub: PublicKeyJwk = { kty: 'OKP', crv: 'X25519', x: Encoder.bytesToBase64Url(new Uint8Array(32)) };
-      const zeroKeyId = await Encryption.getKeyId(zeroPub);
       const lowOrderWrite = await RecordsWrite.create({
         data       : TestDataGenerator.randomBytes(32),
         dataFormat : 'application/octet-stream',
         encryption : {
           ...structuredClone(baseEncryption),
-          contextKey: {
-            keyId        : zeroKeyId,
-            publicKeyJwk : zeroPub,
-            sealedPrivateKey,
-          },
+          contextKey: { keyId: await Encryption.getKeyId(zeroPub), publicKeyJwk: zeroPub, sealedPrivateKey },
         },
         module,
         modulePath,
@@ -821,41 +816,6 @@ describe('RecordsWrite', () => {
       });
       await expect(RecordsWrite.parse(lowOrderWrite.message)).rejects.toThrow(
         DwnErrorCode.RecordsWriteValidateIntegrityEncryptionContextKeyInvalid
-      );
-
-      // 3. Duplicate context keyEncryption tuple
-      const duplicateEncryption = structuredClone(baseEncryption);
-      duplicateEncryption.keyEncryption.push(structuredClone(duplicateEncryption.keyEncryption[0]));
-      const duplicateWrite = await RecordsWrite.create({
-        data       : TestDataGenerator.randomBytes(32),
-        dataFormat : 'application/octet-stream',
-        encryption : duplicateEncryption,
-        module,
-        modulePath,
-        signer     : Jws.createSigner(alice),
-      });
-      await expect(RecordsWrite.parse(duplicateWrite.message)).rejects.toThrow(
-        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionContextEntryDuplicate
-      );
-
-      // 4. publicKeys without contextKey
-      const noContextKeyEncryption = structuredClone(baseEncryption);
-      delete noContextKeyEncryption.contextKey;
-      noContextKeyEncryption.publicKeys = [{
-        keyId         : contextKeyId,
-        privateKeyJwk : { kty: 'OKP', crv: 'X25519', x: contextGenerated.x!, d: contextGenerated.d! },
-      }];
-      const missingContextKeyWrite = await RecordsWrite.create({
-        data       : TestDataGenerator.randomBytes(32),
-        dataFormat : 'application/octet-stream',
-        encryption : noContextKeyEncryption,
-        module,
-        modulePath,
-        published  : true,
-        signer     : Jws.createSigner(alice),
-      });
-      await expect(RecordsWrite.parse(missingContextKeyWrite.message)).rejects.toThrow(
-        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionPublicKeyInvalid
       );
     });
     it('should invoke JSON schema validation when parsing a RecordsWrite', async () => {

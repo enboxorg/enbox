@@ -221,6 +221,7 @@ export enum DwnErrorCode {
   ModulesConfigureEncryptionPolicyImmutable = 'ModulesConfigureEncryptionPolicyImmutable',
   ModulesConfigureInvalidPublishableRequiresEncryption = 'ModulesConfigureInvalidPublishableRequiresEncryption',
   ModulesConfigureInvalidPublishableRole = 'ModulesConfigureInvalidPublishableRole',
+  ModulesConfigureInvalidPublishableNested = 'ModulesConfigureInvalidPublishableNested',
   ModulesConfigureInvalidPublishableInheritWithoutAncestor = 'ModulesConfigureInvalidPublishableInheritWithoutAncestor',
   ModulesConfigureInvalidPublishableNonOwnerWrite = 'ModulesConfigureInvalidPublishableNonOwnerWrite',
   ModulesConfigureInvalidPublishableWriterMissingParentRead = 'ModulesConfigureInvalidPublishableWriterMissingParentRead',
