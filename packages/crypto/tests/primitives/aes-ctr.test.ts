@@ -1,6 +1,7 @@
 import type { Jwk, JwkParamsOctPrivate } from '../../src/jose/jwk.js';
 
 import { Convert } from '@enbox/common';
+import sinon from 'sinon';
 import { describe, expect, it } from 'bun:test';
 
 import { AesCtr } from '../../src/primitives/aes-ctr.js';
@@ -451,30 +452,154 @@ describe('AesCtr', () => {
       }
     });
 
-    it('rejects streams exceeding the 2^length block limit for small counter lengths', async () => {
+    it('handles single-chunk small counter lengths (length = 1 and length = 2) and enforces 2^length block limits', async () => {
       const key = await AesCtr.generateKey({ length: 256 });
-      const counter = new Uint8Array(16);
 
-      // length = 2 permits at most 4 blocks (64 bytes). Compare against length = 128 because
-      // counters 0..3 do not wrap and Firefox/NSS rejects single-shot calls at 2^length blocks.
-      const valid64 = new Uint8Array(64).fill(0xaa);
-      const validOut = await collectStream(await AesCtr.encryptStream({
-        counter,
-        data   : streamFromChunks(splitIntoChunks(valid64, [15, 17, 32])),
+      // length = 1 permits at most 2 blocks (32 bytes), wrapping only the rightmost bit.
+      const ctr1Start = Convert.hex('11223344556677889900aabbccddeeff').toUint8Array();
+      const ctr1Wrap = Convert.hex('11223344556677889900aabbccddeefe').toUint8Array();
+      const valid32 = new Uint8Array(32).map((_, i): number => (i * 11 + 5) & 0xff);
+      const expected32 = new Uint8Array(32);
+      expected32.set(await AesCtr.encrypt({ counter: ctr1Start, data: valid32.subarray(0, 16), key, length: 128 }), 0);
+      expected32.set(await AesCtr.encrypt({ counter: ctr1Wrap, data: valid32.subarray(16, 32), key, length: 128 }), 16);
+
+      const encrypted32 = await collectStream(await AesCtr.encryptStream({
+        counter : ctr1Start,
+        data    : streamFromChunks([valid32]),
         key,
-        length : 2,
+        length  : 1,
       }));
-      expect(validOut).toEqual(await AesCtr.encrypt({ counter, data: valid64, key, length: 128 }));
+      expect(encrypted32).toEqual(expected32);
 
-      // 65 bytes requires 5 blocks -> exceeds 2^2 blocks.
-      const oversized65 = new Uint8Array(65).fill(0xaa);
-      const stream = await AesCtr.encryptStream({
-        counter,
-        data   : streamFromChunks(splitIntoChunks(oversized65, [16, 16, 16, 16, 1])),
+      const decrypted32 = await collectStream(await AesCtr.decryptStream({
+        counter : ctr1Start,
+        data    : streamFromChunks([encrypted32]),
         key,
-        length : 2,
+        length  : 1,
+      }));
+      expect(decrypted32).toEqual(valid32);
+
+      // Single unaligned 25-byte chunk with length = 1 exercises the 1-block tail path.
+      const valid25 = valid32.subarray(0, 25);
+      const encrypted25 = await collectStream(await AesCtr.encryptStream({
+        counter : ctr1Start,
+        data    : streamFromChunks([valid25]),
+        key,
+        length  : 1,
+      }));
+      expect(encrypted25).toEqual(expected32.subarray(0, 25));
+
+      const decrypted25 = await collectStream(await AesCtr.decryptStream({
+        counter : ctr1Start,
+        data    : streamFromChunks([encrypted25]),
+        key,
+        length  : 1,
+      }));
+      expect(decrypted25).toEqual(valid25);
+
+      // 33 bytes requires 3 blocks -> exceeds 2^1 blocks on both encryptStream and decryptStream.
+      const oversized33 = new Uint8Array(33).fill(0x55);
+      await expect(collectStream(await AesCtr.encryptStream({
+        counter : ctr1Start,
+        data    : streamFromChunks([oversized33]),
+        key,
+        length  : 1,
+      }))).rejects.toThrow('exceeds the maximum of 2 blocks');
+      await expect(collectStream(await AesCtr.decryptStream({
+        counter : ctr1Start,
+        data    : streamFromChunks([oversized33]),
+        key,
+        length  : 1,
+      }))).rejects.toThrow('exceeds the maximum of 2 blocks');
+
+      // length = 2 permits at most 4 blocks (64 bytes), wrapping only the rightmost 2 bits.
+      const ctr2Start = Convert.hex('aabbccddeeff00112233445566778803').toUint8Array();
+      const valid64 = new Uint8Array(64).map((_, i): number => (i * 19 + 3) & 0xff);
+      const expected64 = new Uint8Array(64);
+      for (let block = 0; block < 4; block++) {
+        const blockCounter = new Uint8Array(ctr2Start);
+        blockCounter[15] = (ctr2Start[15] & 0xfc) | ((ctr2Start[15] + block) & 0x03);
+        const start = block * 16;
+        expected64.set(
+          await AesCtr.encrypt({ counter: blockCounter, data: valid64.subarray(start, start + 16), key, length: 128 }),
+          start,
+        );
+      }
+
+      const encrypted64 = await collectStream(await AesCtr.encryptStream({
+        counter : ctr2Start,
+        data    : streamFromChunks([valid64]),
+        key,
+        length  : 2,
+      }));
+      expect(encrypted64).toEqual(expected64);
+
+      const decrypted64 = await collectStream(await AesCtr.decryptStream({
+        counter : ctr2Start,
+        data    : streamFromChunks([encrypted64]),
+        key,
+        length  : 2,
+      }));
+      expect(decrypted64).toEqual(valid64);
+
+      // 65 bytes requires 5 blocks -> exceeds 2^2 blocks on both encryptStream and decryptStream.
+      const oversized65 = new Uint8Array(65).fill(0xaa);
+      await expect(collectStream(await AesCtr.encryptStream({
+        counter : ctr2Start,
+        data    : streamFromChunks([oversized65]),
+        key,
+        length  : 2,
+      }))).rejects.toThrow('exceeds the maximum of 4 blocks');
+      await expect(collectStream(await AesCtr.decryptStream({
+        counter : ctr2Start,
+        data    : streamFromChunks([oversized65]),
+        key,
+        length  : 2,
+      }))).rejects.toThrow('exceeds the maximum of 4 blocks');
+    });
+
+    it('applies downstream backpressure on a single large chunk and stops work on cancel', async () => {
+      const key = await AesCtr.generateKey({ length: 256 });
+      const counter = Convert.hex('00112233445566778899aabbccddeeff').toUint8Array();
+      const largeChunk = new Uint8Array(4 * 1024 * 1024).map((_, i): number => i & 0xff); // 4 MiB = 64 x 64 KiB slices
+      let cancelReason: unknown;
+      let sent = false;
+
+      const source = new ReadableStream<Uint8Array>({
+        pull(controller): void {
+          if (!sent) {
+            sent = true;
+            controller.enqueue(largeChunk);
+          }
+        },
+        cancel(reason): void {
+          cancelReason = reason;
+        },
       });
-      await expect(collectStream(stream)).rejects.toThrow('exceeds the maximum of 4 blocks');
+
+      const encryptSpy = sinon.spy(globalThis.crypto.subtle, 'encrypt');
+      try {
+        const encrypted = await AesCtr.encryptStream({ counter, data: source, key, length: 128 });
+        const reader = encrypted.getReader();
+
+        const first = await reader.read();
+        expect(first.done).toBe(false);
+        expect(first.value!.byteLength).toBe(64 * 1024);
+
+        // Pause while downstream is not reading: only the delivered slice plus at most 1 HWM slice
+        // should be processed, not all 64 slices of the 4 MiB chunk.
+        await new Promise<void>((resolve): void => { setTimeout(resolve, 25); });
+        expect(encryptSpy.callCount).toBeLessThanOrEqual(2);
+
+        const callsBeforeCancel = encryptSpy.callCount;
+        await reader.cancel('backpressure-stop');
+        expect(cancelReason).toBe('backpressure-stop');
+
+        await new Promise<void>((resolve): void => { setTimeout(resolve, 25); });
+        expect(encryptSpy.callCount).toBe(callsBeforeCancel);
+      } finally {
+        encryptSpy.restore();
+      }
     });
 
     it('is unaffected if the caller mutates the counter buffer after stream creation', async () => {

@@ -443,10 +443,17 @@ export class AesCtr {
 
     const currentCounter = new Uint8Array(counter);
     const maxBlocks = length < 53 ? 2 ** length : undefined;
+    // Cap per-call WebCrypto slice size for small counter lengths so runtimes like Firefox/NSS
+    // (which enforce at most `2^length - 2` blocks per AES-CTR call) never reject valid chunks.
+    const maxSliceBytes = length <= 12
+      ? Math.min(STREAM_SLICE_BYTES, Math.max(1, (2 ** length) - 2) * AES_BLOCK_SIZE_BYTES)
+      : STREAM_SLICE_BYTES;
     const reader = data.getReader();
     let blocksProcessed = 0;
     let keystreamBlock: Uint8Array | undefined;
     let blockOffset = 0;
+    let pendingChunk: Uint8Array | undefined;
+    let pendingOffset = 0;
     let canceled = false;
     let released = false;
 
@@ -458,6 +465,8 @@ export class AesCtr {
 
     const cleanup = (): void => {
       clearKeystream();
+      pendingChunk = undefined;
+      pendingOffset = 0;
       if (!released) {
         released = true;
         reader.releaseLock();
@@ -473,8 +482,11 @@ export class AesCtr {
       const slice = input.buffer instanceof ArrayBuffer
         ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
         : new Uint8Array(input);
+      // A single-block CTR call never increments the counter inside WebCrypto, so passing
+      // COUNTER_MAX_LENGTH is bit-identical and avoids Firefox/NSS rejecting length = 1.
+      const ctrLength = blockCount === 1 ? COUNTER_MAX_LENGTH : length;
       const outputBuffer = await webCrypto[operation](
-        { name: 'AES-CTR', counter: new Uint8Array(currentCounter), length },
+        { name: 'AES-CTR', counter: new Uint8Array(currentCounter), length: ctrLength },
         webCryptoKey,
         slice,
       );
@@ -486,7 +498,7 @@ export class AesCtr {
     return new ReadableStream<Uint8Array>({
       async pull(controller): Promise<void> {
         try {
-          for (;;) {
+          while (pendingChunk === undefined) {
             const { done, value: chunk } = await reader.read();
             if (canceled) {
               cleanup();
@@ -497,50 +509,58 @@ export class AesCtr {
               controller.close();
               return;
             }
-            if (chunk.byteLength === 0) {
-              continue;
+            if (chunk.byteLength > 0) {
+              pendingChunk = chunk;
+              pendingOffset = 0;
             }
+          }
 
-            let pos = 0;
+          const chunk = pendingChunk;
+          const remaining = chunk.byteLength - pendingOffset;
 
-            if (blockOffset > 0 && keystreamBlock !== undefined) {
-              const toConsume = Math.min(AES_BLOCK_SIZE_BYTES - blockOffset, chunk.byteLength);
-              controller.enqueue(xorWithKeystream(chunk, 0, keystreamBlock, blockOffset, toConsume));
-              blockOffset += toConsume;
-              pos = toConsume;
-              if (blockOffset === AES_BLOCK_SIZE_BYTES) {
-                clearKeystream();
-              }
+          if (blockOffset > 0 && keystreamBlock !== undefined) {
+            const toConsume = Math.min(AES_BLOCK_SIZE_BYTES - blockOffset, remaining);
+            controller.enqueue(xorWithKeystream(chunk, pendingOffset, keystreamBlock, blockOffset, toConsume));
+            blockOffset += toConsume;
+            pendingOffset += toConsume;
+            if (blockOffset === AES_BLOCK_SIZE_BYTES) {
+              clearKeystream();
             }
-
-            const remaining = chunk.byteLength - pos;
-            const alignedEnd = pos + (remaining - (remaining % AES_BLOCK_SIZE_BYTES));
-            while (pos < alignedEnd) {
-              const sliceEnd = Math.min(pos + STREAM_SLICE_BYTES, alignedEnd);
-              const output = await processAligned(chunk.subarray(pos, sliceEnd));
-              if (canceled) {
-                cleanup();
-                return;
-              }
-              controller.enqueue(output);
-              pos = sliceEnd;
+            if (pendingOffset >= chunk.byteLength) {
+              pendingChunk = undefined;
+              pendingOffset = 0;
             }
-
-            const tailLength = chunk.byteLength - pos;
-            if (tailLength > 0) {
-              const nextKeystreamBlock = await processAligned(ZERO_AES_BLOCK);
-              if (canceled) {
-                nextKeystreamBlock.fill(0);
-                cleanup();
-                return;
-              }
-              keystreamBlock = nextKeystreamBlock;
-              controller.enqueue(xorWithKeystream(chunk, pos, keystreamBlock, 0, tailLength));
-              blockOffset = tailLength;
-            }
-
             return;
           }
+
+          const alignedBytes = remaining - (remaining % AES_BLOCK_SIZE_BYTES);
+          if (alignedBytes > 0) {
+            const sliceEnd = pendingOffset + Math.min(alignedBytes, maxSliceBytes);
+            const output = await processAligned(chunk.subarray(pendingOffset, sliceEnd));
+            if (canceled) {
+              cleanup();
+              return;
+            }
+            pendingOffset = sliceEnd;
+            if (pendingOffset >= chunk.byteLength) {
+              pendingChunk = undefined;
+              pendingOffset = 0;
+            }
+            controller.enqueue(output);
+            return;
+          }
+
+          const nextKeystreamBlock = await processAligned(ZERO_AES_BLOCK);
+          if (canceled) {
+            nextKeystreamBlock.fill(0);
+            cleanup();
+            return;
+          }
+          keystreamBlock = nextKeystreamBlock;
+          controller.enqueue(xorWithKeystream(chunk, pendingOffset, keystreamBlock, 0, remaining));
+          blockOffset = remaining;
+          pendingChunk = undefined;
+          pendingOffset = 0;
         } catch (error) {
           try {
             if (!released) {
