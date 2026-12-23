@@ -26,6 +26,7 @@ import { testOwnerDelegatedGrant } from './features/owner-delegated-grant.spec.j
 import { testOwnerSignature } from './features/owner-signature.spec.js';
 import { testPermissions } from './features/permissions.spec.js';
 import { testPublicAudience } from './features/public-audience.spec.js';
+import { testPublicAudienceServing } from './features/public-audience-serving.spec.js';
 import { testRecordsCountHandler } from './handlers/records-count.spec.js';
 import { testRecordsDeleteHandler } from './handlers/records-delete.spec.js';
 import { testRecordsDelivery } from './features/records-delivery.spec.js';
@@ -93,6 +94,7 @@ export class TestSuite {
     testOwnerSignature();
     testPermissions();
     testPublicAudience();
+    testPublicAudienceServing();
     testModuleComposition();
     testModuleCompositionAcceptance();
     testModuleExampleApps();

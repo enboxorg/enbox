@@ -1,10 +1,17 @@
-import type { GuardedSubscriptionHandler } from './guarded-subscription.js';
+import type { ControlledGuardedSubscriptionHandler } from './guarded-subscription.js';
 import type { RecordsCollectionVisibility } from './records-collection.js';
 import type { ResolvedModuleRole } from '../core/module-authorization-action.js';
+import type { ResolvedPublicAudiencePage } from '../core/public-audience.js';
 import type { EventSubscription, ProgressGapInfo, ProgressToken, SubscriptionEvent, SubscriptionListener } from '../types/subscriptions.js';
 import type { Filter, PaginationCursor } from '../types/query-types.js';
 import type { HandlerDependencies, MethodHandler } from '../types/method-handler.js';
-import type { RecordsQueryReplyEntry, RecordsSubscribeMessage, RecordsSubscribeReply } from '../types/records-types.js';
+import type {
+  RecordsDeleteMessage,
+  RecordsQueryReplyEntry,
+  RecordsSubscribeMessage,
+  RecordsSubscribeReply,
+  RecordsWriteMessage,
+} from '../types/records-types.js';
 
 import { attachInitialWrites } from '../utils/initial-write-attachment.js';
 import { createGuardedSubscriptionHandler } from './guarded-subscription.js';
@@ -14,6 +21,7 @@ import { GrantAuthorization } from '../core/grant-authorization.js';
 import { isRecordLimitOccupant } from '../utils/record-limit-occupancy.js';
 import { Message } from '../core/message.js';
 import { messageReplyFromError } from '../core/message-reply.js';
+import { Messages } from '../utils/messages.js';
 import { PermissionGrant } from '../modules/permission-grant.js';
 import { Records } from '../utils/records.js';
 import { RecordsSubscribe } from '../interfaces/records-subscribe.js';
@@ -22,9 +30,17 @@ import { verifyModuleRoleRecord } from '../core/module-authorization-action.js';
 import {
   authorizeRecordsCollection,
   buildRecordsEventFilters,
+  queryPublicAudienceRecordsPage,
   queryVisibleRecordsPage,
 } from './records-collection.js';
+import {
+  buildPublicAudienceChildFilter,
+  fetchEligiblePublicAudiencePage,
+  matchesPublicAudienceMember,
+  resolvePublicAudienceRequest,
+} from '../core/public-audience.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
+import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
 
 type RecordsSubscribeEmbeddedGrantAuthorization = {
   expectedGrantee: string;
@@ -73,6 +89,27 @@ export class RecordsSubscribeHandler implements MethodHandler {
       return messageReplyFromError(error, 400);
     }
 
+    const { cursor: eventLogCursor } = recordsSubscribe.message.descriptor;
+    if (message.descriptor.publicAudience === true) {
+      const resolution = await resolvePublicAudienceRequest(tenant, message, this.deps.validationStateReader);
+      if ('errorReply' in resolution) {
+        return resolution.errorReply;
+      }
+      const { resolvedPage } = resolution;
+      delete message.authorization;
+      const messageCid = await Message.getCid(message);
+      const eventFilters: Filter[] = [
+        buildPublicAudienceChildFilter(message.descriptor.filter, resolvedPage, 'event'),
+        { interface: DwnInterfaceName.Records, recordId: resolvedPage.pageId },
+      ];
+      const guardedHandler = RecordsSubscribeHandler.createPublicAudienceDeliveryGuard(
+        this.deps, tenant, recordsSubscribe, resolvedPage, subscriptionHandler, eventLogCursor === undefined, subscriptionSignal,
+      );
+      return eventLogCursor !== undefined
+        ? this.handleCursorSubscription(tenant, messageCid, eventFilters, eventLogCursor, guardedHandler, subscriptionSignal, resolvedPage)
+        : this.handleSnapshotSubscription(tenant, messageCid, recordsSubscribe, eventFilters, 'published', guardedHandler, subscriptionSignal, resolvedPage);
+    }
+
     const filterResolution = await this.resolveSubscriptionFilters(tenant, message, recordsSubscribe);
     if ('errorReply' in filterResolution) {
       return filterResolution.errorReply;
@@ -80,7 +117,6 @@ export class RecordsSubscribeHandler implements MethodHandler {
     const { deliveryAuthorization, eventFilters, visibility } = filterResolution;
 
     const messageCid = await Message.getCid(message);
-    const { cursor: eventLogCursor } = recordsSubscribe.message.descriptor;
     if (eventFilters.length === 0) {
       return this.handleEmptyVisibilitySubscription(tenant, messageCid, eventLogCursor, subscriptionHandler, subscriptionSignal);
     }
@@ -247,8 +283,9 @@ export class RecordsSubscribeHandler implements MethodHandler {
     messageCid: string,
     eventFilters: Filter[],
     eventLogCursor: ProgressToken,
-    guardedSubscriptionHandler: GuardedSubscriptionHandler,
+    guardedSubscriptionHandler: ControlledGuardedSubscriptionHandler,
     subscriptionSignal?: AbortSignal,
+    publicAudiencePage?: ResolvedPublicAudiencePage,
   ): Promise<RecordsSubscribeReply> {
     try {
       const subscription = await this.deps.eventLog!.subscribe(tenant, messageCid, guardedSubscriptionHandler.listener, {
@@ -258,13 +295,71 @@ export class RecordsSubscribeHandler implements MethodHandler {
       });
       await guardedSubscriptionHandler.setSubscription(subscription);
 
+      if (publicAudiencePage !== undefined) {
+        const failure = await this.finalizePublicAudienceCursorSetup(
+          tenant, publicAudiencePage, eventLogCursor, guardedSubscriptionHandler, subscriptionSignal,
+        );
+        if (failure !== undefined) {
+          return failure;
+        }
+      }
+
       return {
         status: { code: 200, detail: 'OK' },
         subscription,
       };
     } catch (error) {
+      await guardedSubscriptionHandler.abortSetup();
       return RecordsSubscribeHandler.mapCursorSubscribeErrorToReply(error);
     }
+  }
+
+  private async finalizePublicAudienceCursorSetup(
+    tenant: string,
+    resolvedPage: ResolvedPublicAudiencePage,
+    eventLogCursor: ProgressToken,
+    guarded: ControlledGuardedSubscriptionHandler,
+    subscriptionSignal?: AbortSignal,
+  ): Promise<RecordsSubscribeReply | undefined> {
+    const setupError = async (): Promise<RecordsSubscribeReply | undefined> => {
+      if (subscriptionSignal?.aborted || guarded.hasListenerError) {
+        await guarded.abortSetup();
+        return RecordsSubscribeHandler.mapCursorSubscribeErrorToReply(
+          subscriptionSignal?.aborted ? subscriptionSignal.reason : guarded.listenerError,
+        );
+      }
+      if (guarded.isClosed) {
+        await guarded.abortSetup();
+        return { status: { code: 404, detail: 'Not Found' } };
+      }
+      return undefined;
+    };
+
+    const earlyFailure = await setupError();
+    if (earlyFailure !== undefined) {
+      return earlyFailure;
+    }
+
+    const stillEligible = await fetchEligiblePublicAudiencePage(tenant, resolvedPage, this.deps.validationStateReader) !== undefined;
+    const postCheckFailure = await setupError();
+    if (postCheckFailure !== undefined) {
+      return postCheckFailure;
+    }
+    if (!stillEligible) {
+      if (guarded.deliveredToCaller) {
+        await guarded.emitTerminalError(
+          guarded.lastCursor ?? eventLogCursor,
+          DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
+          'public audience subscription authorization failed during delivery',
+        );
+      } else {
+        await guarded.abortSetup();
+      }
+      return { status: { code: 404, detail: 'Not Found' } };
+    }
+
+    guarded.openDelivery();
+    return undefined;
   }
 
   private static mapCursorSubscribeErrorToReply(error: unknown): RecordsSubscribeReply {
@@ -288,28 +383,54 @@ export class RecordsSubscribeHandler implements MethodHandler {
     recordsSubscribe: RecordsSubscribe,
     eventFilters: Filter[],
     visibility: RecordsCollectionVisibility,
-    guardedSubscriptionHandler: GuardedSubscriptionHandler,
+    guardedSubscriptionHandler: ControlledGuardedSubscriptionHandler,
     subscriptionSignal?: AbortSignal,
+    publicAudiencePage?: ResolvedPublicAudiencePage,
   ): Promise<RecordsSubscribeReply> {
+    const checkSnapshotEligibility = async (): Promise<RecordsSubscribeReply | undefined> => {
+      if (subscriptionSignal?.aborted) {
+        await guardedSubscriptionHandler.abortSetup();
+        throw subscriptionSignal.reason;
+      }
+      if (await fetchEligiblePublicAudiencePage(tenant, publicAudiencePage!, this.deps.validationStateReader) === undefined) {
+        await guardedSubscriptionHandler.abortSetup();
+        return { status: { code: 404, detail: 'Not Found' } };
+      }
+      if (subscriptionSignal?.aborted) {
+        await guardedSubscriptionHandler.abortSetup();
+        throw subscriptionSignal.reason;
+      }
+      return undefined;
+    };
+
     // Step 1: Register event listener FIRST to ensure no events are missed between query and subscribe
-    const subscription = await this.deps.eventLog!.subscribe(tenant, messageCid, guardedSubscriptionHandler.listener, {
-      filters : eventFilters,
-      signal  : subscriptionSignal,
-    });
+    let subscription: EventSubscription;
+    try {
+      subscription = await this.deps.eventLog!.subscribe(tenant, messageCid, guardedSubscriptionHandler.listener, {
+        filters : eventFilters,
+        signal  : subscriptionSignal,
+      });
+    } catch (error) {
+      await guardedSubscriptionHandler.abortSetup();
+      throw error;
+    }
     await guardedSubscriptionHandler.setSubscription(subscription);
+
+    if (publicAudiencePage !== undefined) {
+      const postRegFailure = await checkSnapshotEligibility();
+      if (postRegFailure !== undefined) {
+        return postRegFailure;
+      }
+    }
 
     // Step 2: Query for initial snapshot of matching records
     let entries: RecordsQueryReplyEntry[];
     let paginationCursor: PaginationCursor | undefined;
     try {
-      const queryResult = await queryVisibleRecordsPage({
-        deps    : this.deps,
-        tenant,
-        request : recordsSubscribe,
-        visibility,
-      });
+      const queryResult = publicAudiencePage !== undefined
+        ? await queryPublicAudienceRecordsPage(tenant, recordsSubscribe, publicAudiencePage, this.deps)
+        : await queryVisibleRecordsPage({ deps: this.deps, tenant, request: recordsSubscribe, visibility });
 
-      // attach the retained initial write to every entry that is not itself an initial write
       entries = await attachInitialWrites({
         messageStore  : this.deps.messageStore,
         tenant,
@@ -318,18 +439,100 @@ export class RecordsSubscribeHandler implements MethodHandler {
       });
       paginationCursor = queryResult.cursor;
     } catch (error) {
-      // if the query fails, close the subscription and return the error
-      await subscription.close();
+      await guardedSubscriptionHandler.abortSetup();
       return messageReplyFromError(error, 500);
     }
 
+    if (publicAudiencePage !== undefined) {
+      const postSnapFailure = await checkSnapshotEligibility();
+      if (postSnapFailure !== undefined) {
+        return postSnapFailure;
+      }
+      guardedSubscriptionHandler.openDelivery();
+    }
+
     // Step 3: Return subscription + initial entries + cursor
-    return {
-      status : { code: 200, detail: 'OK' },
-      subscription,
-      entries,
-      cursor : paginationCursor,
+    return { status: { code: 200, detail: 'OK' }, subscription, entries, cursor: paginationCursor };
+  }
+
+  private static async checkRecordLimitOccupant(
+    deps: HandlerDependencies,
+    tenant: string,
+    message: RecordsWriteMessage,
+    messageTimestamp: string,
+    fail: (code: DwnErrorCode, detail: string) => void,
+  ): Promise<boolean> {
+    try {
+      return await isRecordLimitOccupant({
+        messageStore          : deps.messageStore,
+        validationStateReader : deps.validationStateReader,
+        tenant,
+        message,
+        messageTimestamp,
+      });
+    } catch {
+      fail(DwnErrorCode.RecordsSubscribeProjectionFailed, 'record-limit occupancy projection failed during delivery');
+      return false;
+    }
+  }
+
+  private static createPublicAudienceDeliveryGuard(
+    deps: HandlerDependencies,
+    tenant: string,
+    recordsSubscribe: RecordsSubscribe,
+    resolvedPage: ResolvedPublicAudiencePage,
+    subscriptionHandler: SubscriptionListener,
+    gateDelivery: boolean,
+    subscriptionSignal?: AbortSignal,
+  ): ControlledGuardedSubscriptionHandler {
+    const ensureEligible = async (fail: (code: DwnErrorCode, detail: string) => void): Promise<boolean> => {
+      if (await fetchEligiblePublicAudiencePage(tenant, resolvedPage, deps.validationStateReader) !== undefined) {
+        return true;
+      }
+      fail(DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed, 'public audience subscription authorization failed during delivery');
+      return false;
     };
+
+    return createGuardedSubscriptionHandler({
+      gateDelivery,
+      listener                      : subscriptionHandler,
+      onEose                        : (_eose, fail): Promise<boolean> => ensureEligible(fail),
+      rethrowSetupErrors            : !gateDelivery,
+      signal                        : subscriptionSignal,
+      suppressUndeliveredSetupError : true,
+      processEvent                  : async (subscriptionEvent, fail): Promise<SubscriptionEvent | undefined> => {
+        if (!await ensureEligible(fail)) {
+          return undefined;
+        }
+        const eventMessage = subscriptionEvent.event.message;
+        const recordId = Records.isRecordsWrite(eventMessage)
+          ? eventMessage.recordId
+          : (eventMessage.descriptor as { recordId?: string }).recordId;
+        if (recordId === resolvedPage.pageId) {
+          return undefined;
+        }
+        if (Records.isRecordsWrite(eventMessage)) {
+          return matchesPublicAudienceMember(eventMessage, resolvedPage)
+            && await RecordsSubscribeHandler.checkRecordLimitOccupant(
+              deps, tenant, eventMessage, recordsSubscribe.message.descriptor.messageTimestamp, fail,
+            )
+            ? subscriptionEvent
+            : undefined;
+        }
+        if (eventMessage.descriptor.interface === DwnInterfaceName.Records && eventMessage.descriptor.method === DwnMethodName.Delete) {
+          const initialWrite = subscriptionEvent.event.initialWrite
+            ?? await deps.validationStateReader.fetchInitialWrite(tenant, (eventMessage as RecordsDeleteMessage).descriptor.recordId);
+          if (initialWrite === undefined || !matchesPublicAudienceMember(initialWrite, resolvedPage)) {
+            return undefined;
+          }
+          return subscriptionEvent.event.initialWrite !== undefined ? subscriptionEvent : {
+            ...subscriptionEvent,
+            event: { ...subscriptionEvent.event, initialWrite: Messages.detachEncodedData(initialWrite).message as RecordsWriteMessage },
+          };
+        }
+        return undefined;
+      },
+    });
   }
 
   private static createDeliveryGuard(input: {
@@ -340,7 +543,7 @@ export class RecordsSubscribeHandler implements MethodHandler {
     subscriptionHandler: SubscriptionListener;
     subscriptionSignal?: AbortSignal;
     tenant: string;
-  }): GuardedSubscriptionHandler {
+  }): ControlledGuardedSubscriptionHandler {
     const { deliveryAuthorization, deps, eventFilters, recordsSubscribe, subscriptionHandler, tenant } = input;
     const requester = Message.getRequester(recordsSubscribe.message);
     const authorizeDelivery = async (
@@ -439,23 +642,9 @@ export class RecordsSubscribeHandler implements MethodHandler {
           return undefined;
         }
 
-        let isOccupant: boolean;
-        try {
-          isOccupant = await isRecordLimitOccupant({
-            messageStore          : deps.messageStore,
-            validationStateReader : deps.validationStateReader,
-            tenant,
-            message,
-            messageTimestamp      : recordsSubscribe.message.descriptor.messageTimestamp,
-          });
-        } catch {
-          fail(
-            DwnErrorCode.RecordsSubscribeProjectionFailed,
-            'record-limit occupancy projection failed during delivery',
-          );
-          return undefined;
-        }
-
+        const isOccupant = await RecordsSubscribeHandler.checkRecordLimitOccupant(
+          deps, tenant, message, recordsSubscribe.message.descriptor.messageTimestamp, fail,
+        );
         if (!isOccupant) {
           return undefined;
         }

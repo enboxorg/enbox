@@ -9,6 +9,7 @@ import { Records } from '../utils/records.js';
 import { RecordsGrantAuthorization } from '../core/records-grant-authorization.js';
 import { removeUndefinedProperties } from '@enbox/common';
 import { Time } from '../utils/time.js';
+import { validatePublicAudienceRequest } from '../core/public-audience.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
 import { validateModuleUrlNormalized, validateSchemaUrlNormalized } from '../utils/url.js';
@@ -24,6 +25,9 @@ export type RecordsCountOptions = {
    * The delegated grant to sign on behalf of the logical author, which is the grantor (`grantedBy`) of the delegated grant.
    */
   delegatedGrant?: DataEncodedRecordsWriteMessage;
+
+  /** Requests anonymous member access scoped to one live published `$publicAudience` root page. */
+  publicAudience?: true;
 };
 
 /**
@@ -32,6 +36,10 @@ export type RecordsCountOptions = {
 export class RecordsCount extends AbstractMessage<RecordsCountMessage> {
 
   public static async parse(message: RecordsCountMessage): Promise<RecordsCount> {
+    if (message.descriptor.publicAudience === true) {
+      validatePublicAudienceRequest(message);
+    }
+
     let signaturePayload;
     if (message.authorization !== undefined) {
       signaturePayload = await Message.validateSignatureStructure(message.authorization.signature, message.descriptor);
@@ -76,6 +84,7 @@ export class RecordsCount extends AbstractMessage<RecordsCountMessage> {
       messageTimestamp : options.messageTimestamp ?? Time.getCurrentTimestamp(),
       filter           : Records.normalizeFilter(options.filter),
       ...permissionGrantInvocation,
+      publicAudience   : options.publicAudience,
     };
 
     // delete all descriptor properties that are `undefined` else the code will encounter the following IPLD issue when attempting to generate CID:

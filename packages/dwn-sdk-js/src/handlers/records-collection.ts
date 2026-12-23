@@ -1,8 +1,10 @@
 import type { HandlerDependencies } from '../types/method-handler.js';
+import type { RecordLimitOccupancy } from '../types/message-store.js';
 import type { RecordsCount } from '../interfaces/records-count.js';
 import type { RecordsQuery } from '../interfaces/records-query.js';
 import type { RecordsSubscribe } from '../interfaces/records-subscribe.js';
 import type { ResolvedModuleRole } from '../core/module-authorization-action.js';
+import type { ResolvedPublicAudiencePage } from '../core/public-audience.js';
 import type { Filter, PaginationCursor } from '../types/query-types.js';
 import type { RecordsFilter, RecordsQueryReplyEntry } from '../types/records-types.js';
 
@@ -13,8 +15,13 @@ import { Message } from '../core/message.js';
 import { ModuleAuthorization } from '../core/module-authorization.js';
 import { Records } from '../utils/records.js';
 import { RecordsGrantAuthorization } from '../core/records-grant-authorization.js';
+import { buildPublicAudienceChildFilter, matchesPublicAudienceMember } from '../core/public-audience.js';
+import {
+  countRecordsWithRecordLimitOccupancy,
+  queryRecordsWithRecordLimitOccupancy,
+  resolveRecordLimitOccupancy,
+} from '../utils/record-limit-occupancy.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
-import { queryRecordsWithRecordLimitOccupancy, resolveRecordLimitOccupancy } from '../utils/record-limit-occupancy.js';
 
 type RecordsCollectionRequest = RecordsCount | RecordsQuery | RecordsSubscribe;
 
@@ -189,6 +196,59 @@ export async function queryVisibleRecordsPage(input: {
   } while (visibleMessages.length < pagination.limit && cursor !== undefined);
 
   return { messages: visibleMessages, cursor: nextCursor };
+}
+
+async function preparePublicAudienceCollectionScope(
+  tenant: string,
+  request: RecordsCollectionRequest,
+  resolvedPage: ResolvedPublicAudiencePage,
+  deps: HandlerDependencies,
+): Promise<{ childFilter: Filter; recordLimit: RecordLimitOccupancy | undefined }> {
+  const { descriptor } = request.message;
+  const dateSort = 'dateSort' in descriptor ? descriptor.dateSort : undefined;
+  return {
+    childFilter : buildPublicAudienceChildFilter(descriptor.filter, resolvedPage, 'snapshot', dateSort),
+    recordLimit : await resolveRecordLimitOccupancy({
+      validationStateReader : deps.validationStateReader,
+      tenant,
+      recordsFilter         : { ...descriptor.filter, contextId: descriptor.filter.contextId ?? resolvedPage.pageContextId },
+      messageTimestamp      : descriptor.messageTimestamp,
+    }),
+  };
+}
+
+/** Queries one page of listed direct children under an authorized `$publicAudience` root page. */
+export async function queryPublicAudienceRecordsPage(
+  tenant: string,
+  request: RecordsQuery | RecordsSubscribe,
+  resolvedPage: ResolvedPublicAudiencePage,
+  deps: HandlerDependencies,
+): Promise<{ messages: RecordsQueryReplyEntry[]; cursor?: PaginationCursor }> {
+  const { dateSort, pagination } = request.message.descriptor;
+  const { childFilter, recordLimit } = await preparePublicAudienceCollectionScope(tenant, request, resolvedPage, deps);
+  const result = await queryRecordsWithRecordLimitOccupancy({
+    messageStore : deps.messageStore,
+    tenant,
+    filters      : [childFilter],
+    recordLimit,
+    messageSort  : Records.convertDateSort(dateSort ?? DateSort.CreatedAscending),
+    pagination,
+  });
+  return {
+    messages : result.messages.filter((message): boolean => matchesPublicAudienceMember(message, resolvedPage)),
+    cursor   : result.cursor,
+  };
+}
+
+/** Counts listed direct children under an authorized `$publicAudience` root page. */
+export async function countPublicAudienceRecords(
+  tenant: string,
+  request: RecordsCount,
+  resolvedPage: ResolvedPublicAudiencePage,
+  deps: HandlerDependencies,
+): Promise<number> {
+  const { childFilter, recordLimit } = await preparePublicAudienceCollectionScope(tenant, request, resolvedPage, deps);
+  return countRecordsWithRecordLimitOccupancy({ messageStore: deps.messageStore, tenant, filters: [childFilter], recordLimit });
 }
 
 /**

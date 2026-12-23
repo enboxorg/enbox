@@ -134,6 +134,8 @@ export { ModulesConfigure } from './interfaces/modules-configure.js';
 export type { ModulesConfigureOptions } from './interfaces/modules-configure.js';
 export { ModulesQuery } from './interfaces/modules-query.js';
 export type { ModulesQueryOptions } from './interfaces/modules-query.js';
+export { matchesPublicAudienceMember } from './core/public-audience.js';
+export type { PublicAudienceMemberScope } from './core/public-audience.js';
 export { Records } from './utils/records.js';
 export { RecordsDelete } from './interfaces/records-delete.js';
 export type { RecordsDeleteOptions } from './interfaces/records-delete.js';
