@@ -611,6 +611,50 @@ export function testPublicAudienceServing(): void {
       expect(postSnapReply.entries).toBeUndefined();
       sinon.restore();
 
+      // 2b. Storage error during post-registration or post-snapshot eligibility check -> closes registered subscription once, 500, zero delivery.
+      pageA = await publishPage(alice, pageA);
+      for (const [label, failOnCall] of [['post-registration', 2], ['post-snapshot', 3]] as const) {
+        const origFetchLatest = recorder.fetchLatestRecordState.bind(recorder);
+        let fetchCalls = 0;
+        let closeCalls = 0;
+        const delivered: SubscriptionMessage[] = [];
+        const gatedDelta = await buildPublicAudienceMemberWrite({
+          author: alice, definition: setup.definition, modulePath: 'notebook/page/delta', parentPage: pageA, roleAudiences: setup.roleAudiences,
+        });
+        sinon.stub(eventLog, 'subscribe').callsFake(async (...args): Promise<EventSubscription> => {
+          const sub = await originalSubscribe(...args);
+          const origClose = sub.close.bind(sub);
+          sub.close = async (): Promise<void> => { closeCalls++; await origClose(); };
+          return sub;
+        });
+        sinon.stub(recorder, 'fetchLatestRecordState').callsFake(async (tenant, recordId) => {
+          fetchCalls++;
+          if (fetchCalls === failOnCall) {
+            expect((await dwn.processMessage(alice.did, gatedDelta.message, { dataStream: gatedDelta.dataStream })).status.code).toBe(202);
+            throw new Error(`${label} storage failure`);
+          }
+          return origFetchLatest(tenant, recordId);
+        });
+        try {
+          const errReply = await dwn.processMessage(alice.did, (await RecordsSubscribe.create({
+            filter: deltaFilter, publicAudience: true,
+          })).message, { subscriptionHandler: (msg): void => { delivered.push(msg); } });
+          expect(errReply.status.code).toBe(500);
+          expect(errReply.status.detail).toContain(`${label} storage failure`);
+          expect(errReply.subscription).toBeUndefined();
+          expect(errReply.entries).toBeUndefined();
+          expect(closeCalls).toBe(1);
+        } finally {
+          sinon.restore();
+        }
+        const postErrDelta = await buildPublicAudienceMemberWrite({
+          author: alice, definition: setup.definition, modulePath: 'notebook/page/delta', parentPage: pageA, roleAudiences: setup.roleAudiences,
+        });
+        expect((await dwn.processMessage(alice.did, postErrDelta.message, { dataStream: postErrDelta.dataStream })).status.code).toBe(202);
+        await Time.minimalSleep();
+        expect(delivered).toEqual([]);
+      }
+
       // 3. Cursor pre-EOSE (empty catch-up) withdrawal -> opaque 404, zero EOSE delivered.
       pageA = await publishPage(alice, pageA);
       const latestCursor = (await eventLog.getReplayBounds(alice.did))!.latest;

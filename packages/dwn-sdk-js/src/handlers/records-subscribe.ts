@@ -1,13 +1,12 @@
 import type { ControlledGuardedSubscriptionHandler } from './guarded-subscription.js';
+import type { Filter } from '../types/query-types.js';
 import type { RecordsCollectionVisibility } from './records-collection.js';
 import type { ResolvedModuleRole } from '../core/module-authorization-action.js';
 import type { ResolvedPublicAudiencePage } from '../core/public-audience.js';
 import type { EventSubscription, ProgressGapInfo, ProgressToken, SubscriptionEvent, SubscriptionListener } from '../types/subscriptions.js';
-import type { Filter, PaginationCursor } from '../types/query-types.js';
 import type { HandlerDependencies, MethodHandler } from '../types/method-handler.js';
 import type {
   RecordsDeleteMessage,
-  RecordsQueryReplyEntry,
   RecordsSubscribeMessage,
   RecordsSubscribeReply,
   RecordsWriteMessage,
@@ -396,17 +395,12 @@ export class RecordsSubscribeHandler implements MethodHandler {
     publicAudiencePage?: ResolvedPublicAudiencePage,
   ): Promise<RecordsSubscribeReply> {
     const checkSnapshotEligibility = async (): Promise<RecordsSubscribeReply | undefined> => {
-      if (subscriptionSignal?.aborted) {
-        await guardedSubscriptionHandler.abortSetup();
-        throw subscriptionSignal.reason;
-      }
-      if (await fetchEligiblePublicAudiencePage(tenant, publicAudiencePage!, this.deps.validationStateReader) === undefined) {
+      subscriptionSignal?.throwIfAborted();
+      const eligible = await fetchEligiblePublicAudiencePage(tenant, publicAudiencePage!, this.deps.validationStateReader);
+      subscriptionSignal?.throwIfAborted();
+      if (eligible === undefined) {
         await guardedSubscriptionHandler.abortSetup();
         return { status: { code: 404, detail: 'Not Found' } };
-      }
-      if (subscriptionSignal?.aborted) {
-        await guardedSubscriptionHandler.abortSetup();
-        throw subscriptionSignal.reason;
       }
       return undefined;
     };
@@ -424,43 +418,43 @@ export class RecordsSubscribeHandler implements MethodHandler {
     }
     await guardedSubscriptionHandler.setSubscription(subscription);
 
-    if (publicAudiencePage !== undefined) {
-      const postRegFailure = await checkSnapshotEligibility();
-      if (postRegFailure !== undefined) {
-        return postRegFailure;
-      }
-    }
-
-    // Step 2: Query for initial snapshot of matching records
-    let entries: RecordsQueryReplyEntry[];
-    let paginationCursor: PaginationCursor | undefined;
+    // Step 2: Recheck eligibility and query for initial snapshot of matching records
     try {
+      if (publicAudiencePage !== undefined) {
+        const postRegFailure = await checkSnapshotEligibility();
+        if (postRegFailure !== undefined) {
+          return postRegFailure;
+        }
+      }
+
       const queryResult = publicAudiencePage !== undefined
         ? await queryPublicAudienceRecordsPage(tenant, recordsSubscribe, publicAudiencePage, this.deps)
         : await queryVisibleRecordsPage({ deps: this.deps, tenant, request: recordsSubscribe, visibility });
 
-      entries = await attachInitialWrites({
+      const entries = await attachInitialWrites({
         messageStore  : this.deps.messageStore,
         tenant,
         recordsWrites : queryResult.messages,
         operationName : 'RecordsSubscribe',
       });
-      paginationCursor = queryResult.cursor;
+
+      if (publicAudiencePage !== undefined) {
+        const postSnapFailure = await checkSnapshotEligibility();
+        if (postSnapFailure !== undefined) {
+          return postSnapFailure;
+        }
+        guardedSubscriptionHandler.openDelivery();
+      }
+
+      // Step 3: Return subscription + initial entries + cursor
+      return { status: { code: 200, detail: 'OK' }, subscription, entries, cursor: queryResult.cursor };
     } catch (error) {
       await guardedSubscriptionHandler.abortSetup();
+      if (subscriptionSignal?.aborted) {
+        throw subscriptionSignal.reason;
+      }
       return messageReplyFromError(error, 500);
     }
-
-    if (publicAudiencePage !== undefined) {
-      const postSnapFailure = await checkSnapshotEligibility();
-      if (postSnapFailure !== undefined) {
-        return postSnapFailure;
-      }
-      guardedSubscriptionHandler.openDelivery();
-    }
-
-    // Step 3: Return subscription + initial entries + cursor
-    return { status: { code: 200, detail: 'OK' }, subscription, entries, cursor: paginationCursor };
   }
 
   private static async checkRecordLimitOccupant(
