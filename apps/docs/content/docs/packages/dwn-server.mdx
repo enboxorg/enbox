@@ -176,7 +176,35 @@ Per-tenant storage quotas limit resource usage. Defaults are unlimited; per-tena
 | `GET` | `/health` | Health check. Returns `{ "ok": true }`. |
 | `GET` | `/info` | Server info: name, version, SDK version, registration requirements |
 | `POST` | `/` | JSON-RPC endpoint for all DWN messages |
-| `GET` | `/:did/read/records/:id` | Direct HTTP read for a specific record |
+| `GET` | `/:did/records/:id` | Direct HTTP read for a specific published record |
+| `GET` | `/:did/read/records/:id` | Direct HTTP read for a specific published record |
+| `GET` | `/:did/read/modules/:module/*` | Direct HTTP read for the most recently published record at a module path |
+
+### Selective public encryption on HTTP GET
+
+When an HTTP `GET` read route (`/:did/records/:id`, `/:did/read/records/:id`,
+or `/:did/read/modules/:module/*`) resolves a published encrypted record with a
+valid `encryption.disclosedCek`, the server decrypts the ciphertext on the fly
+in O(1) memory (`Encryption.decryptStream`) and responds with:
+
+- `Content-Type` from `descriptor.dataFormat`
+- Exact `Content-Length` from `descriptor.dataSize`
+- `Cache-Control: no-store` (so browsers, intermediaries, and DRL service
+  workers do not retain decrypted bytes after withdrawal)
+- No `dwn-response` header
+
+If an encrypted record is missing or has a malformed `disclosedCek`, or after
+publication is withdrawn, the server cancels the underlying stream and returns
+`404`; it never serves raw ciphertext under a plaintext `Content-Type`.
+
+**Trusted-gateway vs verifying-RPC boundary:** HTTP `GET` routes operate as a
+trusted gateway that streams decrypted plaintext immediately and aborts the
+stream on truncated or oversized reads. JSON-RPC `POST /` and WebSocket
+`RecordsRead`, `RecordsQuery`, `RecordsCount`, and `RecordsSubscribe` remain
+strictly unchanged — they return the signed `RecordsWrite` carrying
+`disclosedCek` plus raw ciphertext so SDK clients (`DwnReaderApi`,
+`decryptPublicRecordData`) can verify `dataCid` and `dataSize` before releasing
+plaintext.
 
 ### WebSocket
 

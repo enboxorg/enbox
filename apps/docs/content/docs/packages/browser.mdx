@@ -34,3 +34,16 @@ exports, lower-level imports, and persistent storage.
 | `activatePolyfills()` | DRL and DWeb browser feature activation |
 | `prepareBrowser()` | Await application-worker control and activate page polyfills; accepts a URL or existing registration |
 | `runConnectModal()` | Built-in wallet/connect method selector |
+
+## DRL caching and `Cache-Control: no-store`
+
+`activatePolyfills()` intercepts `https://dweb/...` DRL fetches in the service
+worker and optionally stores responses in the Cache API when `onCacheCheck`
+returns a TTL. Whenever an upstream DWN response includes the `no-store`
+directive in `Cache-Control` (matched case-insensitively across
+comma-separated directives, such as `private, no-store`), the worker skips both
+response cloning and Cache API storage.
+
+Selectively published encrypted records served over DWN HTTP `GET` routes carry
+`Cache-Control: no-store`, so withdrawing publication takes effect immediately
+(`404`) on the next DRL fetch without serving stale cached plaintext.

@@ -247,6 +247,32 @@ describe('web features', () => {
       anchor.remove();
     });
 
+    it('should navigate a new tab to the resolved DWN GET URL for module-path DRL links', async () => {
+      mockResolve.mockResolvedValue(dwnDidDoc('https://dwn.example.com/'));
+
+      const fakeTab = {
+        closed   : false,
+        location : { href: '' },
+        document : { write: vi.fn() },
+      };
+      const windowOpenSpy = spyOn(window, 'open').mockReturnValue(fakeTab as unknown as Window);
+
+      const anchor = document.createElement('a');
+      anchor.href = 'https://dweb/did:dht:testuser/read/modules/aHR0cHM6Ly9leGFtcGxlLmNvbQ/page';
+      anchor.target = '_blank';
+      document.body.appendChild(anchor);
+
+      anchor.click();
+      await vi.waitFor(() => {
+        expect(fakeTab.location.href).toBe(
+          'https://dwn.example.com/did:dht:testuser/read/modules/aHR0cHM6Ly9leGFtcGxlLmNvbQ/page',
+        );
+      });
+
+      windowOpenSpy.mockRestore();
+      anchor.remove();
+    });
+
     it('should not navigate a closed tab', async () => {
       mockResolve.mockResolvedValue(dwnDidDoc('https://dwn.example.com'));
 
@@ -956,6 +982,57 @@ describe('web features', () => {
       expect(cached.headers.get('dwn-cache-time')).toBeDefined();
       expect(cached.headers.get('dwn-composed-url')).toBe('https://dwn.example.com/did/path');
     });
+
+    it('should skip cloning and caching when Cache-Control contains no-store (case-insensitive and multi-directive)', async () => {
+      const headersCases = [
+        'no-store',
+        'NO-STORE',
+        'No-Store',
+        'private, no-store',
+        'public, max-age=60, No-Store, must-revalidate',
+      ];
+
+      for (const cacheControl of headersCases) {
+        const response = new Response('secret plaintext', {
+          headers: {
+            'Cache-Control' : cacheControl,
+            'Content-Type'  : 'text/plain',
+          },
+        });
+        const cloneSpy = spyOn(response, 'clone');
+        const putMock = vi.fn();
+        const mockCache = { put: putMock } as unknown as Cache;
+
+        await cacheResponse('https://dweb/test', 'https://dwn.example.com/did/path', response, mockCache);
+
+        expect(cloneSpy).not.toHaveBeenCalled();
+        expect(putMock).not.toHaveBeenCalled();
+      }
+    });
+
+    it('should still cache responses with non-matching Cache-Control tokens', async () => {
+      const nonMatchingCases = [
+        'x-no-store',
+        'no-store-extra',
+        'private, no-cache',
+        'public, max-age=60',
+      ];
+
+      for (const cacheControl of nonMatchingCases) {
+        const response = new Response('cacheable', {
+          headers: {
+            'Cache-Control' : cacheControl,
+            'Content-Type'  : 'text/plain',
+          },
+        });
+        const putMock = vi.fn();
+        const mockCache = { put: putMock } as unknown as Cache;
+
+        await cacheResponse('https://dweb/test', 'https://dwn.example.com/did/path', response, mockCache);
+
+        expect(putMock).toHaveBeenCalledTimes(1);
+      }
+    });
   });
 
   // -----------------------------------------------------------------------
@@ -1044,6 +1121,47 @@ describe('web features', () => {
 
       const calledUrl = fetchSpy.mock.calls[0]?.[0] as string;
       expect(calledUrl).toBe('https://dwn.example.com/did:example:alice/records/x');
+    });
+
+    it('should return plaintext without caching on Cache-Control: no-store and return 404 immediately after withdrawal', async () => {
+      mockResolve.mockResolvedValue(dwnDidDoc('https://dwn.example.com'));
+
+      const cacheStore = new Map<string, Response>();
+      const mockCache = {
+        match : vi.fn(async (key: string): Promise<Response | undefined> => cacheStore.get(key)),
+        put   : vi.fn(async (key: string, value: Response): Promise<void> => {
+          cacheStore.set(key, value);
+        }),
+      } as unknown as Cache;
+      spyOn(caches, 'open').mockResolvedValue(mockCache);
+
+      const drlUrl = 'https://dweb/did:example:alice/read/records/selective-1';
+      const options = { onCacheCheck: vi.fn().mockReturnValue({ ttl: 60_000 }) };
+      const event = {
+        request: { url: drlUrl, headers: new Headers() },
+      } as any;
+
+      const fetchSpy = spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response('decrypted plaintext', {
+          status  : 200,
+          headers : {
+            'Cache-Control' : 'no-store',
+            'Content-Type'  : 'text/plain',
+          },
+        }))
+        .mockResolvedValueOnce(new Response(null, { status: 404 }));
+
+      const firstResponse = await handleEvent(event, 'did:example:alice', 'read/records/selective-1', options);
+      expect(firstResponse.status).toBe(200);
+      expect(firstResponse.headers.get('cache-control')).toBe('no-store');
+      expect(await firstResponse.text()).toBe('decrypted plaintext');
+      expect(mockCache.put).not.toHaveBeenCalled();
+      expect(cacheStore.size).toBe(0);
+
+      // Immediately after withdrawal, no cached entry exists so the 404 is observed immediately.
+      const secondResponse = await handleEvent(event, 'did:example:alice', 'read/records/selective-1', options);
+      expect(secondResponse.status).toBe(404);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
     });
   });
 

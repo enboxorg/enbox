@@ -203,8 +203,25 @@ export async function fetchResource(
   return lastError!;
 }
 
+/**
+ * Returns `true` if the `Cache-Control` header contains the `no-store` directive
+ * (case-insensitive, comma-separated token match).
+ */
+function hasNoStoreCacheControl(headers: Headers): boolean {
+  const cacheControl = headers.get('cache-control');
+  if (cacheControl === null) {
+    return false;
+  }
+  return cacheControl
+    .split(',')
+    .some((directive): boolean => directive.trim().toLowerCase() === 'no-store');
+}
+
 /** @internal Exported for testing. Caches a DRL response with metadata headers. */
 export async function cacheResponse(drl: string, url: string, response: Response, cache: Cache): Promise<void> {
+  if (hasNoStoreCacheControl(response.headers)) {
+    return;
+  }
   try {
     const clonedResponse = response.clone();
     const headers = new Headers(clonedResponse.headers);

@@ -673,6 +673,87 @@ manifest or `defineStore({ modules: { ... } })` so wallet permission grants
 remain isolated per dapp while keeping domain schemas free of opinionated
 collaboration records.
 
+## Selective public encryption
+
+Encrypted module paths are private by default. To allow individual records at an
+encrypted, mutable, non-`$role`, non-`$ref` path to be shared publicly without
+re-uploading ciphertext, declare `$publishable: true` on that path's rule set.
+The `$publishable` policy is immutable per module URI once configured.
+
+```ts
+import { defineModule, recordCodecs } from '@enbox/browser';
+
+export const FilesModule = defineModule({
+  definition: {
+    module    : 'https://example.com/modules/files',
+    published : true,
+    types     : {
+      file    : { dataFormats: ['application/json'], encryptionRequired: true },
+      content : { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+    },
+    structure: {
+      file: {
+        $publishable : true,
+        content      : { $publishable: true },
+      },
+    },
+  } as const,
+  codecs: {
+    file    : recordCodecs.json<{ name: string; currentContentId: string }>(),
+    content : recordCodecs.bytes(),
+  },
+});
+```
+
+Publish or withdraw a record with a metadata-only update. Publishing attaches
+`encryption.disclosedCek` atomically with `published: true`; withdrawing sets
+`published: false` and strips `disclosedCek` immediately:
+
+```ts
+// Publish without re-uploading ciphertext
+await fileRecord.update({ published: true });
+await contentRecord.update({ published: true });
+
+// Withdraw from public access
+await contentRecord.update({ published: false });
+await fileRecord.update({ published: false });
+```
+
+`TypedEnbox.records.create()` and `set()` fail fast when `published: true` is
+requested on an encrypted path that does not declare `$publishable: true`.
+
+Anonymous readers use `Enbox.anonymous()` (`DwnReaderApi`) with native
+`records.read()`, `records.query()`, `records.count()`, or lower-level
+`RecordsSubscribe`. Each returned `ReadOnlyRecord` transparently verifies
+`dataCid` and `dataSize` and decrypts via `disclosedCek` when `record.data.*`
+is read:
+
+```ts
+const { dwn } = Enbox.anonymous();
+const { record } = await dwn.records.read({
+  from   : authorDid,
+  filter : { recordId: fileRecord.id },
+});
+if (record !== undefined) {
+  const metadata = await record.data.json();
+  console.log(metadata.name);
+}
+```
+
+### Multi-record sharing
+
+Publication is always per-record, never subtree-automatic. When sharing a
+multi-record entity, publish only the exact records meant for public readers:
+
+- For a versioned file, publish the `file` record together with its current
+  `content` record rather than older revisions.
+- For a collaborative document with `$squash: true` history, squash to a
+  current snapshot first, then publish that squashed snapshot and only its
+  intended attachments.
+
+This avoids bulk re-upload of encrypted blobs while ensuring unpublished drafts
+and prior edit history are never disclosed.
+
 ## Advanced entry points
 
 Application stores use the native connection store. Lower-level

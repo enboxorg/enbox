@@ -106,3 +106,32 @@ The high-level [`@enbox/api` shared-context API](/docs/packages/api#shared-conte
 uses this convention for following, invitations, and membership management.
 Applications select the exact context path; its definition supplies the role
 candidates without a separate app-level list.
+
+## Selective public encryption
+
+Set `$publishable: true` on a `ModuleRuleSet` to allow individual records at an
+encrypted path (`encryptionRequired: true`) to be published and later withdrawn
+without re-uploading their ciphertext.
+
+- **Allowed paths:** `$publishable: true` is valid only on encrypted, mutable
+  (not `$immutable: true`), non-`$role`, non-`$ref` paths. Once configured, the
+  `$publishable` policy is immutable for that module URI.
+- **Atomic `disclosedCek` invariant:** on an encrypted record at a `$publishable`
+  path, `descriptor.published === true` if and only if `encryption.disclosedCek`
+  is set to the record's canonical unpadded base64url-encoded 32-byte AES-256
+  content encryption key.
+- **Metadata-only publish and withdraw:** toggling publication is a metadata-only
+  `RecordsWrite` update (`dataCid` unchanged). Metadata-only updates must not
+  alter `encryption.algorithm`, `encryption.initializationVector`, or
+  `encryption.keyEncryption`, and must not mutate `disclosedCek` while a record
+  remains published. Withdrawing sets `published: false` and strips
+  `disclosedCek`.
+- **Native read-path support:** because published encrypted records carry
+  `descriptor.published = true` and `descriptor.datePublished`, anonymous
+  `RecordsRead`, `RecordsQuery`, `RecordsCount`, and `RecordsSubscribe` work
+  natively.
+- **Decryption helpers:** `Records.getDisclosedCekBytes()` validates and decodes
+  the 32-byte CEK, `Records.decryptPublic()` buffers and verifies `dataCid` and
+  `dataSize` before releasing plaintext, and `Encryption.decryptStream()`
+  provides O(1)-memory AES-256-CTR streaming decryption with exact byte-length
+  enforcement.

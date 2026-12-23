@@ -39,7 +39,18 @@ import {
   normalizeReadableStream,
   parseHttpDwnRpcRequestBody,
 } from '@enbox/dwn-clients';
-import { DateSort, type Dwn, ModulesQuery, RecordsQuery, RecordsRead, type RecordsReadReply } from '@enbox/dwn-sdk-js';
+import {
+  DateSort,
+  type Dwn,
+  Encoder,
+  Encryption,
+  ModulesQuery,
+  Records,
+  RecordsQuery,
+  RecordsRead,
+  type RecordsReadReply,
+  type RecordsWriteMessage,
+} from '@enbox/dwn-sdk-js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -1056,12 +1067,17 @@ export class HttpApi {
     }
   }
 
-  #readReplyToResponse(reply: RecordsReadReply): Response {
+  async #readReplyToResponse(reply: RecordsReadReply): Promise<Response> {
     if (reply.status.code === 200) {
       if (reply?.entry?.data && reply.entry.recordsWrite) {
-        return new Response(reply.entry.data, {
+        const { data, recordsWrite } = reply.entry;
+        if (recordsWrite.encryption !== undefined) {
+          return this.#decryptPublicRecordResponse(recordsWrite, data);
+        }
+
+        return new Response(data, {
           headers: {
-            'content-type' : reply.entry.recordsWrite.descriptor.dataFormat,
+            'content-type' : recordsWrite.descriptor.dataFormat,
             'dwn-response' : JSON.stringify(reply),
           },
         });
@@ -1073,6 +1089,40 @@ export class HttpApi {
     } else {
       return Response.json(reply, { status: reply.status.code });
     }
+  }
+
+  async #decryptPublicRecordResponse(
+    recordsWrite: RecordsWriteMessage,
+    dataStream: ReadableStream<Uint8Array>,
+  ): Promise<Response> {
+    const encryption = recordsWrite.encryption!;
+    try {
+      const cek = Records.getDisclosedCekBytes(recordsWrite);
+      if (cek !== undefined) {
+        const iv = Encoder.base64UrlToBytes(encryption.initializationVector);
+        // Trusted HTTP GET streaming integrity contract: decrypts in O(1) memory and aborts on
+        // truncated or oversized reads; pre-release `dataCid` verification belongs to JSON-RPC SDK clients.
+        const plaintextStream = await Encryption.decryptStream(
+          encryption.algorithm,
+          cek,
+          iv,
+          dataStream,
+          recordsWrite.descriptor.dataSize,
+        );
+        return new Response(plaintextStream, {
+          headers: {
+            'cache-control'  : 'no-store',
+            'content-length' : String(recordsWrite.descriptor.dataSize),
+            'content-type'   : recordsWrite.descriptor.dataFormat,
+          },
+        });
+      }
+    } catch {
+      // Malformed encryption metadata falls through to clean stream cancellation and 404.
+    }
+
+    await dataStream.cancel();
+    return new Response(null, { status: 404 });
   }
 
   async #handleReadRecord(did: string, recordId: string): Promise<Response> {

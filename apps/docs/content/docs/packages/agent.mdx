@@ -35,12 +35,32 @@ Most applications should use `@enbox/api` (which wraps the agent internally) rat
 - Low-level access to DWN message construction and signing
 - Building a custom SDK or framework on top of Enbox primitives
 
+## Selective public encryption
+
+When writing or updating an encrypted record on a `$publishable: true` module
+path, `AgentDwnApi` manages `encryption.disclosedCek` automatically:
+
+- Publishing (`published: true`) attaches the record's 32-byte CEK atomically
+  in `encryption.disclosedCek`. On metadata-only updates (`data` unchanged),
+  the agent unwraps the existing CEK via the caller's authorized route (owner
+  key, read-grant delegate, or active role-audience key) without re-uploading
+  ciphertext.
+- Withdrawing (`published: false`) strips `encryption.disclosedCek` while
+  preserving `algorithm`, `initializationVector`, and `keyEncryption`.
+- `decryptPublicRecordData(recordsWrite, dataStream)` verifies `dataCid` and
+  `dataSize` before decrypting and releasing plaintext for a published
+  encrypted record.
+- `AnonymousDwnApi` supports unsigned `RecordsRead`, `RecordsQuery`,
+  `RecordsCount`, and `RecordsSubscribe` on published encrypted records,
+  validating `disclosedCek` integrity on received messages.
+
 ## Key exports
 
 | Export | Description |
 |---|---|
 | `EnboxAgent` | The agent interface — DID and DWN operations |
 | `AnonymousDwnApi` | Read-only DWN API for unsigned queries |
+| `decryptPublicRecordData` | Verifying decryption helper for published encrypted records |
 | `DwnInterface` | Enum of DWN message types (RecordsWrite, RecordsQuery, etc.) |
 | `DwnResponseStatus` | Standard `{ code, detail }` response from DWN operations |
 | `DwnPaginationCursor` | Cursor type for paginated queries |
