@@ -32,6 +32,7 @@ import {
   DurableEventLog,
   Dwn,
   DwnMethodName,
+  PermissionGrant as DwnPermissionGrant,
   Encoder,
   Encryption,
   ENCRYPTION_CONTROL_AUDIENCE_PATH,
@@ -47,6 +48,7 @@ import {
   KeyDerivationScheme,
   Message,
   Modules,
+  PermissionConditionPublication,
   PermissionsModule,
   preloadModuleDefinitions,
   PUBLIC_AUDIENCE_DERIVATION_SCHEME,
@@ -2618,6 +2620,10 @@ export class AgentDwnApi {
       delete messageParams.datePublished;
     }
 
+    if (isPublished && request.granteeDid !== undefined) {
+      await this.assertDelegatedWritePermitsPublication(request, messageParams);
+    }
+
     if (encryptionEnvelope === undefined) {
       return this.encryptRecordDataForModule(request, encryptionPolicy);
     }
@@ -2636,6 +2642,30 @@ export class AgentDwnApi {
     );
 
     return {};
+  }
+
+  /**
+   * Fails fast before unwrapping `disclosedCek` or unsealing `disclosedAudienceKey` when a
+   * delegate's write grant prohibits publication (or cannot be resolved).
+   */
+  private async assertDelegatedWritePermitsPublication(
+    request: ProcessDwnRequest<DwnInterface.RecordsWrite>,
+    messageParams: DwnMessageParams[DwnInterface.RecordsWrite],
+  ): Promise<void> {
+    if (messageParams.delegatedGrant === undefined) {
+      await this.populateDelegatedGrantForWrite(request.author, request.granteeDid!, messageParams);
+    }
+    if (messageParams.delegatedGrant === undefined) {
+      throw new Error(
+        `AgentDwnApi: Unable to resolve delegated permission grant for publishing encrypted record '${messageParams.modulePath}'.`
+      );
+    }
+    const grant = DwnPermissionGrant.parse(messageParams.delegatedGrant);
+    if (grant.conditions?.publication === PermissionConditionPublication.Prohibited) {
+      throw new Error(
+        `AgentDwnApi: Delegated permission grant '${grant.id}' prohibits publishing encrypted record '${messageParams.modulePath}'.`
+      );
+    }
   }
 
   /**

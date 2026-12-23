@@ -57,6 +57,7 @@ import {
   Message,
   PermissionConditionPublication,
   PermissionScopeMatcher,
+  PermissionsModule,
   PUBLIC_AUDIENCE_SEAL_DERIVATION_SCHEME,
   Records,
   RecordsWrite,
@@ -1379,38 +1380,12 @@ export async function verifyAuthenticatedPublicAudienceRootRecord(params: {
 
   const authorDelegatedGrant = parsed.message.authorization.authorDelegatedGrant;
   if (authorDelegatedGrant !== undefined) {
-    const grant = DwnPermissionGrant.parse(authorDelegatedGrant);
-    if (
-      grant.grantor !== tenantDid ||
-      grant.grantee !== parsed.signer ||
-      grant.scope.interface !== DwnInterfaceName.Records ||
-      grant.scope.method !== DwnMethodName.Write ||
-      !PermissionScopeMatcher.matches(grant.scope, {
-        contextId  : parsed.message.contextId,
-        module     : parsed.message.descriptor.module,
-        modulePath : parsed.message.descriptor.modulePath,
-      })
-    ) {
-      throw new Error(
-        `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' has an invalid or out-of-scope authorDelegatedGrant.`
-      );
-    }
-
-    const signedTimestamp = parsed.message.descriptor.messageTimestamp;
-    if (signedTimestamp < grant.dateGranted || signedTimestamp >= grant.dateExpires) {
-      throw new Error(
-        `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' authorDelegatedGrant was not active at '${signedTimestamp}'.`
-      );
-    }
-
-    if (
-      (grant.conditions?.publication === PermissionConditionPublication.Required && parsed.message.descriptor.published !== true) ||
-      (grant.conditions?.publication === PermissionConditionPublication.Prohibited && parsed.message.descriptor.published === true)
-    ) {
-      throw new Error(
-        `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' violates its authorDelegatedGrant publication condition.`
-      );
-    }
+    await verifyEmbeddedAuthorDelegatedGrant({
+      authorDelegatedGrant,
+      expectedRecordId,
+      parsed,
+      tenantDid,
+    });
   }
 
   if (
@@ -1433,6 +1408,75 @@ export async function verifyAuthenticatedPublicAudienceRootRecord(params: {
   }
 
   return structuredClone(publicAudience);
+}
+
+/**
+ * Verifies that an embedded `authorDelegatedGrant` is an authentic initial `PermissionsModule`
+ * grant record whose signed `dataCid`/`dataSize` match `encodedData`, and whose scope, active
+ * window, and publication conditions authorize the root `RecordsWrite`.
+ */
+async function verifyEmbeddedAuthorDelegatedGrant(params: {
+  authorDelegatedGrant: DataEncodedRecordsWriteMessage;
+  expectedRecordId: string;
+  parsed: RecordsWrite;
+  tenantDid: string;
+}): Promise<void> {
+  const { authorDelegatedGrant, expectedRecordId, parsed, tenantDid } = params;
+
+  if (
+    authorDelegatedGrant.descriptor.module !== PermissionsModule.uri ||
+    authorDelegatedGrant.descriptor.modulePath !== PermissionsModule.grantPath ||
+    authorDelegatedGrant.descriptor.parentId !== undefined ||
+    authorDelegatedGrant.descriptor.dataFormat !== 'application/json' ||
+    Message.isSignedByAuthorDelegate(authorDelegatedGrant) ||
+    !await RecordsWrite.isInitialWrite(authorDelegatedGrant)
+  ) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' authorDelegatedGrant is not a valid PermissionsModule grant record.`
+    );
+  }
+
+  const grantBytes = Encoder.base64UrlToBytes(authorDelegatedGrant.encodedData);
+  const actualDataCid = await Cid.computeDagPbCidFromBytes(grantBytes);
+  RecordsWrite.validateDataIntegrity(
+    authorDelegatedGrant.descriptor.dataCid,
+    authorDelegatedGrant.descriptor.dataSize,
+    actualDataCid,
+    grantBytes.byteLength,
+  );
+
+  const grant = DwnPermissionGrant.parse(authorDelegatedGrant);
+  if (
+    grant.grantor !== tenantDid ||
+    grant.grantee !== parsed.signer ||
+    grant.scope.interface !== DwnInterfaceName.Records ||
+    grant.scope.method !== DwnMethodName.Write ||
+    !PermissionScopeMatcher.matches(grant.scope, {
+      contextId  : parsed.message.contextId,
+      module     : parsed.message.descriptor.module,
+      modulePath : parsed.message.descriptor.modulePath,
+    })
+  ) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' has an invalid or out-of-scope authorDelegatedGrant.`
+    );
+  }
+
+  const signedTimestamp = parsed.message.descriptor.messageTimestamp;
+  if (signedTimestamp < grant.dateGranted || signedTimestamp >= grant.dateExpires) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' authorDelegatedGrant was not active at '${signedTimestamp}'.`
+    );
+  }
+
+  if (
+    (grant.conditions?.publication === PermissionConditionPublication.Required && parsed.message.descriptor.published !== true) ||
+    (grant.conditions?.publication === PermissionConditionPublication.Prohibited && parsed.message.descriptor.published === true)
+  ) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' violates its authorDelegatedGrant publication condition.`
+    );
+  }
 }
 
 /**

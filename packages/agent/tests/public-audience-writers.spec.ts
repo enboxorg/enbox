@@ -953,7 +953,8 @@ describe('Public audience ($publicAudience) writers in @enbox/agent', () => {
     expect(privReplacedPage!.encryption?.publicAudience).toEqual(delegatedPage!.encryption!.publicAudience);
     expect(privReplacedPage!.encryption?.disclosedAudienceKey).toBeUndefined();
 
-    // 3. Delegate with PermissionConditionPublication.Prohibited (+ read grantKey) cannot publish!
+    // 3. Delegate with PermissionConditionPublication.Prohibited (+ read grantKey) MUST fail fast
+    // BEFORE unwrapping/unsealing or transmitting any RecordsWrite (both metadata-only and replacement-data).
     const prohibitedDelegate = await createBearerIdentity(harness, 'Prohibited Delegate');
     const prohibitedWriteGrant = await harness.agent.permissions.createGrant({
       author      : aliceDid.uri,
@@ -982,8 +983,10 @@ describe('Public audience ($publicAudience) writers in @enbox/agent', () => {
     });
     await deliverGrantKeyForDelegate(aliceDid.uri, prohibitedDelegate.uri, prohibitedReadGrant.message);
 
+    const prohibitedWriteSpy = sinon.spy(harness.agent.dwn.node, 'processMessage');
     await Time.minimalSleep();
-    const { reply: prohibitedReply } = await harness.agent.dwn.processRequest({
+    // Metadata-only publish via delegatedGrant fails fast with 0 writes sent.
+    await expect(harness.agent.dwn.processRequest({
       author        : aliceDid.uri,
       granteeDid    : prohibitedDelegate.uri,
       target        : aliceDid.uri,
@@ -1002,9 +1005,81 @@ describe('Public audience ($publicAudience) writers in @enbox/agent', () => {
         recordId        : privReplacedPage!.recordId,
         schema          : moduleDef.types.page.schema,
       },
+    })).rejects.toThrow('prohibits publishing');
+
+    // Replacement-data publish via permissionGrantId also resolves the grant and fails fast with 0 writes sent.
+    await expect(harness.agent.dwn.processRequest({
+      author        : aliceDid.uri,
+      granteeDid    : prohibitedDelegate.uri,
+      target        : aliceDid.uri,
+      messageType   : DwnInterface.RecordsWrite,
+      messageParams : {
+        data              : textEncoder.encode(JSON.stringify({ title: 'Prohibited Public Replace' })),
+        dataFormat        : 'application/json',
+        dateCreated       : privReplacedPage!.descriptor.dateCreated,
+        module            : moduleDef.module,
+        modulePath        : 'notebook/page',
+        parentContextId   : notebookWrite.contextId,
+        permissionGrantId : prohibitedWriteGrant.grant.id,
+        published         : true,
+        recordId          : privReplacedPage!.recordId,
+        schema            : moduleDef.types.page.schema,
+      },
+    })).rejects.toThrow('prohibits publishing');
+
+    // Unresolvable permissionGrantId fails closed before unwrapping/unsealing.
+    await expect(harness.agent.dwn.processRequest({
+      author        : aliceDid.uri,
+      granteeDid    : prohibitedDelegate.uri,
+      target        : aliceDid.uri,
+      messageType   : DwnInterface.RecordsWrite,
+      messageParams : {
+        dataCid           : privReplacedPage!.descriptor.dataCid,
+        dataFormat        : privReplacedPage!.descriptor.dataFormat,
+        dataSize          : privReplacedPage!.descriptor.dataSize,
+        dateCreated       : privReplacedPage!.descriptor.dateCreated,
+        encryption        : privReplacedPage!.encryption,
+        module            : moduleDef.module,
+        modulePath        : 'notebook/page',
+        parentContextId   : notebookWrite.contextId,
+        permissionGrantId : 'bafyreimissinggrantrecord0000000000000000000000000000000000',
+        published         : true,
+        recordId          : privReplacedPage!.recordId,
+        schema            : moduleDef.types.page.schema,
+      },
+    })).rejects.toThrow('Unable to resolve delegated permission grant');
+
+    const prohibitedSentWrites = prohibitedWriteSpy.getCalls().filter(
+      (call): boolean =>
+        call.args[1].descriptor.interface === DwnInterfaceName.Records &&
+        call.args[1].descriptor.method === DwnMethodName.Write,
+    );
+    expect(prohibitedSentWrites).toHaveLength(0);
+    prohibitedWriteSpy.restore();
+
+    // Defense-in-depth: a raw RecordsWrite bypassing AgentDwnApi is still rejected by the DWN with 401.
+    const rawProhibitedWrite = await RecordsWrite.createFrom({
+      delegatedGrant : prohibitedWriteGrant.message,
+      encryption     : {
+        ...privReplacedPage!.encryption!,
+        disclosedCek         : Encoder.bytesToBase64Url(new Uint8Array(32).fill(1)),
+        disclosedAudienceKey : Encoder.bytesToBase64Url(await unsealPublicAudiencePrivateKey({
+          agent          : harness.agent,
+          authorDid      : aliceDid.uri,
+          module         : moduleDef.module,
+          publicAudience : privReplacedPage!.encryption!.publicAudience!,
+          rootContextId  : privReplacedPage!.contextId,
+          rootPath       : 'notebook/page',
+          targetDid      : aliceDid.uri,
+        })),
+      },
+      published           : true,
+      recordsWriteMessage : privReplacedPage!,
+      signer              : await signerForDid(prohibitedDelegate),
     });
-    expect(prohibitedReply.status.code).toBe(401);
-    expect(prohibitedReply.status.detail).toContain(DwnErrorCode.RecordsGrantAuthorizationConditionPublicationProhibited);
+    const rawProhibitedReply = await harness.agent.dwn.node.processMessage(aliceDid.uri, rawProhibitedWrite.message);
+    expect(rawProhibitedReply.status.code).toBe(401);
+    expect(rawProhibitedReply.status.detail).toContain(DwnErrorCode.RecordsGrantAuthorizationConditionPublicationProhibited);
 
     // 4. Authorized Read+Write delegate publishes and withdraws cleanly.
     await Time.minimalSleep();
@@ -1106,135 +1181,139 @@ describe('Public audience ($publicAudience) writers in @enbox/agent', () => {
       localDwnEndpoint : 'http://in-process.dwn',
     });
 
-    // 1. Editor writes a delta via remote-mode API -> fetches parent via RecordsRead (`entry.initialWrite`).
-    const { reply: remoteDeltaReply, message: remoteDelta } = await remoteDwnApi.sendRequest({
-      author         : editorDid.uri,
-      remoteEndpoint : 'http://in-process.dwn',
-      target         : aliceDid.uri,
-      messageType    : DwnInterface.RecordsWrite,
-      messageParams  : {
-        data            : textEncoder.encode('remote-editor-delta'),
-        dataFormat      : 'application/octet-stream',
-        module          : moduleDef.module,
-        modulePath      : 'notebook/page/delta',
-        moduleRole      : 'notebook/editor',
-        parentContextId : initialPage!.contextId,
-        schema          : moduleDef.types.delta.schema,
-      },
-    });
-    expect(remoteDeltaReply.status.code).toBe(202);
-    expect(remoteDelta!.encryption!.keyEncryption.some(
-      (entry): boolean =>
-        entry.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME &&
-        entry.keyId === initialPage!.encryption!.publicAudience!.keyId,
-    )).toBe(true);
+    try {
+      // 1. Editor writes a delta via remote-mode API -> fetches parent via RecordsRead (`entry.initialWrite`).
+      const { reply: remoteDeltaReply, message: remoteDelta } = await remoteDwnApi.sendRequest({
+        author         : editorDid.uri,
+        remoteEndpoint : 'http://in-process.dwn',
+        target         : aliceDid.uri,
+        messageType    : DwnInterface.RecordsWrite,
+        messageParams  : {
+          data            : textEncoder.encode('remote-editor-delta'),
+          dataFormat      : 'application/octet-stream',
+          module          : moduleDef.module,
+          modulePath      : 'notebook/page/delta',
+          moduleRole      : 'notebook/editor',
+          parentContextId : initialPage!.contextId,
+          schema          : moduleDef.types.delta.schema,
+        },
+      });
+      expect(remoteDeltaReply.status.code).toBe(202);
+      expect(remoteDelta!.encryption!.keyEncryption.some(
+        (entry): boolean =>
+          entry.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME &&
+          entry.keyId === initialPage!.encryption!.publicAudience!.keyId,
+      )).toBe(true);
 
-    // 2. Delegate with Records.Read + Records.Write grants writes a delta in remote mode -> resolves read grant!
-    const rwDelegate = await createBearerIdentity(harness, 'Remote Delegate');
-    const writeGrant = await harness.agent.permissions.createGrant({
-      author      : aliceDid.uri,
-      dateExpires : '2099-01-01T00:00:00.000000Z',
-      delegated   : true,
-      grantedTo   : rwDelegate.uri,
-      scope       : {
-        interface : DwnInterfaceName.Records,
-        method    : DwnMethodName.Write,
-        module    : moduleDef.module,
-      },
-      store: true,
-    });
-    const readGrant = await harness.agent.permissions.createGrant({
-      author      : aliceDid.uri,
-      dateExpires : '2099-01-01T00:00:00.000000Z',
-      delegated   : true,
-      grantedTo   : rwDelegate.uri,
-      scope       : {
-        interface : DwnInterfaceName.Records,
-        method    : DwnMethodName.Read,
-        module    : moduleDef.module,
-      },
-      store: true,
-    });
-    // Store the read grant on the delegate's own DWN so permissions.getPermissionForRequest discovers it.
-    const { encodedData: readGrantData, ...readGrantRaw } = readGrant.message;
-    const storeReadGrantReply = await harness.agent.dwn.processRequest({
-      author      : rwDelegate.uri,
-      dataStream  : new Blob([Encoder.base64UrlToBytes(readGrantData) as BlobPart]),
-      rawMessage  : readGrantRaw,
-      signAsOwner : true,
-      target      : rwDelegate.uri,
-      messageType : DwnInterface.RecordsWrite,
-    });
-    expect(storeReadGrantReply.reply.status.code).toBe(202);
-    const modulesQueryGrant = await harness.agent.permissions.createGrant({
-      author      : aliceDid.uri,
-      dateExpires : '2099-01-01T00:00:00.000000Z',
-      delegated   : true,
-      grantedTo   : rwDelegate.uri,
-      scope       : {
-        interface : DwnInterfaceName.Modules,
-        method    : DwnMethodName.Query,
-        module    : moduleDef.module,
-      },
-      store: true,
-    });
-    const { encodedData: modQueryGrantData, ...modQueryGrantRaw } = modulesQueryGrant.message;
-    const storeModQueryGrantReply = await harness.agent.dwn.processRequest({
-      author      : rwDelegate.uri,
-      dataStream  : new Blob([Encoder.base64UrlToBytes(modQueryGrantData) as BlobPart]),
-      rawMessage  : modQueryGrantRaw,
-      signAsOwner : true,
-      target      : rwDelegate.uri,
-      messageType : DwnInterface.RecordsWrite,
-    });
-    expect(storeModQueryGrantReply.reply.status.code).toBe(202);
+      // 2. Delegate with Records.Read + Records.Write grants writes a delta in remote mode -> resolves read grant!
+      const rwDelegate = await createBearerIdentity(harness, 'Remote Delegate');
+      const writeGrant = await harness.agent.permissions.createGrant({
+        author      : aliceDid.uri,
+        dateExpires : '2099-01-01T00:00:00.000000Z',
+        delegated   : true,
+        grantedTo   : rwDelegate.uri,
+        scope       : {
+          interface : DwnInterfaceName.Records,
+          method    : DwnMethodName.Write,
+          module    : moduleDef.module,
+        },
+        store: true,
+      });
+      const readGrant = await harness.agent.permissions.createGrant({
+        author      : aliceDid.uri,
+        dateExpires : '2099-01-01T00:00:00.000000Z',
+        delegated   : true,
+        grantedTo   : rwDelegate.uri,
+        scope       : {
+          interface : DwnInterfaceName.Records,
+          method    : DwnMethodName.Read,
+          module    : moduleDef.module,
+        },
+        store: true,
+      });
+      // Store the read grant on the delegate's own DWN so permissions.getPermissionForRequest discovers it.
+      const { encodedData: readGrantData, ...readGrantRaw } = readGrant.message;
+      const storeReadGrantReply = await harness.agent.dwn.processRequest({
+        author      : rwDelegate.uri,
+        dataStream  : new Blob([Encoder.base64UrlToBytes(readGrantData) as BlobPart]),
+        rawMessage  : readGrantRaw,
+        signAsOwner : true,
+        target      : rwDelegate.uri,
+        messageType : DwnInterface.RecordsWrite,
+      });
+      expect(storeReadGrantReply.reply.status.code).toBe(202);
+      const modulesQueryGrant = await harness.agent.permissions.createGrant({
+        author      : aliceDid.uri,
+        dateExpires : '2099-01-01T00:00:00.000000Z',
+        delegated   : true,
+        grantedTo   : rwDelegate.uri,
+        scope       : {
+          interface : DwnInterfaceName.Modules,
+          method    : DwnMethodName.Query,
+          module    : moduleDef.module,
+        },
+        store: true,
+      });
+      const { encodedData: modQueryGrantData, ...modQueryGrantRaw } = modulesQueryGrant.message;
+      const storeModQueryGrantReply = await harness.agent.dwn.processRequest({
+        author      : rwDelegate.uri,
+        dataStream  : new Blob([Encoder.base64UrlToBytes(modQueryGrantData) as BlobPart]),
+        rawMessage  : modQueryGrantRaw,
+        signAsOwner : true,
+        target      : rwDelegate.uri,
+        messageType : DwnInterface.RecordsWrite,
+      });
+      expect(storeModQueryGrantReply.reply.status.code).toBe(202);
 
-    const { reply: remoteDelegateDeltaReply } = await remoteDwnApi.processRequest({
-      author        : aliceDid.uri,
-      granteeDid    : rwDelegate.uri,
-      target        : aliceDid.uri,
-      messageType   : DwnInterface.RecordsWrite,
-      messageParams : {
-        data            : textEncoder.encode('remote-delegate-delta'),
-        dataFormat      : 'application/octet-stream',
-        delegatedGrant  : writeGrant.message,
-        module          : moduleDef.module,
-        modulePath      : 'notebook/page/delta',
-        parentContextId : initialPage!.contextId,
-        schema          : moduleDef.types.delta.schema,
-      },
-    });
-    expect(remoteDelegateDeltaReply.status.code).toBe(202);
+      const { reply: remoteDelegateDeltaReply } = await remoteDwnApi.processRequest({
+        author        : aliceDid.uri,
+        granteeDid    : rwDelegate.uri,
+        target        : aliceDid.uri,
+        messageType   : DwnInterface.RecordsWrite,
+        messageParams : {
+          data            : textEncoder.encode('remote-delegate-delta'),
+          dataFormat      : 'application/octet-stream',
+          delegatedGrant  : writeGrant.message,
+          module          : moduleDef.module,
+          modulePath      : 'notebook/page/delta',
+          parentContextId : initialPage!.contextId,
+          schema          : moduleDef.types.delta.schema,
+        },
+      });
+      expect(remoteDelegateDeltaReply.status.code).toBe(202);
 
-    // 3. Write-only delegate in remote mode fails fast when trying to write a delta (no read grant to fetch parent).
-    const writeOnlyDelegate = await createBearerIdentity(harness, 'Remote Write-Only Delegate');
-    const writeOnlyGrant = await harness.agent.permissions.createGrant({
-      author      : aliceDid.uri,
-      dateExpires : '2099-01-01T00:00:00.000000Z',
-      delegated   : true,
-      grantedTo   : writeOnlyDelegate.uri,
-      scope       : {
-        interface : DwnInterfaceName.Records,
-        method    : DwnMethodName.Write,
-        module    : moduleDef.module,
-      },
-      store: true,
-    });
-    await expect(remoteDwnApi.processRequest({
-      author        : aliceDid.uri,
-      granteeDid    : writeOnlyDelegate.uri,
-      target        : aliceDid.uri,
-      messageType   : DwnInterface.RecordsWrite,
-      messageParams : {
-        data            : textEncoder.encode('remote-write-only-delta'),
-        dataFormat      : 'application/octet-stream',
-        delegatedGrant  : writeOnlyGrant.message,
-        module          : moduleDef.module,
-        modulePath      : 'notebook/page/delta',
-        parentContextId : initialPage!.contextId,
-        schema          : moduleDef.types.delta.schema,
-      },
-    })).rejects.toThrow('Unable to obtain authenticated \'$publicAudience\' root');
+      // 3. Write-only delegate in remote mode fails fast when trying to write a delta (no read grant to fetch parent).
+      const writeOnlyDelegate = await createBearerIdentity(harness, 'Remote Write-Only Delegate');
+      const writeOnlyGrant = await harness.agent.permissions.createGrant({
+        author      : aliceDid.uri,
+        dateExpires : '2099-01-01T00:00:00.000000Z',
+        delegated   : true,
+        grantedTo   : writeOnlyDelegate.uri,
+        scope       : {
+          interface : DwnInterfaceName.Records,
+          method    : DwnMethodName.Write,
+          module    : moduleDef.module,
+        },
+        store: true,
+      });
+      await expect(remoteDwnApi.processRequest({
+        author        : aliceDid.uri,
+        granteeDid    : writeOnlyDelegate.uri,
+        target        : aliceDid.uri,
+        messageType   : DwnInterface.RecordsWrite,
+        messageParams : {
+          data            : textEncoder.encode('remote-write-only-delta'),
+          dataFormat      : 'application/octet-stream',
+          delegatedGrant  : writeOnlyGrant.message,
+          module          : moduleDef.module,
+          modulePath      : 'notebook/page/delta',
+          parentContextId : initialPage!.contextId,
+          schema          : moduleDef.types.delta.schema,
+        },
+      })).rejects.toThrow('Unable to obtain authenticated \'$publicAudience\' root');
+    } finally {
+      await remoteDwnApi.close();
+    }
   });
 
   it('fails fast on missing/invalid parent bundles, invalid metadata-only envelopes, and invalid key material', async () => {
@@ -1634,5 +1713,60 @@ describe('Public audience ($publicAudience) writers in @enbox/agent', () => {
       message           : missingBundleRoot,
       tenantDid         : aliceDid.uri,
     })).rejects.toThrow('missing encryption.publicAudience');
+
+    // 7. Tampered encodedData on a real tenant-signed grant (dataCid/dataSize mismatch) is rejected.
+    const forgedGrantBytes = Encoder.objectToBytes({
+      dateExpires : '2099-01-01T00:00:00.000000Z',
+      delegated   : true,
+      scope       : {
+        interface : DwnInterfaceName.Records,
+        method    : DwnMethodName.Write,
+        module    : moduleUri,
+      },
+    });
+    const tamperedGrant = {
+      ...expiredGrant.message,
+      encodedData: Encoder.bytesToBase64Url(forgedGrantBytes),
+    };
+    const tamperedGrantRoot = await buildSignedRoot({
+      authorSigner   : delegateSigner,
+      delegatedGrant : tamperedGrant,
+    });
+    await expect(verifyAuthenticatedPublicAudienceRootRecord({
+      didResolver       : harness.agent.did,
+      expectedContextId : tamperedGrantRoot.contextId,
+      expectedModule    : moduleUri,
+      expectedRecordId  : tamperedGrantRoot.recordId,
+      expectedRootPath  : 'page',
+      message           : tamperedGrantRoot,
+      tenantDid         : aliceDid.uri,
+    })).rejects.toThrow(DwnErrorCode.RecordsWriteDataCidMismatch);
+
+    // 8. Tenant-signed non-PermissionsModule record carrying PermissionGrantData JSON is rejected.
+    const fakeGrantRecord = await RecordsWrite.create({
+      data       : forgedGrantBytes,
+      dataFormat : 'application/json',
+      module     : 'https://example.com/unrelated-module',
+      modulePath : 'note',
+      recipient  : editorDid.uri,
+      signer     : aliceSigner,
+    });
+    const fakeGrantWithData = {
+      ...fakeGrantRecord.message,
+      encodedData: Encoder.bytesToBase64Url(forgedGrantBytes),
+    };
+    const confusedRecordRoot = await buildSignedRoot({
+      authorSigner   : delegateSigner,
+      delegatedGrant : fakeGrantWithData,
+    });
+    await expect(verifyAuthenticatedPublicAudienceRootRecord({
+      didResolver       : harness.agent.did,
+      expectedContextId : confusedRecordRoot.contextId,
+      expectedModule    : moduleUri,
+      expectedRecordId  : confusedRecordRoot.recordId,
+      expectedRootPath  : 'page',
+      message           : confusedRecordRoot,
+      tenantDid         : aliceDid.uri,
+    })).rejects.toThrow('not a valid PermissionsModule grant record');
   });
 });
