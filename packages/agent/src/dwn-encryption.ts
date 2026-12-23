@@ -1,6 +1,9 @@
 import type {
+  ContextKeyBundle,
+  ContextKeyEncryption,
   DataEncodedRecordsWriteMessage,
   DerivedPrivateJwk,
+  DisclosedContextKey,
   EncryptionControlAudiencePayload,
   EncryptionControlDeliveryPayload,
   EncryptionControlSeal,
@@ -17,6 +20,7 @@ import type {
   ResolvedRoleReference,
   RoleAudienceKeyMaterial,
   WrappedGrantKeyEnvelope,
+  X25519KeyEncryption,
 } from '@enbox/dwn-sdk-js';
 import type { PrivateKeyJwk, PublicKeyJwk } from '@enbox/crypto';
 
@@ -33,6 +37,8 @@ import {
   assertWrappedGrantKeyEnvelope,
   Cid,
   ContentEncryptionAlgorithm,
+  CONTEXT_DERIVATION_SCHEME,
+  CONTEXT_SEAL_DERIVATION_SCHEME,
   DataStream,
   DwnMethodName,
   PermissionGrant as DwnPermissionGrant,
@@ -230,6 +236,43 @@ export class AudienceDecryptError extends Error {
     this.module = init.module;
     this.recipientDid = init.recipientDid;
     this.recordId = init.recordId;
+  }
+}
+
+/**
+ * Machine-readable reason a `$publishable: true` context key could not be unsealed or verified.
+ */
+export type PublishableContextKeyErrorReason =
+  | 'missing-read-grant-key'
+  | 'unseal-failed'
+  | 'verification-failed';
+
+/**
+ * Typed error raised when publishing or updating an encrypted `$publishable: true` record
+ * cannot unseal or verify its `contextKey` private key (for example, when a write-only or
+ * context-scoped delegate attempts to publish an existing private record without a covering
+ * non-context-scoped `RecordsRead` `grantKey`).
+ */
+export class PublishableContextKeyError extends Error {
+  public readonly reason: PublishableContextKeyErrorReason;
+  public readonly module: string;
+  public readonly modulePath: string;
+  public readonly contextId: string;
+
+  public constructor(init: {
+    reason: PublishableContextKeyErrorReason;
+    detail: string;
+    module: string;
+    modulePath: string;
+    contextId: string;
+    cause?: unknown;
+  }) {
+    super(`AgentDwnApi: ${init.detail}`, init.cause === undefined ? undefined : { cause: init.cause });
+    this.name = 'PublishableContextKeyError';
+    this.reason = init.reason;
+    this.module = init.module;
+    this.modulePath = init.modulePath;
+    this.contextId = init.contextId;
   }
 }
 
@@ -635,6 +678,7 @@ export type DelegateDecryptionKeyEntry = {
   module: string;
   scope: { kind: 'module' } | { kind: 'modulePath'; modulePath: string };
   derivedPrivateKey: DerivedPrivateJwk;
+  grantMethod?: typeof DwnMethodName.Read | typeof DwnMethodName.Write;
 };
 
 type GrantKeyDeliveryKey =
@@ -1407,6 +1451,283 @@ function recordHasRoleAudienceKeyEncryption(recordsWrite: RecordsWriteMessage): 
 }
 
 /**
+ * Generates a fresh random X25519 context key pair for a `$publishable: true` record and
+ * seals the private key to the module path's `$keyAgreement` public key using `contextSeal`.
+ */
+export async function generateSealedContextKey(params: {
+  module: string;
+  contextPath: string;
+  contextId: string;
+  modulePathPublicKey: PublicKeyJwk;
+  modulePathKeyId: string;
+}): Promise<{
+  contextKey: ContextKeyBundle;
+  disclosedKey: DisclosedContextKey;
+}> {
+  const generated = await X25519.generateKey();
+  const privateKeyJwk: PrivateKeyJwk = {
+    kty : 'OKP',
+    crv : 'X25519',
+    x   : generated.x!,
+    d   : generated.d!,
+  };
+  const publicKeyJwk: PublicKeyJwk = {
+    kty : 'OKP',
+    crv : 'X25519',
+    x   : generated.x!,
+  };
+  const contextKeyId = await Encryption.getKeyId(publicKeyJwk);
+  const sealedPrivateKey = await Encryption.wrapContextSeal({
+    privateKeyBytes : await X25519.privateKeyToBytes({ privateKey: privateKeyJwk }),
+    keyInput        : {
+      algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+      derivationScheme : CONTEXT_SEAL_DERIVATION_SCHEME,
+      keyId            : params.modulePathKeyId,
+      publicKey        : params.modulePathPublicKey,
+      module           : params.module,
+      contextPath      : params.contextPath,
+      contextId        : params.contextId,
+      contextKeyId,
+    },
+  });
+
+  return {
+    contextKey: {
+      keyId: contextKeyId,
+      publicKeyJwk,
+      sealedPrivateKey,
+    },
+    disclosedKey: {
+      keyId: contextKeyId,
+      privateKeyJwk,
+    },
+  };
+}
+
+/**
+ * Verifies that a disclosed context private key derives `contextKey.publicKeyJwk` / `contextKey.keyId`
+ * via `X25519.computePublicKey` and unwraps the record's own self `context` CEK wrap.
+ */
+export async function verifyDisclosedContextKey(params: {
+  module: string;
+  modulePath: string;
+  contextId: string;
+  contextKey: ContextKeyBundle;
+  disclosedKey: DisclosedContextKey;
+  keyEncryption: readonly X25519KeyEncryption[];
+}): Promise<void> {
+  const { contextId, contextKey, disclosedKey, keyEncryption, module, modulePath } = params;
+
+  let derivedPublicKey: PublicKeyJwk;
+  try {
+    const computed = await X25519.computePublicKey({ key: disclosedKey.privateKeyJwk });
+    derivedPublicKey = {
+      kty : 'OKP',
+      crv : 'X25519',
+      x   : computed.x!,
+    };
+  } catch (error) {
+    throw new PublishableContextKeyError({
+      reason : 'verification-failed',
+      detail : `failed to compute X25519 public key for contextKey '${contextKey.keyId}' at '${module}/${modulePath}': ` +
+        `${error instanceof Error ? error.message : String(error)}`,
+      module,
+      modulePath,
+      contextId,
+      cause: error,
+    });
+  }
+
+  const derivedKeyId = await Encryption.getKeyId(derivedPublicKey);
+  const expectedX = contextKey.publicKeyJwk.kty === 'OKP' ? contextKey.publicKeyJwk.x : undefined;
+  const disclosedX = disclosedKey.privateKeyJwk.kty === 'OKP' ? disclosedKey.privateKeyJwk.x : undefined;
+  if (
+    derivedPublicKey.x !== expectedX ||
+    derivedPublicKey.x !== disclosedX ||
+    derivedKeyId !== contextKey.keyId ||
+    disclosedKey.keyId !== contextKey.keyId
+  ) {
+    throw new PublishableContextKeyError({
+      reason : 'verification-failed',
+      detail : `disclosed context key '${disclosedKey.keyId}' derives keyId '${derivedKeyId}', expected '${contextKey.keyId}' ` +
+        `for '${module}/${modulePath}' (${contextId}).`,
+      module,
+      modulePath,
+      contextId,
+    });
+  }
+
+  const selfContextEntry = keyEncryption.find((entry): entry is ContextKeyEncryption =>
+    entry.derivationScheme === CONTEXT_DERIVATION_SCHEME &&
+    entry.module === module &&
+    entry.contextPath === modulePath &&
+    entry.contextId === contextId &&
+    entry.keyId === contextKey.keyId
+  );
+  if (selfContextEntry === undefined) {
+    throw new PublishableContextKeyError({
+      reason : 'verification-failed',
+      detail : `record at '${module}/${modulePath}' (${contextId}) is missing a self context keyEncryption entry ` +
+        `for contextKey '${contextKey.keyId}'.`,
+      module,
+      modulePath,
+      contextId,
+    });
+  }
+
+  try {
+    await Encryption.unwrapKey(disclosedKey.privateKeyJwk, selfContextEntry);
+  } catch (error) {
+    throw new PublishableContextKeyError({
+      reason : 'verification-failed',
+      detail : `disclosed context private key '${contextKey.keyId}' failed to unwrap the CEK of '${module}/${modulePath}' ` +
+        `(${contextId}): ${error instanceof Error ? error.message : String(error)}`,
+      module,
+      modulePath,
+      contextId,
+      cause: error,
+    });
+  }
+}
+
+/**
+ * Unseals a `$publishable: true` record's `contextKey.sealedPrivateKey` using the owner's KMS
+ * or a delegate's covering non-context-scoped `RecordsRead` `grantKey`, verifies the recovered
+ * private key via `X25519.computePublicKey` and CEK unwrap, and returns the `DisclosedContextKey`.
+ *
+ * Fails fast with {@link PublishableContextKeyError} (`reason: 'missing-read-grant-key'`) for
+ * write-only or context-scoped delegates.
+ */
+export async function unsealAndVerifyContextKey(params: {
+  agent: EnboxPlatformAgent;
+  targetDid: string;
+  module: string;
+  modulePath: string;
+  contextId: string;
+  contextKey: ContextKeyBundle;
+  keyEncryption: readonly X25519KeyEncryption[];
+  granteeDid?: string;
+  delegateDecryptionKeyCache?: DelegateDecryptionKeyCache;
+}): Promise<DisclosedContextKey> {
+  const {
+    agent,
+    contextId,
+    contextKey,
+    delegateDecryptionKeyCache,
+    granteeDid,
+    keyEncryption,
+    module,
+    modulePath,
+    targetDid,
+  } = params;
+  const isDelegate = granteeDid !== undefined && granteeDid !== targetDid;
+
+  let sealingPrivateKey: PrivateKeyJwk | undefined;
+  try {
+    sealingPrivateKey = await getRecipientModulePathPrivateKey({
+      agent,
+      delegateDecryptionKeyCache,
+      derivationPath   : getScopeDerivationPath(module, modulePath),
+      granteeDid,
+      module,
+      modulePath,
+      recipientDid     : targetDid,
+      requireReadGrant : true,
+    });
+  } catch (error) {
+    throw new PublishableContextKeyError({
+      reason : isDelegate ? 'missing-read-grant-key' : 'unseal-failed',
+      detail : isDelegate
+        ? `delegate '${granteeDid}' cannot unseal contextKey for '${module}/${modulePath}': ` +
+          `${error instanceof Error ? error.message : String(error)}`
+        : `unable to resolve sealing private key for '${module}/${modulePath}': ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      module,
+      modulePath,
+      contextId,
+      cause: error,
+    });
+  }
+
+  if (sealingPrivateKey === undefined) {
+    throw new PublishableContextKeyError({
+      reason : isDelegate ? 'missing-read-grant-key' : 'unseal-failed',
+      detail : isDelegate
+        ? `delegate '${granteeDid}' cannot publish encrypted record at '${module}/${modulePath}' without a covering ` +
+          'non-context-scoped RecordsRead grantKey.'
+        : `unable to resolve sealing private key for '${module}/${modulePath}'.`,
+      module,
+      modulePath,
+      contextId,
+    });
+  }
+
+  let privateKeyBytes: Uint8Array;
+  try {
+    privateKeyBytes = await Encryption.unwrapContextSeal({
+      seal                : contextKey.sealedPrivateKey,
+      recipientPrivateKey : sealingPrivateKey,
+      module,
+      contextPath         : modulePath,
+      contextId,
+      contextKeyId        : contextKey.keyId,
+    });
+  } catch (error) {
+    throw new PublishableContextKeyError({
+      reason : 'unseal-failed',
+      detail : `failed to unseal contextKey '${contextKey.keyId}' for '${module}/${modulePath}' (${contextId}): ` +
+        `${error instanceof Error ? error.message : String(error)}`,
+      module,
+      modulePath,
+      contextId,
+      cause: error,
+    });
+  }
+
+  const rawPrivateKey = await X25519.bytesToPrivateKey({ privateKeyBytes });
+  const disclosedKey: DisclosedContextKey = {
+    keyId         : contextKey.keyId,
+    privateKeyJwk : {
+      kty : 'OKP',
+      crv : 'X25519',
+      x   : rawPrivateKey.x!,
+      d   : rawPrivateKey.d!,
+    },
+  };
+
+  await verifyDisclosedContextKey({
+    contextId,
+    contextKey,
+    disclosedKey,
+    keyEncryption,
+    module,
+    modulePath,
+  });
+
+  return disclosedKey;
+}
+
+/**
+ * Statelessly decrypts a publicly-disclosed encrypted record (or passes a plaintext
+ * record through unchanged). Backed by `Records.decryptPublic`, which buffers the
+ * ciphertext and verifies `dataCid` and `dataSize` before releasing any plaintext.
+ *
+ * Callers must pass only verified `recordsWrite` and `publishedAncestors` headers
+ * (e.g. from `AnonymousDwnApi`, `AgentDwnApi`, or `verifyRemoteDwnResponse`).
+ */
+export async function decryptPublicRecordData(
+  recordsWrite: RecordsWriteMessage,
+  dataStream: ReadableStream<Uint8Array>,
+  publishedAncestors?: RecordsWriteMessage[],
+): Promise<ReadableStream<Uint8Array>> {
+  if (recordsWrite.encryption === undefined) {
+    return dataStream;
+  }
+
+  return Records.decryptPublic(recordsWrite, dataStream, publishedAncestors);
+}
+
+/**
  * Returns application-readable data for one RecordsWrite message. Plaintext
  * records pass through unchanged; encrypted records are decrypted lazily from
  * the message envelope and the caller's authorization context.
@@ -1427,6 +1748,7 @@ export async function decryptRecordData(
     delegateDecryptionKeyCache,
     granteeDid,
     moduleRole,
+    publishedAncestors,
     recordsWrite,
     target,
   } = params;
@@ -1435,9 +1757,16 @@ export async function decryptRecordData(
     return dataStream;
   }
 
+  const publicContextMatch = Records.resolvePublicContextKey(recordsWrite, publishedAncestors);
+  const isForeignNonRoleRead = target !== undefined && target !== author && moduleRole === undefined;
+  if (isForeignNonRoleRead && publicContextMatch !== undefined) {
+    return await Records.decryptPublic(recordsWrite, dataStream, publishedAncestors);
+  }
+
   const failureAccumulator = new AudienceDecryptFailureAccumulator();
+  let keyDecrypter: KeyDecrypter;
   try {
-    const keyDecrypter = await resolveKeyDecrypter({
+    keyDecrypter = await resolveKeyDecrypter({
       agent,
       audienceDecryptionKeyCache,
       authorDid : author,
@@ -1449,7 +1778,26 @@ export async function decryptRecordData(
       recordsWrite,
       targetDid : target,
     });
+  } catch (error: any) {
+    if (publicContextMatch !== undefined) {
+      return await Records.decryptPublic(recordsWrite, dataStream, publishedAncestors);
+    }
+    if (error instanceof AudienceDecryptError) {
+      throw error;
+    }
+    throw failureAccumulator.toError({
+      fallbackDetail : `Original error: ${error.message}`,
+      module         : recordsWrite.descriptor.module,
+      recipientDid   : author,
+      recordId       : recordsWrite.recordId,
+    });
+  }
 
+  if (publicContextMatch !== undefined && !await hasMatchingKeyEncryptionForDecrypter(recordsWrite, keyDecrypter)) {
+    return await Records.decryptPublic(recordsWrite, dataStream, publishedAncestors);
+  }
+
+  try {
     return await Records.decrypt(recordsWrite, keyDecrypter, dataStream);
   } catch (error: any) {
     if (error instanceof AudienceDecryptError) {
@@ -1461,6 +1809,22 @@ export async function decryptRecordData(
       recipientDid   : author,
       recordId       : recordsWrite.recordId,
     });
+  }
+}
+
+async function hasMatchingKeyEncryptionForDecrypter(
+  recordsWrite: RecordsWriteMessage,
+  keyDecrypter: KeyDecrypter,
+): Promise<boolean> {
+  try {
+    const fullDerivationPath = Records.constructKeyDerivationPath(keyDecrypter.derivationScheme, recordsWrite);
+    const publicKey = await keyDecrypter.derivePublicKey(fullDerivationPath);
+    const keyId = await Encryption.getKeyId(publicKey);
+    return recordsWrite.encryption?.keyEncryption.some((entry): boolean =>
+      entry.derivationScheme === keyDecrypter.derivationScheme && entry.keyId === keyId
+    ) === true;
+  } catch {
+    return false;
   }
 }
 
@@ -2222,6 +2586,7 @@ async function getRecipientModulePathPrivateKey(params: {
   derivationPath: string[];
   granteeDid?: string;
   delegateDecryptionKeyCache?: DelegateDecryptionKeyCache;
+  requireReadGrant?: boolean;
 }): Promise<PrivateKeyJwk | undefined> {
   if (params.granteeDid === undefined || params.recipientDid === params.granteeDid) {
     const { keyUri } = await getEncryptionKeyInfo(params.agent, params.recipientDid);
@@ -2234,7 +2599,13 @@ async function getRecipientModulePathPrivateKey(params: {
 
   const cacheKey = `ddk~${params.granteeDid}`;
   let delegateKeys = params.delegateDecryptionKeyCache?.get(cacheKey) ?? [];
-  let coveringKey = findCoveringDelegateKey(delegateKeys, params.recipientDid, params.module, params.modulePath);
+  let coveringKey = findCoveringDelegateKey(
+    delegateKeys,
+    params.recipientDid,
+    params.module,
+    params.modulePath,
+    { requireReadGrant: params.requireReadGrant },
+  );
 
   if (coveringKey === undefined && params.delegateDecryptionKeyCache?.set !== undefined) {
     const hydratedKeys = await resolveGrantKeyRecords({
@@ -2246,7 +2617,13 @@ async function getRecipientModulePathPrivateKey(params: {
     });
     delegateKeys = mergeDelegateDecryptionKeys(delegateKeys, hydratedKeys);
     params.delegateDecryptionKeyCache.set(cacheKey, delegateKeys);
-    coveringKey = findCoveringDelegateKey(delegateKeys, params.recipientDid, params.module, params.modulePath);
+    coveringKey = findCoveringDelegateKey(
+      delegateKeys,
+      params.recipientDid,
+      params.module,
+      params.modulePath,
+      { requireReadGrant: params.requireReadGrant },
+    );
   }
 
   if (coveringKey === undefined) {
@@ -2815,12 +3192,17 @@ function findCoveringDelegateKey(
   grantorDid: string,
   module: string,
   modulePath: string | undefined,
+  options?: { requireReadGrant?: boolean },
 ): DelegateDecryptionKeyEntry | undefined {
   if (allKeys === undefined) {
     return undefined;
   }
 
-  const keysForModule = allKeys.filter((key) => key.grantorDid === grantorDid && key.module === module);
+  const keysForModule = allKeys.filter((key) =>
+    key.grantorDid === grantorDid &&
+    key.module === module &&
+    (options?.requireReadGrant !== true || key.grantMethod !== DwnMethodName.Write)
+  );
 
   if (modulePath !== undefined) {
     const exactKey = keysForModule.find(
@@ -2855,7 +3237,12 @@ function mergeDelegateDecryptionKeys(
     merged.set(getDelegateDecryptionKeyCacheKey(key), key);
   }
   for (const key of newKeys) {
-    merged.set(getDelegateDecryptionKeyCacheKey(key), key);
+    const cacheKey = getDelegateDecryptionKeyCacheKey(key);
+    const existing = merged.get(cacheKey);
+    if (existing?.grantMethod === DwnMethodName.Read && key.grantMethod === DwnMethodName.Write) {
+      continue;
+    }
+    merged.set(cacheKey, key);
   }
   return [...merged.values()];
 }
@@ -2968,7 +3355,13 @@ async function resolveGrantKeyRecord(params: ResolveGrantKeyRecordParams): Promi
     modulePath : params.modulePath,
   });
 
-  return buildDelegateDecryptionKeyEntry(params.grantorDid, payload);
+  return buildDelegateDecryptionKeyEntry(
+    params.grantorDid,
+    payload,
+    grant.scope.method === DwnMethodName.Read || grant.scope.method === DwnMethodName.Write
+      ? grant.scope.method
+      : undefined,
+  );
 }
 
 async function readGrantKeyPayload(
@@ -2989,7 +3382,11 @@ async function readGrantKeyPayload(
   return unwrapGrantKeyPayload(params.agent, params.granteeWrappedGrantKeyRecipient, encryptedData);
 }
 
-function buildDelegateDecryptionKeyEntry(grantorDid: string, payload: GrantKeyPayload): DelegateDecryptionKeyEntry {
+function buildDelegateDecryptionKeyEntry(
+  grantorDid: string,
+  payload: GrantKeyPayload,
+  grantMethod?: typeof DwnMethodName.Read | typeof DwnMethodName.Write,
+): DelegateDecryptionKeyEntry {
   return {
     grantorDid,
     module : payload.scope.module,
@@ -3003,6 +3400,7 @@ function buildDelegateDecryptionKeyEntry(grantorDid: string, payload: GrantKeyPa
       derivationPath    : payload.keyMaterial.derivationPath,
       derivedPrivateKey : payload.keyMaterial.privateKeyJwk,
     },
+    ...(grantMethod === undefined ? {} : { grantMethod }),
   };
 }
 

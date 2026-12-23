@@ -19,16 +19,21 @@ import {
   decryptRecordData,
   encryptAndComputeCid,
   generateAudienceKey,
+  generateSealedContextKey,
   getEncryptionKeyDeriver,
   getEncryptionKeyInfo,
   getKeyDecrypter,
   hasAudienceSealCoverage,
   ivLength,
+  PublishableContextKeyError,
   resolveAudienceDecryptionKey,
   resolveKeyDecrypter,
+  unsealAndVerifyContextKey,
+  verifyDisclosedContextKey,
 } from '../src/dwn-encryption.js';
 import {
   ContentEncryptionAlgorithm,
+  CONTEXT_DERIVATION_SCHEME,
   DataStream,
   DwnInterfaceName,
   DwnMethodName,
@@ -182,13 +187,12 @@ describe('dwn-encryption', () => {
 
       const recordsWrite = {
         recordId   : 'rec-fail-read',
-        descriptor : { module: 'https://example.com/module' },
+        contextId  : 'rec-fail-read',
+        descriptor : { module: 'https://example.com/module', modulePath: 'note' },
         encryption : {
-          recipients: [{
-            header: {
-              derivationScheme : KeyDerivationScheme.ModulePath,
-              kid              : 'did:example:alice#enc',
-            },
+          keyEncryption: [{
+            derivationScheme : KeyDerivationScheme.ModulePath,
+            keyId            : 'did:example:alice#enc',
           }],
         },
       } as any;
@@ -231,16 +235,15 @@ describe('dwn-encryption', () => {
       } as any;
       const recordsWrite = {
         recordId   : 'delivery-record',
+        contextId  : 'delivery-record',
         descriptor : {
           module     : 'https://example.com/module',
           modulePath : ENCRYPTION_CONTROL_DELIVERY_PATH,
         },
         encryption: {
-          recipients: [{
-            header: {
-              derivationScheme : KeyDerivationScheme.ModulePath,
-              kid              : 'did:example:alice#enc',
-            },
+          keyEncryption: [{
+            derivationScheme : KeyDerivationScheme.ModulePath,
+            keyId            : 'did:example:alice#enc',
           }],
         },
       } as any;
@@ -1686,6 +1689,7 @@ describe('dwn-encryption', () => {
     });
 
     const makeGrantKeyResolverFixture = async ({
+      grantMethod = DwnMethodName.Read,
       grantScopeModulePath,
       grantDateExpires,
       payloadScopeModulePath,
@@ -1698,6 +1702,7 @@ describe('dwn-encryption', () => {
       mutatePayload,
       mutateRecordTags,
     }: {
+      grantMethod?: typeof DwnMethodName.Read | typeof DwnMethodName.Write;
       grantScopeModulePath?: string;
       grantDateExpires?: string;
       payloadScopeModulePath?: string;
@@ -1725,7 +1730,7 @@ describe('dwn-encryption', () => {
         delegated : true,
         scope     : {
           interface : DwnInterfaceName.Records,
-          method    : DwnMethodName.Read,
+          method    : grantMethod,
           module,
           ...(grantScopeModulePath !== undefined ? { modulePath: grantScopeModulePath } : {}),
         },
@@ -2403,6 +2408,456 @@ describe('dwn-encryption', () => {
       expect(delegateCache.set.called).toBe(false);
     });
 
+    it('should preserve an existing RecordsRead grantMethod when merging a RecordsWrite grantKey for the same scope', async () => {
+      const moduleDefinition = await createGrantKeyCoverageModuleDefinition('https://modules.example.com');
+      moduleDefinition.structure.chat.message.$actions = [{ can: ['read', 'create', 'update'], role: 'chat/member' }];
+      const { mockAgent } = await makeGrantKeyResolverFixture({
+        grantMethod            : DwnMethodName.Write,
+        grantScopeModulePath   : 'chat/message',
+        payloadScopeModulePath : 'chat/member',
+        moduleDefinition,
+        recordModulePath       : 'chat/other',
+      });
+      const existingReadEntry = {
+        grantorDid        : 'did:example:alice',
+        module            : 'https://modules.example.com',
+        scope             : { kind: 'modulePath' as const, modulePath: 'chat/member' },
+        grantMethod       : DwnMethodName.Read,
+        derivedPrivateKey : {
+          rootKeyId         : 'existing-key-id',
+          keyId             : 'existing-key-id',
+          derivationScheme  : KeyDerivationScheme.ModulePath,
+          derivationPath    : [KeyDerivationScheme.ModulePath, 'https://modules.example.com', 'chat', 'member'],
+          derivedPrivateKey : await X25519.generateKey(),
+        },
+      };
+      const cacheMap = new Map<string, any[]>([['ddk~did:example:delegate', [existingReadEntry]]]);
+      const delegateCache = {
+        get : (k: string): any => cacheMap.get(k),
+        set : sinon.stub().callsFake((k: string, v: any[]): void => { cacheMap.set(k, v); }),
+      };
+
+      // Trigger cache miss on 'chat/other' -> hydrates the RecordsWrite grantKey for 'chat/member' and merges it.
+      await expect(unsealAndVerifyContextKey({
+        agent                      : mockAgent,
+        contextId                  : 'ctx-1',
+        contextKey                 : { keyId: 'k', publicKeyJwk: { kty: 'OKP', crv: 'X25519', x: 'x' }, sealedPrivateKey: {} as any },
+        delegateDecryptionKeyCache : delegateCache,
+        granteeDid                 : 'did:example:delegate',
+        keyEncryption              : [],
+        module                     : 'https://modules.example.com',
+        modulePath                 : 'chat/other',
+        targetDid                  : 'did:example:alice',
+      })).rejects.toMatchObject({ name: 'PublishableContextKeyError', reason: 'missing-read-grant-key' });
+
+      expect(delegateCache.set.calledOnce).toBe(true);
+      const mergedEntries = cacheMap.get('ddk~did:example:delegate') ?? [];
+      const memberEntry = mergedEntries.find((entry: any): boolean =>
+        entry.scope.kind === 'modulePath' && entry.scope.modulePath === 'chat/member'
+      );
+      expect(memberEntry?.grantMethod).toBe(DwnMethodName.Read);
+    });
+
+  });
+
+  describe('selective public context key helpers & public fallback', () => {
+    const moduleUri = 'https://example.com/publishable-unit';
+    const modulePath = 'page';
+    const contextId = 'ctx-page-1';
+
+    async function makeContextKeyFixture(): Promise<{
+      contextKey: Awaited<ReturnType<typeof generateSealedContextKey>>['contextKey'];
+      disclosedKey: Awaited<ReturnType<typeof generateSealedContextKey>>['disclosedKey'];
+      keyEncryption: NonNullable<RecordsWriteMessage['encryption']>['keyEncryption'];
+      modulePathKeyId: string;
+      modulePathPrivateKey: PrivateKeyJwk;
+      modulePathPublicKey: Awaited<ReturnType<typeof X25519.getPublicKey>>;
+    }> {
+      const modulePathGenerated = await X25519.generateKey();
+      const modulePathPrivateKey: PrivateKeyJwk = {
+        kty : 'OKP',
+        crv : 'X25519',
+        x   : modulePathGenerated.x!,
+        d   : modulePathGenerated.d!,
+      };
+      const modulePathPublicKey = {
+        kty : 'OKP' as const,
+        crv : 'X25519' as const,
+        x   : modulePathGenerated.x!,
+      };
+      const modulePathKeyId = await Encryption.getKeyId(modulePathPublicKey);
+
+      const { contextKey, disclosedKey } = await generateSealedContextKey({
+        contextId,
+        contextPath : modulePath,
+        module      : moduleUri,
+        modulePathKeyId,
+        modulePathPublicKey,
+      });
+
+      const cek = crypto.getRandomValues(new Uint8Array(32));
+      const wrapped = await Encryption.wrapKey({
+        cek,
+        keyInput: {
+          algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+          derivationScheme : CONTEXT_DERIVATION_SCHEME,
+          keyId            : contextKey.keyId,
+          publicKey        : contextKey.publicKeyJwk,
+          module           : moduleUri,
+          contextPath      : modulePath,
+          contextId,
+        },
+      });
+      const selfWrap = {
+        algorithm          : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+        derivationScheme   : CONTEXT_DERIVATION_SCHEME,
+        keyId              : contextKey.keyId,
+        module             : moduleUri,
+        contextPath        : modulePath,
+        contextId,
+        encryptedKey       : Encoder.bytesToBase64Url(wrapped.encryptedKey),
+        ephemeralPublicKey : wrapped.ephemeralPublicKey,
+      };
+
+      return {
+        contextKey,
+        disclosedKey,
+        keyEncryption: [selfWrap],
+        modulePathKeyId,
+        modulePathPrivateKey,
+        modulePathPublicKey,
+      };
+    }
+
+    it('verifyDisclosedContextKey rejects invalid JWK, mismatched public/keyId, missing self context entry, and failed CEK unwrap', async () => {
+      const fixture = await makeContextKeyFixture();
+
+      // 1. Valid disclosed key succeeds.
+      await expect(verifyDisclosedContextKey({
+        contextId,
+        contextKey    : fixture.contextKey,
+        disclosedKey  : fixture.disclosedKey,
+        keyEncryption : fixture.keyEncryption,
+        module        : moduleUri,
+        modulePath,
+      })).resolves.toBeUndefined();
+
+      // 2. Invalid private JWK causes X25519.computePublicKey to throw.
+      let caught: unknown;
+      try {
+        await verifyDisclosedContextKey({
+          contextId,
+          contextKey   : fixture.contextKey,
+          disclosedKey : {
+            keyId         : fixture.contextKey.keyId,
+            privateKeyJwk : { kty: 'OKP', crv: 'X25519', x: 'bad', d: 'invalid-short' } as PrivateKeyJwk,
+          },
+          keyEncryption : fixture.keyEncryption,
+          module        : moduleUri,
+          modulePath,
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(PublishableContextKeyError);
+      expect((caught as PublishableContextKeyError).reason).toBe('verification-failed');
+      expect((caught as PublishableContextKeyError).cause).toBeDefined();
+
+      // 3. Different valid key pair mismatches expected public key / keyId.
+      const otherKey = await X25519.generateKey();
+      await expect(verifyDisclosedContextKey({
+        contextId,
+        contextKey   : fixture.contextKey,
+        disclosedKey : {
+          keyId         : fixture.contextKey.keyId,
+          privateKeyJwk : { kty: 'OKP', crv: 'X25519', x: otherKey.x!, d: otherKey.d! },
+        },
+        keyEncryption : fixture.keyEncryption,
+        module        : moduleUri,
+        modulePath,
+      })).rejects.toMatchObject({ name: 'PublishableContextKeyError', reason: 'verification-failed' });
+
+      // 4. Non-OKP publicKeyJwk / mismatched keyId triggers mismatch guard.
+      await expect(verifyDisclosedContextKey({
+        contextId,
+        contextKey    : { ...fixture.contextKey, publicKeyJwk: { kty: 'RSA' } as any },
+        disclosedKey  : { ...fixture.disclosedKey, privateKeyJwk: { ...fixture.disclosedKey.privateKeyJwk } },
+        keyEncryption : fixture.keyEncryption,
+        module        : moduleUri,
+        modulePath,
+      })).rejects.toMatchObject({ name: 'PublishableContextKeyError', reason: 'verification-failed' });
+
+      // 5. Missing self context keyEncryption entry.
+      await expect(verifyDisclosedContextKey({
+        contextId,
+        contextKey    : fixture.contextKey,
+        disclosedKey  : fixture.disclosedKey,
+        keyEncryption : [],
+        module        : moduleUri,
+        modulePath,
+      })).rejects.toMatchObject({ name: 'PublishableContextKeyError', reason: 'verification-failed' });
+
+      // 6. Corrupted self context encryptedKey fails CEK unwrap.
+      const corruptedWrap = {
+        ...fixture.keyEncryption[0],
+        encryptedKey: Encoder.bytesToBase64Url(new Uint8Array(40).fill(9)),
+      };
+      let unwrapError: unknown;
+      try {
+        await verifyDisclosedContextKey({
+          contextId,
+          contextKey    : fixture.contextKey,
+          disclosedKey  : fixture.disclosedKey,
+          keyEncryption : [corruptedWrap],
+          module        : moduleUri,
+          modulePath,
+        });
+      } catch (error) {
+        unwrapError = error;
+      }
+      expect(unwrapError).toBeInstanceOf(PublishableContextKeyError);
+      expect((unwrapError as PublishableContextKeyError).reason).toBe('verification-failed');
+      expect((unwrapError as PublishableContextKeyError).cause).toBeDefined();
+    });
+
+    it('unsealAndVerifyContextKey handles owner KMS failure, delegate hydration failure, and corrupted seal', async () => {
+      const fixture = await makeContextKeyFixture();
+      const ownerDid = 'did:example:owner-unseal';
+      const delegateDid = 'did:example:delegate-unseal';
+
+      // 1. Owner KMS resolution throws -> reason: 'unseal-failed' with cause.
+      const failingOwnerAgent = {
+        did: { resolve: sinon.stub().rejects(new Error('DID resolution failed')) },
+      } as any;
+      let ownerErr: unknown;
+      try {
+        await unsealAndVerifyContextKey({
+          agent         : failingOwnerAgent,
+          contextId,
+          contextKey    : fixture.contextKey,
+          keyEncryption : fixture.keyEncryption,
+          module        : moduleUri,
+          modulePath,
+          targetDid     : ownerDid,
+        });
+      } catch (error) {
+        ownerErr = error;
+      }
+      expect(ownerErr).toBeInstanceOf(PublishableContextKeyError);
+      expect((ownerErr as PublishableContextKeyError).reason).toBe('unseal-failed');
+      expect((ownerErr as PublishableContextKeyError).cause).toBeDefined();
+
+      // 2. Delegate hydration throws -> reason: 'missing-read-grant-key' with cause.
+      const failingDelegateAgent = {
+        processDwnRequest : sinon.stub().rejects(new Error('grantKey query boom')),
+        sendDwnRequest    : sinon.stub().rejects(new Error('remote grantKey boom')),
+      } as any;
+      const cacheMap = new Map<string, any>();
+      const delegateCache = {
+        get : (k: string): any => cacheMap.get(k),
+        set : (k: string, v: any): void => { cacheMap.set(k, v); },
+      };
+      let delegateErr: unknown;
+      try {
+        await unsealAndVerifyContextKey({
+          agent                      : failingDelegateAgent,
+          contextId,
+          contextKey                 : fixture.contextKey,
+          delegateDecryptionKeyCache : delegateCache,
+          granteeDid                 : delegateDid,
+          keyEncryption              : fixture.keyEncryption,
+          module                     : moduleUri,
+          modulePath,
+          targetDid                  : ownerDid,
+        });
+      } catch (error) {
+        delegateErr = error;
+      }
+      expect(delegateErr).toBeInstanceOf(PublishableContextKeyError);
+      expect((delegateErr as PublishableContextKeyError).reason).toBe('missing-read-grant-key');
+      expect((delegateErr as PublishableContextKeyError).cause).toBeDefined();
+
+      // 3. Corrupted sealedPrivateKey -> Encryption.unwrapContextSeal throws -> reason: 'unseal-failed'.
+      const ownerReadCache = {
+        get: sinon.stub().returns([{
+          grantorDid        : ownerDid,
+          module            : moduleUri,
+          scope             : { kind: 'modulePath', modulePath },
+          grantMethod       : DwnMethodName.Read,
+          derivedPrivateKey : {
+            rootKeyId         : fixture.modulePathKeyId,
+            keyId             : fixture.modulePathKeyId,
+            derivationScheme  : KeyDerivationScheme.ModulePath,
+            derivationPath    : [KeyDerivationScheme.ModulePath, moduleUri, modulePath],
+            derivedPrivateKey : fixture.modulePathPrivateKey,
+          },
+        }]),
+      };
+      const tamperedContextKey = {
+        ...fixture.contextKey,
+        sealedPrivateKey: {
+          ...fixture.contextKey.sealedPrivateKey,
+          encryptedKey: Encoder.bytesToBase64Url(new Uint8Array(40).fill(7)),
+        },
+      };
+      let corruptSealErr: unknown;
+      try {
+        await unsealAndVerifyContextKey({
+          agent                      : {} as any,
+          contextId,
+          contextKey                 : tamperedContextKey,
+          delegateDecryptionKeyCache : ownerReadCache,
+          granteeDid                 : delegateDid,
+          keyEncryption              : fixture.keyEncryption,
+          module                     : moduleUri,
+          modulePath,
+          targetDid                  : ownerDid,
+        });
+      } catch (error) {
+        corruptSealErr = error;
+      }
+      expect(corruptSealErr).toBeInstanceOf(PublishableContextKeyError);
+      expect((corruptSealErr as PublishableContextKeyError).reason).toBe('unseal-failed');
+      expect((corruptSealErr as PublishableContextKeyError).cause).toBeDefined();
+    });
+
+    it('decryptRecordData falls back to public context keys when owner KMS fails or decrypter cannot match keyEncryption', async () => {
+      const owner = await TestDataGenerator.generateDidKeyPersona();
+      const plaintext = Encoder.stringToBytes('public fallback plaintext');
+      const fixture = await makeContextKeyFixture();
+      const dek = crypto.getRandomValues(new Uint8Array(32));
+      const iv = crypto.getRandomValues(new Uint8Array(16));
+      const ciphertext = await Encryption.encrypt(ContentEncryptionAlgorithm.A256CTR, dek, iv, plaintext);
+
+      const recordsWrite = await TestDataGenerator.generateRecordsWrite({
+        author          : owner,
+        data            : ciphertext,
+        module          : moduleUri,
+        modulePath,
+        published       : true,
+        encryptionInput : {
+          algorithm            : ContentEncryptionAlgorithm.A256CTR,
+          initializationVector : iv,
+          key                  : dek,
+          contextKey           : fixture.contextKey,
+          publicKeys           : [fixture.disclosedKey],
+          keyEncryptionInputs  : [
+            {
+              algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+              derivationScheme : KeyDerivationScheme.ModulePath,
+              keyId            : fixture.modulePathKeyId,
+              publicKey        : fixture.modulePathPublicKey,
+            },
+            {
+              algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+              derivationScheme : CONTEXT_DERIVATION_SCHEME,
+              keyId            : fixture.contextKey.keyId,
+              publicKey        : fixture.contextKey.publicKeyJwk,
+              module           : moduleUri,
+              contextPath      : modulePath,
+              contextId        : 'placeholder',
+            },
+          ],
+        },
+      });
+      // Re-create with exact matching contextId so Records.resolvePublicContextKey matches.
+      const realContextId = recordsWrite.message.contextId;
+      const realWrite = await TestDataGenerator.generateRecordsWrite({
+        author          : owner,
+        data            : ciphertext,
+        module          : moduleUri,
+        modulePath,
+        recordId        : recordsWrite.message.recordId,
+        dateCreated     : recordsWrite.message.descriptor.dateCreated,
+        published       : true,
+        encryptionInput : {
+          algorithm            : ContentEncryptionAlgorithm.A256CTR,
+          initializationVector : iv,
+          key                  : dek,
+          contextKey           : fixture.contextKey,
+          publicKeys           : [fixture.disclosedKey],
+          keyEncryptionInputs  : [
+            {
+              algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+              derivationScheme : KeyDerivationScheme.ModulePath,
+              keyId            : fixture.modulePathKeyId,
+              publicKey        : fixture.modulePathPublicKey,
+            },
+            {
+              algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+              derivationScheme : CONTEXT_DERIVATION_SCHEME,
+              keyId            : fixture.contextKey.keyId,
+              publicKey        : fixture.contextKey.publicKeyJwk,
+              module           : moduleUri,
+              contextPath      : modulePath,
+              contextId        : realContextId,
+            },
+          ],
+        },
+      });
+
+      // 1. Owner read where KMS throws -> falls back cleanly to Records.decryptPublic.
+      const kmsFailingAgent = {
+        did: { resolve: sinon.stub().rejects(new Error('KMS offline')) },
+      } as any;
+      const plainFromKmsFallback = await decryptRecordData({
+        agent        : kmsFailingAgent,
+        author       : owner.did,
+        target       : owner.did,
+        recordsWrite : realWrite.message,
+        dataStream   : DataStream.fromBytes(ciphertext),
+      });
+      expect(Encoder.bytesToString(await DataStream.toBytes(plainFromKmsFallback))).toBe('public fallback plaintext');
+
+      // 2. Owner read where KMS decrypter's derivePublicKey throws inside hasMatchingKeyEncryptionForDecrypter ->
+      //    returns false and falls back cleanly to Records.decryptPublic without consuming dataStream twice.
+      const brokenDeriveAgent = {
+        did: {
+          resolve: sinon.stub().resolves({
+            didDocument: {
+              id                 : owner.did,
+              keyAgreement       : ['#enc'],
+              verificationMethod : [{
+                controller   : owner.did,
+                id           : `${owner.did}#enc`,
+                publicKeyJwk : owner.encryptionKeyPair.publicJwk,
+                type         : 'JsonWebKey2020',
+              }],
+            },
+            didResolutionMetadata: {},
+          }),
+        },
+        keyManager: {
+          getKeyUri       : sinon.stub().resolves('owner-key-uri'),
+          derivePublicKey : sinon.stub().rejects(new Error('derivePublicKey failure')),
+        },
+      } as any;
+      const plainFromMatchFallback = await decryptRecordData({
+        agent        : brokenDeriveAgent,
+        author       : owner.did,
+        target       : owner.did,
+        recordsWrite : realWrite.message,
+        dataStream   : DataStream.fromBytes(ciphertext),
+      });
+      expect(Encoder.bytesToString(await DataStream.toBytes(plainFromMatchFallback))).toBe('public fallback plaintext');
+
+      // 3. Non-public encrypted record where resolveKeyDecrypter throws a generic error wraps into AudienceDecryptError.
+      const privateWrite = {
+        ...realWrite.message,
+        descriptor : { ...realWrite.message.descriptor, published: undefined },
+        encryption : {
+          ...realWrite.message.encryption!,
+          publicKeys: undefined,
+        },
+      } as RecordsWriteMessage;
+      await expect(decryptRecordData({
+        agent        : kmsFailingAgent,
+        author       : owner.did,
+        target       : owner.did,
+        recordsWrite : privateWrite,
+        dataStream   : DataStream.fromBytes(ciphertext),
+      })).rejects.toThrow('KMS offline');
+    });
   });
 });
 

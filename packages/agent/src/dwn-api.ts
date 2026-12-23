@@ -1,8 +1,11 @@
 import type { PublicKeyJwk } from '@enbox/crypto';
 import type {
+  ContextKeyEncryptionInput,
   DataEncodedRecordsWriteMessage,
   DwnConfig,
+  DwnEncryption,
   EncryptionControlAudiencePayload,
+  EncryptionInput,
   EncryptionKeyDeriver,
   EventLog,
   GenericMessage,
@@ -10,6 +13,7 @@ import type {
   ModuleDefinition,
   ModuleRuleSet,
   ProgressToken,
+  RecordsReadReply,
   RecordsWriteDescriptor,
   RecordsWriteMessage,
   ReplicationApplyOptions,
@@ -25,6 +29,7 @@ import {
   BroadcastChannelWakePublisher,
   Cid,
   ContentEncryptionAlgorithm,
+  CONTEXT_DERIVATION_SCHEME,
   DataStream,
   DurableEventLog,
   Dwn,
@@ -35,6 +40,7 @@ import {
   EncryptionControl,
   EncryptionControlDeliveryRecipientAuthority,
   EncryptionModule,
+  getPublishableAncestorPath,
   getRoleAudienceContextId,
   getRuleSetAtPath,
   isEncryptionControlPath,
@@ -78,6 +84,7 @@ import type {
 
 import { DwnDiscoveryFile } from './dwn-discovery-file.js';
 import { loadAgentModuleGraph } from './dwn-module-graph.js';
+import { PermissionGrantNotFoundError } from './permissions-api.js';
 import { resolveDelegatePermissionGrantId } from './delegate-permission-grant.js';
 import { scanActiveAudienceKeyDeliveryIntents } from './audience-key-delivery-reconciliation.js';
 import { verifyRemoteDwnResponse } from './remote-dwn-response.js';
@@ -111,12 +118,15 @@ import {
   decryptRecordData as decryptRecordDataFn,
   encryptAndComputeCid as encryptAndComputeCidFn,
   generateAudienceKey as generateAudienceKeyFn,
+  generateSealedContextKey as generateSealedContextKeyFn,
   getAudienceDecryptionKeyCacheKey,
   getEncryptionKeyDeriver as getEncryptionKeyDeriverFn,
   hasAudienceSealCoverage as hasAudienceSealCoverageFn,
   ivLength as ivLengthFn,
   queryAudienceDeliveryMessages as queryAudienceDeliveryMessagesFn,
   resolveAudienceDecryptionKey as resolveAudienceDecryptionKeyFn,
+  unsealAndVerifyContextKey as unsealAndVerifyContextKeyFn,
+  verifyDisclosedContextKey as verifyDisclosedContextKeyFn,
 } from './dwn-encryption.js';
 
 // Import extracted module definition fetching functions
@@ -2088,6 +2098,9 @@ export class AgentDwnApi {
       throw new Error('AgentDwnApi: Module and modulePath are required for policy-driven encryption.');
     }
 
+    // Capture update state before `preparePendingAudienceSourceRecord` populates `messageParams.recordId`.
+    const isUpdate = messageParams.recordId !== undefined;
+
     const modulePathPublicKey = policy.ruleSet.$keyAgreement?.publicKeyJwk as PublicKeyJwk | undefined;
     if (modulePathPublicKey === undefined) {
       throw new Error(
@@ -2101,10 +2114,11 @@ export class AgentDwnApi {
     const contentEncryptionAlgorithm = ContentEncryptionAlgorithm.A256CTR;
     const dataEncryptionKey = crypto.getRandomValues(new Uint8Array(32));
     const dataEncryptionIV = crypto.getRandomValues(new Uint8Array(ivLengthFn(contentEncryptionAlgorithm)));
+    const modulePathKeyId = await Encryption.getKeyId(modulePathPublicKey);
     const encryptionInput = buildEncryptionInputFn(
       dataEncryptionKey,
       dataEncryptionIV,
-      await Encryption.getKeyId(modulePathPublicKey),
+      modulePathKeyId,
       modulePathPublicKey,
       KeyDerivationScheme.ModulePath,
     );
@@ -2133,13 +2147,27 @@ export class AgentDwnApi {
       contentEncryptionAlgorithm,
     );
 
-    await this.provisionPendingRoleAudienceRecords({
-      dataCid,
-      dataSize,
-      messageParams,
-      pendingAudienceRecords: roleAudienceInputs.pendingAudienceRecords,
-      request,
-    });
+    const publishable = policy.ruleSet.$publishable;
+    if (!isUpdate && (roleAudienceInputs.pendingAudienceRecords.length > 0 || publishable === true)) {
+      await this.preparePendingAudienceSourceRecord(request, messageParams, dataCid, dataSize);
+    }
+
+    if (publishable === true || publishable === 'inherit') {
+      await this.applyPublishableEncryptionInputs({
+        encryptionInput,
+        isUpdate,
+        messageParams,
+        modulePathKeyId,
+        modulePathPublicKey,
+        policy,
+        publishable,
+        request,
+      });
+    }
+
+    for (const pending of roleAudienceInputs.pendingAudienceRecords) {
+      await this.provisionPendingRoleAudienceRecord(request, messageParams, pending);
+    }
 
     messageParams.dataCid = dataCid;
     messageParams.dataSize = dataSize;
@@ -2151,6 +2179,326 @@ export class AgentDwnApi {
       data           : new Blob([encryptedBytes as BlobPart]),
       readableStream : DataStream.fromBytes(encryptedBytes),
     };
+  }
+
+  /**
+   * Attaches `context` key wraps, `contextKey`, and `publicKeys` onto `encryptionInput`
+   * for initial writes and replacement-data updates on single-root `$publishable: true`
+   * and same-module `$publishable: 'inherit'` paths.
+   */
+  private async applyPublishableEncryptionInputs(params: {
+    encryptionInput: EncryptionInput;
+    isUpdate: boolean;
+    messageParams: DwnMessageParams[DwnInterface.RecordsWrite];
+    modulePathKeyId: string;
+    modulePathPublicKey: PublicKeyJwk;
+    policy: RecordEncryptionPolicy;
+    publishable: true | 'inherit';
+    request: ProcessDwnRequest<DwnInterface.RecordsWrite>;
+  }): Promise<void> {
+    const {
+      encryptionInput,
+      isUpdate,
+      messageParams,
+      modulePathKeyId,
+      modulePathPublicKey,
+      policy,
+      publishable,
+      request,
+    } = params;
+    const moduleUri = policy.resolvedNode.owningModuleUri;
+    const modulePath = messageParams.modulePath!;
+
+    if (publishable === 'inherit') {
+      const ancestorInput = await this.resolvePublishableAncestorContextInput({
+        modulePath,
+        moduleUri,
+        parentContextId: messageParams.parentContextId,
+        policy,
+        request,
+      });
+      if (ancestorInput !== undefined) {
+        encryptionInput.keyEncryptionInputs.push(ancestorInput);
+      }
+      return;
+    }
+
+    const recordId = messageParams.recordId;
+    if (recordId === undefined) {
+      throw new Error(`AgentDwnApi: Unable to determine recordId for $publishable: true path '${moduleUri}/${modulePath}'.`);
+    }
+    const contextId = AgentDwnApi.buildRecordContextId(messageParams.parentContextId, recordId);
+
+    if (!isUpdate) {
+      const { contextKey, disclosedKey } = await generateSealedContextKeyFn({
+        contextId,
+        contextPath : modulePath,
+        module      : moduleUri,
+        modulePathKeyId,
+        modulePathPublicKey,
+      });
+
+      encryptionInput.contextKey = contextKey;
+      if (messageParams.published === true) {
+        encryptionInput.publicKeys = [disclosedKey];
+      }
+      encryptionInput.keyEncryptionInputs.push(
+        AgentDwnApi.buildContextKeyEncryptionInput({
+          contextId,
+          contextPath : modulePath,
+          keyId       : contextKey.keyId,
+          module      : moduleUri,
+          publicKey   : contextKey.publicKeyJwk,
+        }),
+      );
+      return;
+    }
+
+    // Replacement-data update on `$publishable: true`: never mint a new `contextKey`.
+    // Preserve `initialWrite.encryption.contextKey` verbatim and wrap the new CEK to it.
+    const existingInitialWrite = await this.fetchRetainedInitialWriteForContextKey({
+      recordContextId  : contextId,
+      recordId,
+      recordModule     : moduleUri,
+      recordModulePath : modulePath,
+      request,
+    });
+    const existingContextKey = existingInitialWrite.encryption?.contextKey;
+    if (existingContextKey === undefined) {
+      throw new Error(
+        `AgentDwnApi: Existing $publishable: true record '${recordId}' at '${moduleUri}/${modulePath}' ` +
+        'has no encryption.contextKey.'
+      );
+    }
+
+    encryptionInput.contextKey = structuredClone(existingContextKey);
+    encryptionInput.keyEncryptionInputs.push(
+      AgentDwnApi.buildContextKeyEncryptionInput({
+        contextId,
+        contextPath : modulePath,
+        keyId       : existingContextKey.keyId,
+        module      : moduleUri,
+        publicKey   : existingContextKey.publicKeyJwk,
+      }),
+    );
+
+    if (messageParams.published === true) {
+      const disclosedKey = await unsealAndVerifyContextKeyFn({
+        agent                      : this.agent,
+        contextId,
+        contextKey                 : existingContextKey,
+        delegateDecryptionKeyCache : this._delegateDecryptionKeyCache,
+        granteeDid                 : request.granteeDid,
+        keyEncryption              : existingInitialWrite.encryption!.keyEncryption,
+        module                     : moduleUri,
+        modulePath,
+        targetDid                  : request.target,
+      });
+      encryptionInput.publicKeys = [disclosedKey];
+    }
+  }
+
+  /**
+   * Resolves the single same-module `$publishable: true` ancestor's `ContextKeyEncryptionInput`
+   * by fetching its retained initial write (local with remote fallback).
+   */
+  private async resolvePublishableAncestorContextInput(params: {
+    modulePath: string;
+    moduleUri: string;
+    parentContextId: string | undefined;
+    policy: RecordEncryptionPolicy;
+    request: ProcessDwnRequest<DwnInterface.RecordsWrite>;
+  }): Promise<ContextKeyEncryptionInput | undefined> {
+    const { modulePath, moduleUri, parentContextId, policy, request } = params;
+    const definition = policy.resolvedGraph.definitionsByUri.get(moduleUri);
+    const ancestorPath = definition === undefined ? undefined : getPublishableAncestorPath(definition, modulePath);
+    if (ancestorPath === undefined) {
+      return undefined;
+    }
+
+    const expectedParentDepth = modulePath.split('/').length - 1;
+    const parentSegments = parentContextId === undefined || parentContextId === ''
+      ? []
+      : parentContextId.split('/');
+    if (parentSegments.length !== expectedParentDepth || parentSegments.includes('')) {
+      throw new Error(
+        `AgentDwnApi: parentContextId '${parentContextId ?? ''}' does not match expected physical depth ` +
+        `${expectedParentDepth} for '${moduleUri}/${modulePath}'.`
+      );
+    }
+
+    const ancestorDepth = ancestorPath.split('/').length;
+    const ancestorRecordId = parentSegments[ancestorDepth - 1];
+    const ancestorContextId = parentSegments.slice(0, ancestorDepth).join('/');
+    const ancestorInitialWrite = await this.fetchRetainedInitialWriteForContextKey({
+      recordContextId  : ancestorContextId,
+      recordId         : ancestorRecordId,
+      recordModule     : moduleUri,
+      recordModulePath : ancestorPath,
+      request,
+    });
+    const ancestorContextKey = ancestorInitialWrite.encryption?.contextKey;
+    if (ancestorContextKey === undefined) {
+      throw new Error(
+        `AgentDwnApi: Publishable ancestor '${moduleUri}/${ancestorPath}' ` +
+        `('${ancestorRecordId}') has no encryption.contextKey.`
+      );
+    }
+
+    return AgentDwnApi.buildContextKeyEncryptionInput({
+      contextId   : ancestorContextId,
+      contextPath : ancestorPath,
+      keyId       : ancestorContextKey.keyId,
+      module      : moduleUri,
+      publicKey   : ancestorContextKey.publicKeyJwk,
+    });
+  }
+
+  private static buildContextKeyEncryptionInput(params: {
+    module: string;
+    contextPath: string;
+    contextId: string;
+    keyId: string;
+    publicKey: PublicKeyJwk;
+  }): ContextKeyEncryptionInput {
+    return {
+      algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+      derivationScheme : CONTEXT_DERIVATION_SCHEME,
+      keyId            : params.keyId,
+      publicKey        : params.publicKey,
+      module           : params.module,
+      contextPath      : params.contextPath,
+      contextId        : params.contextId,
+    };
+  }
+
+  /**
+   * Fetches the retained initial write for a `$publishable: true` record or ancestor
+   * (local DWN first, with remote fallback), authorizing the read with the caller's
+   * identity, delegate read grant, or invoked module role.
+   */
+  private async fetchRetainedInitialWriteForContextKey(params: {
+    recordContextId: string;
+    recordId: string;
+    recordModule: string;
+    recordModulePath: string;
+    request: ProcessDwnRequest<DwnInterface.RecordsWrite>;
+  }): Promise<RecordsWriteMessage> {
+    const { recordContextId, recordId, recordModule, recordModulePath, request } = params;
+    const readModuleRole = request.author === request.target ? undefined : request.messageParams?.moduleRole;
+
+    let readAuthor = request.author;
+    let readGranteeDid: string | undefined;
+    let delegatedGrant: DataEncodedRecordsWriteMessage | undefined;
+    let permissionGrantId: string | undefined;
+
+    if (request.granteeDid !== undefined) {
+      try {
+        const permission = await this.agent.permissions.getPermissionForRequest({
+          connectedDid : request.author,
+          delegateDid  : request.granteeDid,
+          delegate     : true,
+          messageType  : DwnInterface.RecordsRead,
+          module       : recordModule,
+          modulePath   : recordModulePath,
+          contextId    : recordContextId,
+        });
+        readGranteeDid = request.granteeDid;
+        delegatedGrant = permission.message;
+      } catch (error: unknown) {
+        if (!(error instanceof PermissionGrantNotFoundError)) {
+          throw error;
+        }
+        // Without a delegated RecordsRead grant, read directly as the delegate DID so already-published
+        // ancestors remain readable while private ancestors fail cleanly.
+        readAuthor = request.granteeDid;
+      }
+    } else if (request.author !== request.target && readModuleRole === undefined) {
+      try {
+        const permission = await this.agent.permissions.getPermissionForRequest({
+          connectedDid : request.target,
+          delegateDid  : request.author,
+          delegate     : false,
+          messageType  : DwnInterface.RecordsRead,
+          module       : recordModule,
+          modulePath   : recordModulePath,
+          contextId    : recordContextId,
+        });
+        permissionGrantId = permission.grant.id;
+      } catch (error: unknown) {
+        if (!(error instanceof PermissionGrantNotFoundError)) {
+          throw error;
+        }
+      }
+    }
+
+    const extractRetainedInitialWrite = (candidateReply: RecordsReadReply): RecordsWriteMessage | undefined => {
+      if (candidateReply.status.code === 200 || candidateReply.status.code === 410) {
+        return candidateReply.entry?.initialWrite ?? candidateReply.entry?.recordsWrite;
+      }
+      if (candidateReply.status.code === 404) {
+        return candidateReply.entry?.initialWrite;
+      }
+      return undefined;
+    };
+
+    const readRequest: ProcessDwnRequest<DwnInterface.RecordsRead> & { remoteEndpoint?: string } = {
+      author        : readAuthor,
+      target        : request.target,
+      messageType   : DwnInterface.RecordsRead,
+      messageParams : {
+        filter: { recordId },
+        ...(delegatedGrant !== undefined ? { delegatedGrant } : {}),
+        ...(permissionGrantId !== undefined ? { permissionGrantId } : {}),
+        ...(readModuleRole !== undefined ? { moduleRole: readModuleRole } : {}),
+      },
+      ...(readGranteeDid !== undefined ? { granteeDid: readGranteeDid } : {}),
+      ...('remoteEndpoint' in request && typeof request.remoteEndpoint === 'string'
+        ? { remoteEndpoint: request.remoteEndpoint }
+        : {}),
+    };
+
+    const { reply } = await this.processRequestWithRemoteFallback(
+      readRequest,
+      (candidateReply): boolean => extractRetainedInitialWrite(candidateReply) !== undefined,
+    );
+    if (reply.entry?.data !== undefined) {
+      void reply.entry.data.cancel().catch((): void => {});
+    }
+
+    let initialWrite = extractRetainedInitialWrite(reply);
+    if (
+      initialWrite === undefined &&
+      this._dwn !== undefined &&
+      request.author === request.target &&
+      request.granteeDid === undefined
+    ) {
+      initialWrite = await RecordsWrite.fetchInitialRecordsWriteMessage(
+        this._dwn.storage.messageStore,
+        request.target,
+        recordId,
+      );
+    }
+
+    if (
+      initialWrite === undefined ||
+      initialWrite.descriptor.module !== recordModule ||
+      initialWrite.descriptor.modulePath !== recordModulePath ||
+      initialWrite.contextId !== recordContextId
+    ) {
+      throw new Error(
+        `AgentDwnApi: Unable to resolve retained initialWrite for publishable record '${recordId}' ` +
+        `at '${recordModule}/${recordModulePath}' (${recordContextId}).`
+      );
+    }
+
+    return initialWrite;
+  }
+
+  private static buildRecordContextId(parentContextId: string | undefined, recordId: string): string {
+    return parentContextId === undefined || parentContextId === ''
+      ? recordId
+      : `${parentContextId}/${recordId}`;
   }
 
   /** Reads the caller's plaintext from the one supported RecordsWrite data source. */
@@ -2173,24 +2521,6 @@ export class AgentDwnApi {
     }
 
     throw new TypeError('AgentDwnApi: Data must be provided for encrypted records.');
-  }
-
-  /** Creates newly-needed role-audience records after the source record identity is stable. */
-  private async provisionPendingRoleAudienceRecords(params: {
-    dataCid: string;
-    dataSize: number;
-    messageParams: DwnMessageParams[DwnInterface.RecordsWrite];
-    pendingAudienceRecords: PendingAudienceRecord[];
-    request: ProcessDwnRequest<DwnInterface.RecordsWrite>;
-  }): Promise<void> {
-    if (params.pendingAudienceRecords.length === 0) {
-      return;
-    }
-
-    await this.preparePendingAudienceSourceRecord(params.request, params.messageParams, params.dataCid, params.dataSize);
-    for (const pending of params.pendingAudienceRecords) {
-      await this.provisionPendingRoleAudienceRecord(params.request, params.messageParams, pending);
-    }
   }
 
   /** Populates fields needed to derive the identity and context of a pending source record. */
@@ -2347,6 +2677,14 @@ export class AgentDwnApi {
       return {};
     }
 
+    const publishable = encryptionPolicy.ruleSet.$publishable;
+    if (request.messageParams?.published === true && publishable !== true) {
+      throw new Error(
+        `AgentDwnApi: Cannot publish encrypted record at '${encryptionPolicy.resolvedNode.owningModuleUri}/` +
+        `${request.messageParams.modulePath}': the installed module path does not declare $publishable: true.`
+      );
+    }
+
     if (encryptionEnvelope === undefined) {
       return this.encryptRecordDataForModule(request, encryptionPolicy);
     }
@@ -2357,7 +2695,79 @@ export class AgentDwnApi {
       );
     }
 
+    if (publishable === true) {
+      await this.applyPublishableMetadataOnlyEncryption(request, encryptionPolicy, encryptionEnvelope);
+    }
+
     return {};
+  }
+
+  /**
+   * Transitions a cloned pre-built encryption envelope for metadata-only updates on
+   * `$publishable: true` records (`false -> true` unseal/verify/attach `publicKeys`,
+   * `true -> false` strip `publicKeys` preserving `contextKey`, tag-only edits preserving
+   * `contextKey` and `publicKeys` iff `published === true`).
+   */
+  private async applyPublishableMetadataOnlyEncryption(
+    request: ProcessDwnRequest<DwnInterface.RecordsWrite>,
+    policy: RecordEncryptionPolicy,
+    encryptionEnvelope: DwnEncryption,
+  ): Promise<void> {
+    const messageParams = request.messageParams!;
+    const moduleUri = policy.resolvedNode.owningModuleUri;
+    const modulePath = messageParams.modulePath!;
+    const clonedEncryption = structuredClone(encryptionEnvelope);
+
+    const contextKey = clonedEncryption.contextKey;
+    if (contextKey === undefined) {
+      throw new Error(
+        `AgentDwnApi: Encrypted $publishable: true record at '${moduleUri}/${modulePath}' ` +
+        'is missing encryption.contextKey.'
+      );
+    }
+
+    const recordId = messageParams.recordId;
+    if (recordId === undefined) {
+      throw new Error(
+        `AgentDwnApi: recordId is required for metadata-only updates on encrypted $publishable: true ` +
+        `path '${moduleUri}/${modulePath}'.`
+      );
+    }
+    const contextId = AgentDwnApi.buildRecordContextId(messageParams.parentContextId, recordId);
+
+    if (messageParams.published === true) {
+      if (clonedEncryption.publicKeys !== undefined && clonedEncryption.publicKeys.length > 0) {
+        for (const disclosedKey of clonedEncryption.publicKeys) {
+          await verifyDisclosedContextKeyFn({
+            contextId,
+            contextKey,
+            disclosedKey,
+            keyEncryption : clonedEncryption.keyEncryption,
+            module        : moduleUri,
+            modulePath,
+          });
+        }
+      } else {
+        const disclosedKey = await unsealAndVerifyContextKeyFn({
+          agent                      : this.agent,
+          contextId,
+          contextKey,
+          delegateDecryptionKeyCache : this._delegateDecryptionKeyCache,
+          granteeDid                 : request.granteeDid,
+          keyEncryption              : clonedEncryption.keyEncryption,
+          module                     : moduleUri,
+          modulePath,
+          targetDid                  : request.target,
+        });
+        clonedEncryption.publicKeys = [disclosedKey];
+      }
+    } else {
+      // Withdraw from public serving by stripping publicKeys while preserving contextKey verbatim.
+      // Future key-rotation hook: active contextKey rotation on withdrawal would plug in here.
+      delete clonedEncryption.publicKeys;
+    }
+
+    messageParams.encryption = clonedEncryption;
   }
 
   /** Normalizes caller bytes after policy-driven encryption has had first ownership of the payload. */

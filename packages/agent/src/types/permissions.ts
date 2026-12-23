@@ -1,4 +1,4 @@
-import type { ConnectSessionMetadata, DwnDataEncodedRecordsWriteMessage, DwnInterface, DwnPermissionGrant, DwnPermissionRequest, DwnPermissionScope } from './dwn.js';
+import type { ConnectSessionMetadata, DwnDataEncodedRecordsWriteMessage, DwnInterface, DwnPermissionConditions, DwnPermissionGrant, DwnPermissionRequest, DwnPermissionScope } from './dwn.js';
 
 export type FetchPermissionsParams = {
   author: string;
@@ -53,6 +53,7 @@ export type CreateGrantParams = {
   dateExpires: string;
   grantedTo: string;
   scope: DwnPermissionScope;
+  conditions?: DwnPermissionConditions;
   delegated?: boolean;
   /** Connect session metadata for grants created by wallet approval flows. */
   connectSession?: ConnectSessionMetadata;

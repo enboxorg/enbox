@@ -245,6 +245,8 @@ export type DecryptRecordDataParams = {
   delegatedGrant?: DataEncodedRecordsWriteMessage;
   /** Module role carried by the request. Used only as an audience-route hint; does not grant access. */
   moduleRole?: string;
+  /** Verified latest published ancestor headers carrying disclosed context keys covering this record. */
+  publishedAncestors?: RecordsWriteMessage[];
 };
 
 export type SendDwnRequest<T extends DwnInterface> = DwnRequest<T>
