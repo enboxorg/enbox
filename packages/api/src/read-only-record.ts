@@ -5,8 +5,9 @@ import type { RecordData } from './record-data.js';
 import type { RecordsWriteDescriptor, RecordsWriteMessage, RecordsWriteTags } from '@enbox/dwn-sdk-js';
 
 import { createRecordData } from './record-data.js';
-import { getRecordAuthor } from '@enbox/agent';
+import { isNewerRecordsWrite } from './utils.js';
 import { Convert, Stream } from '@enbox/common';
+import { decryptPublicRecordData, getRecordAuthor } from '@enbox/agent';
 
 /**
  * Construction options for a {@link ReadOnlyRecord}.
@@ -47,23 +48,25 @@ export class ReadOnlyRecord {
   // Private backing fields.
   private readonly _anonymousDwn: AnonymousDwnApi;
   private readonly _remoteOrigin: string;
-  private readonly _author: string;
+  private _rawMessage: RecordsWriteMessage;
+  private _author: string;
   private readonly _creator: string;
-  private readonly _descriptor: RecordsWriteDescriptor;
+  private _descriptor: RecordsWriteDescriptor;
   private readonly _recordId: string;
   private readonly _contextId?: string;
   private readonly _initialWrite?: RecordsWriteMessage;
   private readonly _encodedData?: Blob;
   private _readableStream?: ReadableStream;
-  private readonly _authorization: RecordsWriteMessage['authorization'];
-  private readonly _attestation?: RecordsWriteMessage['attestation'];
-  private readonly _encryption?: RecordsWriteMessage['encryption'];
+  private _authorization: RecordsWriteMessage['authorization'];
+  private _attestation?: RecordsWriteMessage['attestation'];
+  private _encryption?: RecordsWriteMessage['encryption'];
 
   constructor(options: ReadOnlyRecordOptions) {
     const { rawMessage, initialWrite, encodedData, data, remoteOrigin, anonymousDwn } = options;
 
     this._anonymousDwn = anonymousDwn;
     this._remoteOrigin = remoteOrigin;
+    this._rawMessage = rawMessage;
 
     // Extract the author DID from the authorization signature. The author is
     // the DID that signed the most recent RecordsWrite message. For records
@@ -197,18 +200,19 @@ export class ReadOnlyRecord {
    * @beta
    */
   get data(): RecordData {
-    return createRecordData(async (): Promise<ReadableStream> => {
+    return createRecordData(async (): Promise<ReadableStream<Uint8Array>> => {
       if (this._encodedData) {
-        return Stream.fromBlob(this._encodedData);
+        return this.maybeDecryptData(Stream.fromBlob(this._encodedData) as ReadableStream<Uint8Array>);
       }
       if (this._readableStream) {
-        const currentStream = this._readableStream;
+        const currentStream = this._readableStream as ReadableStream<Uint8Array>;
         this._readableStream = undefined;
-        return currentStream;
+        return this.maybeDecryptData(currentStream);
       }
 
       // Re-fetch the data from the remote DWN using an anonymous RecordsRead.
-      return this.readRecordData();
+      const rawStream = await this.readRecordData();
+      return this.maybeDecryptData(rawStream);
     }, this.dataFormat);
   }
 
@@ -268,9 +272,20 @@ export class ReadOnlyRecord {
   // ---------------------------------------------------------------------------
 
   /**
+   * Decrypts a published encrypted record stream using `encryption.disclosedCek`;
+   * plaintext records pass through unchanged.
+   */
+  private async maybeDecryptData(stream: ReadableStream<Uint8Array>): Promise<ReadableStream<Uint8Array>> {
+    if (this._rawMessage.encryption === undefined) {
+      return stream;
+    }
+    return decryptPublicRecordData(this._rawMessage, stream);
+  }
+
+  /**
    * Fetches the record's data from the remote DWN using an anonymous `RecordsRead`.
    */
-  private async readRecordData(): Promise<ReadableStream> {
+  private async readRecordData(): Promise<ReadableStream<Uint8Array>> {
     try {
       const reply = await this._anonymousDwn.recordsRead(this._remoteOrigin, {
         filter: { recordId: this._recordId, dataCid: this.dataCid },
@@ -280,7 +295,30 @@ export class ReadOnlyRecord {
         throw new Error(`${reply.status.code}: ${reply.status.detail}`);
       }
 
-      return reply.entry.data;
+      const { recordsWrite, data } = reply.entry;
+      if (recordsWrite.recordId !== this._recordId) {
+        void data.cancel().catch((): void => {});
+        throw new Error(
+          `the DWN returned record '${recordsWrite.recordId}' while reading '${this._recordId}'`
+        );
+      }
+      if (recordsWrite.descriptor.dataCid !== this.dataCid) {
+        void data.cancel().catch((): void => {});
+        throw new Error(
+          `the DWN returned data CID '${recordsWrite.descriptor.dataCid}' for source CID '${this.dataCid}'`
+        );
+      }
+
+      if (await isNewerRecordsWrite(recordsWrite, this._rawMessage)) {
+        this._rawMessage = recordsWrite;
+        this._descriptor = recordsWrite.descriptor;
+        this._encryption = recordsWrite.encryption;
+        this._authorization = recordsWrite.authorization;
+        this._attestation = recordsWrite.attestation;
+        this._author = getRecordAuthor(recordsWrite) ?? this._author;
+      }
+
+      return data as ReadableStream<Uint8Array>;
     } catch (error: unknown) {
       const message = (error instanceof Error) ? error.message : 'Unknown error';
       throw new Error(`ReadOnlyRecord: Error reading data for record '${this._recordId}': ${message}`, { cause: error });

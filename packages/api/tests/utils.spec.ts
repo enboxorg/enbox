@@ -1,6 +1,8 @@
+import type { RecordsWriteMessage } from '@enbox/dwn-sdk-js';
+
 import { describe, expect, it } from 'bun:test';
 
-import { dataToBlob } from '../src/utils.js';
+import { dataToBlob, isNewerRecordsWrite } from '../src/utils.js';
 
 describe('Enbox API Utils', () => {
   describe('dataToBlob()', () => {
@@ -95,6 +97,43 @@ describe('Enbox API Utils', () => {
 
     it('should throw an error for unsupported data types', () => {
       expect(() => dataToBlob(42)).toThrow('data type not supported.');
+    });
+  });
+
+  describe('isNewerRecordsWrite()', () => {
+    function makeMessage(timestamp: string, recordId: string, extra?: Record<string, unknown>): RecordsWriteMessage {
+      return {
+        authorization : { signature: { payload: 'e30', signatures: [] } } as any,
+        contextId     : undefined,
+        descriptor    : {
+          dataCid          : 'bafyrei-cid',
+          dataFormat       : 'text/plain',
+          dataSize         : 4,
+          dateCreated      : '2026-01-01T00:00:00.000000Z',
+          interface        : 'Records' as any,
+          messageTimestamp : timestamp,
+          method           : 'Write' as any,
+          module           : 'https://example.com/test',
+          modulePath       : 'item',
+        },
+        recordId,
+        ...extra,
+      } as RecordsWriteMessage;
+    }
+
+    it('should compare messageTimestamp first and break ties by CID while ignoring transient fields', async () => {
+      const older = makeMessage('2026-01-01T00:00:00.000000Z', 'rec-1');
+      const newer = makeMessage('2026-01-01T00:00:01.000000Z', 'rec-1');
+
+      expect(await isNewerRecordsWrite(newer, older)).toBe(true);
+      expect(await isNewerRecordsWrite(older, newer)).toBe(false);
+      expect(await isNewerRecordsWrite(older, older)).toBe(false);
+
+      const sameTsA = makeMessage('2026-01-01T00:00:01.000000Z', 'rec-a', { encodedData: 'AAAA' });
+      const sameTsB = makeMessage('2026-01-01T00:00:01.000000Z', 'rec-b', { initialWrite: older });
+      const aNewerThanB = await isNewerRecordsWrite(sameTsA, sameTsB);
+      const bNewerThanA = await isNewerRecordsWrite(sameTsB, sameTsA);
+      expect(aNewerThanB).not.toBe(bNewerThanA);
     });
   });
 });

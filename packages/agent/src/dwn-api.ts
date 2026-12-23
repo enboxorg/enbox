@@ -2,6 +2,7 @@ import type { PublicKeyJwk } from '@enbox/crypto';
 import type {
   DataEncodedRecordsWriteMessage,
   DwnConfig,
+  DwnEncryption,
   EncryptionControlAudiencePayload,
   EncryptionKeyDeriver,
   EventLog,
@@ -117,6 +118,7 @@ import {
   ivLength as ivLengthFn,
   queryAudienceDeliveryMessages as queryAudienceDeliveryMessagesFn,
   resolveAudienceDecryptionKey as resolveAudienceDecryptionKeyFn,
+  unwrapRecordCek as unwrapRecordCekFn,
 } from './dwn-encryption.js';
 
 // Import extracted module definition fetching functions
@@ -1815,6 +1817,7 @@ export class AgentDwnApi {
     });
     this._audienceDecryptionKeyCache.set(getAudienceDecryptionKeyCacheKey({
       contextId    : params.contextId,
+      granteeDid   : params.granteeDid,
       keyId        : created.audienceKey.keyId,
       module       : params.module,
       recipientDid : params.authorDid,
@@ -2144,7 +2147,13 @@ export class AgentDwnApi {
     messageParams.dataCid = dataCid;
     messageParams.dataSize = dataSize;
     delete messageParams.data;
-    messageParams.encryptionInput = encryptionInput;
+    if (messageParams.published === true) {
+      const encryption = await Encryption.buildEncryptionProperty(encryptionInput);
+      encryption.disclosedCek = Encoder.bytesToBase64Url(dataEncryptionKey);
+      messageParams.encryption = encryption;
+    } else {
+      messageParams.encryptionInput = encryptionInput;
+    }
     request.dataStream = undefined;
 
     return {
@@ -2252,6 +2261,7 @@ export class AgentDwnApi {
     });
     this._audienceDecryptionKeyCache.set(getAudienceDecryptionKeyCacheKey({
       contextId,
+      granteeDid   : request.granteeDid,
       keyId        : audienceKey.keyId,
       module       : audienceKey.module,
       recipientDid : request.author,
@@ -2336,28 +2346,93 @@ export class AgentDwnApi {
       return {};
     }
 
-    const encryptionEnvelope = request.messageParams?.encryption;
+    const messageParams = request.messageParams!;
+    const encryptionEnvelope = messageParams.encryption;
     if (!encryptionPolicy.encryptionRequired) {
       if (encryptionEnvelope !== undefined) {
         throw new Error(
-          `AgentDwnApi: Module type at '${request.messageParams?.modulePath}' requires plaintext; ` +
+          `AgentDwnApi: Module type at '${messageParams.modulePath}' requires plaintext; ` +
           'a pre-built encryption envelope is not allowed.'
         );
       }
       return {};
     }
 
+    const isPublished = messageParams.published === true;
+    if (encryptionPolicy.ruleSet.$publishable !== true && (isPublished || encryptionEnvelope?.disclosedCek !== undefined)) {
+      throw new Error(
+        `AgentDwnApi: Encrypted module path '${messageParams.modulePath}' does not allow publishing; ` +
+        'set $publishable: true on the module rule set to permit selective publication.'
+      );
+    }
+
     if (encryptionEnvelope === undefined) {
       return this.encryptRecordDataForModule(request, encryptionPolicy);
     }
 
-    if (request.messageParams?.data !== undefined || request.dataStream !== undefined) {
+    if (messageParams.data !== undefined || request.dataStream !== undefined) {
       throw new Error(
         'AgentDwnApi: A pre-built encryption envelope can only be reused when record data is unchanged.'
       );
     }
 
+    messageParams.encryption = await this.prepareMetadataOnlyEncryptionEnvelope(
+      request,
+      messageParams,
+      encryptionEnvelope,
+    );
+
     return {};
+  }
+
+  /**
+   * Clones a pre-existing encryption envelope for a metadata-only update,
+   * attaching `disclosedCek` when publishing and stripping it when withdrawing
+   * while preserving `algorithm`, `initializationVector`, and `keyEncryption`.
+   */
+  private async prepareMetadataOnlyEncryptionEnvelope(
+    request: ProcessDwnRequest<DwnInterface.RecordsWrite>,
+    messageParams: DwnMessageParams[DwnInterface.RecordsWrite],
+    encryptionEnvelope: DwnEncryption,
+  ): Promise<DwnEncryption> {
+    const clonedEncryption = structuredClone(encryptionEnvelope);
+    if (messageParams.published !== true) {
+      delete clonedEncryption.disclosedCek;
+      return clonedEncryption;
+    }
+
+    if (clonedEncryption.disclosedCek !== undefined) {
+      Encryption.decodeDisclosedCek(clonedEncryption.disclosedCek);
+      return clonedEncryption;
+    }
+
+    const syntheticWrite = {
+      contextId: this.getRoleAudienceSourceContextId({
+        parentContextId : messageParams.parentContextId,
+        recordId        : messageParams.recordId,
+      }),
+      descriptor: {
+        module     : messageParams.module,
+        modulePath : messageParams.modulePath,
+      },
+      encryption : clonedEncryption,
+      recordId   : messageParams.recordId,
+    } as RecordsWriteMessage;
+
+    const cek = await unwrapRecordCekFn({
+      agent                      : this.agent,
+      audienceDecryptionKeyCache : this._audienceDecryptionKeyCache,
+      author                     : request.author,
+      delegatedGrant             : messageParams.delegatedGrant,
+      delegateDecryptionKeyCache : this._delegateDecryptionKeyCache,
+      granteeDid                 : request.granteeDid,
+      moduleRole                 : messageParams.moduleRole,
+      recordsWrite               : syntheticWrite,
+      target                     : request.target,
+    });
+
+    clonedEncryption.disclosedCek = Encoder.bytesToBase64Url(cek);
+    return clonedEncryption;
   }
 
   /** Normalizes caller bytes after policy-driven encryption has had first ownership of the payload. */

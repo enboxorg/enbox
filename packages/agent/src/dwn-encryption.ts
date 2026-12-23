@@ -1407,6 +1407,71 @@ function recordHasRoleAudienceKeyEncryption(recordsWrite: RecordsWriteMessage): 
 }
 
 /**
+ * Decrypts a published encrypted record using its `encryption.disclosedCek`.
+ * Buffers and verifies `dataCid` and `dataSize` before releasing plaintext.
+ */
+export async function decryptPublicRecordData(
+  recordsWrite: RecordsWriteMessage,
+  dataStream: ReadableStream<Uint8Array>,
+): Promise<ReadableStream<Uint8Array>> {
+  return Records.decryptPublic(recordsWrite, dataStream);
+}
+
+/**
+ * Unwraps the content encryption key (CEK) of an encrypted `RecordsWrite`
+ * using the caller's authorized decryption route (owner KMS, read-grant
+ * delegate, or active role-audience holder).
+ */
+export async function unwrapRecordCek(params: {
+  agent: EnboxPlatformAgent;
+  author: string;
+  target: string;
+  recordsWrite: RecordsWriteMessage;
+  granteeDid?: string;
+  delegatedGrant?: DataEncodedRecordsWriteMessage;
+  moduleRole?: string;
+  delegateDecryptionKeyCache?: DelegateDecryptionKeyCache;
+  audienceDecryptionKeyCache?: AudienceDecryptionKeyCache;
+}): Promise<Uint8Array> {
+  const { recordsWrite } = params;
+  const encryption = recordsWrite.encryption;
+  if (encryption === undefined) {
+    throw new Error(`AgentDwnApi: Record '${recordsWrite.recordId}' does not have an encryption envelope.`);
+  }
+
+  const keyDecrypter = await resolveKeyDecrypter({
+    agent                      : params.agent,
+    audienceDecryptionKeyCache : params.audienceDecryptionKeyCache,
+    authorDid                  : params.author,
+    delegatedGrant             : params.delegatedGrant,
+    delegateDecryptionKeyCache : params.delegateDecryptionKeyCache,
+    granteeDid                 : params.granteeDid,
+    moduleRole                 : params.moduleRole,
+    recordsWrite,
+    targetDid                  : params.target,
+  });
+
+  const fullDerivationPath = Records.constructKeyDerivationPath(keyDecrypter.derivationScheme, recordsWrite);
+  const publicKey = await keyDecrypter.derivePublicKey(fullDerivationPath);
+  const keyId = await Encryption.getKeyId(publicKey);
+  const matchingKeyEncryption = encryption.keyEncryption.find((entry): boolean =>
+    entry.derivationScheme === keyDecrypter.derivationScheme && entry.keyId === keyId
+  );
+  if (matchingKeyEncryption === undefined) {
+    throw new Error(
+      `AgentDwnApi: Unable to find a matching key encryption entry for '${keyDecrypter.rootKeyId}' ` +
+      `and '${keyDecrypter.derivationScheme}' while unwrapping CEK for record '${recordsWrite.recordId}'.`
+    );
+  }
+
+  return keyDecrypter.decrypt(fullDerivationPath, {
+    encryptedKey       : Encoder.base64UrlToBytes(matchingKeyEncryption.encryptedKey),
+    ephemeralPublicKey : matchingKeyEncryption.ephemeralPublicKey,
+    keyEncryption      : matchingKeyEncryption,
+  });
+}
+
+/**
  * Returns application-readable data for one RecordsWrite message. Plaintext
  * records pass through unchanged; encrypted records are decrypted lazily from
  * the message envelope and the caller's authorization context.
@@ -1433,6 +1498,10 @@ export async function decryptRecordData(
 
   if (recordsWrite.encryption === undefined) {
     return dataStream;
+  }
+
+  if (Records.getDisclosedCekBytes(recordsWrite) !== undefined) {
+    return Records.decryptPublic(recordsWrite, dataStream);
   }
 
   const failureAccumulator = new AudienceDecryptFailureAccumulator();
@@ -1518,6 +1587,7 @@ async function resolveRoleAudienceDecrypter(params: {
       audienceDecryptionKeyCache : params.audienceDecryptionKeyCache,
       sourceDid                  : params.sourceDid,
       recipientDid               : params.recipientDid,
+      granteeDid                 : params.granteeDid,
       module                     : entry.module,
       contextId,
       rolePath                   : entry.rolePath,
@@ -1548,6 +1618,7 @@ async function resolveRoleAudienceDecrypter(params: {
       putAudienceKeyInMemoryCache({
         audienceDecryptionKeyCache : params.audienceDecryptionKeyCache,
         entry                      : hydratedKey,
+        granteeDid                 : params.granteeDid,
       });
       return buildAudienceContentDecrypter(hydratedKey);
     }
@@ -1588,6 +1659,7 @@ export async function resolveAudienceDecryptionKey(params: {
     putAudienceKeyInMemoryCache({
       audienceDecryptionKeyCache : params.audienceDecryptionKeyCache,
       entry                      : hydrated,
+      granteeDid                 : params.granteeDid,
     });
     return hydrated;
   }
@@ -2653,6 +2725,7 @@ function getAudienceKeyFromMemoryCache(params: {
   audienceDecryptionKeyCache?: AudienceDecryptionKeyCache;
   sourceDid: string;
   recipientDid: string;
+  granteeDid?: string;
   module: string;
   contextId: string;
   rolePath: string;
@@ -2665,10 +2738,12 @@ function getAudienceKeyFromMemoryCache(params: {
 function putAudienceKeyInMemoryCache(params: {
   audienceDecryptionKeyCache?: AudienceDecryptionKeyCache;
   entry: AudienceDecryptionKeyEntry;
+  granteeDid?: string;
 }): void {
   const cacheKey = getAudienceDecryptionKeyCacheKey({
     ...params.entry,
-    keyId: params.entry.keyMaterial.keyId,
+    granteeDid : params.granteeDid,
+    keyId      : params.entry.keyMaterial.keyId,
   });
   params.audienceDecryptionKeyCache?.set?.(cacheKey, params.entry);
 }
@@ -2676,6 +2751,7 @@ function putAudienceKeyInMemoryCache(params: {
 export function getAudienceDecryptionKeyCacheKey(input: {
   sourceDid: string;
   recipientDid: string;
+  granteeDid?: string;
   module: string;
   contextId: string;
   rolePath: string;
@@ -2684,6 +2760,7 @@ export function getAudienceDecryptionKeyCacheKey(input: {
   return `audience-key~${Encoder.stringToBase64Url(JSON.stringify([
     input.sourceDid,
     input.recipientDid,
+    input.granteeDid ?? '',
     input.module,
     input.contextId,
     input.rolePath,

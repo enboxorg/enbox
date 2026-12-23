@@ -1889,6 +1889,7 @@ export class TypedEnbox<
       && request.recipient === undefined) {
       throw new TypeError(`TypedEnbox.records.create: role path '${normalizedPath}' requires a recipient.`);
     }
+    this.assertPublishableIfRequested('TypedEnbox.records.create', normalizedPath, request.published);
     await this._ensureReady(normalizedPath);
     const parentContextId = this.resolveCreateParentContext(normalizedPath, request.parentContextId);
     const node = this._assertValidPath(normalizedPath);
@@ -1976,6 +1977,22 @@ export class TypedEnbox<
     await this._ensureReadyPromise;
     this._assertActive();
     this._assertValidPath(path);
+  }
+
+  /** Fails fast when publishing is requested on a non-`$publishable` encrypted path. */
+  private assertPublishableIfRequested(method: string, path: string, published: boolean | undefined): void {
+    if (published !== true) {
+      return;
+    }
+    const node = this._resolvedGraph.nodesByDeclaredPath.get(path);
+    if (node?.kind === 'record'
+      && node.recordType.encryptionRequired === true
+      && node.ruleSet.$publishable !== true) {
+      throw new Error(
+        `${method}: encrypted module path '${path}' does not allow publishing; ` +
+        'set $publishable: true on the module rule set to permit selective publication.'
+      );
+    }
   }
 
   /** Reject operations after the owning Enbox facade ends. */
@@ -2675,6 +2692,7 @@ export class TypedEnbox<
         const normalizedPath = normalizePath(path);
         const within = this.resolveContextWithin(normalizedPath, request.within);
         this.assertSingletonScope(normalizedPath, within);
+        this.assertPublishableIfRequested('TypedEnbox.records.set', normalizedPath, request.published);
         if ('from' in request && request.from !== undefined) {
           throw new TypeError('TypedEnbox.records.set: remote targets are not supported.');
         }
