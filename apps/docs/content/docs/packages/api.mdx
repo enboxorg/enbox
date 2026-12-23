@@ -755,15 +755,46 @@ const view = await dwn.records.openPublicAudience({
   recordId : pageId,
 });
 
+// `view.page` is a verified snapshot; call `await view.refreshPage()` on focus
+// or page updates to read newer page metadata/content.
 const title = await view.page.data.json();
-const { records: deltas } = await view.query('delta');
-const { record: attachment } = await view.read('attachment', attachmentId);
-const { count } = await view.count('delta');
-const { subscription } = await view.subscribe('delta', (event) => {
+
+// Subscribe first, consume the verified snapshot `records`, drain any remaining
+// pagination pages while live delivery stays active, and deduplicate by ID:
+const deltasById = new Map<string, Uint8Array>();
+const applyDeltas = async (records: typeof initialRecords): Promise<void> => {
+  for (const record of records) {
+    if (!deltasById.has(record.id)) {
+      deltasById.set(record.id, await record.data.bytes());
+    }
+  }
+};
+const drainDeltas = async (cursor?: DwnPaginationCursor): Promise<void> => {
+  let nextCursor = cursor;
+  do {
+    const page = await view.query('delta', nextCursor ? { pagination: { cursor: nextCursor } } : undefined);
+    await applyDeltas(page.records);
+    nextCursor = page.cursor;
+  } while (nextCursor !== undefined);
+};
+
+const { records: initialRecords, cursor, subscription } = await view.subscribe('delta', async (event) => {
   if (event.type === 'write') {
-    // event.record is verified and bound to the page's audience key
+    await applyDeltas([event.record]);
+  } else if (event.type === 'reconnected') {
+    // Re-drain after reconnect to recover any writes missed before a progress token was established.
+    await drainDeltas();
+  } else if (event.type === 'error' && event.error.code !== 'RecordsSubscribeDeliveryAuthorizationFailed') {
+    // On a progress gap or non-withdrawal closure, open a fresh subscription and re-drain.
   }
 });
+await applyDeltas(initialRecords);
+if (cursor !== undefined) {
+  await drainDeltas(cursor);
+}
+
+const { record: attachment } = await view.read('attachment', attachmentId);
+const { count } = await view.count('delta');
 
 await subscription?.close();
 await view.close();
@@ -773,16 +804,23 @@ Standalone `$publishable: true` records without `$publicAudience` decrypt
 automatically through `dwn.records.read()` / `dwn.records.query()`. For
 `$publicAudience` pages, `openPublicAudience()` authenticates the published
 root against the module definition, verifies every returned child signature and
-audience wrap, zeroes the active audience key on `view.close()` or withdrawal
-(`RecordsSubscribeDeliveryAuthorizationFailed`), and re-verifies the root page
-before resuming subscriptions after a transport reconnect.
+audience wrap, and re-verifies the root page before resuming subscriptions after
+a transport reconnect. `view.page` holds the verified page snapshot from open or
+the latest refresh; call `await view.refreshPage()` to fetch a newer published
+page update without reopening the view.
 
-> **Sharing guarantee:** Publishing discloses the page's audience key while the
-> page is public so anonymous readers can decrypt the page, its retained listed
-> children, and new changes saved while shared. Stopping sharing (`published: false`)
-> stops serving the page and closes active public views; anyone who kept the
-> disclosed key could still decrypt later ciphertexts if they obtain them. Start
-> a new private page for confidential work.
+> **Sharing and withdrawal guarantee:** Publishing discloses the page's audience
+> key while the page is public so anonymous readers can decrypt the page, its
+> retained listed children, and new changes saved while shared. Once withdrawal
+> (`published: false`) is applied, the serving DWN stops serving new scoped
+> reads, queries, counts, and subscriptions (`404`). Active subscribed views
+> close automatically and zero their audience key on the terminal
+> `RecordsSubscribeDeliveryAuthorizationFailed` event; non-subscribed snapshot
+> views remain open locally until the caller invokes `view.close()` (a `404` on
+> a single individual attachment does not by itself imply the page was
+> withdrawn). Anyone who kept the disclosed key could still decrypt later
+> ciphertexts if they obtain them — start a new private page for confidential
+> work.
 
 Raw DWN methods, explicit foreign-tenant routing, module-role invocation,
 and exact response envelopes are advanced escape hatches. Managed shared

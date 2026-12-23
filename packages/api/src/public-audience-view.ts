@@ -123,8 +123,14 @@ export class PublicAudienceView<ChildName extends string = string> {
     return new PublicAudienceView(anonymousDwn, definition, fetched.allowedChildren, fetched.context, page);
   }
 
-  /** Verified `ReadOnlyRecord` for the published root page. */
+  /** Verified `ReadOnlyRecord` snapshot for the published root page. Call {@link refreshPage} to fetch newer updates. */
   public get page(): ReadOnlyRecord {
+    return this._page;
+  }
+
+  /** Re-fetches and verifies the published root page, updating {@link page} when a newer write exists. */
+  public async refreshPage(): Promise<ReadOnlyRecord> {
+    await this.reverifyPublishedPage();
     return this._page;
   }
 

@@ -459,6 +459,46 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
     expect((await reopened.count('delta')).count).toBe(1);
     await reopened.close();
 
+    // Finding #3 regression: owner renames/replaces published page data while reader stays connected;
+    // view.refreshPage() updates view.page to "Renamed" while child reads & live subscriptions keep working.
+    const renameView = await anonDwn.records.openPublicAudience({
+      from: aliceDid.uri, module: NotebookModule, recordId: pageA.recordId,
+    });
+    expect(await renameView.page.data.json()).toEqual({ title: 'Public Spec' });
+    const renameLiveTexts: string[] = [];
+    const renameSub = await renameView.subscribe('delta', async (event): Promise<void> => {
+      if (event.type === 'write') {
+        renameLiveTexts.push(await event.record.data.text());
+      }
+    });
+    expect(renameSub.status.code).toBe(200);
+
+    await Time.minimalSleep();
+    await writeAndPush({
+      author          : aliceDid.uri, target          : aliceDid.uri,
+      data            : textEncoder.encode(JSON.stringify({ title: 'Renamed' })),
+      dataFormat      : 'application/json', dateCreated     : pageA.descriptor.dateCreated,
+      module          : def.module, modulePath      : 'notebook/page', parentContextId : notebook.contextId,
+      published       : true, recordId        : pageA.recordId, schema          : def.types.page.schema,
+    });
+    const refreshedPage = await renameView.refreshPage();
+    expect(await refreshedPage.data.json()).toEqual({ title: 'Renamed' });
+    expect((await renameView.query('delta')).records.length).toBeGreaterThanOrEqual(1);
+
+    await Time.minimalSleep();
+    await writeAndPush({
+      author          : editorDid.uri, target          : aliceDid.uri,
+      data            : textEncoder.encode('delta-after-rename'),
+      dataFormat      : 'application/octet-stream', module          : def.module,
+      modulePath      : 'notebook/page/delta', moduleRole      : 'notebook/editor',
+      parentContextId : pageA.contextId, schema          : def.types.delta.schema,
+    });
+    await pollUntil(() => {
+      expect(renameLiveTexts).toContain('delta-after-rename');
+    });
+    await renameView.close();
+    await expect(renameView.refreshPage()).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+
     // Step 5: Authorized delegate publishes page B; prohibited delegate fails; isolated writer lacking root key fails!
     const { message: readGrant } = await harness.agent.permissions.createGrant({
       author      : aliceDid.uri, dateExpires : Time.createOffsetTimestamp({ seconds: 3600 }), delegated   : true,
@@ -526,6 +566,158 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       await isolated.closeStorage();
     }
   }, 25_000);
+
+  it('recovers writes saved during a pre-live-event WebSocket drop via subscribe-first + re-drain on reconnected', async () => {
+    await WebSocketDwnRpcClient.closeAllConnections();
+    const NotebookModule = buildNotebookModule(`https://example.com/ws-reconnect-hydrate/${crypto.randomUUID()}`);
+    const def = NotebookModule.definition;
+
+    const { message: modMsg, reply: modReply } = await harness.agent.dwn.processRequest({
+      author        : aliceDid.uri,
+      messageParams : { definition: def },
+      messageType   : DwnInterface.ModulesConfigure,
+      target        : aliceDid.uri,
+    });
+    expect(modReply.status.code).toBe(202);
+    const { reply: sendModReply } = await harness.agent.dwn.sendRequest({
+      author        : aliceDid.uri,
+      messageParams : { definition: modMsg!.descriptor.definition },
+      messageType   : DwnInterface.ModulesConfigure,
+      target        : aliceDid.uri,
+    });
+    expect([202, 409]).toContain(sendModReply.status.code);
+
+    const notebook = await writeAndPush({
+      author     : aliceDid.uri, target     : aliceDid.uri, data       : textEncoder.encode(JSON.stringify({ name: 'Reconnect Notebook' })),
+      dataFormat : 'application/json', module     : def.module, modulePath : 'notebook', schema     : def.types.notebook.schema,
+    });
+    await writeAndPush({
+      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(JSON.stringify({ name: 'Editor' })),
+      dataFormat      : 'application/json', module          : def.module, modulePath      : 'notebook/editor',
+      parentContextId : notebook.contextId, recipient       : editorDid.uri, schema          : def.types.editor.schema,
+    });
+    const page = await writeAndPush({
+      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(JSON.stringify({ title: 'Reconnect Page' })),
+      dataFormat      : 'application/json', module          : def.module, modulePath      : 'notebook/page',
+      parentContextId : notebook.contextId, published       : true, schema          : def.types.page.schema,
+    });
+    await writeAndPush({
+      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode('hello'),
+      dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
+      parentContextId : page.contextId, schema          : def.types.delta.schema,
+    });
+
+    const { dwn: anonDwn } = Enbox.anonymous();
+    const view = await anonDwn.records.openPublicAudience({
+      from: aliceDid.uri, module: NotebookModule, recordId: page.recordId,
+    });
+    try {
+      // Subscribe-first + deduplicating drain routine (matching the documented contract).
+      const recovered = new Map<string, string>();
+      const applyRecords = async (records: { id: string; data: { text: () => Promise<string> } }[]): Promise<void> => {
+        for (const record of records) {
+          if (!recovered.has(record.id)) {
+            recovered.set(record.id, await record.data.text());
+          }
+        }
+      };
+      const drainAll = async (initialCursor?: any): Promise<void> => {
+        let nextCursor = initialCursor;
+        do {
+          const queryRes = await view.query('delta', {
+            dateSort   : DateSort.CreatedAscending,
+            pagination : nextCursor ? { cursor: nextCursor } : undefined,
+          });
+          await applyRecords(queryRes.records);
+          nextCursor = queryRes.cursor;
+        } while (nextCursor !== undefined);
+      };
+
+      let disconnectedCount = 0;
+      let reconnectedDrained = false;
+      const subRes = await view.subscribe('delta', async (event): Promise<void> => {
+        if (event.type === 'write') {
+          await applyRecords([event.record]);
+        } else if (event.type === 'disconnected') {
+          disconnectedCount += 1;
+        } else if (event.type === 'reconnected') {
+          await drainAll();
+          reconnectedDrained = true;
+        }
+      }, { dateSort: DateSort.CreatedAscending });
+      expect(subRes.status.code).toBe(200);
+      await applyRecords(subRes.records);
+      if (subRes.cursor !== undefined) {
+        await drainAll(subRes.cursor);
+      }
+      expect([...recovered.values()]).toEqual(['hello']);
+
+      // Force-drop the live WebSocket before any live event arrives (no progress token exists yet).
+      const pool = WebSocketDwnRpcClient as unknown as {
+        connections: Map<string, {
+          socket: {
+            options: { baseReconnectDelay?: number; maxReconnectDelay?: number };
+            socket: WebSocket;
+            reconnecting: boolean;
+            _reconnectWake?: () => void;
+          };
+        }>;
+      };
+      const [pooledConnection] = [...pool.connections.values()];
+      expect(pooledConnection).toBeDefined();
+      const socketInternals = pooledConnection.socket;
+      socketInternals.options.baseReconnectDelay = 600_000;
+      socketInternals.options.maxReconnectDelay = 600_000;
+      socketInternals.socket.close();
+
+      await pollUntil(() => {
+        expect(disconnectedCount).toBeGreaterThanOrEqual(1);
+        expect(socketInternals.reconnecting && socketInternals._reconnectWake !== undefined).toBe(true);
+      });
+
+      // Editor saves " world" while the reader's socket is disconnected.
+      await Time.minimalSleep();
+      await writeAndPush({
+        author          : editorDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(' world'),
+        dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
+        moduleRole      : 'notebook/editor', parentContextId : page.contextId, schema          : def.types.delta.schema,
+      });
+
+      // Trigger reconnect -> re-verifies root, resubscribes, fires 'reconnected', and re-drains " world".
+      WebSocketDwnRpcClient.checkAllConnections();
+      await pollUntil(() => {
+        expect(reconnectedDrained).toBe(true);
+      });
+
+      // Editor appends "!" live after reconnection.
+      await Time.minimalSleep();
+      await writeAndPush({
+        author          : editorDid.uri, target          : aliceDid.uri, data            : textEncoder.encode('!'),
+        dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
+        moduleRole      : 'notebook/editor', parentContextId : page.contextId, schema          : def.types.delta.schema,
+      });
+      await pollUntil(() => {
+        expect(recovered.size).toBe(3);
+      });
+
+      // Compare recovered reader state against a fresh anonymous reader.
+      const freshView = await anonDwn.records.openPublicAudience({
+        from: aliceDid.uri, module: NotebookModule, recordId: page.recordId,
+      });
+      try {
+        const freshRes = await freshView.query('delta', { dateSort: DateSort.CreatedAscending });
+        const freshEntries = await Promise.all(freshRes.records.map(async (r): Promise<[string, string]> => [r.id, await r.data.text()]));
+        expect(freshEntries.map(([, text]): string => text)).toEqual(['hello', ' world', '!']);
+        expect([...recovered.entries()].sort(([a], [b]): number => a.localeCompare(b)))
+          .toEqual(freshEntries.sort(([a], [b]): number => a.localeCompare(b)));
+      } finally {
+        await freshView.close();
+      }
+    } finally {
+      await view.close();
+      await WebSocketDwnRpcClient.closeAllConnections();
+    }
+  }, 20_000);
 
   it('closes a real WebSocket without sending rpc.ack when a malicious server emits a forged publicAudience frame', async () => {
     const NotebookModule = buildNotebookModule(`https://example.com/ws-forge/${crypto.randomUUID()}`);
