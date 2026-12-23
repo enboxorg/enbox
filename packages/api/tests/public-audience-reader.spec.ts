@@ -800,5 +800,63 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
     const midRes = await view4.subscribe('delta', (): void => {});
     expect(midRes.subscription).toBeUndefined();
     expect(closeMidFlight.calledOnce).toBe(true);
+
+    // view.close() racing with reverifyPublishedPage (returning newer page2) cancels fetched.data,
+    // does not resurrect _context, emits no spurious error event, and keeps the view closed.
+    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
+      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: page1! },
+      status : { code: 200, detail: 'OK' },
+    });
+    const view5 = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
+    const raceEvents: PublicAudienceSubscriptionEvent[] = [];
+    let raceFactory: ((c?: ProgressToken) => Promise<any>) | undefined;
+    (fakeAnon.recordsSubscribe as sinon.SinonStub).callsFake(async (_t, params): Promise<RecordsSubscribeReply> => {
+      raceFactory = params.resubscribeFactory;
+      return { entries: [], status: { code: 200, detail: 'OK' }, subscription: { close: async (): Promise<void> => {}, id: 'sub-5' } };
+    });
+    await view5.subscribe('delta', (event): void => { raceEvents.push(event); });
+
+    let resolveReverifyRead!: (value: RecordsReadReply) => void;
+    let reverifyStreamCancelled = false;
+    (fakeAnon.recordsRead as sinon.SinonStub).returns(new Promise<RecordsReadReply>((resolve) => {
+      resolveReverifyRead = resolve;
+    }));
+    const reverifyAttempt = raceFactory!(makeCursor('8'));
+    await view5.close();
+    resolveReverifyRead({
+      entry: {
+        data         : new ReadableStream({ cancel(): void { reverifyStreamCancelled = true; } }),
+        initialWrite : page1!,
+        recordsWrite : page2!,
+      },
+      status: { code: 200, detail: 'OK' },
+    });
+    await expect(reverifyAttempt).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+    expect(reverifyStreamCancelled).toBe(true);
+    expect(raceEvents).toHaveLength(0);
+    await expect(view5.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+
+    // view.close() racing with view.read() cancels reply.entry.data and rejects with PublicAudienceAccessLostError.
+    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
+      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: page1! },
+      status : { code: 200, detail: 'OK' },
+    });
+    const view6 = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
+    let resolveInFlightRead!: (value: RecordsReadReply) => void;
+    let inFlightReadStreamCancelled = false;
+    (fakeAnon.recordsRead as sinon.SinonStub).returns(new Promise<RecordsReadReply>((resolve) => {
+      resolveInFlightRead = resolve;
+    }));
+    const readAttempt = view6.read('delta', delta1!.recordId);
+    await view6.close();
+    resolveInFlightRead({
+      entry: {
+        data         : new ReadableStream({ cancel(): void { inFlightReadStreamCancelled = true; } }),
+        recordsWrite : delta1!,
+      },
+      status: { code: 200, detail: 'OK' },
+    });
+    await expect(readAttempt).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+    expect(inFlightReadStreamCancelled).toBe(true);
   });
 });

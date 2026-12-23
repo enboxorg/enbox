@@ -104,41 +104,63 @@ export async function verifyRemoteDwnResponse({
   reply: GenericMessageReply;
   targetDid: string;
 }): Promise<void> {
+  const publicAudienceScope = resolvePublicAudienceScope(targetDid, message, publicAudienceContext);
+  const { interface: messageInterface, method } = message.descriptor;
+
+  if (messageInterface === DwnInterfaceName.Modules && method === DwnMethodName.Query) {
+    await verifyModulesQueryReply({ didResolver, message: message as ModulesQueryMessage, reply: reply as ModulesQueryReply, targetDid });
+    return;
+  }
+  if (messageInterface !== DwnInterfaceName.Records) {
+    return;
+  }
+
+  switch (method) {
+    case DwnMethodName.Query:
+      await verifyRecordsCollectionReply({
+        didResolver, message: message as RecordsQueryMessage, publicAudienceScope, reply: reply as RecordsQueryReply,
+      });
+      return;
+    case DwnMethodName.Subscribe:
+      await verifyRecordsSubscribeReply({
+        didResolver, message: message as RecordsSubscribeMessage, publicAudienceScope, reply: reply as RecordsSubscribeReply,
+      });
+      return;
+    case DwnMethodName.Read:
+      await verifyRecordsReadReply({
+        didResolver, message: message as RecordsReadMessage, publicAudienceScope, reply: reply as RecordsReadReply,
+      });
+      return;
+    case DwnMethodName.Count:
+      if (publicAudienceScope !== undefined) {
+        verifyRecordsCountReply(reply as RecordsCountReply);
+      }
+      return;
+  }
+}
+
+function resolvePublicAudienceScope(
+  targetDid: string,
+  message: GenericMessage,
+  publicAudienceContext?: VerifiedPublicAudienceContext,
+): PublicAudienceMemberScope | undefined {
   const isPublicAudienceRequest = (message.descriptor as { publicAudience?: true }).publicAudience === true;
   if (isPublicAudienceRequest && publicAudienceContext === undefined) {
     throw verificationError('publicAudience response requires a verified publicAudienceContext');
   }
-  if (publicAudienceContext !== undefined) {
-    assertPublicAudienceRequestMatchesContext(targetDid, message, publicAudienceContext);
+  if (publicAudienceContext === undefined) {
+    return undefined;
   }
+  assertPublicAudienceRequestMatchesContext(targetDid, message, publicAudienceContext);
+  return toPublicAudienceScope((message.descriptor as RecordsReadMessage['descriptor']).filter, publicAudienceContext);
+}
 
-  const { interface: messageInterface, method } = message.descriptor;
-  const publicAudienceScope = publicAudienceContext === undefined
-    ? undefined
-    : toPublicAudienceScope((message.descriptor as RecordsReadMessage['descriptor']).filter, publicAudienceContext);
-
-  if (messageInterface === DwnInterfaceName.Modules && method === DwnMethodName.Query) {
-    await verifyModulesQueryReply({ didResolver, message: message as ModulesQueryMessage, reply: reply as ModulesQueryReply, targetDid });
-  } else if (messageInterface === DwnInterfaceName.Records && method === DwnMethodName.Query) {
-    await verifyRecordsCollectionReply({
-      didResolver, message: message as RecordsQueryMessage, publicAudienceScope, reply: reply as RecordsQueryReply,
-    });
-  } else if (messageInterface === DwnInterfaceName.Records && method === DwnMethodName.Subscribe) {
-    await verifyRecordsSubscribeReply({
-      didResolver, message: message as RecordsSubscribeMessage, publicAudienceScope, reply: reply as RecordsSubscribeReply,
-    });
-  } else if (messageInterface === DwnInterfaceName.Records && method === DwnMethodName.Read) {
-    await verifyRecordsReadReply({
-      didResolver, message: message as RecordsReadMessage, publicAudienceScope, reply: reply as RecordsReadReply,
-    });
-  } else if (messageInterface === DwnInterfaceName.Records && method === DwnMethodName.Count && publicAudienceContext !== undefined) {
-    const countReply = reply as RecordsCountReply;
-    if (countReply.status.code !== 200 && countReply.count !== undefined) {
-      throw verificationError(`RecordsCount response used status ${countReply.status.code} with a count`);
-    }
-    if (countReply.status.code === 200 && (typeof countReply.count !== 'number' || !Number.isInteger(countReply.count) || countReply.count < 0)) {
-      throw verificationError('successful RecordsCount response did not contain a valid non-negative integer count');
-    }
+function verifyRecordsCountReply(countReply: RecordsCountReply): void {
+  if (countReply.status.code !== 200 && countReply.count !== undefined) {
+    throw verificationError(`RecordsCount response used status ${countReply.status.code} with a count`);
+  }
+  if (countReply.status.code === 200 && (typeof countReply.count !== 'number' || !Number.isInteger(countReply.count) || countReply.count < 0)) {
+    throw verificationError('successful RecordsCount response did not contain a valid non-negative integer count');
   }
 }
 

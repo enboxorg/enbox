@@ -145,9 +145,17 @@ export class PublicAudienceView<ChildName extends string = string> {
     const reply = await this._anonymousDwn.recordsRead(ctx.tenantDid, {
       filter, publicAudience: true, publicAudienceContext: ctx,
     });
-    const record = reply.status.code === 200 && reply.entry?.recordsWrite !== undefined
-      ? this.createMemberRecord(reply.entry.recordsWrite, modulePath, undefined, reply.entry.data, reply.entry.initialWrite)
-      : undefined;
+    let record: ReadOnlyRecord | undefined;
+    if (reply.status.code === 200 && reply.entry?.recordsWrite !== undefined) {
+      try {
+        record = this.createMemberRecord(
+          reply.entry.recordsWrite, modulePath, undefined, reply.entry.data, reply.entry.initialWrite,
+        );
+      } catch (error) {
+        void reply.entry.data?.cancel().catch((): void => {});
+        throw error;
+      }
+    }
     return { record, status: reply.status };
   }
 
@@ -187,7 +195,9 @@ export class PublicAudienceView<ChildName extends string = string> {
       try {
         await this.reverifyPublishedPage();
       } catch (error) {
-        await notifyAccessLost(error instanceof Error ? error.message : String(error), cursor);
+        if (!this._closed) {
+          await notifyAccessLost(error instanceof Error ? error.message : String(error), cursor);
+        }
         throw error;
       }
       return (await RecordsSubscribe.create({
@@ -362,46 +372,19 @@ export class PublicAudienceView<ChildName extends string = string> {
     });
   }
 
+  private assertStillActive(expected: VerifiedPublicAudienceContext, stream?: ReadableStream): void {
+    if (this._closed || this._context !== expected) {
+      void stream?.cancel().catch((): void => {});
+      throw new PublicAudienceAccessLostError('PublicAudienceView: view has been closed or lost access.');
+    }
+  }
+
   private async reverifyPublishedPage(): Promise<void> {
     if (this._reverifyPromise !== undefined) {
       return this._reverifyPromise;
     }
 
-    const promise = (async (): Promise<void> => {
-      const current = this.requireActiveContext();
-      const fetched = await PublicAudienceView.fetchAndVerifyPage(
-        this._anonymousDwn, current.tenantDid, this._definition, current.rootRecordId,
-      );
-      try {
-        const sameAudience =
-          fetched.context.keyId === current.keyId &&
-          fetched.context.rootContextId === current.rootContextId &&
-          fetched.recordsWrite.encryption?.disclosedAudienceKey === current.recordsWrite.encryption?.disclosedAudienceKey;
-        if (!sameAudience) {
-          void fetched.data?.cancel().catch((): void => {});
-          throw new PublicAudienceAccessLostError(
-            `PublicAudienceView: published page '${current.rootRecordId}' no longer matches the active publicAudience context.`,
-            DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
-          );
-        }
-
-        if (await isNewerRecordsWrite(fetched.recordsWrite, current.recordsWrite)) {
-          this._context = { ...current, recordsWrite: fetched.recordsWrite };
-          this._page = new ReadOnlyRecord({
-            anonymousDwn : this._anonymousDwn,
-            data         : fetched.data,
-            initialWrite : fetched.initialWrite,
-            rawMessage   : fetched.recordsWrite,
-            remoteOrigin : current.tenantDid,
-          });
-        } else {
-          void fetched.data?.cancel().catch((): void => {});
-        }
-      } finally {
-        fetched.context.audiencePrivateKeyBytes.fill(0);
-      }
-    })();
-
+    const promise = this.executeReverifyPublishedPage();
     this._reverifyPromise = promise;
     try {
       await promise;
@@ -409,6 +392,45 @@ export class PublicAudienceView<ChildName extends string = string> {
       if (this._reverifyPromise === promise) {
         this._reverifyPromise = undefined;
       }
+    }
+  }
+
+  private async executeReverifyPublishedPage(): Promise<void> {
+    const current = this.requireActiveContext();
+    const fetched = await PublicAudienceView.fetchAndVerifyPage(
+      this._anonymousDwn, current.tenantDid, this._definition, current.rootRecordId,
+    );
+    try {
+      this.assertStillActive(current, fetched.data);
+      const sameAudience =
+        fetched.context.keyId === current.keyId &&
+        fetched.context.rootContextId === current.rootContextId &&
+        fetched.recordsWrite.encryption?.disclosedAudienceKey === current.recordsWrite.encryption?.disclosedAudienceKey;
+      if (!sameAudience) {
+        void fetched.data?.cancel().catch((): void => {});
+        throw new PublicAudienceAccessLostError(
+          `PublicAudienceView: published page '${current.rootRecordId}' no longer matches the active publicAudience context.`,
+          DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
+        );
+      }
+
+      const isNewer = await isNewerRecordsWrite(fetched.recordsWrite, current.recordsWrite);
+      this.assertStillActive(current, fetched.data);
+
+      if (isNewer) {
+        this._context = { ...current, recordsWrite: fetched.recordsWrite };
+        this._page = new ReadOnlyRecord({
+          anonymousDwn : this._anonymousDwn,
+          data         : fetched.data,
+          initialWrite : fetched.initialWrite,
+          rawMessage   : fetched.recordsWrite,
+          remoteOrigin : current.tenantDid,
+        });
+      } else {
+        void fetched.data?.cancel().catch((): void => {});
+      }
+    } finally {
+      fetched.context.audiencePrivateKeyBytes.fill(0);
     }
   }
 }

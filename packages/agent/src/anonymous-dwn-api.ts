@@ -261,41 +261,7 @@ export class AnonymousDwnApi {
 
     for (const endpointUrl of dwnEndpointUrls) {
       try {
-        const dwnUrl = subscriptionHandler === undefined
-          ? endpointUrl
-          : await resolveDwnSubscriptionUrl(endpointUrl, this._rpcClient);
-
-        let effectiveHandler = subscriptionHandler;
-        if (subscriptionHandler !== undefined && publicAudienceContext !== undefined) {
-          effectiveHandler = createVerifiedPublicAudienceSubscriptionHandler({
-            didResolver : this._didResolver,
-            handler     : subscriptionHandler,
-            message     : message as RecordsSubscribeMessage,
-            publicAudienceContext,
-            targetDid   : target,
-          });
-        }
-
-        const reply = await this._rpcClient.sendDwnRequest({
-          dwnUrl,
-          targetDid    : target,
-          message,
-          data,
-          subscription : effectiveHandler === undefined ? undefined : {
-            handler: effectiveHandler,
-            ...(options?.resubscribeFactory === undefined ? {} : { resubscribeFactory: options.resubscribeFactory }),
-          },
-        } as DwnRpcRequest);
-
-        await verifyRemoteDwnResponse({
-          didResolver : this._didResolver,
-          message,
-          publicAudienceContext,
-          reply,
-          targetDid   : target,
-        });
-
-        return reply as TReply;
+        return await this.sendRequestToEndpoint<TReply>(endpointUrl, target, message, data, subscriptionHandler, options);
       } catch (error: unknown) {
         errorMessages.push({
           url     : endpointUrl,
@@ -305,5 +271,58 @@ export class AnonymousDwnApi {
     }
 
     throw new Error(`AnonymousDwnApi: Failed to send request to '${target}': ${JSON.stringify(errorMessages)}`);
+  }
+
+  private async sendRequestToEndpoint<TReply>(
+    endpointUrl: string,
+    target: string,
+    message: GenericMessage,
+    data?: Blob,
+    subscriptionHandler?: DwnSubscriptionHandler,
+    options?: {
+      publicAudienceContext?: VerifiedPublicAudienceContext;
+      resubscribeFactory?: ResubscribeFactory;
+    },
+  ): Promise<TReply> {
+    const publicAudienceContext = options?.publicAudienceContext;
+    const dwnUrl = subscriptionHandler === undefined
+      ? endpointUrl
+      : await resolveDwnSubscriptionUrl(endpointUrl, this._rpcClient);
+
+    let effectiveHandler = subscriptionHandler;
+    if (subscriptionHandler !== undefined && publicAudienceContext !== undefined) {
+      effectiveHandler = createVerifiedPublicAudienceSubscriptionHandler({
+        didResolver : this._didResolver,
+        handler     : subscriptionHandler,
+        message     : message as RecordsSubscribeMessage,
+        publicAudienceContext,
+        targetDid   : target,
+      });
+    }
+
+    const subscription = effectiveHandler === undefined
+      ? undefined
+      : {
+        handler: effectiveHandler,
+        ...(options?.resubscribeFactory === undefined ? {} : { resubscribeFactory: options.resubscribeFactory }),
+      };
+
+    const reply = await this._rpcClient.sendDwnRequest({
+      dwnUrl,
+      targetDid: target,
+      message,
+      data,
+      subscription,
+    } as DwnRpcRequest);
+
+    await verifyRemoteDwnResponse({
+      didResolver : this._didResolver,
+      message,
+      publicAudienceContext,
+      reply,
+      targetDid   : target,
+    });
+
+    return reply as TReply;
   }
 }
