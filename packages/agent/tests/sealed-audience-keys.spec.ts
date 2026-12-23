@@ -292,7 +292,6 @@ describe('AgentDwnApi sealed audience keys', () => {
         modulePath : 'chat',
         dataFormat : 'text/plain',
         data       : new TextEncoder().encode('root chat'),
-        published  : true,
       },
     });
 
