@@ -31,6 +31,19 @@ exports, lower-level imports, and persistent storage.
 | `AuthManager` | Lower-level auth/session lifecycle |
 | `BrowserConnectHandler` | Browser wallet connect handler |
 | `connectViaPopup()` | Low-level DWeb Connect popup handshake |
-| `activatePolyfills()` | DRL and DWeb browser feature activation |
+| `activatePolyfills()` | DRL and DWeb browser feature activation (honors `Cache-Control: no-store` in DRL caching) |
 | `prepareBrowser()` | Await application-worker control and activate page polyfills; accepts a URL or existing registration |
 | `runConnectModal()` | Built-in wallet/connect method selector |
+
+## DRLs and selectively published encrypted records
+
+DRL fetches (`activatePolyfills()`) and new-tab DRL links resolve to the
+tenant's DWN HTTP `GET` routes (`/:did/records/:id` and
+`/:did/read/modules/:module/*`), which stream decrypted plaintext for
+selectively published encrypted records with `Cache-Control: no-store`.
+`activatePolyfills()` honors `Cache-Control: no-store` (case-insensitive and
+multi-directive) in DRL caching so selectively published plaintext responses
+are never stored in the service worker DRL cache even when `onCacheCheck` opts
+in. Browser-renderable formats (`image/*`, `text/*`, `application/json`) render
+directly, whereas `application/octet-stream` payloads (such as
+`recordCodecs.fileEnvelope()`) decode through their application codecs.

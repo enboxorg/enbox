@@ -1,3 +1,4 @@
+import type { Dwn, RecordsReadReply, RecordsWriteMessage } from '@enbox/dwn-sdk-js';
 import type { JsonRpcId, JsonRpcRequest, ServerInfo } from '@enbox/dwn-clients';
 import type { Server, ServerWebSocket } from 'bun';
 
@@ -39,7 +40,18 @@ import {
   normalizeReadableStream,
   parseHttpDwnRpcRequestBody,
 } from '@enbox/dwn-clients';
-import { DateSort, type Dwn, ModulesQuery, RecordsQuery, RecordsRead, type RecordsReadReply } from '@enbox/dwn-sdk-js';
+import {
+  DateSort,
+  Encoder,
+  Encryption,
+  getPublishableAncestorPath,
+  getRuleSetAtPath,
+  ModulesQuery,
+  queryModuleConfigure,
+  Records,
+  RecordsQuery,
+  RecordsRead,
+} from '@enbox/dwn-sdk-js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -1056,12 +1068,18 @@ export class HttpApi {
     }
   }
 
-  #readReplyToResponse(reply: RecordsReadReply): Response {
+  async #readReplyToResponse(reply: RecordsReadReply): Promise<Response> {
     if (reply.status.code === 200) {
-      if (reply?.entry?.data && reply.entry.recordsWrite) {
-        return new Response(reply.entry.data, {
+      const recordsWrite = reply.entry?.recordsWrite;
+      const dataStream = reply.entry?.data;
+      if (dataStream && recordsWrite) {
+        if (recordsWrite.encryption !== undefined) {
+          return this.#decryptPublicReadResponse(recordsWrite, dataStream, reply.publishedAncestors);
+        }
+
+        return new Response(dataStream, {
           headers: {
-            'content-type' : reply.entry.recordsWrite.descriptor.dataFormat,
+            'content-type' : recordsWrite.descriptor.dataFormat,
             'dwn-response' : JSON.stringify(reply),
           },
         });
@@ -1073,6 +1091,76 @@ export class HttpApi {
     } else {
       return Response.json(reply, { status: reply.status.code });
     }
+  }
+
+  /**
+   * Trusted HTTP `GET` gateway decryption for publicly-disclosed encrypted records.
+   *
+   * Streams ciphertext from local storage through `Encryption.decryptStream()` in O(1)
+   * memory without buffering for pre-release CID verification: truncated or oversized
+   * reads abort the stream via `expectedDataSize`, while same-length corruption
+   * verification belongs to verifying JSON-RPC SDK clients (`Records.decryptPublic`).
+   */
+  async #decryptPublicReadResponse(
+    recordsWrite: RecordsWriteMessage,
+    cipherStream: ReadableStream<Uint8Array>,
+    publishedAncestors?: RecordsWriteMessage[],
+  ): Promise<Response> {
+    const encryption = recordsWrite.encryption!;
+    const match = Records.resolvePublicContextKey(recordsWrite, publishedAncestors);
+    if (match === undefined) {
+      // Never serve raw ciphertext under a plaintext Content-Type when no
+      // disclosed context key matches this record.
+      await cipherStream.cancel().catch((): void => {});
+      return new Response(null, { status: 404 });
+    }
+
+    let plaintextStream: ReadableStream<Uint8Array>;
+    try {
+      const cek = await Encryption.unwrapKey(match.disclosedKey.privateKeyJwk, match.keyEncryption);
+      const iv = Encoder.base64UrlToBytes(encryption.initializationVector);
+      plaintextStream = await Encryption.decryptStream(
+        encryption.algorithm,
+        cek,
+        iv,
+        cipherStream,
+        recordsWrite.descriptor.dataSize,
+      );
+    } catch (error) {
+      await cipherStream.cancel().catch((): void => {});
+      throw error;
+    }
+
+    return new Response(plaintextStream, {
+      headers: {
+        'cache-control'  : 'no-store',
+        'content-length' : String(recordsWrite.descriptor.dataSize),
+        'content-type'   : recordsWrite.descriptor.dataFormat,
+      },
+    });
+  }
+
+  async #lookupModulePathPublishable(
+    did: string,
+    moduleUri: string,
+    modulePath: string,
+  ): Promise<'module-not-installed' | 'not-publishable' | 'publishable-inherit'> {
+    const coreDefinition = this.dwn.coreModules.getDefinition(moduleUri);
+    const definition = coreDefinition
+      ?? (await queryModuleConfigure(this.dwn.storage.messageStore, did, moduleUri))?.descriptor.definition;
+    if (definition === undefined) {
+      return 'module-not-installed';
+    }
+
+    const ruleSet = getRuleSetAtPath(modulePath, definition.structure);
+    if (
+      ruleSet?.$publishable === 'inherit' &&
+      getPublishableAncestorPath(definition, modulePath) !== undefined
+    ) {
+      return 'publishable-inherit';
+    }
+
+    return 'not-publishable';
   }
 
   async #handleReadRecord(did: string, recordId: string): Promise<Response> {
@@ -1106,13 +1194,29 @@ export class HttpApi {
       }
 
       const module = Convert.base64Url(moduleParam).toString();
+      const modulePath = modulePathRaw.replace(leadTailSlashRegex, '');
       queryOptions.filter.module = module;
-      queryOptions.filter.modulePath = modulePathRaw.replace(leadTailSlashRegex, '');
+      queryOptions.filter.modulePath = modulePath;
+
+      let dateSort: DateSort = DateSort.PublishedDescending;
+      const hasAncestorScope =
+        typeof queryOptions.filter.contextId === 'string' ||
+        typeof queryOptions.filter.parentId === 'string';
+      if (hasAncestorScope) {
+        const normalizedModule = Records.normalizeFilter({ module }).module!;
+        const publishableState = await this.#lookupModulePathPublishable(did, normalizedModule, modulePath);
+        if (publishableState === 'module-not-installed') {
+          return new Response(null, { status: 404 });
+        }
+        if (publishableState === 'publishable-inherit') {
+          dateSort = queryOptions.dateSort ?? DateSort.CreatedDescending;
+        }
+      }
 
       const query = await RecordsQuery.create({
         filter     : queryOptions.filter,
         pagination : { limit: 1 },
-        dateSort   : DateSort.PublishedDescending,
+        dateSort,
       });
 
       const { entries, status } = await this.dwn.processMessage(did, query.message);

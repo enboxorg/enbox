@@ -176,7 +176,40 @@ Per-tenant storage quotas limit resource usage. Defaults are unlimited; per-tena
 | `GET` | `/health` | Health check. Returns `{ "ok": true }`. |
 | `GET` | `/info` | Server info: name, version, SDK version, registration requirements |
 | `POST` | `/` | JSON-RPC endpoint for all DWN messages |
-| `GET` | `/:did/read/records/:id` | Direct HTTP read for a specific record |
+| `GET` | `/:did/records/:id` | Direct HTTP read for a specific record (alias: `/:did/read/records/:id`) |
+| `GET` | `/:did/read/modules/:module/*` | Direct HTTP read for the newest matching record at a module path |
+
+### Selectively published encrypted records (HTTP GET gateway)
+
+The HTTP `GET` convenience routes (`/:did/records/:id`, `/:did/read/records/:id`,
+and `/:did/read/modules/:module/*`) act as a **trusted gateway** for browsers,
+DRL fetches, `curl`, and social unfurls when serving publicly-disclosed
+encrypted records:
+
+- **Streaming decryption and headers** — When an encrypted record resolves a
+  matching disclosed context key from `encryption.publicKeys` or
+  `publishedAncestors`, the server unwraps the CEK and streams decrypted
+  plaintext through `Encryption.decryptStream()` in O(1) memory with
+  `Content-Type: descriptor.dataFormat`, `Content-Length: descriptor.dataSize`,
+  and `Cache-Control: no-store`. If no disclosed context key matches, the route
+  returns `404` and never serves raw ciphertext under a plaintext `Content-Type`.
+- **Module-scoped `GET` sorting** — `GET /:did/read/modules/:module/*` keeps
+  `DateSort.PublishedDescending` when neither `filter.contextId` nor
+  `filter.parentId` is provided. When scoped by `filter.contextId` or
+  `filter.parentId`, the server inspects the tenant's installed module
+  definition (including when `definition.published === false`, returning `404`
+  if the module is not installed). For encrypted paths with
+  `$publishable: 'inherit'` beneath a same-module `$publishable: true`
+  ancestor, an explicit `dateSort` query parameter is honored and otherwise
+  defaults to deterministic `DateSort.CreatedDescending`.
+- **Trusted gateway vs. verifying RPC boundary** — HTTP `GET` routes stream
+  from local storage without buffering for pre-release CID verification:
+  truncated or oversized reads abort the stream, while same-length corruption
+  detection before plaintext release belongs strictly to verifying SDK clients.
+  JSON-RPC `POST /` and WebSockets are unchanged — they always return raw
+  ciphertext, signed `RecordsWrite` envelopes, and `publishedAncestors` so
+  clients (`Enbox.anonymous()`, `Record`, `ReadOnlyRecord`, and Sync) verify
+  signatures, ancestor binding, and `dataCid`/`dataSize` end-to-end.
 
 ### WebSocket
 

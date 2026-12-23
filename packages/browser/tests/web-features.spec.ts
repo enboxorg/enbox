@@ -247,6 +247,33 @@ describe('web features', () => {
       anchor.remove();
     });
 
+    it('should navigate a new tab directly to the DWN HTTP GET endpoint for module-scoped DRL links', async () => {
+      mockResolve.mockResolvedValue(dwnDidDoc('https://dwn.example.com/'));
+
+      const fakeTab = {
+        closed   : false,
+        location : { href: '' },
+        document : { write: vi.fn() },
+      };
+      const windowOpenSpy = spyOn(window, 'open').mockReturnValue(fakeTab as unknown as Window);
+
+      const anchor = document.createElement('a');
+      anchor.href = 'https://dweb/did:dht:testuser/read/modules/aHR0cHM6Ly9leGFtcGxlLmNvbS9ub3RlYm9vaw/page/attachment?filter.contextId=ctx-1';
+      anchor.target = '_blank';
+      document.body.appendChild(anchor);
+
+      anchor.click();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+
+      expect(windowOpenSpy).toHaveBeenCalledWith('', '_blank');
+      expect(fakeTab.location.href).toBe(
+        'https://dwn.example.com/did:dht:testuser/read/modules/aHR0cHM6Ly9leGFtcGxlLmNvbS9ub3RlYm9vaw/page/attachment?filter.contextId=ctx-1'
+      );
+
+      windowOpenSpy.mockRestore();
+      anchor.remove();
+    });
+
     it('should not navigate a closed tab', async () => {
       mockResolve.mockResolvedValue(dwnDidDoc('https://dwn.example.com'));
 
@@ -956,6 +983,56 @@ describe('web features', () => {
       expect(cached.headers.get('dwn-cache-time')).toBeDefined();
       expect(cached.headers.get('dwn-composed-url')).toBe('https://dwn.example.com/did/path');
     });
+
+    it('should skip caching when Cache-Control includes no-store (case-insensitive and multi-directive)', async () => {
+      const noStoreHeaderValues = [
+        'no-store',
+        'NO-STORE',
+        'private, no-store',
+        'no-cache, No-Store, must-revalidate',
+        'public, no-store, max-age=0',
+      ];
+
+      for (const cacheControl of noStoreHeaderValues) {
+        const original = new Response('decrypted plaintext', {
+          headers: {
+            'Cache-Control' : cacheControl,
+            'Content-Type'  : 'text/plain',
+          },
+        });
+        const cloneSpy = spyOn(original, 'clone');
+        const putMock = vi.fn();
+        const mockCache = { put: putMock };
+
+        await cacheResponse('https://dweb/test', 'https://dwn.example.com/did/path', original, mockCache);
+
+        expect(putMock).not.toHaveBeenCalled();
+        expect(cloneSpy).not.toHaveBeenCalled();
+      }
+    });
+
+    it('should still cache when Cache-Control does not contain a no-store directive token', async () => {
+      const cacheableHeaderValues = [
+        'public, max-age=60',
+        'private, no-store-custom',
+        'private="no-store"',
+      ];
+
+      for (const cacheControl of cacheableHeaderValues) {
+        const original = new Response('public plaintext', {
+          headers: {
+            'Cache-Control' : cacheControl,
+            'Content-Type'  : 'text/plain',
+          },
+        });
+        const putMock = vi.fn();
+        const mockCache = { put: putMock };
+
+        await cacheResponse('https://dweb/test', 'https://dwn.example.com/did/path', original, mockCache);
+
+        expect(putMock).toHaveBeenCalledTimes(1);
+      }
+    });
   });
 
   // -----------------------------------------------------------------------
@@ -978,6 +1055,70 @@ describe('web features', () => {
 
       expect(response!.status).toBe(200);
       expect(putMock).toHaveBeenCalled();
+    });
+
+    it('should return decrypted plaintext from HTTP GET and skip caching when Cache-Control is no-store', async () => {
+      mockResolve.mockResolvedValue(dwnDidDoc('https://dwn.example.com'));
+      const plaintext = 'selectively published plaintext';
+      spyOn(globalThis, 'fetch').mockResolvedValue(new Response(plaintext, {
+        status  : 200,
+        headers : {
+          'Cache-Control'  : 'no-store',
+          'Content-Length' : String(plaintext.length),
+          'Content-Type'   : 'text/plain',
+        },
+      }));
+
+      const mockEvent = { request: { headers: new Headers() } };
+      const putMock = vi.fn();
+      const mockCache = { put: putMock };
+      const options = { onCacheCheck: vi.fn().mockReturnValue({ ttl: 60_000 }) };
+
+      const response = await fetchResource(
+        mockEvent, 'did:example:alice', 'https://dweb/did:example:alice/records/pub-1', 'records/pub-1', mockCache, options
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('text/plain');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.text()).toBe(plaintext);
+      expect(putMock).not.toHaveBeenCalled();
+    });
+
+    it('should re-fetch selectively published DRLs after withdrawal without serving stale cache entries', async () => {
+      const store = new Map<string, Response>();
+      const mockCache = {
+        match : vi.fn(async (key: string): Promise<Response | undefined> => store.get(key)),
+        put   : vi.fn(async (key: string, resp: Response): Promise<void> => {
+          store.set(key, resp);
+        }),
+      };
+      spyOn(caches, 'open').mockResolvedValue(mockCache as unknown as Cache);
+      mockResolve.mockResolvedValue(dwnDidDoc('https://dwn.example.com'));
+
+      const fetchSpy = spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response('plaintext while published', {
+          status  : 200,
+          headers : {
+            'Cache-Control' : 'private, no-store',
+            'Content-Type'  : 'text/plain',
+          },
+        }))
+        .mockResolvedValueOnce(new Response(null, { status: 404 }));
+
+      const mockEvent = {
+        request: { url: 'https://dweb/did:example:alice/records/withdrawable', headers: new Headers() },
+      };
+      const options = { onCacheCheck: vi.fn().mockReturnValue({ ttl: 60_000 }) };
+
+      const first = await handleEvent(mockEvent, 'did:example:alice', 'records/withdrawable', options);
+      expect(first.status).toBe(200);
+      expect(await first.text()).toBe('plaintext while published');
+      expect(mockCache.put).not.toHaveBeenCalled();
+
+      const afterWithdrawal = await handleEvent(mockEvent, 'did:example:alice', 'records/withdrawable', options);
+      expect(afterWithdrawal.status).toBe(404);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
     });
 
     it('should throw 530 Response when no endpoints are found', async () => {

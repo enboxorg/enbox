@@ -106,3 +106,81 @@ The high-level [`@enbox/api` shared-context API](/docs/packages/api#shared-conte
 uses this convention for following, invitations, and membership management.
 Applications select the exact context path; its definition supplies the role
 candidates without a separate app-level list.
+
+## Selective public encryption (`$publishable`)
+
+Encrypted module collections (`encryptionRequired: true`) stay private by
+default. Opt individual record paths in to selective public disclosure by
+declaring `$publishable` on their `ModuleRuleSet`. In v1, `$publishable` is
+**single-root and same-module only**: each publishable subtree has one
+`$publishable: true` root within a single module, and opted-in descendants
+declare `$publishable: 'inherit'`.
+
+| `$publishable` value | Eligible on | Can set `published: true`? | Mints `contextKey`? | Inherits public visibility from same-module `$publishable: true` ancestor? |
+|---|---|---|---|---|
+| `true` | `encryptionRequired: true` (not nested under another `$publishable` path) | Yes | Yes | No (is the single publishable root) |
+| `'inherit'` | `encryptionRequired: true` | No | No | Yes (inherits from its single same-module `$publishable: true` ancestor) |
+| Omitted | Any | Rejected on `encryptionRequired: true` paths; normal `published` on plaintext paths | No | Never (prevents deeper `'inherit'` children) |
+
+Each `$publishable: true` record mints a random X25519 `contextKey` (whose
+private key is sealed to the path's `$keyAgreement` key) and wraps its CEK to
+that context key. `$publishable: 'inherit'` descendants wrap their CEK to that
+same ancestor's `contextKey.publicKeyJwk`. Publishing the `$publishable: true`
+root attaches its disclosed context private key in `encryption.publicKeys` in
+one O(1) metadata-only `RecordsWrite` — opening the record and all opted-in
+descendants across `RecordsRead`, `RecordsQuery`, `RecordsCount`, and HTTP
+`GET` without re-uploading data or rewriting children.
+
+### Module rules and immutability
+
+`ModulesConfigure` validates the following `$publishable` invariants:
+
+- **Encrypted, same-module record paths only** — `$publishable` is rejected on
+  plaintext paths (`encryptionRequired !== true`), `$role: true` paths, `$ref`
+  nodes, and any path beneath a `$ref` ancestor.
+- **Single-root contiguous inheritance** — `$publishable: true` cannot be nested
+  beneath another `$publishable: true` or `$publishable: 'inherit'` path.
+  `$publishable: 'inherit'` requires its direct same-module parent to be
+  encrypted with `$publishable: true | 'inherit'` (so multi-level `'inherit'`
+  chains such as `series/episode/annotation` share their single
+  `$publishable: true` root, while an omitted intermediate stops inheritance).
+- **Owner/delegate-only publishers** — `$publishable: true` paths cannot grant
+  `create`, `update`, `co-update`, or `squash` to non-owner actors or roles in
+  `$actions`. Collaborators write to `$publishable: 'inherit'` child paths
+  instead, and every non-owner write rule on a `$publishable: 'inherit'` path
+  must guarantee `read` access to its `$publishable: true` ancestor so writers
+  can fetch `contextKey.publicKeyJwk`.
+- **Immutable policy per module URI** — Once a path exists in a prior
+  `ModulesConfigure` revision for a module URI, its `$publishable` value
+  (`undefined`, `true`, or `'inherit'`) cannot be changed on that URI. Changing
+  a path's publishability policy requires a new module URI.
+
+### Authority, disclosure, and key rotation
+
+- **Owner and delegate authority** — Every `RecordsWrite` on an encrypted
+  `$publishable: true` path (private or published, create or update) must have
+  `author === tenant` (direct tenant signature or embedded
+  `authorDelegatedGrant`). Publishing an existing private record as a delegate
+  also requires a covering non-context-scoped `RecordsRead` grant key to unseal
+  `contextKey.sealedPrivateKey` (write-only or context-scoped delegates fail
+  fast with `PublishableContextKeyError`).
+- **Delegate `'inherit'` child consent** — `PermissionConditionPublication.Prohibited`
+  blocks setting `published: true` directly on a record, but a delegate granted
+  write access to a `$publishable: 'inherit'` child path under an
+  already-published parent creates records that are immediately readable
+  publicly via that parent. Wallet consent UIs should surface this clearly when
+  approving writes to `'inherit'` paths.
+- **History disclosure and fresh-copy guidance** — Publishing discloses the
+  context private key, opening every active record, retained revision, CRDT
+  delta, and previously captured ciphertext wrapped to that key. To share only
+  a final snapshot without prior history, copy the selected content and intended
+  attachments into a fresh, independent `$publishable: true` context.
+- **Withdrawal and future key rotation** — Setting `published: false` removes
+  `encryption.publicKeys` and immediately stops the DWN from serving the record
+  and its inherited descendants across `RecordsRead`, `RecordsQuery`,
+  `RecordsCount`, and HTTP `GET`. Withdrawal propagates via sync and cannot
+  recall copies already fetched or cached. In v1, a record's `contextKey` is
+  immutable (`publicKeys` has length 1, carrying JWK thumbprint `keyId`s as
+  rotation primitives); strictly confidential follow-up work after withdrawal
+  requires a new private context until active key rotation is introduced in a
+  future protocol/schema extension.

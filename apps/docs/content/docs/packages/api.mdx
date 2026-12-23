@@ -607,6 +607,88 @@ must tolerate duplicate events, but writes accepted during replay are not
 missed. Enbox keeps cursors private, bounds the overlap buffer, and closes the
 stream if setup or the async listener fails.
 
+### Selective publication of encrypted records
+
+An encrypted collection (`encryptionRequired: true`) can opt individual
+same-module paths in to O(1) selective publication by declaring
+`$publishable: true` on a single publishable root and `$publishable: 'inherit'`
+on opted-in descendants. Keep private sibling paths and `$role: true` paths
+without `$publishable` (v1 disallows nested `$publishable: true` roots and
+`$publishable` on or beneath `$ref`):
+
+```ts
+const PublishableNotebookModule = defineModule({
+  definition: {
+    module    : 'https://example.com/modules/notebooks-public/v1',
+    published : false,
+    types     : {
+      page        : { dataFormats: ['application/json'], encryptionRequired: true },
+      attachment  : { dataFormats: ['image/png', 'application/octet-stream'], encryptionRequired: true },
+      privateNote : { dataFormats: ['application/json'], encryptionRequired: true },
+      editor      : { dataFormats: ['application/json'] },
+    },
+    structure: {
+      page: {
+        $publishable : true,
+        $actions     : [{ role: 'page/editor', can: ['read'] }],
+        editor       : { $role: true },
+        attachment   : {
+          $publishable : 'inherit',
+          $actions     : [{ role: 'page/editor', can: ['create', 'read', 'update'] }],
+        },
+        privateNote: {},
+      },
+    },
+  } as const,
+  codecs: {
+    page        : recordCodecs.json<{ title: string; body: string }>(),
+    attachment  : recordCodecs.blob(),
+    privateNote : recordCodecs.json<{ scratch: string }>(),
+    editor      : recordCodecs.json<{ name: string }>(),
+  },
+});
+```
+
+Publish or withdraw a `$publishable: true` record with a single atomic
+metadata-only `update()` — no data re-upload and no child record writes:
+
+```ts
+// Publish page + opted-in attachments in O(1); page/privateNote remains private.
+await page.update({ published: true });
+console.log(page.published, page.effectivePublicVisibility); // true, 'direct'
+
+// Later, withdraw from public serving across read/query/count/HTTP GET.
+await page.update({ published: false });
+console.log(page.published, page.effectivePublicVisibility); // false, 'private'
+```
+
+Record handles (`Record`, `TypedRecord`, `ContextRecord`, and `ReadOnlyRecord`)
+expose both the record's own flag and its evaluated public ancestry:
+
+- `record.published` — the record's own `descriptor.published` flag.
+- `record.publishedAncestors` — verified live published ancestor header
+  governing an inheriting child (empty when none applies).
+- `record.effectivePublicVisibility` — snapshot of `'direct'` (own
+  `published: true`), `'inherited'` (covered by a live published ancestor),
+  `'private'` (neither direct nor inherited), or `'unknown'` (an inheriting
+  child carrying an ancestor context wrap whose ancestry was not evaluated, or
+  a locally mutated handle after `record.update()` before re-reading).
+
+<Callout type="warn" title="Disclosure boundaries for selective publication">
+Publishing discloses the record's context private key, opening all active
+records, retained revisions or CRDT deltas, and earlier ciphertexts wrapped to
+that key. To share only a final snapshot without prior history, copy the
+selected content and intended attachments into a fresh, independent
+`$publishable: true` context. After withdrawal,
+strictly confidential follow-up work likewise requires a new private context
+until active context-key rotation is added in a future extension. In addition,
+a delegate allowed to write a `$publishable: 'inherit'` child under an already
+published parent creates records that become immediately visible through that
+parent even if `PermissionConditionPublication.Prohibited` is set on the grant.
+See [`@enbox/dwn-sdk-js` selective public encryption](/docs/packages/dwn-sdk-js#selective-public-encryption-publishable)
+for the complete module and authority rules.
+</Callout>
+
 ## Shared contexts
 
 A module recipient rule plus `recipient` on create is enough when one record
@@ -697,17 +779,40 @@ await auth.disconnect();
 await auth.shutdown();
 ```
 
-For published, unsigned reads without an identity:
+For published, unsigned reads without an identity, `Enbox.anonymous()` returns
+a `DwnReaderApi` (`read`, `query`, `count`, and `modules.query`). It
+transparently decrypts both directly published and publicly-inherited encrypted
+records over JSON-RPC after verifying JWS signatures, `publishedAncestors`
+binding, and buffered `dataCid`/`dataSize` integrity before releasing plaintext:
 
 ```ts
 const { dwn } = Enbox.anonymous();
-const { records } = await dwn.records.query({
+
+// Directly published root records
+const { records: pages } = await dwn.records.query({
   from   : authorDid,
   filter : {
-    module     : 'https://example.com/public-blog',
-    modulePath : 'post',
+    module     : 'https://example.com/modules/notebooks-public/v1',
+    modulePath : 'page',
   },
 });
+
+// Publicly-inherited children scoped by contextId or parentId (omit published: true,
+// which remains strict to records whose own descriptor.published === true)
+const { records: attachments } = await dwn.records.query({
+  from   : authorDid,
+  filter : {
+    module     : 'https://example.com/modules/notebooks-public/v1',
+    modulePath : 'page/attachment',
+    contextId  : pages[0].contextId,
+  },
+});
+
+for (const attachment of attachments) {
+  console.log(attachment.effectivePublicVisibility); // 'inherited'
+  console.log(attachment.publishedAncestors.length); // 1
+  const blob = await attachment.data.blob();         // verified + decrypted
+}
 ```
 
 Raw DWN methods, explicit foreign-tenant routing, module-role invocation,

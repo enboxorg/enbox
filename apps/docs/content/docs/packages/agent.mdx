@@ -12,7 +12,8 @@ description: Low-level agent runtime for DID and DWN operations — identity man
 - **DWN sync** — Live WebSocket sync that pushes local changes to the user's remote DWN and pulls remote changes down as they happen, backed by a periodic durable-feed settle check with a configurable cadence.
 - **Key storage** — Wraps cryptographic keys in an encrypted vault (backed by LevelDB or IndexedDB depending on the environment). Keys never leave the vault in plaintext.
 - **Permissions** — Manages permission grants and requests between DIDs, including delegated access patterns.
-- **Anonymous access** — Provides an `AnonymousDwnApi` for unsigned read-only queries against remote DWNs.
+- **Anonymous access** — Provides an `AnonymousDwnApi` for unsigned read-only queries, reads, and counts against remote DWNs, verifying JWS signatures, `publishedAncestors`, and `publicKeys` uniformly across `RecordsRead` and `RecordsQuery` responses.
+- **Public decryption** — Exports stateless `decryptPublicRecordData()` (backed by `Records.decryptPublic`) to verify `dataCid`/`dataSize` and decrypt publicly-disclosed encrypted records from `encryption.publicKeys` or verified `publishedAncestors`.
 
 ## Browser runtime
 
@@ -40,7 +41,9 @@ Most applications should use `@enbox/api` (which wraps the agent internally) rat
 | Export | Description |
 |---|---|
 | `EnboxAgent` | The agent interface — DID and DWN operations |
-| `AnonymousDwnApi` | Read-only DWN API for unsigned queries |
+| `AnonymousDwnApi` | Read-only DWN API for unsigned queries, reads, and counts |
+| `decryptPublicRecordData` | Stateless verified decryption of publicly-disclosed encrypted record streams |
+| `PublishableContextKeyError` | Typed error when a delegate or caller cannot unseal/verify a `$publishable` context key |
 | `DwnInterface` | Enum of DWN message types (RecordsWrite, RecordsQuery, etc.) |
 | `DwnResponseStatus` | Standard `{ code, detail }` response from DWN operations |
 | `DwnPaginationCursor` | Cursor type for paginated queries |

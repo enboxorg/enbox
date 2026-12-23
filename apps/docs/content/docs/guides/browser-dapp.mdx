@@ -199,7 +199,10 @@ activatePolyfills();
 
 The precache contains built shell assets. Keep the default DRL response caching
 policy for private data. If the app also serves public resources offline, use
-`onCacheCheck` to opt in only those public DRLs.
+`onCacheCheck` to opt in only those public DRLs; responses carrying
+`Cache-Control: no-store` (including selectively published encrypted records
+decrypted by the DWN HTTP `GET` gateway) are never cached in the DRL cache even
+when `onCacheCheck` returns a TTL.
 
 Register and await the worker before initializing Enbox or rendering the app.
 This prevents the first screen from issuing DRLs before a worker controls the
