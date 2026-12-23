@@ -241,6 +241,7 @@ type ModuleRuleSetValue =
   | ModuleTagsDefinition
   | ModuleSizeDefinition
   | ModuleRecordLimitDefinition
+  | readonly string[]
   // `ModuleDeliveryStrategy` ('direct' | 'subscribe') is intentionally omitted here: its
   // values are already covered by the `string` member below (see the `$delivery` field typing).
   | boolean
@@ -320,6 +321,14 @@ export type ModuleRuleSet = {
    * `encryption.disclosedCek`, and withdrawn again via a subsequent update.
    */
   $publishable?: true;
+
+  /**
+   * When set on a mutable, encrypted, `$publishable: true` module path, lists unique,
+   * case-sensitive direct child names whose records participate in this record's public audience.
+   * Publishing the parent record grants anonymous read access to the parent and all listed direct
+   * child records without rewriting child ciphertext.
+   */
+  $publicAudience?: readonly string[];
 
   /**
    * Delivery strategy hint for records at this module path.

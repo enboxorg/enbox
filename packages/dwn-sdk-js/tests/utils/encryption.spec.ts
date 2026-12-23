@@ -15,10 +15,18 @@ import { KeyDerivationScheme } from '../../src/utils/hd-key.js';
 import { Records } from '../../src/utils/records.js';
 import sinon from 'sinon';
 import { TestDataGenerator } from './test-data-generator.js';
-import { verifyModulePathEncryptionIfNeeded } from '../../src/core/module-authorization-validation.js';
 import { X25519 } from '@enbox/crypto';
 import { afterEach, describe, expect, it } from 'bun:test';
-import { ContentEncryptionAlgorithm, Encryption, KeyAgreementAlgorithm, ROLE_AUDIENCE_DERIVATION_SCHEME, SEAL_DERIVATION_SCHEME } from '../../src/utils/encryption.js';
+import {
+  ContentEncryptionAlgorithm,
+  Encryption,
+  KeyAgreementAlgorithm,
+  PUBLIC_AUDIENCE_DERIVATION_SCHEME,
+  PUBLIC_AUDIENCE_SEAL_DERIVATION_SCHEME,
+  ROLE_AUDIENCE_DERIVATION_SCHEME,
+  SEAL_DERIVATION_SCHEME,
+} from '../../src/utils/encryption.js';
+import { verifyModulePathEncryptionIfNeeded, verifyPublicAudienceMemberParentKey } from '../../src/core/module-authorization-validation.js';
 
 const boundarySizes = [0, 1, 15, 16, 17, 32, 256];
 
@@ -691,6 +699,439 @@ describe('Encryption', () => {
       await expect(verifyModulePathEncryptionIfNeeded(
         'did:example:alice', privateWithCek, moduleDefinition, resolvedNode, moduleDefinition.types.note, stubReader,
       )).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekNotAllowed);
+
+      // Defense-in-depth disclosedAudienceKey checks on non-publishable, publishable-without-audience, and publicAudience roots.
+      const dummyAudienceKey = Encoder.bytesToBase64Url(TestDataGenerator.randomBytes(32));
+      const nonPubDef: ModuleDefinition = {
+        module    : message.descriptor.module,
+        published : true,
+        types     : { note: { encryptionRequired: true } },
+        structure : { note: { $keyAgreement: { publicKeyJwk: recipientPublicKey } } },
+      };
+      const nonPubWithAudienceKey = structuredClone(message);
+      nonPubWithAudienceKey.encryption!.disclosedAudienceKey = dummyAudienceKey;
+      await expect(verifyModulePathEncryptionIfNeeded(
+        'did:example:alice',
+        nonPubWithAudienceKey,
+        nonPubDef,
+        { actions: [], ruleSet: nonPubDef.structure.note } as unknown as ResolvedModuleNode,
+        nonPubDef.types.note,
+        stubReader,
+      )).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyNotAllowed);
+
+      const pubNoAudienceWithKey = structuredClone(message);
+      pubNoAudienceWithKey.descriptor.published = true;
+      pubNoAudienceWithKey.encryption!.disclosedCek = Encoder.bytesToBase64Url(cek);
+      pubNoAudienceWithKey.encryption!.disclosedAudienceKey = dummyAudienceKey;
+      await expect(verifyModulePathEncryptionIfNeeded(
+        'did:example:alice', pubNoAudienceWithKey, moduleDefinition, resolvedNode, moduleDefinition.types.note, stubReader,
+      )).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyNotAllowed);
+
+      const pubAudienceDef: ModuleDefinition = {
+        module    : message.descriptor.module,
+        published : true,
+        types     : { note: { encryptionRequired: true }, child: { encryptionRequired: true } },
+        structure : { note: { $keyAgreement: { publicKeyJwk: recipientPublicKey }, $publishable: true, $publicAudience: ['child'], child: {} } },
+      };
+      const pubAudienceNode = { actions: [], ruleSet: pubAudienceDef.structure.note } as unknown as ResolvedModuleNode;
+      const pubRootMissingKey = structuredClone(message);
+      pubRootMissingKey.descriptor.published = true;
+      pubRootMissingKey.encryption!.disclosedCek = Encoder.bytesToBase64Url(cek);
+      await expect(verifyModulePathEncryptionIfNeeded(
+        'did:example:alice', pubRootMissingKey, pubAudienceDef, pubAudienceNode, pubAudienceDef.types.note, stubReader,
+      )).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyMissing);
+
+      const privateRootWithKey = structuredClone(message);
+      privateRootWithKey.descriptor.published = false;
+      privateRootWithKey.encryption!.disclosedAudienceKey = dummyAudienceKey;
+      await expect(verifyModulePathEncryptionIfNeeded(
+        'did:example:alice', privateRootWithKey, pubAudienceDef, pubAudienceNode, pubAudienceDef.types.note, stubReader,
+      )).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyNotAllowed);
+    });
+  });
+
+  describe('publicAudience crypto, validation, and decryption helpers', () => {
+    it('should wrap/unwrap publicAudience seals and wraps with strict domain separation', async () => {
+      const sealingPrivateKey = await X25519.generateKey() as PrivateKeyJwk;
+      const sealingPublicKey = await X25519.getPublicKey({ key: sealingPrivateKey }) as PublicKeyJwk;
+      const sealingKeyId = await Encryption.getKeyId(sealingPublicKey);
+
+      const audiencePrivateKey = await X25519.generateKey() as PrivateKeyJwk;
+      const audiencePublicKey = await X25519.getPublicKey({ key: audiencePrivateKey }) as PublicKeyJwk;
+      const audiencePrivateKeyBytes = await X25519.privateKeyToBytes({ privateKey: audiencePrivateKey });
+      const audienceKeyId = await Encryption.getKeyId(audiencePublicKey);
+
+      const seal = await Encryption.wrapPublicAudienceSeal({
+        privateKeyBytes : audiencePrivateKeyBytes,
+        keyInput        : {
+          algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+          audienceKeyId,
+          derivationScheme : PUBLIC_AUDIENCE_SEAL_DERIVATION_SCHEME,
+          keyId            : sealingKeyId,
+          module           : 'https://example.com/a|b',
+          publicKey        : sealingPublicKey,
+          rootContextId    : 'nb1/page1',
+          rootPath         : 'notebook/page',
+        },
+      });
+      expect(seal.derivationScheme).toBe(PUBLIC_AUDIENCE_SEAL_DERIVATION_SCHEME);
+
+      const unwrapped = await Encryption.unwrapPublicAudienceSeal({
+        audienceKeyId,
+        module              : 'https://example.com/a|b',
+        recipientPrivateKey : sealingPrivateKey,
+        rootContextId       : 'nb1/page1',
+        rootPath            : 'notebook/page',
+        seal,
+      });
+      expect(ArrayUtility.byteArraysEqual(unwrapped, audiencePrivateKeyBytes)).toBe(true);
+
+      // Shifting or changing any domain-binding component must fail unwrap.
+      await expect(Encryption.unwrapPublicAudienceSeal({
+        audienceKeyId,
+        module              : 'https://example.com/a',
+        recipientPrivateKey : sealingPrivateKey,
+        rootContextId       : 'nb1/page1',
+        rootPath            : 'b|notebook/page',
+        seal,
+      })).rejects.toThrow();
+
+      await expect(Encryption.unwrapPublicAudienceSeal({
+        audienceKeyId,
+        module              : 'https://example.com/a|b',
+        recipientPrivateKey : sealingPrivateKey,
+        rootContextId       : 'nb1/page2',
+        rootPath            : 'notebook/page',
+        seal,
+      })).rejects.toThrow();
+
+      // Cross-scheme unwrap with role-audience `seal` fails even with identical fields.
+      await expect(Encryption.unwrapSeal({
+        audienceKeyId,
+        contextId           : 'nb1/page1',
+        module              : 'https://example.com/a|b',
+        recipientPrivateKey : sealingPrivateKey,
+        rolePath            : 'notebook/page',
+        seal                : { ...seal, derivationScheme: SEAL_DERIVATION_SCHEME },
+      })).rejects.toThrow();
+
+      // Member publicAudience CEK wrap round-trips and domain-separates tuple components.
+      const cek = TestDataGenerator.randomBytes(32);
+      const wrapped = await Encryption.wrapKey({
+        cek,
+        keyInput: {
+          algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+          derivationScheme : PUBLIC_AUDIENCE_DERIVATION_SCHEME,
+          keyId            : audienceKeyId,
+          module           : 'https://example.com/a|b',
+          publicKey        : audiencePublicKey,
+          rootContextId    : 'nb1/page1',
+          rootPath         : 'notebook/page',
+        },
+      });
+      const entry = {
+        algorithm          : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+        derivationScheme   : PUBLIC_AUDIENCE_DERIVATION_SCHEME,
+        encryptedKey       : Encoder.bytesToBase64Url(wrapped.encryptedKey),
+        ephemeralPublicKey : wrapped.ephemeralPublicKey,
+        keyId              : audienceKeyId,
+        module             : 'https://example.com/a|b',
+        rootContextId      : 'nb1/page1',
+        rootPath           : 'notebook/page',
+      } as const;
+      expect(ArrayUtility.byteArraysEqual(await Encryption.unwrapKey(audiencePrivateKey, entry), cek)).toBe(true);
+      await expect(Encryption.unwrapKey(audiencePrivateKey, { ...entry, rootContextId: 'nb1/page2' })).rejects.toThrow();
+    });
+
+    it('should validate publicAudience bundle, disclosedAudienceKey, and keyEncryption entries (sync and async)', async () => {
+      const sealingPrivateKey = await X25519.generateKey() as PrivateKeyJwk;
+      const sealingPublicKey = await X25519.getPublicKey({ key: sealingPrivateKey }) as PublicKeyJwk;
+      const sealingKeyId = await Encryption.getKeyId(sealingPublicKey);
+      const audiencePrivateKey = await X25519.generateKey() as PrivateKeyJwk;
+      const audiencePublicKey = await X25519.getPublicKey({ key: audiencePrivateKey }) as PublicKeyJwk;
+      const audiencePrivateKeyBytes = await X25519.privateKeyToBytes({ privateKey: audiencePrivateKey });
+      const audienceKeyId = await Encryption.getKeyId(audiencePublicKey);
+      const otherPrivateKey = await X25519.generateKey() as PrivateKeyJwk;
+      const otherPrivateKeyBytes = await X25519.privateKeyToBytes({ privateKey: otherPrivateKey });
+
+      const sealedPrivateKey = await Encryption.wrapPublicAudienceSeal({
+        privateKeyBytes : audiencePrivateKeyBytes,
+        keyInput        : {
+          algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+          audienceKeyId,
+          derivationScheme : PUBLIC_AUDIENCE_SEAL_DERIVATION_SCHEME,
+          keyId            : sealingKeyId,
+          module           : 'https://example.com/module',
+          publicKey        : sealingPublicKey,
+          rootContextId    : 'nb/page1',
+          rootPath         : 'notebook/page',
+        },
+      });
+      const iv = TestDataGenerator.randomBytes(16);
+      const cek = TestDataGenerator.randomBytes(32);
+      const baseEncryption = await Encryption.buildEncryptionProperty({
+        disclosedAudienceKey : Encoder.bytesToBase64Url(audiencePrivateKeyBytes),
+        disclosedCek         : Encoder.bytesToBase64Url(cek),
+        initializationVector : iv,
+        key                  : cek,
+        publicAudience       : { keyId: audienceKeyId, publicKeyJwk: audiencePublicKey, sealedPrivateKey },
+        keyEncryptionInputs  : [{
+          algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+          derivationScheme : KeyDerivationScheme.ModulePath,
+          keyId            : sealingKeyId,
+          publicKey        : sealingPublicKey,
+        }],
+      });
+
+      await expect(Encryption.validateEncryptionIntegrity(baseEncryption)).resolves.toBeUndefined();
+
+      // Low-order Curve25519 point (32 zero bytes) in publicKeyJwk, seal ephemeralPublicKey, and member ephemeralPublicKey.
+      const lowOrderPublicKey: PublicKeyJwk = { crv: 'X25519', kty: 'OKP', x: Encoder.bytesToBase64Url(new Uint8Array(32)) };
+      await expect(Encryption.validateEncryptionIntegrity({
+        ...baseEncryption,
+        disclosedAudienceKey : undefined,
+        publicAudience       : {
+          ...baseEncryption.publicAudience!,
+          keyId        : await Encryption.getKeyId(lowOrderPublicKey),
+          publicKeyJwk : lowOrderPublicKey,
+        },
+      })).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionPublicAudienceInvalid);
+
+      await expect(Encryption.validateEncryptionIntegrity({
+        ...baseEncryption,
+        publicAudience: {
+          ...baseEncryption.publicAudience!,
+          sealedPrivateKey: { ...sealedPrivateKey, ephemeralPublicKey: lowOrderPublicKey },
+        },
+      })).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionEphemeralPublicKeyInvalid);
+
+      // Mismatched publicAudience.keyId vs publicKeyJwk thumbprint.
+      await expect(Encryption.validateEncryptionIntegrity({
+        ...baseEncryption,
+        publicAudience: { ...baseEncryption.publicAudience!, keyId: sealingKeyId },
+      })).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionPublicAudienceKeyIdMismatch);
+
+      // Mismatched disclosedAudienceKey (different private scalar).
+      await expect(Encryption.validateEncryptionIntegrity({
+        ...baseEncryption,
+        disclosedAudienceKey: Encoder.bytesToBase64Url(otherPrivateKeyBytes),
+      })).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyMismatch);
+
+      // disclosedAudienceKey without publicAudience.
+      const { publicAudience: _, ...withoutBundle } = baseEncryption;
+      expect(() => Encryption.validateEncryptionProperty(withoutBundle)).toThrow(
+        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyNotAllowed
+      );
+
+      // Bundle sync errors: bad keyId, private JWK (with d), bad seal algorithm/scheme/keyId/ephemeral key.
+      expect(() => Encryption.validateEncryptionProperty({
+        ...baseEncryption,
+        publicAudience: { ...baseEncryption.publicAudience!, keyId: 'short' },
+      })).toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionPublicAudienceInvalid);
+
+      expect(() => Encryption.validateEncryptionProperty({
+        ...baseEncryption,
+        publicAudience: { ...baseEncryption.publicAudience!, publicKeyJwk: audiencePrivateKey as unknown as PublicKeyJwk },
+      })).toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionPublicAudienceInvalid);
+
+      expect(() => Encryption.validateEncryptionProperty({
+        ...baseEncryption,
+        publicAudience: {
+          ...baseEncryption.publicAudience!,
+          sealedPrivateKey: { ...sealedPrivateKey, algorithm: 'bad' as unknown as KeyAgreementAlgorithm.X25519HkdfSha256A256Kw },
+        },
+      })).toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionPublicAudienceInvalid);
+
+      expect(() => Encryption.validateEncryptionProperty({
+        ...baseEncryption,
+        publicAudience: {
+          ...baseEncryption.publicAudience!,
+          sealedPrivateKey: {
+            ...sealedPrivateKey,
+            derivationScheme: SEAL_DERIVATION_SCHEME as unknown as typeof PUBLIC_AUDIENCE_SEAL_DERIVATION_SCHEME,
+          },
+        },
+      })).toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionPublicAudienceInvalid);
+
+      expect(() => Encryption.validateEncryptionProperty({
+        ...baseEncryption,
+        publicAudience: {
+          ...baseEncryption.publicAudience!,
+          sealedPrivateKey: { ...sealedPrivateKey, keyId: 'short' },
+        },
+      })).toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionPublicAudienceInvalid);
+
+      expect(() => Encryption.validateEncryptionProperty({
+        ...baseEncryption,
+        publicAudience: {
+          ...baseEncryption.publicAudience!,
+          sealedPrivateKey: { ...sealedPrivateKey, ephemeralPublicKey: { crv: 'X25519', kty: 'OKP', x: 'short' } },
+        },
+      })).toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionEphemeralPublicKeyInvalid);
+
+      // Member publicAudience keyEncryption entry checks: empty fields, bad ephemeral key, low-order ephemeral key, duplicates.
+      const memberEncryption = await Encryption.buildEncryptionProperty({
+        initializationVector : iv,
+        key                  : cek,
+        keyEncryptionInputs  : [{
+          algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+          derivationScheme : PUBLIC_AUDIENCE_DERIVATION_SCHEME,
+          keyId            : audienceKeyId,
+          module           : 'https://example.com/module',
+          publicKey        : audiencePublicKey,
+          rootContextId    : 'nb/page1',
+          rootPath         : 'notebook/page',
+        }],
+      });
+      await expect(Encryption.validateEncryptionIntegrity(memberEncryption)).resolves.toBeUndefined();
+
+      expect(() => Encryption.validateEncryptionProperty({
+        ...memberEncryption,
+        keyEncryption: [{ ...memberEncryption.keyEncryption[0], module: '' } as typeof memberEncryption.keyEncryption[0]],
+      })).toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionPublicAudienceInvalid);
+
+      expect(() => Encryption.validateEncryptionProperty({
+        ...memberEncryption,
+        keyEncryption: [{ ...memberEncryption.keyEncryption[0], ephemeralPublicKey: { crv: 'X25519', kty: 'OKP', x: 'short' } }],
+      })).toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionEphemeralPublicKeyInvalid);
+
+      await expect(Encryption.validateEncryptionIntegrity({
+        ...memberEncryption,
+        keyEncryption: [{ ...memberEncryption.keyEncryption[0], ephemeralPublicKey: lowOrderPublicKey }],
+      })).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionEphemeralPublicKeyInvalid);
+
+      expect(() => Encryption.validateEncryptionProperty({
+        ...memberEncryption,
+        keyEncryption: [memberEncryption.keyEncryption[0], memberEncryption.keyEncryption[0]],
+      })).toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionPublicAudienceDuplicate);
+    });
+
+    it('should extract disclosedAudienceKey and decrypt member records via Records.decryptWithPublicAudience', async () => {
+      const audiencePrivateKey = await X25519.generateKey() as PrivateKeyJwk;
+      const audiencePublicKey = await X25519.getPublicKey({ key: audiencePrivateKey }) as PublicKeyJwk;
+      const audiencePrivateKeyBytes = await X25519.privateKeyToBytes({ privateKey: audiencePrivateKey });
+      const audienceKeyId = await Encryption.getKeyId(audiencePublicKey);
+      const otherPrivateKey = await X25519.generateKey() as PrivateKeyJwk;
+
+      const plaintext = Encoder.stringToBytes('public audience child payload');
+      const cek = TestDataGenerator.randomBytes(32);
+      const iv = TestDataGenerator.randomBytes(16);
+      const ciphertext = await Encryption.encrypt(ContentEncryptionAlgorithm.A256CTR, cek, iv, plaintext);
+      const encryption = await Encryption.buildEncryptionProperty({
+        initializationVector : iv,
+        key                  : cek,
+        keyEncryptionInputs  : [{
+          algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+          derivationScheme : PUBLIC_AUDIENCE_DERIVATION_SCHEME,
+          keyId            : audienceKeyId,
+          module           : 'https://example.com/module',
+          publicKey        : audiencePublicKey,
+          rootContextId    : 'nb1/page1',
+          rootPath         : 'notebook/page',
+        }],
+      });
+      const memberMessage = {
+        contextId  : 'nb1/page1/delta1',
+        descriptor : {
+          dataCid          : await Cid.computeDagPbCidFromBytes(ciphertext),
+          dataFormat       : 'application/octet-stream',
+          dataSize         : ciphertext.byteLength,
+          dateCreated      : '2025-01-01T00:00:00.000000Z',
+          interface        : 'Records',
+          messageTimestamp : '2025-01-01T00:00:00.000000Z',
+          method           : 'Write',
+          module           : 'https://example.com/module',
+          modulePath       : 'notebook/page/delta',
+          parentId         : 'page1',
+        },
+        encryption,
+        recordId: 'delta1',
+      } as unknown as RecordsWriteMessage;
+
+      // Decrypt with raw 32 bytes and with PrivateKeyJwk.
+      const decFromBytes = await DataStream.toBytes(
+        await Records.decryptWithPublicAudience(memberMessage, DataStream.fromBytes(ciphertext), audiencePrivateKeyBytes)
+      );
+      expect(ArrayUtility.byteArraysEqual(decFromBytes, plaintext)).toBe(true);
+
+      const decFromJwk = await DataStream.toBytes(
+        await Records.decryptWithPublicAudience(memberMessage, DataStream.fromBytes(ciphertext), audiencePrivateKey)
+      );
+      expect(ArrayUtility.byteArraysEqual(decFromJwk, plaintext)).toBe(true);
+
+      // getDisclosedAudienceKeyBytes returns undefined unless published + publicAudience + disclosedAudienceKey.
+      expect(Records.getDisclosedAudienceKeyBytes(memberMessage)).toBeUndefined();
+
+      // Reject missing encryption, wrong byte length, non-X25519 JWK, wrong key, tampered ciphertext, wrong dataSize.
+      const noEnc = { ...memberMessage, encryption: undefined } as unknown as RecordsWriteMessage;
+      await expect(Records.decryptWithPublicAudience(noEnc, DataStream.fromBytes(ciphertext), audiencePrivateKeyBytes))
+        .rejects.toThrow(DwnErrorCode.RecordsDecryptNoMatchingKeyEncryptedFound);
+
+      await expect(Records.decryptWithPublicAudience(memberMessage, DataStream.fromBytes(ciphertext), new Uint8Array(16)))
+        .rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyInvalid);
+
+      await expect(Records.decryptWithPublicAudience(
+        memberMessage, DataStream.fromBytes(ciphertext), { crv: 'Ed25519', d: 'x', kty: 'OKP', x: 'y' } as unknown as PrivateKeyJwk
+      )).rejects.toThrow(DwnErrorCode.RecordsDerivePrivateKeyUnSupportedCurve);
+
+      await expect(Records.decryptWithPublicAudience(memberMessage, DataStream.fromBytes(ciphertext), otherPrivateKey))
+        .rejects.toThrow(DwnErrorCode.RecordsDecryptNoMatchingKeyEncryptedFound);
+
+      const tampered = new Uint8Array(ciphertext);
+      tampered[0] ^= 0xff;
+      await expect(Records.decryptWithPublicAudience(memberMessage, DataStream.fromBytes(tampered), audiencePrivateKeyBytes))
+        .rejects.toThrow(DwnErrorCode.RecordsWriteDataCidMismatch);
+
+      const badSize = structuredClone(memberMessage);
+      badSize.descriptor.dataSize = ciphertext.byteLength + 1;
+      await expect(Records.decryptWithPublicAudience(badSize, DataStream.fromBytes(ciphertext), audiencePrivateKeyBytes))
+        .rejects.toThrow(DwnErrorCode.RecordsWriteDataSizeMismatch);
+
+      // Defense-in-depth verifyPublicAudienceMemberParentKey rejects missing parent bundle or mismatched parent.
+      const def: ModuleDefinition = {
+        module    : 'https://example.com/module',
+        published : true,
+        types     : {
+          notebook : { dataFormats: ['application/json'] },
+          page     : { dataFormats: ['application/json'], encryptionRequired: true },
+          delta    : { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+        },
+        structure: {
+          notebook: {
+            page: {
+              $publishable    : true,
+              $publicAudience : ['delta'],
+              delta           : {},
+            },
+          },
+        },
+      };
+      expect(() => verifyPublicAudienceMemberParentKey(memberMessage, def, undefined))
+        .toThrow(DwnErrorCode.ModuleAuthorizationIncorrectContextId);
+      const parentWithoutBundle = {
+        contextId  : 'nb1/page1',
+        descriptor : { module: 'https://example.com/module', modulePath: 'notebook/page' },
+        encryption : { algorithm: ContentEncryptionAlgorithm.A256CTR, initializationVector: 'x', keyEncryption: [] },
+        recordId   : 'page1',
+      } as unknown as RecordsWriteMessage;
+      expect(() => verifyPublicAudienceMemberParentKey(memberMessage, def, parentWithoutBundle))
+        .toThrow(DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceParentBundleMissing);
+
+      const parentWithBundle = {
+        contextId  : 'nb1/page1',
+        descriptor : { module: 'https://example.com/module', modulePath: 'notebook/page' },
+        encryption : {
+          algorithm            : ContentEncryptionAlgorithm.A256CTR,
+          initializationVector : 'x',
+          keyEncryption        : [],
+          publicAudience       : { keyId: audienceKeyId, publicKeyJwk: audiencePublicKey, sealedPrivateKey: {} },
+        },
+        recordId: 'page1',
+      } as unknown as RecordsWriteMessage;
+      const memberWithoutEntry = structuredClone(memberMessage);
+      memberWithoutEntry.encryption!.keyEncryption = [];
+      expect(() => verifyPublicAudienceMemberParentKey(memberWithoutEntry, def, parentWithBundle))
+        .toThrow(DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceEntryMissing);
     });
   });
 });

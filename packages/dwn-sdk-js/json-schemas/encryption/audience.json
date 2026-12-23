@@ -23,66 +23,27 @@
       "type": "string"
     },
     "keyId": {
-      "type": "string",
-      "pattern": "^[A-Za-z0-9_-]{43}$"
+      "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/base64url32Bytes"
     },
     "publicKeyJwk": {
-      "$ref": "#/$defs/x25519PublicKey"
+      "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/x25519PublicKey"
     },
     "sealedPrivateKey": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "algorithm",
-        "derivationScheme",
-        "keyId",
-        "ephemeralPublicKey",
-        "encryptedKey"
-      ],
-      "properties": {
-        "algorithm": {
-          "const": "X25519-HKDF-SHA256+A256KW"
-        },
-        "derivationScheme": {
-          "const": "seal"
-        },
-        "keyId": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9_-]{43}$"
-        },
-        "ephemeralPublicKey": {
-          "$ref": "#/$defs/x25519PublicKey"
-        },
-        "encryptedKey": {
-          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/base64url"
-        }
-      }
-    }
-  },
-  "$defs": {
-    "x25519PublicKey": {
       "allOf": [
         {
-          "$ref": "https://identity.foundation/dwn/json-schemas/public-jwk.json"
+          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/x25519KeyWrapBase"
         }
       ],
       "type": "object",
       "required": [
-        "kty",
-        "crv",
-        "x"
+        "derivationScheme"
       ],
       "properties": {
-        "kty": {
-          "const": "OKP"
-        },
-        "crv": {
-          "const": "X25519"
-        },
-        "x": {
-          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/base64url"
+        "derivationScheme": {
+          "const": "seal"
         }
-      }
+      },
+      "unevaluatedProperties": false
     }
   }
 }

@@ -25,6 +25,7 @@ import { testNestedRoleScenarios } from './scenarios/nested-roles.spec.js';
 import { testOwnerDelegatedGrant } from './features/owner-delegated-grant.spec.js';
 import { testOwnerSignature } from './features/owner-signature.spec.js';
 import { testPermissions } from './features/permissions.spec.js';
+import { testPublicAudience } from './features/public-audience.spec.js';
 import { testRecordsCountHandler } from './handlers/records-count.spec.js';
 import { testRecordsDeleteHandler } from './handlers/records-delete.spec.js';
 import { testRecordsDelivery } from './features/records-delivery.spec.js';
@@ -92,6 +93,7 @@ export class TestSuite {
     testOwnerDelegatedGrant();
     testOwnerSignature();
     testPermissions();
+    testPublicAudience();
     testModuleComposition();
     testModuleCompositionAcceptance();
     testModuleExampleApps();

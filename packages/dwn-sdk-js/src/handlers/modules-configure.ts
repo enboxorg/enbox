@@ -6,6 +6,7 @@ import type { HandlerDependencies, MethodHandler } from '../types/method-handler
 import type { ModuleDefinition, ModuleRuleSet, ModulesConfigureMessage } from '../types/modules-types.js';
 
 import { authenticate } from '../core/auth.js';
+import { canonicalJsonStringify } from '@enbox/common';
 import { isEncryptionControlPath } from '../core/constants.js';
 import { lexicographicalCompare } from '../utils/string.js';
 import { Message } from '../core/message.js';
@@ -31,6 +32,12 @@ const STORED_INITIAL_WRITE_CONFIG_INVALID_CODES = new Set<string>([
   DwnErrorCode.ModuleAuthorizationEncryptionKeyAgreementMissing,
   DwnErrorCode.ModuleAuthorizationEncryptionModulePathEntryMissing,
   DwnErrorCode.ModuleAuthorizationEncryptionNotAllowed,
+  DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceEntryInvalid,
+  DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceEntryMissing,
+  DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceEntryNotAllowed,
+  DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceMissing,
+  DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceNotAllowed,
+  DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceSealKeyIdMismatch,
   DwnErrorCode.ModuleAuthorizationEncryptionRequired,
   DwnErrorCode.ModuleAuthorizationEncryptionRoleAudienceEntryMissing,
   DwnErrorCode.ModuleAuthorizationIncorrectDataFormat,
@@ -40,6 +47,7 @@ const STORED_INITIAL_WRITE_CONFIG_INVALID_CODES = new Set<string>([
   DwnErrorCode.ModuleAuthorizationMaxSizeInvalid,
   DwnErrorCode.ModuleAuthorizationMinSizeInvalid,
   DwnErrorCode.ModuleAuthorizationMissingRuleSet,
+  DwnErrorCode.ModuleAuthorizationPublicAudienceRootAuthorNotTenant,
   DwnErrorCode.ModuleAuthorizationRefNodeWriteNotAllowed,
   DwnErrorCode.ModuleAuthorizationSquashNotEnabled,
   DwnErrorCode.ModuleAuthorizationSquashNotInitialWrite,
@@ -47,6 +55,10 @@ const STORED_INITIAL_WRITE_CONFIG_INVALID_CODES = new Set<string>([
   DwnErrorCode.ModuleAuthorizationStoredInitialWriteActionRulesNotFound,
   DwnErrorCode.ModuleAuthorizationStoredInitialWriteRoleMissingRecipient,
   DwnErrorCode.ModuleAuthorizationTagsInvalidSchema,
+  DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyMissing,
+  DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyNotAllowed,
+  DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekMissing,
+  DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekNotAllowed,
 ]);
 
 export class ModulesConfigureHandler implements MethodHandler {
@@ -307,7 +319,8 @@ export class ModulesConfigureHandler implements MethodHandler {
   }
 
   /**
-   * Prevents adding, removing, or moving `$publishable` on an existing module URI.
+   * Prevents adding, removing, or moving `$publishable` or changing `$publicAudience`
+   * membership on an existing module URI.
    */
   private static validatePublishablePolicyIsImmutable(
     incomingDefinition: ModuleDefinition,
@@ -317,25 +330,27 @@ export class ModulesConfigureHandler implements MethodHandler {
       return;
     }
 
-    const previousPaths = ModulesConfigureHandler.collectPublishablePaths(previousConfiguration.descriptor.definition);
-    const incomingPaths = ModulesConfigureHandler.collectPublishablePaths(incomingDefinition);
-    if (previousPaths.size !== incomingPaths.size || [...previousPaths].some((path): boolean => !incomingPaths.has(path))) {
+    const previousPolicy = ModulesConfigureHandler.collectPublicationPolicy(previousConfiguration.descriptor.definition);
+    const incomingPolicy = ModulesConfigureHandler.collectPublicationPolicy(incomingDefinition);
+    if (canonicalJsonStringify(previousPolicy) !== canonicalJsonStringify(incomingPolicy)) {
       throw new DwnError(
         DwnErrorCode.ModulesConfigurePublishablePolicyImmutable,
-        `cannot add, remove, or change '$publishable' policy on existing module '${incomingDefinition.module}'; ` +
+        `cannot add, remove, or change '$publishable' or '$publicAudience' policy on existing module '${incomingDefinition.module}'; ` +
         'install the changed definition under a new module URI.'
       );
     }
   }
 
-  private static collectPublishablePaths(definition: ModuleDefinition): Set<string> {
-    const paths = new Set<string>();
+  private static collectPublicationPolicy(definition: ModuleDefinition): Record<string, readonly string[] | null> {
+    const policy: Record<string, readonly string[] | null> = {};
     walkModuleRuleSets(definition.structure as ModuleRuleSet, (modulePath, ruleSet): void => {
       if (ruleSet.$publishable === true) {
-        paths.add(modulePath);
+        policy[modulePath] = ruleSet.$publicAudience === undefined
+          ? null
+          : [...ruleSet.$publicAudience].sort(lexicographicalCompare);
       }
     });
-    return paths;
+    return policy;
   }
 
   private async purgeRecordsInvalidatedByModuleConfig(

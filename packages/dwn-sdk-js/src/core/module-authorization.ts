@@ -26,6 +26,7 @@ import {
   verifyImmutability,
   verifyModulePathAndContextId,
   verifyModulePathEncryptionIfNeeded,
+  verifyPublicAudienceMemberParentKey,
   verifySizeLimit,
   verifySquashEligibility,
   verifyTagsIfNeeded,
@@ -62,7 +63,8 @@ export class ModuleAuthorization {
     await verifyModulePathEncryptionIfNeeded(
       tenant, incomingMessage.message, moduleDefinition, resolvedNode, moduleType, validationStateReader,
     );
-    await verifyModulePathAndContextId(tenant, incomingMessage, validationStateReader, resolvedNode);
+    const parentMessage = await verifyModulePathAndContextId(tenant, incomingMessage, validationStateReader, resolvedNode);
+    verifyPublicAudienceMemberParentKey(incomingMessage.message, moduleDefinition, parentMessage);
 
     // Validate as a role record if the incoming message is writing a role record
     await verifyAsRoleRecordIfNeeded(
@@ -358,6 +360,13 @@ export class ModuleAuthorization {
     ruleSet: ModuleRuleSet,
     graph: ResolvedModuleGraph,
   ): void {
+    if (ruleSet.$publicAudience !== undefined && ruleSet.$publicAudience.length > 0 && incomingMessage.author !== tenant) {
+      throw new DwnError(
+        DwnErrorCode.ModuleAuthorizationPublicAudienceRootAuthorNotTenant,
+        `stored RecordsWrite on '$publicAudience' root '${incomingMessage.message.descriptor.modulePath}' must be authored by tenant '${tenant}'.`
+      );
+    }
+
     if (ModuleAuthorization.isStoredInitialWriteDirectlyAuthorized(tenant, incomingMessage)) {
       return;
     }

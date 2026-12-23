@@ -563,6 +563,78 @@ export function testModulesConfigureHandler(): void {
         expect(preserveReply.status.code).toBe(202);
       });
 
+      it('should reject changing $publicAudience membership on an existing module URI while allowing member reordering', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const keyDeriver = TestDataGenerator.createModulePathKeyDeriver(alice.keyId, alice.encryptionKeyPair.privateJwk);
+        const moduleUri = 'http://config-validity.example/public-audience-immutable';
+
+        const makeDef = (members?: readonly string[]): ModuleDefinition => ({
+          module    : moduleUri,
+          published : true,
+          types     : {
+            page       : { dataFormats: ['application/json'], encryptionRequired: true },
+            delta      : { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+            attachment : { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+            extra      : { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+          },
+          structure: {
+            page: {
+              $publishable : true,
+              ...(members === undefined ? {} : { $publicAudience: members }),
+              delta        : { $immutable: true, $squash: true },
+              attachment   : { $immutable: true },
+              extra        : { $immutable: true },
+            },
+          },
+        });
+
+        const initial = await Modules.deriveAndInjectPublicEncryptionKeys(makeDef(['delta', 'attachment']), keyDeriver);
+        expect((await dwn.processMessage(alice.did, (await TestDataGenerator.generateModulesConfigure({
+          author           : alice,
+          messageTimestamp : '2025-03-10T00:00:00.000000Z',
+          moduleDefinition : initial,
+        })).message)).status.code).toBe(202);
+
+        // Removing $publicAudience is rejected.
+        const removed = await Modules.deriveAndInjectPublicEncryptionKeys(makeDef(undefined), keyDeriver);
+        const removeReply = await dwn.processMessage(alice.did, (await TestDataGenerator.generateModulesConfigure({
+          author           : alice,
+          messageTimestamp : '2025-03-11T00:00:00.000000Z',
+          moduleDefinition : removed,
+        })).message);
+        expect(removeReply.status.code).toBe(400);
+        expect(removeReply.status.detail).toContain(DwnErrorCode.ModulesConfigurePublishablePolicyImmutable);
+
+        // Shrinking the member set is rejected.
+        const shrunk = await Modules.deriveAndInjectPublicEncryptionKeys(makeDef(['delta']), keyDeriver);
+        const shrinkReply = await dwn.processMessage(alice.did, (await TestDataGenerator.generateModulesConfigure({
+          author           : alice,
+          messageTimestamp : '2025-03-12T00:00:00.000000Z',
+          moduleDefinition : shrunk,
+        })).message);
+        expect(shrinkReply.status.code).toBe(400);
+        expect(shrinkReply.status.detail).toContain(DwnErrorCode.ModulesConfigurePublishablePolicyImmutable);
+
+        // Expanding the member set is rejected.
+        const expanded = await Modules.deriveAndInjectPublicEncryptionKeys(makeDef(['delta', 'attachment', 'extra']), keyDeriver);
+        const expandReply = await dwn.processMessage(alice.did, (await TestDataGenerator.generateModulesConfigure({
+          author           : alice,
+          messageTimestamp : '2025-03-13T00:00:00.000000Z',
+          moduleDefinition : expanded,
+        })).message);
+        expect(expandReply.status.code).toBe(400);
+        expect(expandReply.status.detail).toContain(DwnErrorCode.ModulesConfigurePublishablePolicyImmutable);
+
+        // Reordering the exact same sorted member set succeeds.
+        const reordered = await Modules.deriveAndInjectPublicEncryptionKeys(makeDef(['attachment', 'delta']), keyDeriver);
+        const reorderReply = await dwn.processMessage(alice.did, (await TestDataGenerator.generateModulesConfigure({
+          author           : alice,
+          messageTimestamp : '2025-03-14T00:00:00.000000Z',
+          moduleDefinition : reordered,
+        })).message);
+        expect(reorderReply.status.code).toBe(202);
+      });
+
       it('should reject changing an imported policy before any consumer records exist', async () => {
         const alice = await TestDataGenerator.generateDidKeyPersona();
         const referencedModule = 'http://config-validity.example/referenced-encryption-policy';

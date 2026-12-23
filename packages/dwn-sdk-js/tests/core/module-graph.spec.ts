@@ -8,6 +8,7 @@ import { messageReplyFromError } from '../../src/core/message-reply.js';
 import { replicationApplyResultFromReply } from '../../src/core/replication-apply.js';
 import { resolveModuleGraph } from '../../src/core/module-graph.js';
 import { TestDataGenerator } from '../utils/test-data-generator.js';
+import { validateImportedModuleContracts } from '../../src/core/module-upgrade.js';
 import { describe, expect, it } from 'bun:test';
 import { DwnError, DwnErrorCode } from '../../src/core/dwn-error.js';
 import { loadModuleGraph, preloadModuleDefinitions } from '../../src/core/module-graph-loader.js';
@@ -428,5 +429,143 @@ describe('preloadModuleDefinitions', () => {
     base.uses = { messages: messagesUri };
     await expect(preloadModuleDefinitions(messagesDefinition(), async (): Promise<ModuleDefinition> => base))
       .rejects.toThrow(DwnErrorCode.ModulesConfigureInvalidUsesCycle);
+  });
+
+  it('validates $publicAudience in resolveModuleGraph including canonical cross-module role reads and imported contract stability', () => {
+    const provider: ModuleDefinition = {
+      module    : baseUri,
+      published : true,
+      types     : {
+        notebook : { dataFormats: ['application/json'] },
+        editor   : { dataFormats: ['application/json'] },
+      },
+      structure: {
+        notebook: {
+          editor: { $role: true, $keyAgreement: keyAgreement },
+        },
+      },
+    };
+    const consumer: ModuleDefinition = {
+      module    : messagesUri,
+      published : true,
+      uses      : { base: baseUri },
+      types     : {
+        page  : { dataFormats: ['application/json'], encryptionRequired: true },
+        delta : { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+      },
+      structure: {
+        nb: {
+          $ref : 'base:notebook',
+          page : {
+            $keyAgreement   : keyAgreement,
+            $publishable    : true,
+            $publicAudience : ['delta'],
+            $actions        : [{ role: 'base:notebook/editor', can: ['read'] }],
+            delta           : {
+              $keyAgreement : keyAgreement,
+              $immutable    : true,
+              $squash       : true,
+              $actions      : [{ role: 'base:notebook/editor', can: ['create', 'read'] }],
+            },
+          },
+        },
+      },
+    };
+    expect(resolveModuleGraph(consumer, lookup(provider)).nodesByDeclaredPath.get('nb/page/delta')?.kind).toBe('record');
+
+    // Removing root read for cross-module writer role fails graph validation.
+    const missingRootRead = structuredClone(consumer);
+    (missingRootRead.structure.nb.page as ModuleRuleSet).$actions = [];
+    expect(() => resolveModuleGraph(missingRootRead, lookup(provider)))
+      .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberWriterMissingRootRead);
+
+    // Non-publishable root, root write action, missing/plaintext/role/publishable/nested members all fail in graph validation.
+    const nonPublishable = structuredClone(consumer);
+    delete (nonPublishable.structure.nb.page as ModuleRuleSet).$publishable;
+    expect(() => resolveModuleGraph(nonPublishable, lookup(provider)))
+      .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceRootNotEligible);
+
+    const rootWrite = structuredClone(consumer);
+    (rootWrite.structure.nb.page as ModuleRuleSet).$actions = [{ role: 'base:notebook/editor', can: ['create', 'read'] }];
+    expect(() => resolveModuleGraph(rootWrite, lookup(provider)))
+      .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceRootWriteAction);
+
+    const badMemberName = structuredClone(consumer);
+    (badMemberName.structure.nb.page as ModuleRuleSet).$publicAudience = ['delta', 'delta'];
+    expect(() => resolveModuleGraph(badMemberName, lookup(provider)))
+      .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberName);
+
+    const emptyMembers = structuredClone(consumer);
+    (emptyMembers.structure.nb.page as ModuleRuleSet).$publicAudience = [];
+    expect(() => resolveModuleGraph(emptyMembers, lookup(provider)))
+      .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberName);
+
+    const missingMember = structuredClone(consumer);
+    (missingMember.structure.nb.page as ModuleRuleSet).$publicAudience = ['ghost'];
+    expect(() => resolveModuleGraph(missingMember, lookup(provider)))
+      .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberNotFound);
+
+    const plaintextMember = structuredClone(consumer);
+    plaintextMember.types.delta.encryptionRequired = false;
+    expect(() => resolveModuleGraph(plaintextMember, lookup(provider)))
+      .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberNotEncrypted);
+
+    const roleMember = structuredClone(consumer);
+    ((roleMember.structure.nb.page as ModuleRuleSet).delta as ModuleRuleSet).$role = true;
+    expect(() => resolveModuleGraph(roleMember, lookup(provider)))
+      .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberRole);
+
+    const publishableMember = structuredClone(consumer);
+    const pubDelta = (publishableMember.structure.nb.page as ModuleRuleSet).delta as ModuleRuleSet;
+    delete pubDelta.$immutable;
+    pubDelta.$publishable = true;
+    expect(() => resolveModuleGraph(publishableMember, lookup(provider)))
+      .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberPublishable);
+
+    const nestedMember = structuredClone(consumer);
+    const nestedDelta = (nestedMember.structure.nb.page as ModuleRuleSet).delta as ModuleRuleSet;
+    nestedDelta.$publicAudience = ['leaf'];
+    nestedDelta.leaf = { $keyAgreement: keyAgreement };
+    nestedMember.types.leaf = { dataFormats: ['text/plain'], encryptionRequired: true };
+    expect(() => resolveModuleGraph(nestedMember, lookup(provider)))
+      .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceNested);
+
+    const nestedGrandchild = structuredClone(consumer);
+    const gcDelta = (nestedGrandchild.structure.nb.page as ModuleRuleSet).delta as ModuleRuleSet;
+    gcDelta.sub = {
+      $keyAgreement   : keyAgreement,
+      $publishable    : true,
+      $publicAudience : ['leaf'],
+      leaf            : { $keyAgreement: keyAgreement },
+    };
+    nestedGrandchild.types.sub = { dataFormats: ['application/json'], encryptionRequired: true };
+    nestedGrandchild.types.leaf = { dataFormats: ['text/plain'], encryptionRequired: true };
+    expect(() => resolveModuleGraph(nestedGrandchild, lookup(provider)))
+      .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceNested);
+
+    // Imported contract check rejects changing $publicAudience on a referenced target.
+    const providerV1: ModuleDefinition = {
+      module    : baseUri,
+      published : true,
+      types     : {
+        page  : { dataFormats: ['application/json'], encryptionRequired: true },
+        delta : { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+      },
+      structure: {
+        page: {
+          $keyAgreement   : keyAgreement,
+          $publishable    : true,
+          $publicAudience : ['delta'],
+          delta           : { $keyAgreement: keyAgreement },
+        },
+      },
+    };
+    const providerV2 = structuredClone(providerV1);
+    delete (providerV2.structure.page as ModuleRuleSet).$publicAudience;
+    const attached = definition(extrasUri, ['note'], { page: { $ref: 'base:page', note: {} } }, { base: baseUri });
+    const before = resolveModuleGraph(attached, lookup(providerV1));
+    const after = resolveModuleGraph(attached, lookup(providerV2));
+    expect(() => validateImportedModuleContracts(before, after))
+      .toThrow(DwnErrorCode.ModulesConfigureIncompatibleContractUpdate);
   });
 });

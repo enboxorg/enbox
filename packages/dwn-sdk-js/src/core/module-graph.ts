@@ -2,8 +2,16 @@ import type { ModuleActionRule, ModuleDefinition, ModuleRuleSet, ModuleType } fr
 
 import { DwnConstant } from './dwn-constant.js';
 import { lexicographicalCompare } from '../utils/string.js';
+import { ModuleAction } from '../types/modules-types.js';
 import { validateModuleUrlNormalized } from '../utils/url.js';
 import { DwnError, DwnErrorCode } from './dwn-error.js';
+
+const PUBLIC_AUDIENCE_WRITE_ACTIONS = new Set<string>([
+  ModuleAction.Create,
+  ModuleAction.Update,
+  ModuleAction.CoUpdate,
+  ModuleAction.Squash,
+]);
 
 /** Synchronous access to the caller's already selected configuration snapshot. */
 export type ModuleDefinitionLookup = (moduleUri: string) => ModuleDefinition | undefined;
@@ -109,6 +117,9 @@ class ModuleGraphResolver {
     }
     for (const node of this._nodes.values()) {
       this.resolveActions(node);
+    }
+    for (const node of this._nodes.values()) {
+      this.validatePublicAudience(node);
     }
     const nodesByDeclaredPath = new Map<string, ResolvedModuleNode>();
     for (const node of this._nodes.values()) {
@@ -379,5 +390,125 @@ class ModuleGraphResolver {
     }
     actorKeys.add(actorKey);
     return Object.freeze({ rule, resolvedActor });
+  }
+
+  private validatePublicAudience(node: ResolvedModuleNode): void {
+    const members = node.declaredRuleSet.$publicAudience;
+    if (node.kind !== 'record' || members === undefined) {
+      return;
+    }
+
+    const isNestedInPublicAudience = node.physicalAncestors.some((ancestor, index): boolean => {
+      const nextStep = node.physicalAncestors[index + 1] ?? node;
+      return ancestor.owningModuleUri === nextStep.owningModuleUri &&
+        ancestor.ruleSet.$publicAudience?.includes(nextStep.typeName) === true;
+    });
+    if (isNestedInPublicAudience) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublicAudienceNested,
+        `'$publicAudience' at '${node.declaringModulePath}' in '${node.declaringModuleUri}' cannot be nested inside another '$publicAudience' member.`
+      );
+    }
+
+    if (
+      node.ruleSet.$publishable !== true ||
+      node.ruleSet.$role === true ||
+      node.ruleSet.$immutable === true ||
+      node.recordType.encryptionRequired !== true
+    ) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublicAudienceRootNotEligible,
+        `'$publicAudience' at '${node.declaringModulePath}' in '${node.declaringModuleUri}' ` +
+        'requires a mutable, encrypted, non-role path with $publishable: true.'
+      );
+    }
+
+    const rootReadRoleKeys = new Set<string>();
+    for (const action of node.actions) {
+      if (action.rule.can.some((allowed): boolean => PUBLIC_AUDIENCE_WRITE_ACTIONS.has(allowed))) {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigureInvalidPublicAudienceRootWriteAction,
+          `'$publicAudience' root '${node.declaringModulePath}' must not grant write actions to collaborators.`
+        );
+      }
+      if (action.resolvedRole !== undefined && action.rule.can.includes(ModuleAction.Read)) {
+        rootReadRoleKeys.add(JSON.stringify([action.resolvedRole.owningModuleUri, action.resolvedRole.owningModulePath]));
+      }
+    }
+
+    if (members.length === 0) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberName,
+        `'$publicAudience' at '${node.declaringModulePath}' must list at least one direct child name.`
+      );
+    }
+
+    const seenMembers = new Set<string>();
+    for (const memberName of members) {
+      this.validatePublicAudienceMember(node, memberName, seenMembers, rootReadRoleKeys);
+    }
+  }
+
+  private validatePublicAudienceMember(
+    rootNode: ResolvedModuleNode,
+    memberName: string,
+    seenMembers: Set<string>,
+    rootReadRoleKeys: Set<string>,
+  ): void {
+    if (memberName.length === 0 || memberName.startsWith('$') || memberName.includes('/') || seenMembers.has(memberName)) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberName,
+        `invalid or duplicate '$publicAudience' member name '${memberName}' at '${rootNode.declaringModulePath}'.`
+      );
+    }
+    seenMembers.add(memberName);
+
+    const childPath = `${rootNode.owningModulePath}/${memberName}`;
+    const childNode = this._nodes.get(JSON.stringify([rootNode.owningModuleUri, childPath]));
+    if (childNode === undefined) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberNotFound,
+        `'$publicAudience' member '${memberName}' does not exist as a direct child of '${rootNode.owningModulePath}'.`
+      );
+    }
+    if (childNode.ruleSet.$role === true) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberRole,
+        `'$publicAudience' member '${childPath}' cannot be a '$role' node.`
+      );
+    }
+    if (childNode.recordType.encryptionRequired !== true) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberNotEncrypted,
+        `'$publicAudience' member '${childPath}' must require encryption (encryptionRequired: true).`
+      );
+    }
+    if (childNode.declaredRuleSet.$publicAudience !== undefined) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublicAudienceNested,
+        `'$publicAudience' member '${childPath}' cannot declare a nested '$publicAudience'.`
+      );
+    }
+    if (childNode.ruleSet.$publishable === true) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberPublishable,
+        `'$publicAudience' member '${childPath}' cannot declare '$publishable: true'.`
+      );
+    }
+
+    for (const childAction of childNode.actions) {
+      const grantsWrite = childAction.rule.can.some((allowed): boolean => PUBLIC_AUDIENCE_WRITE_ACTIONS.has(allowed));
+      if (childAction.resolvedRole === undefined || !grantsWrite) {
+        continue;
+      }
+      const roleKey = JSON.stringify([childAction.resolvedRole.owningModuleUri, childAction.resolvedRole.owningModulePath]);
+      if (!rootReadRoleKeys.has(roleKey)) {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberWriterMissingRootRead,
+          `role '${childAction.rule.role}' can write '$publicAudience' member '${childPath}' ` +
+          `but lacks 'read' access on '${rootNode.declaringModulePath}'.`
+        );
+      }
+    }
   }
 }

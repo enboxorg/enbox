@@ -87,7 +87,7 @@ export class RecordsWriteHandler implements MethodHandler {
     // authentication & authorization
     try {
       await authenticate(message.authorization, this.deps.didResolver, message.attestation);
-      await this.authorizeRecordsWrite(tenant, recordsWrite);
+      await this.authorizeRecordsWrite(tenant, recordsWrite, moduleRuleSet);
     } catch (e) {
       return messageReplyFromError(e, 401);
     }
@@ -613,8 +613,9 @@ export class RecordsWriteHandler implements MethodHandler {
 
   /**
    * Enforces that metadata-only updates to an encrypted record (where ciphertext is unchanged)
-   * keep `algorithm`, `initializationVector`, and `keyEncryption` deeply equal to the newest
-   * existing write. Only `disclosedCek` may be added (on publish) or stripped (on withdraw).
+   * keep `algorithm`, `initializationVector`, `keyEncryption`, and `publicAudience` deeply equal
+   * to the newest existing write. Only `disclosedCek` (and `disclosedAudienceKey` together with
+   * it on a `$publicAudience` root) may be added on publish or stripped on withdraw.
    */
   private verifyEncryptedMetadataUpdateInvariant(
     message: RecordsWriteMessage,
@@ -632,13 +633,21 @@ export class RecordsWriteHandler implements MethodHandler {
       return;
     }
 
-    const { disclosedCek: incomingDisclosedCek, ...incomingBaseEncryption } = message.encryption;
-    const { disclosedCek: existingDisclosedCek, ...existingBaseEncryption } = newestExistingWrite.encryption;
+    const {
+      disclosedCek: incomingDisclosedCek,
+      disclosedAudienceKey: incomingDisclosedAudienceKey,
+      ...incomingBaseEncryption
+    } = message.encryption;
+    const {
+      disclosedCek: existingDisclosedCek,
+      disclosedAudienceKey: existingDisclosedAudienceKey,
+      ...existingBaseEncryption
+    } = newestExistingWrite.encryption;
 
     if (canonicalJsonStringify(incomingBaseEncryption) !== canonicalJsonStringify(existingBaseEncryption)) {
       throw new DwnError(
         DwnErrorCode.RecordsWriteEncryptionMetadataMutationNotAllowed,
-        'metadata-only updates to an encrypted record must not alter encryption algorithm, initializationVector, or keyEncryption.'
+        'metadata-only updates to an encrypted record must not alter encryption algorithm, initializationVector, keyEncryption, or publicAudience.'
       );
     }
 
@@ -650,6 +659,17 @@ export class RecordsWriteHandler implements MethodHandler {
       throw new DwnError(
         DwnErrorCode.RecordsWriteEncryptionMetadataMutationNotAllowed,
         'metadata-only updates to a published encrypted record must not alter encryption.disclosedCek.'
+      );
+    }
+
+    if (
+      incomingDisclosedAudienceKey !== undefined &&
+      existingDisclosedAudienceKey !== undefined &&
+      incomingDisclosedAudienceKey !== existingDisclosedAudienceKey
+    ) {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteEncryptionMetadataMutationNotAllowed,
+        'metadata-only updates to a published encrypted record must not alter encryption.disclosedAudienceKey.'
       );
     }
   }
@@ -1006,7 +1026,11 @@ export class RecordsWriteHandler implements MethodHandler {
     }
   }
 
-  private async authorizeRecordsWrite(tenant: string, recordsWrite: RecordsWrite): Promise<void> {
+  private async authorizeRecordsWrite(
+    tenant: string,
+    recordsWrite: RecordsWrite,
+    moduleRuleSet: ModuleRuleSet,
+  ): Promise<void> {
     // if owner signature is given (`owner` is not `undefined`), it must be the same as the tenant DID
     if (recordsWrite.owner !== undefined && recordsWrite.owner !== tenant) {
       throw new DwnError(
@@ -1026,6 +1050,18 @@ export class RecordsWriteHandler implements MethodHandler {
 
     if (recordsWrite.isSignedByOwnerDelegate) {
       await recordsWrite.authorizeOwnerDelegate(this.deps.validationStateReader);
+    }
+
+    if (moduleRuleSet.$publicAudience !== undefined && moduleRuleSet.$publicAudience.length > 0) {
+      if (recordsWrite.author !== tenant) {
+        throw new DwnError(
+          DwnErrorCode.ModuleAuthorizationPublicAudienceRootAuthorNotTenant,
+          `writes to '$publicAudience' root '${recordsWrite.message.descriptor.modulePath}' must be authored by tenant '${tenant}'.`
+        );
+      }
+
+      // Direct tenant or verified tenant author-delegate (`authorizeAuthorDelegate` ran above).
+      return;
     }
 
     if (recordsWrite.owner !== undefined) {

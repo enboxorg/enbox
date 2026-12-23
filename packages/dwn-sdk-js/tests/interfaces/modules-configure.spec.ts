@@ -14,6 +14,8 @@ import {
   DwnInterfaceName,
   DwnMethodName,
   enforcedModuleDefinitionsEqual,
+  getPublicAudienceMembers,
+  getPublicAudienceRootForChild,
   Message,
   Modules,
 } from '../../src/index.js';
@@ -1535,6 +1537,199 @@ describe('ModulesConfigure', () => {
           expect(authoredModuleDefinitionsEqual(withTopMeta, encryptedWithMeta, { includeMetadata: true })).toBe(true);
           expect(authoredModuleDefinitionsEqual(plainV1, withTopMeta, { includeMetadata: true })).toBe(false);
           expect(authoredModuleDefinitionsEqual(withTopMeta, withDifferentTopMeta, { includeMetadata: true })).toBe(false);
+        });
+      });
+
+      describe('$publicAudience validation and helpers', () => {
+        function validNotesdDefinition(): ModuleDefinition {
+          return {
+            module    : 'https://example.com/modules/notesd/v1',
+            published : true,
+            types     : {
+              notebook   : { dataFormats: ['application/json'], encryptionRequired: true },
+              admin      : { dataFormats: ['application/json'] },
+              editor     : { dataFormats: ['application/json'] },
+              viewer     : { dataFormats: ['application/json'] },
+              page       : { dataFormats: ['application/json'], encryptionRequired: true },
+              delta      : { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+              attachment : { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+            },
+            structure: {
+              notebook: {
+                $actions: [
+                  { role: 'notebook/admin', can: ['read'] },
+                  { role: 'notebook/editor', can: ['read'] },
+                  { role: 'notebook/viewer', can: ['read'] },
+                ],
+                admin  : { $role: true },
+                editor : { $role: true },
+                viewer : { $role: true },
+                page   : {
+                  $publishable    : true,
+                  $publicAudience : ['delta', 'attachment'],
+                  $actions        : [
+                    { role: 'notebook/admin', can: ['read'] },
+                    { role: 'notebook/editor', can: ['read'] },
+                    { role: 'notebook/viewer', can: ['read'] },
+                  ],
+                  delta: {
+                    $immutable : true,
+                    $squash    : true,
+                    $actions   : [
+                      { role: 'notebook/admin', can: ['create', 'read', 'squash', 'co-delete'] },
+                      { role: 'notebook/editor', can: ['create', 'read'] },
+                      { role: 'notebook/viewer', can: ['read'] },
+                    ],
+                  },
+                  attachment: {
+                    $immutable : true,
+                    $actions   : [
+                      { role: 'notebook/admin', can: ['create', 'read', 'co-delete'] },
+                      { role: 'notebook/editor', can: ['create', 'read'] },
+                      { role: 'notebook/viewer', can: ['read'] },
+                    ],
+                  },
+                },
+              },
+            },
+          };
+        }
+
+        it('should accept Notesd notebook/page shape, resolve lookup helpers, and compare sorted member sets', async () => {
+          const alice = await TestDataGenerator.generatePersona();
+          const keyDeriver = TestDataGenerator.createModulePathKeyDeriver(alice.keyId, alice.encryptionKeyPair.privateJwk);
+          const def = validNotesdDefinition();
+          const encrypted = await Modules.deriveAndInjectPublicEncryptionKeys(def, keyDeriver);
+
+          await expect(ModulesConfigure.create({ definition: encrypted, signer: Jws.createSigner(alice) })).resolves.toBeDefined();
+
+          expect(getPublicAudienceMembers(def, 'notebook/page')).toEqual(['delta', 'attachment']);
+          expect(getPublicAudienceMembers(def, 'notebook')).toBeUndefined();
+          expect(getPublicAudienceRootForChild(def, 'notebook/page/delta')?.rootPath).toBe('notebook/page');
+          expect(getPublicAudienceRootForChild(def, 'notebook/page/attachment')?.childName).toBe('attachment');
+          expect(getPublicAudienceRootForChild(def, 'notebook/page')).toBeUndefined();
+          expect(getPublicAudienceRootForChild(def, 'notebook')).toBeUndefined();
+
+          const reordered = structuredClone(def);
+          (reordered.structure.notebook.page as ModuleRuleSet).$publicAudience = ['attachment', 'delta'];
+          const encryptedReordered = await Modules.deriveAndInjectPublicEncryptionKeys(reordered, keyDeriver);
+          expect(authoredModuleDefinitionsEqual(def, reordered)).toBe(true);
+          expect(enforcedModuleDefinitionsEqual(encrypted, encryptedReordered)).toBe(true);
+
+          const changedMembers = structuredClone(def);
+          (changedMembers.structure.notebook.page as ModuleRuleSet).$publicAudience = ['delta'];
+          expect(authoredModuleDefinitionsEqual(def, changedMembers)).toBe(false);
+        });
+
+        it('should reject invalid $publicAudience roots, members, nesting, root write actions, and writers without root read', () => {
+          // 1. Non-$publishable root.
+          const noPublishable = validNotesdDefinition();
+          delete (noPublishable.structure.notebook.page as ModuleRuleSet).$publishable;
+          expect(() => ModulesConfigure.validateModuleDefinition(noPublishable, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceRootNotEligible);
+
+          // 2. Empty, duplicate, $-prefixed, and /-containing member names fail schema validation.
+          for (const badMembers of [[], ['delta', 'delta'], ['$delta'], ['delta/sub']]) {
+            const bad = validNotesdDefinition();
+            (bad.structure.notebook.page as ModuleRuleSet).$publicAudience = badMembers;
+            expect(() => ModulesConfigure.validateModuleDefinition(bad, { requireKeyAgreement: false }))
+              .toThrow(DwnErrorCode.SchemaValidatorFailure);
+          }
+
+          // 3. Missing direct child.
+          const missingChild = validNotesdDefinition();
+          (missingChild.structure.notebook.page as ModuleRuleSet).$publicAudience = ['missing'];
+          expect(() => ModulesConfigure.validateModuleDefinition(missingChild, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberNotFound);
+
+          // 4. Plaintext member.
+          const plaintextMember = validNotesdDefinition();
+          plaintextMember.types.delta.encryptionRequired = false;
+          expect(() => ModulesConfigure.validateModuleDefinition(plaintextMember, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberNotEncrypted);
+
+          // 5. Role member.
+          const roleMember = validNotesdDefinition();
+          (roleMember.structure.notebook.page as ModuleRuleSet).$publicAudience = ['memberRole'];
+          (roleMember.structure.notebook.page as ModuleRuleSet).memberRole = { $role: true };
+          roleMember.types.memberRole = { dataFormats: ['application/json'], encryptionRequired: true };
+          expect(() => ModulesConfigure.validateModuleDefinition(roleMember, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberRole);
+
+          // 6. Member declaring $publishable: true.
+          const publishableMember = validNotesdDefinition();
+          const deltaRule = (publishableMember.structure.notebook.page as ModuleRuleSet).delta as ModuleRuleSet;
+          delete deltaRule.$immutable;
+          deltaRule.$publishable = true;
+          expect(() => ModulesConfigure.validateModuleDefinition(publishableMember, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberPublishable);
+
+          // 7. Nested $publicAudience on direct child or grandchild.
+          const nestedDirect = validNotesdDefinition();
+          const nestedDelta = (nestedDirect.structure.notebook.page as ModuleRuleSet).delta as ModuleRuleSet;
+          delete nestedDelta.$immutable;
+          nestedDelta.$publishable = true;
+          nestedDelta.$publicAudience = ['leaf'];
+          nestedDelta.leaf = {};
+          nestedDirect.types.leaf = { dataFormats: ['text/plain'], encryptionRequired: true };
+          expect(() => ModulesConfigure.validateModuleDefinition(nestedDirect, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceNested);
+
+          const nestedGrandchild = validNotesdDefinition();
+          const gcDelta = (nestedGrandchild.structure.notebook.page as ModuleRuleSet).delta as ModuleRuleSet;
+          gcDelta.sub = { $publishable: true, $publicAudience: ['leaf'], leaf: {} };
+          nestedGrandchild.types.sub = { dataFormats: ['application/json'], encryptionRequired: true };
+          nestedGrandchild.types.leaf = { dataFormats: ['text/plain'], encryptionRequired: true };
+          expect(() => ModulesConfigure.validateModuleDefinition(nestedGrandchild, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceNested);
+
+          // 8. Collaborator write action on root ($publicAudience root is tenant/delegate-managed).
+          for (const writeAction of [ModuleAction.Create, ModuleAction.Update, ModuleAction.CoUpdate, ModuleAction.Squash]) {
+            const rootWrite = validNotesdDefinition();
+            (rootWrite.structure.notebook.page as ModuleRuleSet).$actions = [
+              { role: 'notebook/admin', can: writeAction === ModuleAction.Update ? ['create', 'update', 'read'] : [writeAction, 'read'] },
+              { role: 'notebook/editor', can: ['read'] },
+            ];
+            expect(() => ModulesConfigure.validateModuleDefinition(rootWrite, { requireKeyAgreement: false }))
+              .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceRootWriteAction);
+          }
+
+          // 9. Role-based child writer missing read access on root.
+          const writerWithoutRootRead = validNotesdDefinition();
+          (writerWithoutRootRead.structure.notebook.page as ModuleRuleSet).$actions = [
+            { role: 'notebook/admin', can: ['read'] },
+            { role: 'notebook/viewer', can: ['read'] },
+          ];
+          expect(() => ModulesConfigure.validateModuleDefinition(writerWithoutRootRead, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberWriterMissingRootRead);
+
+          // 10. $publicAudience on a $ref node is rejected, as is a listed child that is a $ref or undeclared type.
+          const onRefNode: ModuleDefinition = {
+            module    : 'https://example.com/modules/ref-pub-audience',
+            published : true,
+            uses      : { base: 'https://example.com/modules/base' },
+            types     : { delta: { dataFormats: ['application/octet-stream'], encryptionRequired: true } },
+            structure : {
+              page: {
+                $ref            : 'base:notebook/page',
+                $publicAudience : ['delta'],
+                delta           : {},
+              },
+            },
+          };
+          expect(() => ModulesConfigure.validateModuleDefinition(onRefNode, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidRefNodeHasDirectives);
+
+          const refMember = validNotesdDefinition();
+          refMember.uses = { ext: 'https://example.com/modules/ext' };
+          (refMember.structure.notebook.page as ModuleRuleSet).delta = { $ref: 'ext:delta', leaf: {} };
+          expect(() => ModulesConfigure.validateModuleDefinition(refMember, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudienceMemberRef);
+
+          const undeclaredTypeMember = validNotesdDefinition();
+          delete undeclaredTypeMember.types.delta;
+          expect(() => ModulesConfigure.validateModuleDefinition(undeclaredTypeMember, { requireKeyAgreement: false }))
+            .toThrow(DwnErrorCode.ModulesConfigureInvalidRuleSetRecordType);
         });
       });
     });

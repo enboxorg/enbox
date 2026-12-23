@@ -97,6 +97,8 @@ export type RecordsWriteOptions = {
 export type {
   EncryptionInput,
   ModulePathKeyEncryptionInput,
+  PublicAudienceBundle,
+  PublicAudienceKeyEncryptionInput,
   SourceRoleAudienceKeyEncryptionInput,
   X25519KeyEncryptionInput,
 } from '../utils/encryption.js';
@@ -468,7 +470,11 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
       if (published === true) {
         encryption = sourceMessage.encryption;
       } else {
-        const { disclosedCek: _disclosedCek, ...privateEncryption } = sourceMessage.encryption;
+        const {
+          disclosedCek: _disclosedCek,
+          disclosedAudienceKey: _disclosedAudienceKey,
+          ...privateEncryption
+        } = sourceMessage.encryption;
         encryption = privateEncryption;
       }
     }
@@ -689,6 +695,9 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
 
     await this.validateEncryptionCidIntegrity(signaturePayload);
     this.validateEncryptedPublicationIntegrity();
+    if (this.message.encryption !== undefined) {
+      await Encryption.validateEncryptionIntegrity(this.message.encryption);
+    }
 
     validateModuleUrlNormalized(this.message.descriptor.module);
     if (this.message.descriptor.schema !== undefined) {
@@ -769,16 +778,23 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
   }
 
   /**
-   * Enforces the atomic invariant on encrypted records:
-   * `descriptor.published === true` if and only if `encryption.disclosedCek !== undefined`.
+   * Enforces the atomic publication invariant on encrypted records:
+   * - `descriptor.published === true` if and only if `encryption.disclosedCek !== undefined`.
+   * - When `encryption.publicAudience !== undefined`, `descriptor.published === true` if and only
+   *   if BOTH `encryption.disclosedCek` and `encryption.disclosedAudienceKey` are present.
+   * - When `encryption.publicAudience === undefined`, `encryption.disclosedAudienceKey` is never allowed.
    */
   private validateEncryptedPublicationIntegrity(): void {
-    if (this.message.encryption === undefined) {
+    const encryption = this.message.encryption;
+    if (encryption === undefined) {
       return;
     }
 
     const isPublished = this.message.descriptor.published === true;
-    const hasDisclosedCek = this.message.encryption.disclosedCek !== undefined;
+    const hasDisclosedCek = encryption.disclosedCek !== undefined;
+    const hasPublicAudience = encryption.publicAudience !== undefined;
+    const hasDisclosedAudienceKey = encryption.disclosedAudienceKey !== undefined;
+
     if (isPublished && !hasDisclosedCek) {
       throw new DwnError(
         DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekMissing,
@@ -790,6 +806,20 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
       throw new DwnError(
         DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekNotAllowed,
         'encryption.disclosedCek is only allowed when descriptor.published is true.'
+      );
+    }
+
+    if (hasPublicAudience && isPublished && !hasDisclosedAudienceKey) {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyMissing,
+        'published RecordsWrite with encryption.publicAudience must include encryption.disclosedAudienceKey.'
+      );
+    }
+
+    if (!isPublished && hasDisclosedAudienceKey) {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyNotAllowed,
+        'encryption.disclosedAudienceKey is only allowed when descriptor.published is true.'
       );
     }
   }

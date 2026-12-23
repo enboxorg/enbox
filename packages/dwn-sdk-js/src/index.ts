@@ -60,12 +60,27 @@ export { Encoder } from './utils/encoder.js';
 export { assertValidSubtreeFilters, FilterUtility, isSubtreeFilter } from './utils/filter.js';
 export { MessagesSubscribe } from './interfaces/messages-subscribe.js';
 export type { MessagesSubscribeOptions } from './interfaces/messages-subscribe.js';
-export { Encryption, ContentEncryptionAlgorithm, KeyAgreementAlgorithm, ROLE_AUDIENCE_DERIVATION_SCHEME, SEAL_DERIVATION_SCHEME } from './utils/encryption.js';
+export {
+  ContentEncryptionAlgorithm,
+  Encryption,
+  KeyAgreementAlgorithm,
+  PUBLIC_AUDIENCE_DERIVATION_SCHEME,
+  PUBLIC_AUDIENCE_SEAL_DERIVATION_SCHEME,
+  ROLE_AUDIENCE_DERIVATION_SCHEME,
+  SEAL_DERIVATION_SCHEME,
+} from './utils/encryption.js';
 export type {
   DwnEncryption,
   KeyUnwrapPayload,
   ModulePathKeyEncryption,
   ModulePathKeyEncryptionInput,
+  PublicAudienceBundle,
+  PublicAudienceKeyEncryption,
+  PublicAudienceKeyEncryptionInput,
+  PublicAudienceSealKeyWrap,
+  PublicAudienceSealKeyWrapInput,
+  PublicAudienceSealUnwrapInput,
+  PublicAudienceSealWrapInput,
   SealKeyWrap,
   SealKeyWrapInput,
   SealUnwrapInput,
@@ -105,6 +120,8 @@ export {
   Modules,
   authoredModuleDefinitionsEqual,
   enforcedModuleDefinitionsEqual,
+  getPublicAudienceMembers,
+  getPublicAudienceRootForChild,
   getRecordsWriteRoleIdentity,
   getRoleAudienceContextId,
   getRoleContextPrefix,
@@ -115,7 +132,7 @@ export {
   parseCrossModuleRef,
   walkModuleRuleSets,
 } from './utils/modules.js';
-export type { CrossModuleRef, RoleRecordIdentity } from './utils/modules.js';
+export type { CrossModuleRef, PublicAudienceRootInfo, RoleRecordIdentity } from './utils/modules.js';
 export { resolveModuleContextRoles, resolveModuleContextRoot, resolveModuleRoleScope } from './utils/module-role-scope.js';
 export type { ModuleContextRoot, ResolvedModuleRoleScope } from './utils/module-role-scope.js';
 export { lexicographicalCompare } from './utils/string.js';

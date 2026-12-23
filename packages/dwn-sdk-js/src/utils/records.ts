@@ -1,10 +1,12 @@
 import type { DerivedPrivateJwk } from './hd-key.js';
+import type { Jwk } from '@enbox/crypto';
 import type { KeyDecrypter } from '../types/encryption-types.js';
 import type { ModulesConfigureMessage } from '../types/modules-types.js';
-import type { X25519KeyEncryption } from './encryption.js';
 import type { Filter, KeyValues, StartsWithFilter } from '../types/query-types.js';
 import type { GenericMessage, GenericSignaturePayload, MessageSort } from '../types/message-types.js';
 import type { MessagesQueryMessage, MessagesSubscribeMessage } from '../types/messages-types.js';
+import type { PrivateKeyJwk, PublicKeyJwk } from '../types/jose-types.js';
+import type { PublicAudienceKeyEncryption, X25519KeyEncryption } from './encryption.js';
 import type { RecordsCountMessage, RecordsDeleteMessage, RecordsFilter, RecordsQueryMessage, RecordsReadMessage, RecordsSubscribeMessage, RecordsWriteDescriptor, RecordsWriteMessage, RecordsWriteTags, RecordsWriteTagsFilter } from '../types/records-types.js';
 
 import { Cid } from './cid.js';
@@ -21,7 +23,7 @@ import { SortDirection } from '../types/query-types.js';
 import { X25519 } from '@enbox/crypto';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
-import { Encryption, ROLE_AUDIENCE_DERIVATION_SCHEME } from './encryption.js';
+import { Encryption, PUBLIC_AUDIENCE_DERIVATION_SCHEME, ROLE_AUDIENCE_DERIVATION_SCHEME } from './encryption.js';
 import { ENCRYPTION_CONTROL_PATHS, isEncryptionControlPath } from '../core/constants.js';
 import { HdKey, KeyDerivationScheme } from './hd-key.js';
 import { normalizeModuleUrl, normalizeSchemaUrl } from './url.js';
@@ -89,6 +91,26 @@ export class Records {
   }
 
   /**
+   * Returns the decoded 32-byte disclosed public-audience private key when the record is
+   * published and carries both `encryption.publicAudience` and `encryption.disclosedAudienceKey`;
+   * returns `undefined` otherwise.
+   *
+   * @throws {DwnError} with `DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyInvalid`
+   *                    if `disclosedAudienceKey` is malformed or does not decode to 32 bytes.
+   */
+  public static getDisclosedAudienceKeyBytes(recordsWrite: RecordsWriteMessage): Uint8Array | undefined {
+    if (
+      recordsWrite.descriptor.published !== true ||
+      recordsWrite.encryption?.publicAudience === undefined ||
+      recordsWrite.encryption.disclosedAudienceKey === undefined
+    ) {
+      return undefined;
+    }
+
+    return Encryption.decodeDisclosedAudienceKey(recordsWrite.encryption.disclosedAudienceKey);
+  }
+
+  /**
    * Decrypts a published encrypted record using its `encryption.disclosedCek`.
    * Buffers and verifies `dataCid` and `dataSize` before releasing plaintext.
    */
@@ -105,6 +127,77 @@ export class Records {
     }
 
     return Records.decryptWithCek(recordsWrite, cek, cipherStream);
+  }
+
+  /**
+   * Decrypts an encrypted `$publicAudience` member record using the verified parent page's
+   * disclosed audience private key (32 raw bytes or an OKP X25519 private JWK).
+   * Buffers and verifies `dataCid` and `dataSize` before releasing plaintext.
+   */
+  public static async decryptWithPublicAudience(
+    recordsWrite: RecordsWriteMessage,
+    cipherStream: ReadableStream<Uint8Array>,
+    audiencePrivateKey: Uint8Array | PrivateKeyJwk,
+  ): Promise<ReadableStream<Uint8Array>> {
+    const { encryption } = recordsWrite;
+    if (encryption === undefined) {
+      throw new DwnError(
+        DwnErrorCode.RecordsDecryptNoMatchingKeyEncryptedFound,
+        'Message does not have an encryption property.'
+      );
+    }
+
+    const { keyId, privateKeyJwk } = await Records.resolvePublicAudiencePrivateKey(audiencePrivateKey);
+    const parentContextId = Records.getParentContextFromOfContextId(recordsWrite.contextId);
+    const modulePath = recordsWrite.descriptor.modulePath;
+    const lastSlash = modulePath.lastIndexOf('/');
+    const parentModulePath = lastSlash === -1 ? undefined : modulePath.slice(0, lastSlash);
+
+    const matchingEntry = encryption.keyEncryption.find((entry): entry is PublicAudienceKeyEncryption =>
+      entry.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME &&
+      entry.keyId === keyId &&
+      entry.module === recordsWrite.descriptor.module &&
+      entry.rootPath === parentModulePath &&
+      entry.rootContextId === parentContextId
+    );
+    if (matchingEntry === undefined) {
+      throw new DwnError(
+        DwnErrorCode.RecordsDecryptNoMatchingKeyEncryptedFound,
+        `Unable to find a matching publicAudience keyEncryption entry for keyId '${keyId}'.`
+      );
+    }
+
+    const ciphertext = await Records.readAndVerifyEncryptedData(recordsWrite, cipherStream);
+    const cek = await Encryption.unwrapKey(privateKeyJwk, matchingEntry);
+    return Records.decryptWithCek(recordsWrite, cek, ciphertext);
+  }
+
+  private static async resolvePublicAudiencePrivateKey(
+    audiencePrivateKey: Uint8Array | PrivateKeyJwk,
+  ): Promise<{ keyId: string; privateKeyJwk: Jwk }> {
+    if (audiencePrivateKey instanceof Uint8Array) {
+      if (audiencePrivateKey.byteLength !== 32) {
+        throw new DwnError(
+          DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyInvalid,
+          'Public audience private key must be 32 bytes.'
+        );
+      }
+      const privateKeyJwk = await X25519.bytesToPrivateKey({ privateKeyBytes: audiencePrivateKey });
+      const keyId = await Encryption.getKeyId(privateKeyJwk as PublicKeyJwk);
+      return { keyId, privateKeyJwk };
+    }
+
+    if (audiencePrivateKey.kty !== 'OKP' || audiencePrivateKey.crv !== 'X25519' || typeof audiencePrivateKey.d !== 'string') {
+      throw new DwnError(
+        DwnErrorCode.RecordsDerivePrivateKeyUnSupportedCurve,
+        'Public audience private key JWK must be an OKP X25519 private key.'
+      );
+    }
+
+    Encryption.decodeDisclosedAudienceKey(audiencePrivateKey.d);
+    const publicKeyJwk = await X25519.computePublicKey({ key: audiencePrivateKey }) as PublicKeyJwk;
+    const keyId = await Encryption.getKeyId(publicKeyJwk);
+    return { keyId, privateKeyJwk: audiencePrivateKey };
   }
 
   /**

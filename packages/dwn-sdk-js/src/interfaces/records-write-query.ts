@@ -3,6 +3,7 @@ import type { MessageStore } from '../types/message-store.js';
 import type { RecordsWrite } from './records-write.js';
 import type { InternalRecordsWriteMessage, RecordsWriteMessage } from '../types/records-types.js';
 
+import { canonicalJsonStringify } from '@enbox/common';
 import { Jws } from '../utils/jws.js';
 import { Message } from '../core/message.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
@@ -60,6 +61,18 @@ export function verifyEqualityOfImmutableProperties(
         );
       }
     }
+  }
+
+  const existingPublicAudience = existingWriteMessage.encryption?.publicAudience;
+  const incomingPublicAudience = newMessage.encryption?.publicAudience;
+  if (
+    (existingPublicAudience !== undefined || incomingPublicAudience !== undefined) &&
+    canonicalJsonStringify(existingPublicAudience) !== canonicalJsonStringify(incomingPublicAudience)
+  ) {
+    throw new DwnError(
+      DwnErrorCode.RecordsWriteImmutablePropertyChanged,
+      'encryption.publicAudience is an immutable property and cannot be changed.'
+    );
   }
 
   return true;
