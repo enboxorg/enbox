@@ -12,6 +12,7 @@ import type {
   KeyDecrypterDerivationScheme,
   ModuleDefinition,
   PermissionGrant,
+  PublicAudienceBundle,
   RecordsWriteMessage,
   ResolvedModuleGraph,
   ResolvedRoleReference,
@@ -31,9 +32,11 @@ import type {
 import { logger } from '@enbox/common';
 import {
   assertWrappedGrantKeyEnvelope,
+  authenticate,
   Cid,
   ContentEncryptionAlgorithm,
   DataStream,
+  DwnInterfaceName,
   DwnMethodName,
   PermissionGrant as DwnPermissionGrant,
   Encoder,
@@ -52,8 +55,12 @@ import {
   KeyAgreementAlgorithm,
   KeyDerivationScheme,
   Message,
+  PermissionConditionPublication,
   PermissionScopeMatcher,
+  PermissionsModule,
+  PUBLIC_AUDIENCE_SEAL_DERIVATION_SCHEME,
   Records,
+  RecordsWrite,
   ROLE_AUDIENCE_DERIVATION_SCHEME,
   SEAL_DERIVATION_SCHEME,
   Time,
@@ -407,12 +414,8 @@ export async function encryptAndComputeCid(
   iv: Uint8Array,
   algorithm: ContentEncryptionAlgorithm = ContentEncryptionAlgorithm.A256CTR,
 ): Promise<{ encryptedBytes: Uint8Array; dataCid: string; dataSize: number }> {
-  const ciphertextStream = await Encryption.encryptStream(
-    algorithm, dek, iv, DataStream.fromBytes(plaintextBytes),
-  );
-  const encryptedBytes = await DataStream.toBytes(ciphertextStream as ReadableStream<Uint8Array>);
-  const cidStream = DataStream.fromBytes(encryptedBytes);
-  const dataCid = await Cid.computeDagPbCidFromStream(cidStream);
+  const encryptedBytes = await Encryption.encrypt(algorithm, dek, iv, plaintextBytes);
+  const dataCid = await Cid.computeDagPbCidFromBytes(encryptedBytes);
   return { encryptedBytes, dataCid, dataSize: encryptedBytes.length };
 }
 
@@ -1206,6 +1209,192 @@ async function unwrapAudienceSeal(params: {
   });
 }
 
+/** Generates a per-root X25519 audience keypair and seals its private key to the tenant's root-path key. */
+export async function createPublicAudienceBundle(params: {
+  module: string;
+  rootPath: string;
+  rootContextId: string;
+  sealingPublicKey: PublicKeyJwk;
+  sealingKeyId?: string;
+}): Promise<{ bundle: PublicAudienceBundle; privateKeyBytes: Uint8Array }> {
+  const privateKeyJwk = await X25519.generateKey() as PrivateKeyJwk;
+  const publicKeyJwk = await X25519.getPublicKey({ key: privateKeyJwk }) as PublicKeyJwk;
+  const privateKeyBytes = await X25519.privateKeyToBytes({ privateKey: privateKeyJwk });
+  const keyId = await Encryption.getKeyId(publicKeyJwk);
+  const sealingKeyId = params.sealingKeyId ?? await Encryption.getKeyId(params.sealingPublicKey);
+  const sealedPrivateKey = await Encryption.wrapPublicAudienceSeal({
+    privateKeyBytes,
+    keyInput: {
+      algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+      audienceKeyId    : keyId,
+      derivationScheme : PUBLIC_AUDIENCE_SEAL_DERIVATION_SCHEME,
+      keyId            : sealingKeyId,
+      module           : params.module,
+      publicKey        : params.sealingPublicKey,
+      rootContextId    : params.rootContextId,
+      rootPath         : params.rootPath,
+    },
+  });
+  return { bundle: { keyId, publicKeyJwk, sealedPrivateKey }, privateKeyBytes };
+}
+
+/** Opens `publicAudience.sealedPrivateKey` using the tenant's root-path KMS key or a covering delegate read `grantKey`. */
+export async function unsealPublicAudiencePrivateKey(params: {
+  agent: EnboxPlatformAgent;
+  authorDid: string;
+  targetDid: string;
+  module: string;
+  rootPath: string;
+  rootContextId: string;
+  publicAudience: PublicAudienceBundle;
+  granteeDid?: string;
+  delegateDecryptionKeyCache?: DelegateDecryptionKeyCache;
+}): Promise<Uint8Array> {
+  if (params.authorDid !== params.targetDid) {
+    throw new Error(
+      `AgentDwnApi: Cannot unseal '$publicAudience' key for tenant '${params.targetDid}' as non-tenant author '${params.authorDid}'.`
+    );
+  }
+  const sealingPrivateKey = await getRecipientModulePathPrivateKey({
+    agent                      : params.agent,
+    delegateDecryptionKeyCache : params.delegateDecryptionKeyCache,
+    derivationPath             : getScopeDerivationPath(params.module, params.rootPath),
+    granteeDid                 : params.granteeDid,
+    module                     : params.module,
+    modulePath                 : params.rootPath,
+    recipientDid               : params.targetDid,
+  });
+  if (sealingPrivateKey === undefined) {
+    throw new Error(
+      `AgentDwnApi: No owner key or covering delegate read grantKey can unseal '$publicAudience' for '${params.module}/${params.rootPath}'.`
+    );
+  }
+  const privateKeyBytes = await Encryption.unwrapPublicAudienceSeal({
+    audienceKeyId       : params.publicAudience.keyId,
+    module              : params.module,
+    recipientPrivateKey : sealingPrivateKey,
+    rootContextId       : params.rootContextId,
+    rootPath            : params.rootPath,
+    seal                : params.publicAudience.sealedPrivateKey,
+  });
+  const derived = await X25519.getPublicKey({
+    key: await X25519.bytesToPrivateKey({ privateKeyBytes }),
+  });
+  if (
+    derived.x !== (params.publicAudience.publicKeyJwk as { x?: string }).x ||
+    await Encryption.getKeyId(derived as PublicKeyJwk) !== params.publicAudience.keyId
+  ) {
+    throw new Error(
+      `AgentDwnApi: Unsealed '$publicAudience' private key does not match publicAudience keyId '${params.publicAudience.keyId}'.`
+    );
+  }
+  return privateKeyBytes;
+}
+
+/** Authenticates a retained or fetched publishable root `RecordsWrite` and returns a cloned `publicAudience` bundle. */
+export async function verifyAuthenticatedPublicAudienceRootRecord(params: {
+  didResolver: EnboxPlatformAgent['did'];
+  tenantDid: string;
+  expectedModule: string;
+  expectedRootPath: string;
+  expectedRecordId: string;
+  expectedContextId: string;
+  message: RecordsWriteMessage;
+}): Promise<PublicAudienceBundle> {
+  const { didResolver, expectedContextId, expectedModule, expectedRecordId, expectedRootPath, message, tenantDid } = params;
+  const parsed = await RecordsWrite.parse(message);
+  await authenticate(parsed.message.authorization, didResolver, parsed.message.attestation);
+
+  if (parsed.author !== tenantDid) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' is authored by '${parsed.author}', expected tenant '${tenantDid}'.`
+    );
+  }
+  if (parsed.message.authorization.authorDelegatedGrant !== undefined) {
+    await verifyEmbeddedAuthorDelegatedGrant({
+      authorDelegatedGrant: parsed.message.authorization.authorDelegatedGrant,
+      expectedRecordId,
+      parsed,
+    });
+  }
+  if (
+    parsed.message.recordId !== expectedRecordId ||
+    parsed.message.contextId !== expectedContextId ||
+    parsed.message.descriptor.module !== expectedModule ||
+    parsed.message.descriptor.modulePath !== expectedRootPath
+  ) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' root '${parsed.message.recordId}' does not match expected ` +
+      `(${expectedModule}, ${expectedRootPath}, ${expectedRecordId}, ${expectedContextId}).`
+    );
+  }
+  if (parsed.message.encryption?.publicAudience === undefined) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' at '${expectedRootPath}' is missing encryption.publicAudience.`
+    );
+  }
+  return structuredClone(parsed.message.encryption.publicAudience);
+}
+
+/** Verifies an embedded `authorDelegatedGrant` is an authentic initial `PermissionsModule` grant covering the root write. */
+async function verifyEmbeddedAuthorDelegatedGrant(params: {
+  authorDelegatedGrant: DataEncodedRecordsWriteMessage;
+  expectedRecordId: string;
+  parsed: RecordsWrite;
+}): Promise<void> {
+  const { authorDelegatedGrant, expectedRecordId, parsed } = params;
+  if (
+    authorDelegatedGrant.descriptor.module !== PermissionsModule.uri ||
+    authorDelegatedGrant.descriptor.modulePath !== PermissionsModule.grantPath ||
+    authorDelegatedGrant.descriptor.parentId !== undefined ||
+    authorDelegatedGrant.descriptor.dataFormat !== 'application/json' ||
+    Message.isSignedByAuthorDelegate(authorDelegatedGrant) ||
+    !await RecordsWrite.isInitialWrite(authorDelegatedGrant)
+  ) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' authorDelegatedGrant is not a valid PermissionsModule grant record.`
+    );
+  }
+
+  const grantBytes = Encoder.base64UrlToBytes(authorDelegatedGrant.encodedData);
+  RecordsWrite.validateDataIntegrity(
+    authorDelegatedGrant.descriptor.dataCid,
+    authorDelegatedGrant.descriptor.dataSize,
+    await Cid.computeDagPbCidFromBytes(grantBytes),
+    grantBytes.byteLength,
+  );
+
+  const grant = DwnPermissionGrant.parse(authorDelegatedGrant);
+  if (
+    grant.scope.interface !== DwnInterfaceName.Records ||
+    grant.scope.method !== DwnMethodName.Write ||
+    !PermissionScopeMatcher.matches(grant.scope, {
+      contextId  : parsed.message.contextId,
+      module     : parsed.message.descriptor.module,
+      modulePath : parsed.message.descriptor.modulePath,
+    })
+  ) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' has an invalid or out-of-scope authorDelegatedGrant.`
+    );
+  }
+
+  const signedTimestamp = parsed.message.descriptor.messageTimestamp;
+  if (signedTimestamp < grant.dateGranted || signedTimestamp >= grant.dateExpires) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' authorDelegatedGrant was not active at '${signedTimestamp}'.`
+    );
+  }
+  if (
+    (grant.conditions?.publication === PermissionConditionPublication.Required && parsed.message.descriptor.published !== true) ||
+    (grant.conditions?.publication === PermissionConditionPublication.Prohibited && parsed.message.descriptor.published === true)
+  ) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' violates its authorDelegatedGrant publication condition.`
+    );
+  }
+}
+
 /**
  * Attempts to resolve a delegate's decryption key from the scope-aware cache: first
  * a covering key already cached, then — if the cache supports writes — freshly
@@ -1435,6 +1624,10 @@ export async function decryptRecordData(
     return dataStream;
   }
 
+  if (Records.getDisclosedAudienceKeyBytes(recordsWrite) !== undefined) {
+    return Records.decryptPublic(recordsWrite, dataStream);
+  }
+
   const failureAccumulator = new AudienceDecryptFailureAccumulator();
   try {
     const keyDecrypter = await resolveKeyDecrypter({
@@ -1518,6 +1711,7 @@ async function resolveRoleAudienceDecrypter(params: {
       audienceDecryptionKeyCache : params.audienceDecryptionKeyCache,
       sourceDid                  : params.sourceDid,
       recipientDid               : params.recipientDid,
+      granteeDid                 : params.granteeDid,
       module                     : entry.module,
       contextId,
       rolePath                   : entry.rolePath,
@@ -1548,6 +1742,7 @@ async function resolveRoleAudienceDecrypter(params: {
       putAudienceKeyInMemoryCache({
         audienceDecryptionKeyCache : params.audienceDecryptionKeyCache,
         entry                      : hydratedKey,
+        granteeDid                 : params.granteeDid,
       });
       return buildAudienceContentDecrypter(hydratedKey);
     }
@@ -1588,6 +1783,7 @@ export async function resolveAudienceDecryptionKey(params: {
     putAudienceKeyInMemoryCache({
       audienceDecryptionKeyCache : params.audienceDecryptionKeyCache,
       entry                      : hydrated,
+      granteeDid                 : params.granteeDid,
     });
     return hydrated;
   }
@@ -2653,6 +2849,7 @@ function getAudienceKeyFromMemoryCache(params: {
   audienceDecryptionKeyCache?: AudienceDecryptionKeyCache;
   sourceDid: string;
   recipientDid: string;
+  granteeDid?: string;
   module: string;
   contextId: string;
   rolePath: string;
@@ -2665,10 +2862,12 @@ function getAudienceKeyFromMemoryCache(params: {
 function putAudienceKeyInMemoryCache(params: {
   audienceDecryptionKeyCache?: AudienceDecryptionKeyCache;
   entry: AudienceDecryptionKeyEntry;
+  granteeDid?: string;
 }): void {
   const cacheKey = getAudienceDecryptionKeyCacheKey({
     ...params.entry,
-    keyId: params.entry.keyMaterial.keyId,
+    granteeDid : params.granteeDid,
+    keyId      : params.entry.keyMaterial.keyId,
   });
   params.audienceDecryptionKeyCache?.set?.(cacheKey, params.entry);
 }
@@ -2676,6 +2875,7 @@ function putAudienceKeyInMemoryCache(params: {
 export function getAudienceDecryptionKeyCacheKey(input: {
   sourceDid: string;
   recipientDid: string;
+  granteeDid?: string;
   module: string;
   contextId: string;
   rolePath: string;
@@ -2684,6 +2884,7 @@ export function getAudienceDecryptionKeyCacheKey(input: {
   return `audience-key~${Encoder.stringToBase64Url(JSON.stringify([
     input.sourceDid,
     input.recipientDid,
+    input.granteeDid ?? '',
     input.module,
     input.contextId,
     input.rolePath,

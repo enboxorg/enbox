@@ -139,6 +139,7 @@ async function verifyRecordsCollectionReply({
 
   for (const entry of entries) {
     await verifyRecordsWriteEntry({
+      anonymous     : message.authorization === undefined,
       didResolver,
       entry,
       filter        : message.descriptor.filter,
@@ -228,6 +229,7 @@ async function verifyRecordsWriteReadEntry({
   };
   const recordsWrite = await verifyRecordsWriteEntry({
     allowMissingInitialWrite : reply.status.code === 410,
+    anonymous                : message.authorization === undefined,
     dateSort                 : message.descriptor.dateSort,
     didResolver,
     entry                    : recordsWriteEntry,
@@ -328,6 +330,7 @@ async function verifyRecordsDeleteReadEntry({
 }
 
 async function verifyRecordsWriteEntry({
+  anonymous = false,
   didResolver,
   entry,
   filter,
@@ -335,6 +338,7 @@ async function verifyRecordsWriteEntry({
   publishedOnly = false,
   allowMissingInitialWrite = false,
 }: {
+  anonymous?: boolean;
   didResolver: DidResolver;
   entry: RecordsQueryReplyEntry;
   filter: RecordsFilter;
@@ -351,6 +355,9 @@ async function verifyRecordsWriteEntry({
   }
   if (publishedOnly && recordsWrite.message.descriptor.published !== true) {
     throw verificationError(`anonymous query returned unpublished RecordsWrite '${entry.recordId}'`);
+  }
+  if (anonymous && recordsWrite.message.encryption !== undefined && Records.getDisclosedAudienceKeyBytes(recordsWrite.message) === undefined) {
+    throw verificationError(`anonymous response returned encrypted RecordsWrite '${entry.recordId}' without a valid disclosedAudienceKey`);
   }
 
   if (entry.encodedData !== undefined) {
