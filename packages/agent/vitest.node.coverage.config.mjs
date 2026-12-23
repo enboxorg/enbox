@@ -15,6 +15,7 @@ export default defineConfig({
     include: [
       'tests/hd-identity-vault.spec.ts',
       'tests/permissions-api.spec.ts',
+      'tests/public-audience-writers.spec.ts',
       'tests/remote-dwn-response.spec.ts',
       'tests/selective-public-encryption.spec.ts',
       'tests/sync-admit-closure.spec.ts',

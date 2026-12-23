@@ -12,6 +12,7 @@ import type {
   KeyDecrypterDerivationScheme,
   ModuleDefinition,
   PermissionGrant,
+  PublicAudienceBundle,
   RecordsWriteMessage,
   ResolvedModuleGraph,
   ResolvedRoleReference,
@@ -31,9 +32,11 @@ import type {
 import { logger } from '@enbox/common';
 import {
   assertWrappedGrantKeyEnvelope,
+  authenticate,
   Cid,
   ContentEncryptionAlgorithm,
   DataStream,
+  DwnInterfaceName,
   DwnMethodName,
   PermissionGrant as DwnPermissionGrant,
   Encoder,
@@ -52,14 +55,17 @@ import {
   KeyAgreementAlgorithm,
   KeyDerivationScheme,
   Message,
+  PermissionConditionPublication,
   PermissionScopeMatcher,
+  PUBLIC_AUDIENCE_SEAL_DERIVATION_SCHEME,
   Records,
+  RecordsWrite,
   ROLE_AUDIENCE_DERIVATION_SCHEME,
   SEAL_DERIVATION_SCHEME,
   Time,
   WRAPPED_GRANT_KEY_FORMAT,
 } from '@enbox/dwn-sdk-js';
-import { Ed25519, X25519 } from '@enbox/crypto';
+import { Ed25519, isX25519PublicJwk, X25519 } from '@enbox/crypto';
 
 import type { RemoteReadOutcome } from './dwn-read-through.js';
 
@@ -1204,6 +1210,229 @@ async function unwrapAudienceSeal(params: {
     rolePath            : params.rolePath,
     seal                : params.seal,
   });
+}
+
+/**
+ * Generates a fresh random X25519 keypair for a `$publicAudience` root record and seals
+ * its 32 private bytes to the tenant's root-path `$keyAgreement` public key.
+ */
+export async function createPublicAudienceBundle(params: {
+  module: string;
+  rootPath: string;
+  rootContextId: string;
+  sealingPublicKey: PublicKeyJwk;
+  sealingKeyId?: string;
+}): Promise<{
+  bundle: PublicAudienceBundle;
+  privateKeyBytes: Uint8Array;
+}> {
+  const privateKeyJwk = await X25519.generateKey() as PrivateKeyJwk;
+  const publicKeyJwk = await X25519.getPublicKey({ key: privateKeyJwk }) as PublicKeyJwk;
+  const privateKeyBytes = await X25519.privateKeyToBytes({ privateKey: privateKeyJwk });
+  const keyId = await Encryption.getKeyId(publicKeyJwk);
+  const sealingKeyId = params.sealingKeyId ?? await Encryption.getKeyId(params.sealingPublicKey);
+  const sealedPrivateKey = await Encryption.wrapPublicAudienceSeal({
+    privateKeyBytes,
+    keyInput: {
+      algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+      audienceKeyId    : keyId,
+      derivationScheme : PUBLIC_AUDIENCE_SEAL_DERIVATION_SCHEME,
+      keyId            : sealingKeyId,
+      module           : params.module,
+      publicKey        : params.sealingPublicKey,
+      rootContextId    : params.rootContextId,
+      rootPath         : params.rootPath,
+    },
+  });
+
+  return {
+    bundle: {
+      keyId,
+      publicKeyJwk,
+      sealedPrivateKey,
+    },
+    privateKeyBytes,
+  };
+}
+
+/**
+ * Verifies that 32 recovered or disclosed X25519 private key bytes derive `publicAudience.publicKeyJwk.x`
+ * and match `publicAudience.keyId`.
+ */
+export async function verifyPublicAudiencePrivateKeyBytes(
+  privateKeyBytes: Uint8Array,
+  publicAudience: PublicAudienceBundle,
+): Promise<void> {
+  if (privateKeyBytes.byteLength !== 32) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' private key must be 32 bytes (got ${privateKeyBytes.byteLength}).`
+    );
+  }
+
+  if (!isX25519PublicJwk(publicAudience.publicKeyJwk)) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' publicKeyJwk must be a canonical OKP X25519 public key.`
+    );
+  }
+
+  await X25519.validatePublicKey({ key: publicAudience.publicKeyJwk });
+  const derivedPublicKey = await X25519.computePublicKey({
+    key: {
+      crv : 'X25519',
+      d   : Encoder.bytesToBase64Url(privateKeyBytes),
+      kty : 'OKP',
+      x   : publicAudience.publicKeyJwk.x,
+    },
+  });
+  const derivedKeyId = await Encryption.getKeyId(derivedPublicKey as PublicKeyJwk);
+  if (derivedPublicKey.x !== publicAudience.publicKeyJwk.x || derivedKeyId !== publicAudience.keyId) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' private key does not match publicKeyJwk or keyId '${publicAudience.keyId}'.`
+    );
+  }
+}
+
+/**
+ * Opens `publicAudience.sealedPrivateKey` using the tenant's root-path KMS key or a covering
+ * delegate read `grantKey`, and verifies the recovered 32 private key bytes against the bundle.
+ */
+export async function unsealPublicAudiencePrivateKey(params: {
+  agent: EnboxPlatformAgent;
+  authorDid: string;
+  targetDid: string;
+  module: string;
+  rootPath: string;
+  rootContextId: string;
+  publicAudience: PublicAudienceBundle;
+  granteeDid?: string;
+  delegateDecryptionKeyCache?: DelegateDecryptionKeyCache;
+}): Promise<Uint8Array> {
+  if (params.authorDid !== params.targetDid) {
+    throw new Error(
+      `AgentDwnApi: Cannot unseal '$publicAudience' key for tenant '${params.targetDid}' ` +
+      `as non-tenant author '${params.authorDid}'.`
+    );
+  }
+
+  const sealingPrivateKey = await getRecipientModulePathPrivateKey({
+    agent                      : params.agent,
+    delegateDecryptionKeyCache : params.delegateDecryptionKeyCache,
+    derivationPath             : getScopeDerivationPath(params.module, params.rootPath),
+    granteeDid                 : params.granteeDid,
+    module                     : params.module,
+    modulePath                 : params.rootPath,
+    recipientDid               : params.targetDid,
+  });
+  if (sealingPrivateKey === undefined) {
+    throw new Error(
+      `AgentDwnApi: No owner key or covering delegate read grantKey can unseal '$publicAudience' ` +
+      `for '${params.module}/${params.rootPath}'.`
+    );
+  }
+
+  const privateKeyBytes = await Encryption.unwrapPublicAudienceSeal({
+    audienceKeyId       : params.publicAudience.keyId,
+    module              : params.module,
+    recipientPrivateKey : sealingPrivateKey,
+    rootContextId       : params.rootContextId,
+    rootPath            : params.rootPath,
+    seal                : params.publicAudience.sealedPrivateKey,
+  });
+
+  await verifyPublicAudiencePrivateKeyBytes(privateKeyBytes, params.publicAudience);
+  return privateKeyBytes;
+}
+
+/**
+ * Authenticates a retained or fetched `$publicAudience` root `RecordsWrite` and verifies tenant
+ * authorship (direct tenant or valid embedded `authorDelegatedGrant`), exact module/path/recordId/contextId,
+ * and a valid `encryption.publicAudience` bundle.
+ */
+export async function verifyAuthenticatedPublicAudienceRootRecord(params: {
+  didResolver: EnboxPlatformAgent['did'];
+  tenantDid: string;
+  expectedModule: string;
+  expectedRootPath: string;
+  expectedRecordId: string;
+  expectedContextId: string;
+  message: RecordsWriteMessage;
+}): Promise<PublicAudienceBundle> {
+  const {
+    didResolver,
+    expectedContextId,
+    expectedModule,
+    expectedRecordId,
+    expectedRootPath,
+    message,
+    tenantDid,
+  } = params;
+
+  const parsed = await RecordsWrite.parse(message);
+  await authenticate(parsed.message.authorization, didResolver, parsed.message.attestation);
+
+  if (parsed.author !== tenantDid) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' is authored by '${parsed.author ?? 'unknown'}', ` +
+      `expected tenant '${tenantDid}'.`
+    );
+  }
+
+  const authorDelegatedGrant = parsed.message.authorization.authorDelegatedGrant;
+  if (authorDelegatedGrant !== undefined) {
+    const grant = DwnPermissionGrant.parse(authorDelegatedGrant);
+    if (
+      grant.grantor !== tenantDid ||
+      grant.grantee !== parsed.signer ||
+      grant.scope.interface !== DwnInterfaceName.Records ||
+      grant.scope.method !== DwnMethodName.Write ||
+      !PermissionScopeMatcher.matches(grant.scope, {
+        contextId  : parsed.message.contextId,
+        module     : parsed.message.descriptor.module,
+        modulePath : parsed.message.descriptor.modulePath,
+      })
+    ) {
+      throw new Error(
+        `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' has an invalid or out-of-scope authorDelegatedGrant.`
+      );
+    }
+
+    const signedTimestamp = parsed.message.descriptor.messageTimestamp;
+    if (signedTimestamp < grant.dateGranted || signedTimestamp >= grant.dateExpires) {
+      throw new Error(
+        `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' authorDelegatedGrant was not active at '${signedTimestamp}'.`
+      );
+    }
+
+    if (
+      (grant.conditions?.publication === PermissionConditionPublication.Required && parsed.message.descriptor.published !== true) ||
+      (grant.conditions?.publication === PermissionConditionPublication.Prohibited && parsed.message.descriptor.published === true)
+    ) {
+      throw new Error(
+        `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' violates its authorDelegatedGrant publication condition.`
+      );
+    }
+  }
+
+  if (
+    parsed.message.recordId !== expectedRecordId ||
+    parsed.message.contextId !== expectedContextId ||
+    parsed.message.descriptor.module !== expectedModule ||
+    parsed.message.descriptor.modulePath !== expectedRootPath
+  ) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' root '${parsed.message.recordId}' does not match expected ` +
+      `(${expectedModule}, ${expectedRootPath}, ${expectedRecordId}, ${expectedContextId}).`
+    );
+  }
+
+  const publicAudience = parsed.message.encryption?.publicAudience;
+  if (publicAudience === undefined) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' at '${expectedRootPath}' is missing encryption.publicAudience.`
+    );
+  }
+
+  return structuredClone(publicAudience);
 }
 
 /**
