@@ -9,6 +9,7 @@ import { Message } from '../core/message.js';
 import { messageReplyFromError } from '../core/message-reply.js';
 import { Records } from '../utils/records.js';
 import { RecordsCount } from '../interfaces/records-count.js';
+import { resolveInheritedPublicScopeForCollection } from '../core/published-subtree.js';
 import { authorizeRecordsCollection, buildRecordsSnapshotFilters } from './records-collection.js';
 import {
   countRecordsWithRecordLimitOccupancy,
@@ -39,7 +40,14 @@ export class RecordsCountHandler implements MethodHandler {
       return messageReplyFromError(error, 401);
     }
 
-    const filters = buildRecordsSnapshotFilters(recordsCount, visibility);
+    const inheritedScope = await resolveInheritedPublicScopeForCollection({
+      tenant,
+      request               : recordsCount,
+      visibility,
+      validationStateReader : this.deps.validationStateReader,
+    });
+
+    const filters = buildRecordsSnapshotFilters(recordsCount, visibility, inheritedScope);
     if (filters.length === 0) {
       return { status: { code: 200, detail: 'OK' }, count: 0 };
     }

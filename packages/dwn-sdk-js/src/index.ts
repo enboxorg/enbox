@@ -10,6 +10,7 @@ export { resolveModuleGraph } from './core/module-graph.js';
 export type { ModuleDefinitionLookup, ResolveModuleGraphOptions, ResolvedActorReference, ResolvedAncestorStep, ResolvedModuleAction, ResolvedModuleAddress, ResolvedModuleGraph, ResolvedModuleNode, ResolvedRoleReference } from './core/module-graph.js';
 export { preloadModuleDefinitions } from './core/module-graph-loader.js';
 export type { ModuleDefinitionFetcher } from './core/module-graph-loader.js';
+export { queryModuleConfigure } from './core/module-configure-lookup.js';
 export { validateImportedModuleContracts, validateModuleUpgrade } from './core/module-upgrade.js';
 export type { RecordedValidationRead } from './core/recording-validation-state-reader.js';
 export { RecordingValidationStateReader } from './core/recording-validation-state-reader.js';

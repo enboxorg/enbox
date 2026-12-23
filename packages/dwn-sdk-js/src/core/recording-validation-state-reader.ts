@@ -2,8 +2,8 @@ import type { GenericMessage } from '../types/message-types.js';
 import type { ModuleDefinition } from '../types/modules-types.js';
 import type { PermissionGrant } from '../modules/permission-grant.js';
 import type { RecordsWrite } from '../interfaces/records-write.js';
-import type { RecordsWriteMessage } from '../types/records-types.js';
 import type { ValidationStateReader } from '../types/validation-state-reader.js';
+import type { RecordsDeleteMessage, RecordsWriteMessage } from '../types/records-types.js';
 
 /**
  * One recorded validation-time state read: the reader method invoked.
@@ -121,6 +121,15 @@ export class RecordingValidationStateReader implements ValidationStateReader {
   public async fetchNewestRecordsWrite(tenant: string, recordId: string): Promise<RecordsWriteMessage> {
     this.recordedReads.push({ method: 'fetchNewestRecordsWrite' });
     return this.inner.fetchNewestRecordsWrite(tenant, recordId);
+  }
+
+  /** @inheritdoc */
+  public async fetchLatestRecordState(
+    tenant: string,
+    recordId: string,
+  ): Promise<RecordsWriteMessage | RecordsDeleteMessage | undefined> {
+    this.recordedReads.push({ method: 'fetchLatestRecordState' });
+    return this.inner.fetchLatestRecordState(tenant, recordId);
   }
 
   /** @inheritdoc */

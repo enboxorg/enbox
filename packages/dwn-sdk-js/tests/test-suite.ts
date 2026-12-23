@@ -41,6 +41,7 @@ import { testRecordsTags } from './features/records-tags.spec.js';
 import { testRecordsWriteHandler } from './handlers/records-write.spec.js';
 import { testResumableTasks } from './features/resumable-tasks.spec.js';
 import { testSelectivePublishAdmission } from './features/selective-publish-admission.spec.js';
+import { testSelectivePublishVisibility } from './features/selective-publish-visibility.spec.js';
 import { TestStores } from './test-stores.js';
 import { testSubscriptionScenarios } from './scenarios/subscriptions.spec.js';
 
@@ -110,6 +111,7 @@ export class TestSuite {
     testRecordsTags();
     testResumableTasks();
     testSelectivePublishAdmission();
+    testSelectivePublishVisibility();
 
     // scenario tests
     testDeletedRecordScenarios();

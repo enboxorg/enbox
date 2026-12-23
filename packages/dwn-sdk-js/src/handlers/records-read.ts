@@ -1,7 +1,7 @@
 import type { ResolvedModuleRole } from '../core/module-authorization-action.js';
 import type { Filter, PaginationCursor } from '../types/query-types.js';
 import type { HandlerDependencies, MethodHandler } from '../types/method-handler.js';
-import type { RecordsDeleteMessage, RecordsQueryReplyEntry, RecordsReadMessage, RecordsReadReply } from '../types/records-types.js';
+import type { RecordsDeleteMessage, RecordsQueryReplyEntry, RecordsReadMessage, RecordsReadReply, RecordsWriteMessage } from '../types/records-types.js';
 
 import { authenticate } from '../core/auth.js';
 import { DataStream } from '../utils/data-stream.js';
@@ -17,6 +17,7 @@ import { RecordsGrantAuthorization } from '../core/records-grant-authorization.j
 import { RecordsRead } from '../interfaces/records-read.js';
 import { RecordsReadReplicationSupport } from '../core/records-read-replication-support.js';
 import { RecordsWrite } from '../interfaces/records-write.js';
+import { resolvePublishedAncestors } from '../core/published-subtree.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
 
@@ -175,10 +176,11 @@ export class RecordsReadHandler implements MethodHandler {
     }
 
     let resolvedRole: ResolvedModuleRole | undefined;
+    let publishedAncestors: RecordsWriteMessage[] | undefined;
     try {
-      resolvedRole = await RecordsReadHandler.authorizeRecordsRead(
+      ({ resolvedRole, publishedAncestors } = await RecordsReadHandler.authorizeRecordsRead(
         tenant, recordsRead, parsedWrite, this.deps,
-      );
+      ));
     } catch (error) {
       if (!isPointRead && !RecordsReadHandler.isAuthorizationDenial(error)) {
         throw error;
@@ -194,7 +196,7 @@ export class RecordsReadHandler implements MethodHandler {
       };
     }
 
-    return this.buildActiveRecordReply(tenant, recordsRead, candidate, resolvedRole);
+    return this.buildActiveRecordReply(tenant, recordsRead, candidate, resolvedRole, publishedAncestors);
   }
 
   private async buildActiveRecordReply(
@@ -202,6 +204,7 @@ export class RecordsReadHandler implements MethodHandler {
     recordsRead: RecordsRead,
     matchedRecordsWrite: RecordsQueryReplyEntry,
     resolvedRole: ResolvedModuleRole | undefined,
+    preResolvedAncestors?: RecordsWriteMessage[],
   ): Promise<RecordsReadReply> {
     const recordsReadReply: RecordsReadReply = {
       status : { code: 200, detail: 'OK' },
@@ -211,6 +214,15 @@ export class RecordsReadHandler implements MethodHandler {
     };
     if (resolvedRole?.roleRecordId !== undefined) {
       recordsReadReply.roleRecordId = resolvedRole.roleRecordId;
+    }
+
+    const publishedAncestors = preResolvedAncestors ?? await resolvePublishedAncestors({
+      tenant,
+      record                : matchedRecordsWrite,
+      validationStateReader : this.deps.validationStateReader,
+    });
+    if (publishedAncestors.length > 0) {
+      recordsReadReply.publishedAncestors = publishedAncestors;
     }
 
     try {
@@ -256,6 +268,7 @@ export class RecordsReadHandler implements MethodHandler {
         return {
           status : { code: 410, detail: 'Record data not available' },
           entry  : { recordsWrite: matchedRecordsWrite },
+          ...(recordsReadReply.publishedAncestors === undefined ? {} : { publishedAncestors: recordsReadReply.publishedAncestors }),
         };
       }
       recordsReadReply.entry!.data = result.dataStream;
@@ -315,8 +328,11 @@ export class RecordsReadHandler implements MethodHandler {
     }
 
     let resolvedRole: ResolvedModuleRole | undefined;
+    let publishedAncestors: RecordsWriteMessage[] | undefined;
     try {
-      resolvedRole = await RecordsReadHandler.authorizeRecordsRead(tenant, recordsRead, parsedNewestWrite, this.deps);
+      ({ resolvedRole, publishedAncestors } = await RecordsReadHandler.authorizeRecordsRead(
+        tenant, recordsRead, parsedNewestWrite, this.deps,
+      ));
     } catch (error) {
       if (!isPointRead && !RecordsReadHandler.isAuthorizationDenial(error)) {
         throw error;
@@ -332,7 +348,7 @@ export class RecordsReadHandler implements MethodHandler {
       };
     }
 
-    return this.buildDeletedRecordReply(tenant, recordsRead, recordsDeleteMessage, initialWrite, resolvedRole);
+    return this.buildDeletedRecordReply(tenant, recordsRead, recordsDeleteMessage, initialWrite, resolvedRole, publishedAncestors);
   }
 
   /**
@@ -374,7 +390,24 @@ export class RecordsReadHandler implements MethodHandler {
     recordsDeleteMessage: RecordsDeleteMessage,
     initialWrite: RecordsQueryReplyEntry,
     resolvedRole: ResolvedModuleRole | undefined,
+    preResolvedAncestors?: RecordsWriteMessage[],
   ): Promise<RecordsReadReply> {
+    const publishedAncestors = preResolvedAncestors ?? await resolvePublishedAncestors({
+      tenant,
+      record                : initialWrite,
+      validationStateReader : this.deps.validationStateReader,
+    });
+    if (
+      recordsRead.author === undefined &&
+      initialWrite.encryption !== undefined &&
+      initialWrite.descriptor.published !== true &&
+      publishedAncestors.length === 0
+    ) {
+      return {
+        status: { code: 404, detail: 'Not Found' },
+      };
+    }
+
     const reply: RecordsReadReply = {
       status : { code: 404, detail: 'Not Found' },
       entry  : {
@@ -382,6 +415,7 @@ export class RecordsReadHandler implements MethodHandler {
         initialWrite,
       },
       ...(resolvedRole?.roleRecordId === undefined ? {} : { roleRecordId: resolvedRole.roleRecordId }),
+      ...(publishedAncestors.length > 0 ? { publishedAncestors } : {}),
     };
     if (recordsRead.message.descriptor.includeReplicationSupport === true) {
       try {
@@ -418,7 +452,7 @@ export class RecordsReadHandler implements MethodHandler {
     recordsRead: RecordsRead,
     matchedRecordsWrite: RecordsWrite,
     deps: HandlerDependencies,
-  ): Promise<ResolvedModuleRole | undefined> {
+  ): Promise<{ resolvedRole?: ResolvedModuleRole; publishedAncestors?: RecordsWriteMessage[] }> {
     const { descriptor } = matchedRecordsWrite.message;
 
     if (EncryptionControl.isControlMessage(matchedRecordsWrite.message)) {
@@ -435,7 +469,7 @@ export class RecordsReadHandler implements MethodHandler {
         recordsWriteMessage   : matchedRecordsWrite.message,
         validationStateReader : deps.validationStateReader,
       });
-      return undefined;
+      return {};
     }
 
     if (Message.isSignedByAuthorDelegate(recordsRead.message)) {
@@ -449,8 +483,34 @@ export class RecordsReadHandler implements MethodHandler {
     const requiresResolvedRole = recordsRead.message.descriptor.includeReplicationSupport === true;
     if (!requiresResolvedRole && (recordsRead.author === tenant || descriptor.published === true)) {
       // The tenant may read its own records, and published data needs no authorization.
-      return undefined;
+      return {};
     }
+
+    try {
+      const resolvedRole = await RecordsReadHandler.authorizeNonPublicRead(tenant, recordsRead, matchedRecordsWrite, deps);
+      return { resolvedRole };
+    } catch (error) {
+      if (!requiresResolvedRole && RecordsReadHandler.isAuthorizationDenial(error)) {
+        const publishedAncestors = await resolvePublishedAncestors({
+          tenant,
+          record                : matchedRecordsWrite.message,
+          validationStateReader : deps.validationStateReader,
+        });
+        if (publishedAncestors.length > 0) {
+          return { publishedAncestors };
+        }
+      }
+      throw error;
+    }
+  }
+
+  private static async authorizeNonPublicRead(
+    tenant: string,
+    recordsRead: RecordsRead,
+    matchedRecordsWrite: RecordsWrite,
+    deps: HandlerDependencies,
+  ): Promise<ResolvedModuleRole | undefined> {
+    const { descriptor } = matchedRecordsWrite.message;
 
     if (recordsRead.signaturePayload?.moduleRole !== undefined) {
       return ModuleAuthorization.authorizeRead(tenant, recordsRead, matchedRecordsWrite, deps.validationStateReader);

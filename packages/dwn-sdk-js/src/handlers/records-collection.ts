@@ -1,4 +1,5 @@
 import type { HandlerDependencies } from '../types/method-handler.js';
+import type { InheritedPublicScope } from '../core/published-subtree.js';
 import type { RecordsCount } from '../interfaces/records-count.js';
 import type { RecordsQuery } from '../interfaces/records-query.js';
 import type { RecordsSubscribe } from '../interfaces/records-subscribe.js';
@@ -81,6 +82,7 @@ export async function authorizeRecordsCollection(
 export function buildRecordsSnapshotFilters(
   request: RecordsCollectionRequest,
   visibility: RecordsCollectionVisibility,
+  inheritedScope?: InheritedPublicScope,
 ): Filter[] {
   const descriptor = request.message.descriptor;
   const dateSort = 'dateSort' in descriptor ? descriptor.dateSort : undefined;
@@ -90,6 +92,7 @@ export function buildRecordsSnapshotFilters(
     filter  : descriptor.filter,
     purpose : 'snapshot',
     dateSort,
+    inheritedScope,
   });
 }
 
@@ -112,13 +115,14 @@ export function buildRecordsEventFilters(
  */
 export async function queryVisibleRecordsPage(input: {
   deps: HandlerDependencies;
+  inheritedScope?: InheritedPublicScope;
   request: RecordsQuery | RecordsSubscribe;
   tenant: string;
   visibility: RecordsCollectionVisibility;
 }): Promise<{ messages: RecordsQueryReplyEntry[]; cursor?: PaginationCursor }> {
-  const { deps, request, tenant, visibility } = input;
+  const { deps, inheritedScope, request, tenant, visibility } = input;
   const { dateSort, filter, messageTimestamp, pagination } = request.message.descriptor;
-  const filters = buildRecordsSnapshotFilters(request, visibility);
+  const filters = buildRecordsSnapshotFilters(request, visibility, inheritedScope);
   if (filters.length === 0) {
     return { messages: [] };
   }
@@ -199,17 +203,31 @@ export async function queryVisibleRecordsPage(input: {
 function buildRecordsVisibilityFilters(input: {
   dateSort?: DateSort;
   filter: RecordsFilter;
+  inheritedScope?: InheritedPublicScope;
   purpose: 'event' | 'snapshot';
   request: RecordsCollectionRequest;
   visibility: RecordsCollectionVisibility;
 }): Filter[] {
-  const { dateSort, filter, purpose, request, visibility } = input;
+  const { dateSort, filter, inheritedScope, purpose, request, visibility } = input;
   if (visibility === 'owner') {
     return [buildRecordsFilter({ dateSort, filter, purpose })];
   }
 
+  const inheritedFilter = inheritedScope === undefined
+    ? undefined
+    : buildRecordsFilter({
+      dateSort,
+      filter    : inheritedScope.parentId === undefined ? filter : { ...filter, parentId: inheritedScope.parentId },
+      purpose,
+      published : false,
+    });
+
   if (visibility === 'published') {
-    return [buildRecordsFilter({ dateSort, filter, purpose, published: true })];
+    const publishedFilters = [buildRecordsFilter({ dateSort, filter, purpose, published: true })];
+    if (inheritedFilter !== undefined) {
+      publishedFilters.push(inheritedFilter);
+    }
+    return publishedFilters;
   }
 
   const filters: Filter[] = [];
@@ -229,8 +247,11 @@ function buildRecordsVisibilityFilters(input: {
     filters.push(buildRecordsFilter({ author: request.author, dateSort, filter, purpose, published: false }));
   }
 
-  if (invokesModuleRole(request) || Message.getPermissionGrantId(request.signaturePayload!) !== undefined) {
+  const hasUnrestrictedUnpublishedFilter = invokesModuleRole(request) || Message.getPermissionGrantId(request.signaturePayload!) !== undefined;
+  if (hasUnrestrictedUnpublishedFilter) {
     filters.push(buildRecordsFilter({ dateSort, filter, purpose, published: false }));
+  } else if (inheritedFilter !== undefined) {
+    filters.push(inheritedFilter);
   }
 
   if (shouldBuildUnpublishedRecipientFilter(filter, request.author!)) {

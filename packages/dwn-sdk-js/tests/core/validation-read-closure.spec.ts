@@ -43,6 +43,7 @@ const VALIDATION_READER_METHODS = new Set<string>([
   'fetchGrant',
   'fetchOldestGrantRevocation',
   'fetchNewestRecordsWrite',
+  'fetchLatestRecordState',
   'fetchModuleDefinition',
   'fetchLatestSquashRecordAtScope',
   'hasStoredData',

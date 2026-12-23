@@ -2,7 +2,7 @@ import type { GenericMessage } from './message-types.js';
 import type { ModuleDefinition } from './modules-types.js';
 import type { PermissionGrant } from '../modules/permission-grant.js';
 import type { RecordsWrite } from '../interfaces/records-write.js';
-import type { RecordsWriteMessage } from './records-types.js';
+import type { RecordsDeleteMessage, RecordsWriteMessage } from './records-types.js';
 
 /**
  * The single narrow surface through which validation logic reads state.
@@ -115,6 +115,12 @@ export interface ValidationStateReader {
    * @throws {DwnError} with `RecordsWriteGetNewestWriteRecordNotFound` when no write exists.
    */
   fetchNewestRecordsWrite(tenant: string, recordId: string): Promise<RecordsWriteMessage>;
+
+  /**
+   * Fetches the current latest base state (`RecordsWrite` or `RecordsDelete`) for the given
+   * record ID, or `undefined` when no latest base state exists.
+   */
+  fetchLatestRecordState(tenant: string, recordId: string): Promise<RecordsWriteMessage | RecordsDeleteMessage | undefined>;
 
   /**
    * Fetches the module definition for the given module URI.

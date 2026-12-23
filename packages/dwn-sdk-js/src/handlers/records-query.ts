@@ -6,6 +6,7 @@ import { attachInitialWrites } from '../utils/initial-write-attachment.js';
 import { messageReplyFromError } from '../core/message-reply.js';
 import { RecordsQuery } from '../interfaces/records-query.js';
 import { authorizeRecordsCollection, queryVisibleRecordsPage } from './records-collection.js';
+import { resolveInheritedPublicScopeForCollection, resolvePublishedAncestorsForRecords } from '../core/published-subtree.js';
 
 export class RecordsQueryHandler implements MethodHandler {
 
@@ -29,8 +30,16 @@ export class RecordsQueryHandler implements MethodHandler {
       return messageReplyFromError(error, 401);
     }
 
+    const inheritedScope = await resolveInheritedPublicScopeForCollection({
+      tenant,
+      request               : recordsQuery,
+      visibility,
+      validationStateReader : this.deps.validationStateReader,
+    });
+
     const result = await queryVisibleRecordsPage({
       deps    : this.deps,
+      inheritedScope,
       tenant,
       request : recordsQuery,
       visibility,
@@ -44,10 +53,17 @@ export class RecordsQueryHandler implements MethodHandler {
       operationName : 'RecordsQuery',
     });
 
+    const publishedAncestors = await resolvePublishedAncestorsForRecords({
+      tenant,
+      records               : entries,
+      validationStateReader : this.deps.validationStateReader,
+    });
+
     return {
       status : { code: 200, detail: 'OK' },
       entries,
       cursor : result.cursor,
+      ...(publishedAncestors.length > 0 ? { publishedAncestors } : {}),
     };
   }
 }
