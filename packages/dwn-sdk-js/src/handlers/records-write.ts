@@ -7,6 +7,7 @@ import type { HandlerDependencies, MethodHandler } from '../types/method-handler
 import type { RecordsQueryReplyEntry, RecordsWriteMessage } from '../types/records-types.js';
 
 import { authenticate } from '../core/auth.js';
+import { canonicalJsonStringify } from '@enbox/common';
 import { Cid } from '../utils/cid.js';
 import { DataStream } from '../utils/data-stream.js';
 import { DwnConstant } from '../core/dwn-constant.js';
@@ -586,6 +587,14 @@ export class RecordsWriteHandler implements MethodHandler {
     newestExistingMessage: GenericMessage | undefined;
   }): Promise<{ messageToCommit: RecordsQueryReplyEntry; isLatestBaseState: boolean; associatedExternalRef: boolean }> {
     const { tenant, message, incomingCid, newMessageIsInitialWrite, preparedMessageWithData, newestExistingMessage } = input;
+    if (!newMessageIsInitialWrite && newestExistingMessage !== undefined && Records.isRecordsWrite(newestExistingMessage)) {
+      this.verifyEncryptedMetadataUpdateInvariant(
+        message,
+        newestExistingMessage,
+        preparedMessageWithData === undefined,
+      );
+    }
+
     if (preparedMessageWithData !== undefined) {
       return { messageToCommit: preparedMessageWithData, isLatestBaseState: true, associatedExternalRef: false };
     }
@@ -600,6 +609,49 @@ export class RecordsWriteHandler implements MethodHandler {
 
     // Initial write without data is stored as non-latest ancestry state (`isLatestBaseState = false`).
     return { messageToCommit: message as RecordsQueryReplyEntry, isLatestBaseState: false, associatedExternalRef: false };
+  }
+
+  /**
+   * Enforces that metadata-only updates to an encrypted record (where ciphertext is unchanged)
+   * keep `algorithm`, `initializationVector`, and `keyEncryption` deeply equal to the newest
+   * existing write. Only `disclosedCek` may be added (on publish) or stripped (on withdraw).
+   */
+  private verifyEncryptedMetadataUpdateInvariant(
+    message: RecordsWriteMessage,
+    newestExistingWrite: RecordsWriteMessage,
+    isDatalessUpdate: boolean,
+  ): void {
+    if (message.encryption === undefined || newestExistingWrite.encryption === undefined) {
+      return;
+    }
+
+    const dataUnchanged =
+      message.descriptor.dataCid === newestExistingWrite.descriptor.dataCid &&
+      (isDatalessUpdate || message.descriptor.dataSize > 0);
+    if (!dataUnchanged) {
+      return;
+    }
+
+    const { disclosedCek: incomingDisclosedCek, ...incomingBaseEncryption } = message.encryption;
+    const { disclosedCek: existingDisclosedCek, ...existingBaseEncryption } = newestExistingWrite.encryption;
+
+    if (canonicalJsonStringify(incomingBaseEncryption) !== canonicalJsonStringify(existingBaseEncryption)) {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteEncryptionMetadataMutationNotAllowed,
+        'metadata-only updates to an encrypted record must not alter encryption algorithm, initializationVector, or keyEncryption.'
+      );
+    }
+
+    if (
+      incomingDisclosedCek !== undefined &&
+      existingDisclosedCek !== undefined &&
+      incomingDisclosedCek !== existingDisclosedCek
+    ) {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteEncryptionMetadataMutationNotAllowed,
+        'metadata-only updates to a published encrypted record must not alter encryption.disclosedCek.'
+      );
+    }
   }
 
   private shouldRetryLatestStateConflict(error: unknown, attempt: number): boolean {
@@ -629,6 +681,7 @@ export class RecordsWriteHandler implements MethodHandler {
         error.code === DwnErrorCode.RecordsWriteNotAllowedAfterDelete ||
         error.code === DwnErrorCode.RecordsWriteDataCidMismatch ||
         error.code === DwnErrorCode.RecordsWriteDataSizeMismatch ||
+        error.code === DwnErrorCode.RecordsWriteEncryptionMetadataMutationNotAllowed ||
         error.code.startsWith('SchemaValidator')) {
         return messageReplyFromError(error, 400);
       }

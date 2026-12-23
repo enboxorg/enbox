@@ -154,6 +154,10 @@
       "$comment": "When true, records at this module path cannot be updated after initial write",
       "type": "boolean"
     },
+    "$publishable": {
+      "$comment": "When true on an encrypted, mutable, non-role module path, records may be selectively published with a disclosed CEK.",
+      "const": true
+    },
     "$delivery": {
       "$comment": "Delivery strategy hint for records at this module path. 'direct' = origin pushes to all participant DWN endpoints; 'subscribe' = participant providers subscribe to the origin DWN.",
       "type": "string",

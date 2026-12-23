@@ -456,6 +456,113 @@ export function testModulesConfigureHandler(): void {
         expect(removedRecord.messages).toHaveLength(1);
       });
 
+      it('should reject adding, removing, or moving $publishable on an existing module URI', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const keyDeriver = TestDataGenerator.createModulePathKeyDeriver(alice.keyId, alice.encryptionKeyPair.privateJwk);
+
+        // 1. Reject adding $publishable to an existing module URI that did not declare it.
+        const moduleNoPub = 'http://config-validity.example/publishable-add';
+        const initialNoPub = await Modules.deriveAndInjectPublicEncryptionKeys({
+          module    : moduleNoPub,
+          published : true,
+          types     : { page: { dataFormats: ['text/plain'], encryptionRequired: true } },
+          structure : { page: {} },
+        }, keyDeriver);
+        expect((await dwn.processMessage(alice.did, (await TestDataGenerator.generateModulesConfigure({
+          author           : alice,
+          messageTimestamp : '2025-03-10T00:00:00.000000Z',
+          moduleDefinition : initialNoPub,
+        })).message)).status.code).toBe(202);
+
+        const addedPub = await Modules.deriveAndInjectPublicEncryptionKeys({
+          module    : moduleNoPub,
+          published : true,
+          types     : { page: { dataFormats: ['text/plain'], encryptionRequired: true } },
+          structure : { page: { $publishable: true } },
+        }, keyDeriver);
+        const addReply = await dwn.processMessage(alice.did, (await TestDataGenerator.generateModulesConfigure({
+          author           : alice,
+          messageTimestamp : '2025-03-11T00:00:00.000000Z',
+          moduleDefinition : addedPub,
+        })).message);
+        expect(addReply.status.code).toBe(400);
+        expect(addReply.status.detail).toContain(DwnErrorCode.ModulesConfigurePublishablePolicyImmutable);
+
+        // 2. Reject removing or moving $publishable, while allowing updates that preserve it.
+        const moduleWithPub = 'http://config-validity.example/publishable-remove-move';
+        const initialWithPub = await Modules.deriveAndInjectPublicEncryptionKeys({
+          module    : moduleWithPub,
+          published : true,
+          types     : {
+            page  : { dataFormats: ['text/plain'], encryptionRequired: true },
+            draft : { dataFormats: ['text/plain'], encryptionRequired: true },
+          },
+          structure: {
+            page  : { $publishable: true },
+            draft : {},
+          },
+        }, keyDeriver);
+        expect((await dwn.processMessage(alice.did, (await TestDataGenerator.generateModulesConfigure({
+          author           : alice,
+          messageTimestamp : '2025-03-10T00:00:00.000000Z',
+          moduleDefinition : initialWithPub,
+        })).message)).status.code).toBe(202);
+
+        // Removing $publishable is rejected.
+        const removedPub = await Modules.deriveAndInjectPublicEncryptionKeys({
+          module    : moduleWithPub,
+          published : true,
+          types     : {
+            page  : { dataFormats: ['text/plain'], encryptionRequired: true },
+            draft : { dataFormats: ['text/plain'], encryptionRequired: true },
+          },
+          structure: {
+            page  : {},
+            draft : {},
+          },
+        }, keyDeriver);
+        const removeReply = await dwn.processMessage(alice.did, (await TestDataGenerator.generateModulesConfigure({
+          author           : alice,
+          messageTimestamp : '2025-03-11T00:00:00.000000Z',
+          moduleDefinition : removedPub,
+        })).message);
+        expect(removeReply.status.code).toBe(400);
+        expect(removeReply.status.detail).toContain(DwnErrorCode.ModulesConfigurePublishablePolicyImmutable);
+
+        // Moving $publishable from page to draft is rejected.
+        const movedPub = await Modules.deriveAndInjectPublicEncryptionKeys({
+          module    : moduleWithPub,
+          published : true,
+          types     : {
+            page  : { dataFormats: ['text/plain'], encryptionRequired: true },
+            draft : { dataFormats: ['text/plain'], encryptionRequired: true },
+          },
+          structure: {
+            page  : {},
+            draft : { $publishable: true },
+          },
+        }, keyDeriver);
+        const moveReply = await dwn.processMessage(alice.did, (await TestDataGenerator.generateModulesConfigure({
+          author           : alice,
+          messageTimestamp : '2025-03-12T00:00:00.000000Z',
+          moduleDefinition : movedPub,
+        })).message);
+        expect(moveReply.status.code).toBe(400);
+        expect(moveReply.status.detail).toContain(DwnErrorCode.ModulesConfigurePublishablePolicyImmutable);
+
+        // Re-configuring with identical $publishable paths (e.g. metadata update) succeeds.
+        const metadataUpdate = {
+          ...initialWithPub,
+          metadata: { title: 'Updated Notebook' },
+        };
+        const preserveReply = await dwn.processMessage(alice.did, (await TestDataGenerator.generateModulesConfigure({
+          author           : alice,
+          messageTimestamp : '2025-03-13T00:00:00.000000Z',
+          moduleDefinition : metadataUpdate,
+        })).message);
+        expect(preserveReply.status.code).toBe(202);
+      });
+
       it('should reject changing an imported policy before any consumer records exist', async () => {
         const alice = await TestDataGenerator.generateDidKeyPersona();
         const referencedModule = 'http://config-validity.example/referenced-encryption-policy';

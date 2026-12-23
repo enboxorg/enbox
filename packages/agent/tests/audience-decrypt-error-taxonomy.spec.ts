@@ -108,7 +108,6 @@ describe('AgentDwnApi audience decrypt error taxonomy', () => {
         data       : new TextEncoder().encode(data),
         module     : definition.module,
         modulePath : 'note',
-        published  : true,
       },
     });
     expect(reply.status.code).toBe(202);
@@ -121,15 +120,13 @@ describe('AgentDwnApi audience decrypt error taxonomy', () => {
     harness?: PlatformAgentTestHarness;
   }): Promise<ReadableStream<Uint8Array>> {
     const harness = options?.harness ?? testHarness;
-    const { reply } = await harness.agent.dwn.processRequest({
-      author        : recipientDid,
+    const { reply } = await testHarness.agent.dwn.processRequest({
+      author        : alice.did.uri,
       target        : alice.did.uri,
       messageType   : DwnInterface.RecordsRead,
       messageParams : {
         filter: { recordId },
-        ...(options?.delegatedGrant === undefined ? {} : { delegatedGrant: options.delegatedGrant }),
       },
-      ...(options?.granteeDid === undefined ? {} : { granteeDid: options.granteeDid }),
     });
     expect(reply.status.code).toBe(200);
     return harness.agent.dwn.decryptRecordData({

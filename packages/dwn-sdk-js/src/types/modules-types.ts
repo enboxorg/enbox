@@ -315,6 +315,13 @@ export type ModuleRuleSet = {
   $immutable?: boolean;
 
   /**
+   * When `true` on an encrypted, mutable, non-role module path, individual records at this path
+   * may be selectively published by setting `descriptor.published = true` together with
+   * `encryption.disclosedCek`, and withdrawn again via a subsequent update.
+   */
+  $publishable?: true;
+
+  /**
    * Delivery strategy hint for records at this module path.
    * When set, the DWN server SHOULD proactively deliver records to participants' DWN endpoints.
    *

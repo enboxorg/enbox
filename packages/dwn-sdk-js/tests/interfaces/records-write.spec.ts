@@ -573,6 +573,90 @@ describe('RecordsWrite', () => {
       );
       expect(await DataStream.toBytes(decryptedStream)).toEqual(plaintext);
     });
+
+    it('should reject createFrom when both encryption and encryptionInput are given', async () => {
+      const alice = await TestDataGenerator.generatePersona();
+      const publicKey = alice.encryptionKeyPair.publicJwk;
+      const encryptionInput: EncryptionInput = {
+        initializationVector : TestDataGenerator.randomBytes(16),
+        key                  : TestDataGenerator.randomBytes(32),
+        keyEncryptionInputs  : [{
+          algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+          derivationScheme : KeyDerivationScheme.ModulePath,
+          keyId            : await Encryption.getKeyId(publicKey),
+          publicKey,
+        }],
+      };
+      const initialWrite = await RecordsWrite.create({
+        data       : TestDataGenerator.randomBytes(32),
+        dataFormat : 'application/octet-stream',
+        encryptionInput,
+        module     : 'https://example.com/module',
+        modulePath : 'message',
+        signer     : Jws.createSigner(alice),
+      });
+
+      await expect(RecordsWrite.createFrom({
+        recordsWriteMessage : initialWrite.message,
+        encryption          : initialWrite.message.encryption,
+        encryptionInput,
+        signer              : Jws.createSigner(alice),
+      })).rejects.toThrow(DwnErrorCode.RecordsWriteCreateEncryptionAndEncryptionInputMutuallyExclusive);
+    });
+
+    it('should attach and strip disclosedCek cleanly on metadata-only publish and withdraw updates', async () => {
+      const alice = await TestDataGenerator.generatePersona();
+      const cek = TestDataGenerator.randomBytes(32);
+      const iv = TestDataGenerator.randomBytes(16);
+      const publicKey = alice.encryptionKeyPair.publicJwk;
+      const initialWrite = await RecordsWrite.create({
+        data            : TestDataGenerator.randomBytes(32),
+        dataFormat      : 'application/octet-stream',
+        encryptionInput : {
+          initializationVector : iv,
+          key                  : cek,
+          keyEncryptionInputs  : [{
+            algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+            derivationScheme : KeyDerivationScheme.ModulePath,
+            keyId            : await Encryption.getKeyId(publicKey),
+            publicKey,
+          }],
+        },
+        module     : 'https://example.com/module',
+        modulePath : 'page',
+        signer     : Jws.createSigner(alice),
+      });
+
+      const disclosedCek = Encoder.bytesToBase64Url(cek);
+      const publishedWrite = await RecordsWrite.createFrom({
+        recordsWriteMessage : initialWrite.message,
+        published           : true,
+        encryption          : { ...initialWrite.message.encryption!, disclosedCek },
+        signer              : Jws.createSigner(alice),
+      });
+      await RecordsWrite.parse(publishedWrite.message);
+      expect(publishedWrite.message.encryption!.disclosedCek).toBe(disclosedCek);
+
+      // Metadata-only withdraw automatically strips disclosedCek when encryption is omitted.
+      const withdrawnAuto = await RecordsWrite.createFrom({
+        recordsWriteMessage : publishedWrite.message,
+        published           : false,
+        signer              : Jws.createSigner(alice),
+      });
+      await RecordsWrite.parse(withdrawnAuto.message);
+      expect(withdrawnAuto.message.encryption!.disclosedCek).toBeUndefined();
+
+      // Metadata-only withdraw with explicit stripped encryption also parses cleanly.
+      const { disclosedCek: _, ...privateEncryption } = publishedWrite.message.encryption!;
+      const withdrawnExplicit = await RecordsWrite.createFrom({
+        recordsWriteMessage : publishedWrite.message,
+        published           : false,
+        encryption          : privateEncryption,
+        signer              : Jws.createSigner(alice),
+      });
+      await RecordsWrite.parse(withdrawnExplicit.message);
+      expect(withdrawnExplicit.message.encryption!.disclosedCek).toBeUndefined();
+    });
   });
 
   describe('parse()', () => {
@@ -592,6 +676,78 @@ describe('RecordsWrite', () => {
       await RecordsWrite.parse(recordsWrite.message);
 
       expect(validateJsonSchemaSpy.called).toBe(true);
+    });
+
+    it('should enforce atomic published <-> disclosedCek invariant on encrypted RecordsWrite messages', async () => {
+      const alice = await TestDataGenerator.generatePersona();
+      const cek = TestDataGenerator.randomBytes(32);
+      const iv = TestDataGenerator.randomBytes(16);
+      const publicKey = alice.encryptionKeyPair.publicJwk;
+      const baseEncryption = await Encryption.buildEncryptionProperty({
+        initializationVector : iv,
+        key                  : cek,
+        keyEncryptionInputs  : [{
+          algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+          derivationScheme : KeyDerivationScheme.ModulePath,
+          keyId            : await Encryption.getKeyId(publicKey),
+          publicKey,
+        }],
+      });
+      const disclosedCek = Encoder.bytesToBase64Url(cek);
+
+      // Published encrypted write without disclosedCek must be rejected.
+      const publishedWithoutCek = await RecordsWrite.create({
+        data       : TestDataGenerator.randomBytes(16),
+        dataFormat : 'application/octet-stream',
+        encryption : baseEncryption,
+        module     : 'https://example.com/module',
+        modulePath : 'page',
+        published  : true,
+        signer     : Jws.createSigner(alice),
+      });
+      await expect(RecordsWrite.parse(publishedWithoutCek.message)).rejects.toThrow(
+        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekMissing
+      );
+
+      // Unpublished encrypted write with disclosedCek must be rejected.
+      const privateWithCek = await RecordsWrite.create({
+        data       : TestDataGenerator.randomBytes(16),
+        dataFormat : 'application/octet-stream',
+        encryption : { ...baseEncryption, disclosedCek },
+        module     : 'https://example.com/module',
+        modulePath : 'page',
+        published  : false,
+        signer     : Jws.createSigner(alice),
+      });
+      await expect(RecordsWrite.parse(privateWithCek.message)).rejects.toThrow(
+        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekNotAllowed
+      );
+
+      // Schema rejects malformed disclosedCek length/padding.
+      const badSchemaCek = await RecordsWrite.create({
+        data       : TestDataGenerator.randomBytes(16),
+        dataFormat : 'application/octet-stream',
+        encryption : { ...baseEncryption, disclosedCek: `${disclosedCek}=` },
+        module     : 'https://example.com/module',
+        modulePath : 'page',
+        published  : true,
+        signer     : Jws.createSigner(alice),
+      });
+      await expect(RecordsWrite.parse(badSchemaCek.message)).rejects.toThrow(DwnErrorCode.SchemaValidatorFailure);
+
+      // Non-canonical trailing bits in 43-char base64url are rejected by Encryption.validateEncryptionProperty.
+      const nonCanonicalCek = await RecordsWrite.create({
+        data       : TestDataGenerator.randomBytes(16),
+        dataFormat : 'application/octet-stream',
+        encryption : { ...baseEncryption, disclosedCek: `${'A'.repeat(42)}B` },
+        module     : 'https://example.com/module',
+        modulePath : 'page',
+        published  : true,
+        signer     : Jws.createSigner(alice),
+      });
+      await expect(RecordsWrite.parse(nonCanonicalCek.message)).rejects.toThrow(
+        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekInvalid
+      );
     });
   });
 

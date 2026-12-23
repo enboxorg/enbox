@@ -74,6 +74,40 @@ export class Records {
   }
 
   /**
+   * Returns the decoded 32-byte disclosed content encryption key when the record is published
+   * and carries `encryption.disclosedCek`; returns `undefined` otherwise.
+   *
+   * @throws {DwnError} with `DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekInvalid`
+   *                    if `disclosedCek` is malformed or does not decode to 32 bytes.
+   */
+  public static getDisclosedCekBytes(recordsWrite: RecordsWriteMessage): Uint8Array | undefined {
+    if (recordsWrite.descriptor.published !== true || recordsWrite.encryption?.disclosedCek === undefined) {
+      return undefined;
+    }
+
+    return Encryption.decodeDisclosedCek(recordsWrite.encryption.disclosedCek);
+  }
+
+  /**
+   * Decrypts a published encrypted record using its `encryption.disclosedCek`.
+   * Buffers and verifies `dataCid` and `dataSize` before releasing plaintext.
+   */
+  public static async decryptPublic(
+    recordsWrite: RecordsWriteMessage,
+    cipherStream: ReadableStream<Uint8Array>,
+  ): Promise<ReadableStream<Uint8Array>> {
+    const cek = Records.getDisclosedCekBytes(recordsWrite);
+    if (cek === undefined) {
+      throw new DwnError(
+        DwnErrorCode.RecordsDecryptDisclosedCekMissing,
+        'Published encrypted record does not have a disclosedCek.'
+      );
+    }
+
+    return Records.decryptWithCek(recordsWrite, cek, cipherStream);
+  }
+
+  /**
    * Decrypts the encrypted data in a message reply.
    * Accepts a KeyDecrypter that performs X25519-HKDF key agreement + AES Key Unwrap internally.
    */
@@ -90,9 +124,7 @@ export class Records {
       );
     }
 
-    const ciphertext = await DataStream.toBytes(cipherStream);
-    const actualDataCid = await Cid.computeDagPbCidFromBytes(ciphertext);
-    Records.validateEncryptedDataIntegrity(recordsWrite, actualDataCid, ciphertext.byteLength);
+    const ciphertext = await Records.readAndVerifyEncryptedData(recordsWrite, cipherStream);
 
     const { fullDerivationPath, matchingKeyEncryption } =
       await Records.findMatchingKeyEncryption(recordsWrite, keyDecrypter);
@@ -110,11 +142,32 @@ export class Records {
       keyEncryption      : matchingKeyEncryption,
     });
 
+    return Records.decryptWithCek(recordsWrite, cek, ciphertext);
+  }
+
+  private static async decryptWithCek(
+    recordsWrite: RecordsWriteMessage,
+    cek: Uint8Array,
+    ciphertextOrStream: Uint8Array | ReadableStream<Uint8Array>,
+  ): Promise<ReadableStream<Uint8Array>> {
+    const encryption = recordsWrite.encryption!;
+    const ciphertext = ciphertextOrStream instanceof Uint8Array
+      ? ciphertextOrStream
+      : await Records.readAndVerifyEncryptedData(recordsWrite, ciphertextOrStream);
+
     const iv = Encoder.base64UrlToBytes(encryption.initializationVector);
     const plaintext = await Encryption.decrypt(encryption.algorithm, cek, iv, ciphertext);
-    const plaintextStream = DataStream.fromBytes(plaintext);
+    return DataStream.fromBytes(plaintext);
+  }
 
-    return plaintextStream;
+  private static async readAndVerifyEncryptedData(
+    recordsWrite: RecordsWriteMessage,
+    cipherStream: ReadableStream<Uint8Array>,
+  ): Promise<Uint8Array> {
+    const ciphertext = await DataStream.toBytes(cipherStream);
+    const actualDataCid = await Cid.computeDagPbCidFromBytes(ciphertext);
+    Records.validateEncryptedDataIntegrity(recordsWrite, actualDataCid, ciphertext.byteLength);
+    return ciphertext;
   }
 
   private static async findMatchingKeyEncryption(

@@ -21,20 +21,8 @@ export const SEAL_DERIVATION_SCHEME = 'seal';
 const AES_256_KEY_LENGTH_BYTES = 32;
 const AES_CTR_COUNTER_LENGTH_BYTES = 16;
 const AES_CTR_COUNTER_LENGTH_BITS = 128;
+const BASE64URL_32_BYTE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const KEK_INFO_PREFIX = KeyAgreementAlgorithm.X25519HkdfSha256A256Kw;
-
-function concatBytes(...arrays: Uint8Array[]): Uint8Array {
-  const byteLength = arrays.reduce((total, array): number => total + array.byteLength, 0);
-  const result = new Uint8Array(byteLength);
-  let offset = 0;
-
-  for (const array of arrays) {
-    result.set(array, offset);
-    offset += array.byteLength;
-  }
-
-  return result;
-}
 
 export type X25519KeyEncryptionBase = {
   algorithm: KeyAgreementAlgorithm.X25519HkdfSha256A256Kw;
@@ -63,6 +51,7 @@ export type DwnEncryption = {
   algorithm: ContentEncryptionAlgorithm.A256CTR;
   initializationVector: string;
   keyEncryption: X25519KeyEncryption[];
+  disclosedCek?: string;
 };
 
 export type X25519KeyEncryptionInputBase = {
@@ -173,9 +162,42 @@ export class Encryption {
     initializationVector: Uint8Array,
     plaintextStream: ReadableStream<Uint8Array>,
   ): Promise<ReadableStream<Uint8Array>> {
-    const plaintext = await Encryption.readStream(plaintextStream);
-    const ciphertext = await Encryption.encrypt(algorithm, keyBytes, initializationVector, plaintext);
-    return Encryption.toStream(ciphertext);
+    Encryption.validateContentEncryptionParameters(algorithm, keyBytes, initializationVector);
+    return AesCtr.encryptStream({
+      counter : initializationVector,
+      data    : plaintextStream,
+      key     : Encryption.toA256CtrJwk(keyBytes),
+      length  : AES_CTR_COUNTER_LENGTH_BITS,
+    });
+  }
+
+  public static async decryptStream(
+    algorithm: ContentEncryptionAlgorithm,
+    keyBytes: Uint8Array,
+    initializationVector: Uint8Array,
+    ciphertextStream: ReadableStream<Uint8Array>,
+    expectedByteLength?: number,
+  ): Promise<ReadableStream<Uint8Array>> {
+    Encryption.validateContentEncryptionParameters(algorithm, keyBytes, initializationVector);
+    if (expectedByteLength !== undefined && (!Number.isInteger(expectedByteLength) || expectedByteLength < 0)) {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteDataSizeMismatch,
+        `expected data size ${expectedByteLength} must be a non-negative integer.`
+      );
+    }
+
+    const decryptedStream = await AesCtr.decryptStream({
+      counter : initializationVector,
+      data    : ciphertextStream,
+      key     : Encryption.toA256CtrJwk(keyBytes),
+      length  : AES_CTR_COUNTER_LENGTH_BITS,
+    });
+
+    if (expectedByteLength === undefined) {
+      return decryptedStream;
+    }
+
+    return Encryption.enforceExpectedStreamByteLength(decryptedStream, expectedByteLength);
   }
 
   public static async wrapKey(input: X25519KeyWrapInput): Promise<{ encryptedKey: Uint8Array; ephemeralPublicKey: PublicKeyJwk }> {
@@ -310,6 +332,24 @@ export class Encryption {
     return computeJwkThumbprint({ jwk: publicKeyJwk });
   }
 
+  public static decodeDisclosedCek(disclosedCek: string): Uint8Array {
+    if (BASE64URL_32_BYTE_PATTERN.test(disclosedCek)) {
+      try {
+        const decoded = Encoder.base64UrlToBytes(disclosedCek);
+        if (decoded.byteLength === AES_256_KEY_LENGTH_BYTES && Encoder.bytesToBase64Url(decoded) === disclosedCek) {
+          return decoded;
+        }
+      } catch {
+        // Fall through to the canonical DwnError below.
+      }
+    }
+
+    throw new DwnError(
+      DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekInvalid,
+      `disclosedCek must be a canonical unpadded base64url string decoding to ${AES_256_KEY_LENGTH_BYTES} bytes.`
+    );
+  }
+
   public static validateEncryptionProperty(encryption: DwnEncryption): void {
     const initializationVector = Encoder.base64UrlToBytes(encryption.initializationVector);
     if (initializationVector.byteLength !== AES_CTR_COUNTER_LENGTH_BYTES) {
@@ -317,6 +357,10 @@ export class Encryption {
         DwnErrorCode.RecordsWriteValidateIntegrityEncryptionInitializationVectorInvalid,
         `A256CTR initializationVector must decode to ${AES_CTR_COUNTER_LENGTH_BYTES} bytes.`
       );
+    }
+
+    if (encryption.disclosedCek !== undefined) {
+      Encryption.decodeDisclosedCek(encryption.disclosedCek);
     }
 
     for (const entry of encryption.keyEncryption) {
@@ -459,25 +503,95 @@ export class Encryption {
     return { alg: 'A256KW', k: Encoder.bytesToBase64Url(keyBytes), kty: 'oct' };
   }
 
-  private static async readStream(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  private static enforceExpectedStreamByteLength(
+    stream: ReadableStream<Uint8Array>,
+    expectedByteLength: number,
+  ): ReadableStream<Uint8Array> {
     const reader = stream.getReader();
-    const chunks: Uint8Array[] = [];
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      chunks.push(value);
-    }
-    return concatBytes(...chunks);
-  }
+    let totalBytes = 0;
+    let closed = false;
+    let released = false;
 
-  private static toStream(data: Uint8Array): ReadableStream<Uint8Array> {
-    return new ReadableStream<Uint8Array>({
-      start(controller): void {
-        controller.enqueue(data);
-        controller.close();
+    const release = (): void => {
+      if (!released) {
+        released = true;
+        reader.releaseLock();
       }
+    };
+
+    return new ReadableStream<Uint8Array>({
+      async pull(controller): Promise<void> {
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (closed) {
+              release();
+              return;
+            }
+            if (done) {
+              release();
+              if (totalBytes !== expectedByteLength) {
+                controller.error(new DwnError(
+                  DwnErrorCode.RecordsWriteDataSizeMismatch,
+                  `actual data size ${totalBytes} bytes does not match expected data size ${expectedByteLength}`
+                ));
+                return;
+              }
+              closed = true;
+              controller.close();
+              return;
+            }
+
+            totalBytes += value.byteLength;
+            if (totalBytes > expectedByteLength) {
+              const mismatchError = new DwnError(
+                DwnErrorCode.RecordsWriteDataSizeMismatch,
+                `actual data size ${totalBytes} bytes exceeds expected data size ${expectedByteLength}`
+              );
+              try {
+                await reader.cancel(mismatchError);
+              } catch {
+                // Ignore upstream cancel errors so the size mismatch error is never masked.
+              } finally {
+                release();
+              }
+              if (!closed) {
+                controller.error(mismatchError);
+              }
+              return;
+            }
+
+            if (value.byteLength > 0) {
+              controller.enqueue(value);
+              return;
+            }
+          }
+        } catch (error) {
+          try {
+            if (!released) {
+              await reader.cancel(error);
+            }
+          } catch {
+            // Ignore upstream cancel errors so the original error is preserved.
+          } finally {
+            release();
+          }
+          if (!closed) {
+            controller.error(error);
+          }
+        }
+      },
+
+      async cancel(reason): Promise<void> {
+        closed = true;
+        try {
+          if (!released) {
+            await reader.cancel(reason);
+          }
+        } finally {
+          release();
+        }
+      },
     });
   }
 }

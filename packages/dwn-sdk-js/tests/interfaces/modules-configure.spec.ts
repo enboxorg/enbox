@@ -1181,6 +1181,145 @@ describe('ModulesConfigure', () => {
         });
       });
 
+      describe('$publishable validation', () => {
+        it('should allow $publishable: true on an encrypted mutable non-role path', async () => {
+          const alice = await TestDataGenerator.generatePersona();
+          const definition: ModuleDefinition = {
+            published : true,
+            module    : 'https://example.com/publishable-valid',
+            types     : {
+              notebook : { dataFormats: ['application/json'] },
+              page     : { dataFormats: ['text/markdown'], encryptionRequired: true },
+            },
+            structure: {
+              notebook: {
+                page: { $publishable: true },
+              },
+            },
+          };
+          const encryptedDefinition = await Modules.deriveAndInjectPublicEncryptionKeys(
+            definition,
+            TestDataGenerator.createModulePathKeyDeriver(alice.keyId, alice.encryptionKeyPair.privateJwk),
+          );
+
+          await expect(ModulesConfigure.create({
+            signer     : Jws.createSigner(alice),
+            definition : encryptedDefinition,
+          })).resolves.toBeDefined();
+        });
+
+        it('should reject $publishable: true on a plaintext path', async () => {
+          const alice = await TestDataGenerator.generatePersona();
+          const definition: ModuleDefinition = {
+            published : true,
+            module    : 'https://example.com/publishable-plaintext',
+            types     : {
+              page: { dataFormats: ['text/markdown'] },
+            },
+            structure: {
+              page: { $publishable: true },
+            },
+          };
+
+          await expect(ModulesConfigure.create({
+            signer: Jws.createSigner(alice),
+            definition,
+          })).rejects.toThrow(DwnErrorCode.ModulesConfigureInvalidPublishableOnPlaintextPath);
+        });
+
+        it('should reject $publishable: true on a $role path', async () => {
+          const alice = await TestDataGenerator.generatePersona();
+          const definition: ModuleDefinition = {
+            published : true,
+            module    : 'https://example.com/publishable-role',
+            types     : {
+              member: { dataFormats: ['application/json'], encryptionRequired: true },
+            },
+            structure: {
+              member: { $role: true, $publishable: true },
+            },
+          };
+          const encryptedDefinition = await Modules.deriveAndInjectPublicEncryptionKeys(
+            definition,
+            TestDataGenerator.createModulePathKeyDeriver(alice.keyId, alice.encryptionKeyPair.privateJwk),
+          );
+
+          await expect(ModulesConfigure.create({
+            signer     : Jws.createSigner(alice),
+            definition : encryptedDefinition,
+          })).rejects.toThrow(DwnErrorCode.ModulesConfigureInvalidPublishableOnRolePath);
+        });
+
+        it('should reject $publishable: true on an $immutable path', async () => {
+          const alice = await TestDataGenerator.generatePersona();
+          const definition: ModuleDefinition = {
+            published : true,
+            module    : 'https://example.com/publishable-immutable',
+            types     : {
+              page: { dataFormats: ['text/markdown'], encryptionRequired: true },
+            },
+            structure: {
+              page: { $immutable: true, $publishable: true },
+            },
+          };
+          const encryptedDefinition = await Modules.deriveAndInjectPublicEncryptionKeys(
+            definition,
+            TestDataGenerator.createModulePathKeyDeriver(alice.keyId, alice.encryptionKeyPair.privateJwk),
+          );
+
+          await expect(ModulesConfigure.create({
+            signer     : Jws.createSigner(alice),
+            definition : encryptedDefinition,
+          })).rejects.toThrow(DwnErrorCode.ModulesConfigureInvalidPublishableOnImmutablePath);
+        });
+
+        it('should reject $publishable: true on a $ref node', async () => {
+          const alice = await TestDataGenerator.generatePersona();
+          const definition: ModuleDefinition = {
+            published : true,
+            module    : 'https://example.com/publishable-ref',
+            uses      : { base: 'https://example.com/base' },
+            types     : {
+              comment: { dataFormats: ['text/plain'] },
+            },
+            structure: {
+              page: {
+                $ref         : 'base:page',
+                $publishable : true,
+                comment      : {},
+              },
+            },
+          };
+
+          await expect(ModulesConfigure.create({
+            signer: Jws.createSigner(alice),
+            definition,
+          })).rejects.toThrow(DwnErrorCode.ModulesConfigureInvalidRefNodeHasDirectives);
+        });
+
+        it('should reject non-true $publishable values via JSON schema', async () => {
+          const alice = await TestDataGenerator.generatePersona();
+
+          for (const badValue of [false, 'inherit']) {
+            const definition = {
+              published : true,
+              module    : 'https://example.com/publishable-bad-value',
+              types     : {
+                page: { dataFormats: ['text/markdown'], encryptionRequired: true },
+              },
+              structure: {
+                page: { $publishable: badValue },
+              },
+            } as unknown as ModuleDefinition;
+
+            await expect(ModulesConfigure.create({
+              signer: Jws.createSigner(alice),
+              definition,
+            })).rejects.toThrow(DwnErrorCode.SchemaValidatorFailure);
+          }
+        });
+      });
+
       describe('module metadata validation and equality', () => {
         const baseDefinition = (): ModuleDefinition => ({
           module    : 'https://example.com/modules/events/v1',

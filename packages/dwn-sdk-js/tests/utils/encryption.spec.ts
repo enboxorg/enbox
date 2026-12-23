@@ -1,7 +1,10 @@
 import type { KeyDecrypter } from '../../src/types/encryption-types.js';
+import type { ModuleDefinition } from '../../src/types/modules-types.js';
 import type { PrivateKeyJwk } from '../../src/types/jose-types.js';
 import type { PublicKeyJwk } from '../../src/types/jose-types.js';
 import type { RecordsWriteMessage } from '../../src/types/records-types.js';
+import type { ResolvedModuleNode } from '../../src/core/module-graph.js';
+import type { ValidationStateReader } from '../../src/types/validation-state-reader.js';
 
 import { ArrayUtility } from '../../src/utils/array.js';
 import { Cid } from '../../src/utils/cid.js';
@@ -12,6 +15,7 @@ import { KeyDerivationScheme } from '../../src/utils/hd-key.js';
 import { Records } from '../../src/utils/records.js';
 import sinon from 'sinon';
 import { TestDataGenerator } from './test-data-generator.js';
+import { verifyModulePathEncryptionIfNeeded } from '../../src/core/module-authorization-validation.js';
 import { X25519 } from '@enbox/crypto';
 import { afterEach, describe, expect, it } from 'bun:test';
 import { ContentEncryptionAlgorithm, Encryption, KeyAgreementAlgorithm, ROLE_AUDIENCE_DERIVATION_SCHEME, SEAL_DERIVATION_SCHEME } from '../../src/utils/encryption.js';
@@ -99,6 +103,142 @@ describe('Encryption', () => {
       const plaintextBytes = await Encryption.decrypt(ContentEncryptionAlgorithm.A256CTR, key, iv, ciphertextBytes);
 
       expect(ArrayUtility.byteArraysEqual(inputBytes, plaintextBytes)).toBe(true);
+    });
+
+    it('should encrypt and decrypt streams across chunk boundaries and boundary sizes', async () => {
+      const key = TestDataGenerator.randomBytes(32);
+      const iv = TestDataGenerator.randomBytes(16);
+
+      for (const size of [...boundarySizes, 65_537]) {
+        const inputBytes = size === 0 ? new Uint8Array(0) : TestDataGenerator.randomBytes(size);
+        const chunkedInput = new ReadableStream<Uint8Array>({
+          start(controller): void {
+            for (let offset = 0; offset < inputBytes.byteLength; offset += 13) {
+              controller.enqueue(inputBytes.subarray(offset, Math.min(offset + 13, inputBytes.byteLength)));
+            }
+            controller.close();
+          },
+        });
+
+        const ciphertextStream = await Encryption.encryptStream(
+          ContentEncryptionAlgorithm.A256CTR, key, iv, chunkedInput,
+        );
+        const plaintextStream = await Encryption.decryptStream(
+          ContentEncryptionAlgorithm.A256CTR, key, iv, ciphertextStream, size,
+        );
+        const decryptedBytes = await DataStream.toBytes(plaintextStream);
+
+        expect(decryptedBytes).toHaveLength(size);
+        expect(ArrayUtility.byteArraysEqual(inputBytes, decryptedBytes)).toBe(true);
+      }
+    });
+
+    it('should enforce expectedByteLength in decryptStream on truncation, excess bytes, and upstream cancel failures', async () => {
+      const key = TestDataGenerator.randomBytes(32);
+      const iv = TestDataGenerator.randomBytes(16);
+      const plaintext = TestDataGenerator.randomBytes(40);
+      const ciphertext = await Encryption.encrypt(ContentEncryptionAlgorithm.A256CTR, key, iv, plaintext);
+
+      // Zero-length chunks in stream should be skipped cleanly when total length matches.
+      const streamWithZeroChunk = new ReadableStream<Uint8Array>({
+        start(controller): void {
+          controller.enqueue(new Uint8Array(0));
+          controller.enqueue(ciphertext);
+          controller.close();
+        },
+      });
+      const validDecrypted = await DataStream.toBytes(await Encryption.decryptStream(
+        ContentEncryptionAlgorithm.A256CTR, key, iv, streamWithZeroChunk, ciphertext.byteLength,
+      ));
+      expect(ArrayUtility.byteArraysEqual(validDecrypted, plaintext)).toBe(true);
+
+      // Truncated ciphertext stream must fail with RecordsWriteDataSizeMismatch.
+      const truncatedStream = await Encryption.decryptStream(
+        ContentEncryptionAlgorithm.A256CTR, key, iv, DataStream.fromBytes(ciphertext.subarray(0, 20)), ciphertext.byteLength,
+      );
+      await expect(DataStream.toBytes(truncatedStream)).rejects.toThrow(DwnErrorCode.RecordsWriteDataSizeMismatch);
+
+      // Excess bytes must fail with RecordsWriteDataSizeMismatch even if upstream cancel() throws.
+      const excessSource = new ReadableStream<Uint8Array>({
+        start(controller): void {
+          controller.enqueue(ciphertext);
+          controller.close();
+        },
+        cancel(): Promise<void> {
+          return Promise.reject(new Error('upstream cancel failure'));
+        },
+      });
+      const excessStream = await Encryption.decryptStream(
+        ContentEncryptionAlgorithm.A256CTR, key, iv, excessSource, ciphertext.byteLength - 1,
+      );
+      await expect(DataStream.toBytes(excessStream)).rejects.toThrow(DwnErrorCode.RecordsWriteDataSizeMismatch);
+
+      // Negative or non-integer expectedByteLength must reject immediately.
+      await expect(Encryption.decryptStream(
+        ContentEncryptionAlgorithm.A256CTR, key, iv, DataStream.fromBytes(ciphertext), -1,
+      )).rejects.toThrow(DwnErrorCode.RecordsWriteDataSizeMismatch);
+      await expect(Encryption.decryptStream(
+        ContentEncryptionAlgorithm.A256CTR, key, iv, DataStream.fromBytes(ciphertext), 1.5,
+      )).rejects.toThrow(DwnErrorCode.RecordsWriteDataSizeMismatch);
+
+      // Decrypting without expectedByteLength also succeeds.
+      const unboundedDecrypted = await DataStream.toBytes(await Encryption.decryptStream(
+        ContentEncryptionAlgorithm.A256CTR, key, iv, DataStream.fromBytes(ciphertext),
+      ));
+      expect(ArrayUtility.byteArraysEqual(unboundedDecrypted, plaintext)).toBe(true);
+
+      // Upstream read error propagates cleanly without masking.
+      const erroredSource = new ReadableStream<Uint8Array>({
+        pull(controller): void {
+          controller.error(new Error('upstream read failure'));
+        },
+      });
+      const erroredDecrypted = await Encryption.decryptStream(
+        ContentEncryptionAlgorithm.A256CTR, key, iv, erroredSource, ciphertext.byteLength,
+      );
+      await expect(DataStream.toBytes(erroredDecrypted)).rejects.toThrow('upstream read failure');
+
+      // Consumer cancel propagates cleanly.
+      let upstreamCanceled = false;
+      const cancelableSource = new ReadableStream<Uint8Array>({
+        pull(): void {},
+        cancel(): void {
+          upstreamCanceled = true;
+        },
+      });
+      const cancelableDecrypted = await Encryption.decryptStream(
+        ContentEncryptionAlgorithm.A256CTR, key, iv, cancelableSource, 40,
+      );
+      await cancelableDecrypted.cancel('consumer done');
+      expect(upstreamCanceled).toBe(true);
+    });
+
+    it('should validate disclosedCek canonical unpadded 32-byte base64url encoding', () => {
+      const cek = TestDataGenerator.randomBytes(32);
+      const validDisclosedCek = Encoder.bytesToBase64Url(cek);
+      const baseEncryption = {
+        algorithm            : ContentEncryptionAlgorithm.A256CTR,
+        initializationVector : Encoder.bytesToBase64Url(TestDataGenerator.randomBytes(16)),
+        keyEncryption        : [],
+      };
+
+      expect(ArrayUtility.byteArraysEqual(Encryption.decodeDisclosedCek(validDisclosedCek), cek)).toBe(true);
+      expect(() => Encryption.validateEncryptionProperty({ ...baseEncryption, disclosedCek: validDisclosedCek })).not.toThrow();
+
+      // Wrong lengths, padding, non-base64url chars, and non-canonical trailing bits.
+      const invalidValues = [
+        Encoder.bytesToBase64Url(TestDataGenerator.randomBytes(31)),
+        Encoder.bytesToBase64Url(TestDataGenerator.randomBytes(33)),
+        `${validDisclosedCek}=`,
+        `${validDisclosedCek.slice(0, 42)}+`,
+        `${'A'.repeat(42)}B`,
+      ];
+      for (const invalid of invalidValues) {
+        expect(() => Encryption.validateEncryptionProperty({
+          ...baseEncryption,
+          disclosedCek: invalid,
+        })).toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekInvalid);
+      }
     });
 
     it('should handle boundary plaintext sizes', async () => {
@@ -460,5 +600,97 @@ describe('Encryption', () => {
       ).rejects.toThrow('KeyDecrypter: key derivation failed');
     });
 
+  });
+
+  describe('Records.getDisclosedCekBytes and Records.decryptPublic', () => {
+    it('should extract disclosedCek only when published is true and decrypt public ciphertext', async () => {
+      const { cek, ciphertext, message, plaintext } = await createEncryptedRecordFixture(Encoder.stringToBytes('public secret'));
+      const disclosedCek = Encoder.bytesToBase64Url(cek);
+
+      // Private record returns undefined even if disclosedCek were attached on an unparsed object.
+      expect(Records.getDisclosedCekBytes(message)).toBeUndefined();
+      const unpublishedWithCek = structuredClone(message);
+      unpublishedWithCek.descriptor.published = false;
+      unpublishedWithCek.encryption!.disclosedCek = disclosedCek;
+      expect(Records.getDisclosedCekBytes(unpublishedWithCek)).toBeUndefined();
+      await expect(
+        Records.decryptPublic(unpublishedWithCek, DataStream.fromBytes(ciphertext))
+      ).rejects.toThrow(DwnErrorCode.RecordsDecryptDisclosedCekMissing);
+
+      // Published record without disclosedCek fails decryptPublic.
+      const publishedWithoutCek = structuredClone(message);
+      publishedWithoutCek.descriptor.published = true;
+      expect(Records.getDisclosedCekBytes(publishedWithoutCek)).toBeUndefined();
+      await expect(
+        Records.decryptPublic(publishedWithoutCek, DataStream.fromBytes(ciphertext))
+      ).rejects.toThrow(DwnErrorCode.RecordsDecryptDisclosedCekMissing);
+
+      // Published record with malformed disclosedCek throws DisclosedCekInvalid.
+      const publishedBadCek = structuredClone(message);
+      publishedBadCek.descriptor.published = true;
+      publishedBadCek.encryption!.disclosedCek = 'short';
+      expect(() => Records.getDisclosedCekBytes(publishedBadCek)).toThrow(
+        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekInvalid
+      );
+
+      // Published record with valid disclosedCek round-trips plaintext.
+      const publishedMessage = structuredClone(message);
+      publishedMessage.descriptor.published = true;
+      publishedMessage.encryption!.disclosedCek = disclosedCek;
+      const extractedCek = Records.getDisclosedCekBytes(publishedMessage);
+      expect(extractedCek).toBeDefined();
+      expect(ArrayUtility.byteArraysEqual(extractedCek!, cek)).toBe(true);
+
+      const decryptedStream = await Records.decryptPublic(publishedMessage, DataStream.fromBytes(ciphertext));
+      const decryptedBytes = await DataStream.toBytes(decryptedStream);
+      expect(ArrayUtility.byteArraysEqual(decryptedBytes, plaintext)).toBe(true);
+    });
+
+    it('should reject tampered ciphertext CID or descriptor dataSize in decryptPublic', async () => {
+      const { cek, ciphertext, message } = await createEncryptedRecordFixture(Encoder.stringToBytes('integrity check'));
+      const publishedMessage = structuredClone(message);
+      publishedMessage.descriptor.published = true;
+      publishedMessage.encryption!.disclosedCek = Encoder.bytesToBase64Url(cek);
+
+      const tamperedCiphertext = new Uint8Array(ciphertext);
+      tamperedCiphertext[0] ^= 0xff;
+      await expect(
+        Records.decryptPublic(publishedMessage, DataStream.fromBytes(tamperedCiphertext))
+      ).rejects.toThrow(DwnErrorCode.RecordsWriteDataCidMismatch);
+
+      const wrongSizeMessage = structuredClone(publishedMessage);
+      wrongSizeMessage.descriptor.dataSize = ciphertext.byteLength + 1;
+      await expect(
+        Records.decryptPublic(wrongSizeMessage, DataStream.fromBytes(ciphertext))
+      ).rejects.toThrow(DwnErrorCode.RecordsWriteDataSizeMismatch);
+    });
+
+    it('should enforce defense-in-depth atomic publishability in verifyModulePathEncryptionIfNeeded', async () => {
+      const { cek, message, recipientPublicKey } = await createEncryptedRecordFixture();
+      const moduleDefinition: ModuleDefinition = {
+        module    : message.descriptor.module,
+        published : true,
+        types     : { note: { encryptionRequired: true } },
+        structure : { note: { $publishable: true, $keyAgreement: { publicKeyJwk: recipientPublicKey } } },
+      };
+      const resolvedNode = {
+        actions : [],
+        ruleSet : moduleDefinition.structure.note,
+      } as unknown as ResolvedModuleNode;
+      const stubReader = {} as ValidationStateReader;
+
+      const publishedMissingCek = structuredClone(message);
+      publishedMissingCek.descriptor.published = true;
+      await expect(verifyModulePathEncryptionIfNeeded(
+        'did:example:alice', publishedMissingCek, moduleDefinition, resolvedNode, moduleDefinition.types.note, stubReader,
+      )).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekMissing);
+
+      const privateWithCek = structuredClone(message);
+      privateWithCek.descriptor.published = false;
+      privateWithCek.encryption!.disclosedCek = Encoder.bytesToBase64Url(cek);
+      await expect(verifyModulePathEncryptionIfNeeded(
+        'did:example:alice', privateWithCek, moduleDefinition, resolvedNode, moduleDefinition.types.note, stubReader,
+      )).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekNotAllowed);
+    });
   });
 });

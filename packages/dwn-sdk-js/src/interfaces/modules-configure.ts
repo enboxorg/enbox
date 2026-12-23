@@ -333,6 +333,7 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     ModulesConfigure.validateTagSchemas(ruleSet, modulePath);
     ModulesConfigure.validateActionRules(input);
     ModulesConfigure.validateEncryptedRecordRules(input);
+    ModulesConfigure.validatePublishableRule(input);
     ModulesConfigure.warnConflictingDirectives(ruleSet, modulePath);
 
     for (const recordType in ruleSet) {
@@ -592,6 +593,35 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     ModulesConfigure.validateEncryptedReadRoles(actionRules, input);
   }
 
+  private static validatePublishableRule(input: RuleSetValidationInput): void {
+    const { ruleSet, modulePath, types } = input;
+    if (ruleSet.$publishable !== true || modulePath === '' || ruleSet.$ref !== undefined) {
+      return;
+    }
+
+    if (ruleSet.$role === true) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublishableOnRolePath,
+        `'$publishable' cannot be used on role path '${modulePath}'.`
+      );
+    }
+
+    if (ruleSet.$immutable === true) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublishableOnImmutablePath,
+        `'$publishable' cannot be used on immutable path '${modulePath}'.`
+      );
+    }
+
+    const typeName = modulePath.split('/').pop()!;
+    if (types[typeName]?.encryptionRequired !== true) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublishableOnPlaintextPath,
+        `'$publishable' at module path '${modulePath}' is only allowed on encrypted types (encryptionRequired: true).`
+      );
+    }
+  }
+
   private static validateEncryptedReadRoles(actionRules: ModuleActionRule[], input: RuleSetValidationInput): void {
     const { modulePath, rootStructure, requireKeyAgreement } = input;
     for (const actionRule of actionRules) {
@@ -701,7 +731,9 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     }
 
     // validate that `$ref` nodes do not have other directives
-    const forbiddenDirectives = ['$role', '$size', '$tags', '$keyAgreement', '$encryption', '$recordLimit', '$immutable', '$delivery', '$squash'] as const;
+    const forbiddenDirectives = [
+      '$role', '$size', '$tags', '$keyAgreement', '$encryption', '$recordLimit', '$immutable', '$delivery', '$squash', '$publishable',
+    ] as const;
     for (const directive of forbiddenDirectives) {
       if (ruleSet[directive] !== undefined) {
         throw new DwnError(

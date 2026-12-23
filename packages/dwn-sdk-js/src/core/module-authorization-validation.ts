@@ -142,6 +142,8 @@ export async function verifyModulePathEncryptionIfNeeded(
   }
 
   const ruleSet = resolvedNode.ruleSet;
+  verifyEncryptedPublishability(inboundMessage, ruleSet);
+
   if (ruleSet?.$keyAgreement?.publicKeyJwk === undefined) {
     const usesDynamicCoreRecipientKey = moduleDefinition.module === ENCRYPTION_MODULE_URI &&
       inboundMessage.descriptor.modulePath === ENCRYPTION_MODULE_GRANT_KEY_PATH;
@@ -169,6 +171,39 @@ export async function verifyModulePathEncryptionIfNeeded(
   }
 
   await verifyRoleAudienceEncryptionIfNeeded(tenant, inboundMessage, resolvedNode, validationStateReader);
+}
+
+function verifyEncryptedPublishability(
+  inboundMessage: RecordsWriteMessage,
+  ruleSet: ModuleRuleSet | undefined,
+): void {
+  const isPublished = inboundMessage.descriptor.published === true;
+  const hasDisclosedCek = inboundMessage.encryption?.disclosedCek !== undefined;
+
+  if (ruleSet?.$publishable !== true) {
+    if (isPublished || hasDisclosedCek) {
+      throw new DwnError(
+        DwnErrorCode.ModuleAuthorizationEncryptedPublishNotAllowed,
+        `encrypted module path '${inboundMessage.descriptor.modulePath}' does not allow publishing; ` +
+        'set $publishable: true on the module rule set to permit selective publication.'
+      );
+    }
+    return;
+  }
+
+  if (isPublished && !hasDisclosedCek) {
+    throw new DwnError(
+      DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekMissing,
+      'encrypted published RecordsWrite must include encryption.disclosedCek.'
+    );
+  }
+
+  if (!isPublished && hasDisclosedCek) {
+    throw new DwnError(
+      DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekNotAllowed,
+      'encryption.disclosedCek is only allowed when descriptor.published is true.'
+    );
+  }
 }
 
 async function verifyRoleAudienceEncryptionIfNeeded(

@@ -127,6 +127,11 @@ export type CreateFromOptions = {
   delegatedGrant?: DataEncodedRecordsWriteMessage;
 
   attestationSigners?: MessageSigner[];
+  /**
+   * Pre-built encryption envelope (mutually exclusive with `encryptionInput`).
+   * Useful for metadata-only publish/withdraw updates that attach or strip `disclosedCek`.
+   */
+  encryption?: DwnEncryption;
   encryptionInput?: EncryptionInput;
   moduleRole?: string;
 };
@@ -427,6 +432,13 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
    * - will be set to current time (because this is a toggle from unpublished to published)
    */
   public static async createFrom(options: CreateFromOptions): Promise<RecordsWrite> {
+    if (options.encryption !== undefined && options.encryptionInput !== undefined) {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteCreateEncryptionAndEncryptionInputMutuallyExclusive,
+        '`encryption` and `encryptionInput` cannot both be defined'
+      );
+    }
+
     const sourceMessage = options.recordsWriteMessage;
     const sourceRecordsWrite = await RecordsWrite.parse(sourceMessage);
     const currentTime = Time.getCurrentTimestamp();
@@ -446,6 +458,18 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
       } else {
         // this is a toggle from unpublished to published, use current time
         datePublished = currentTime;
+      }
+    }
+
+    let encryption: DwnEncryption | undefined;
+    if (options.encryption !== undefined) {
+      encryption = options.encryption;
+    } else if (options.encryptionInput === undefined && options.data === undefined && sourceMessage.encryption !== undefined) {
+      if (published === true) {
+        encryption = sourceMessage.encryption;
+      } else {
+        const { disclosedCek: _disclosedCek, ...privateEncryption } = sourceMessage.encryption;
+        encryption = privateEncryption;
       }
     }
 
@@ -472,7 +496,7 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
       // finally still need signers
       signer             : options.signer,
       attestationSigners : options.attestationSigners,
-      encryption         : options.encryptionInput === undefined && options.data === undefined ? sourceMessage.encryption : undefined,
+      encryption,
       encryptionInput    : options.encryptionInput,
     };
 
@@ -664,6 +688,7 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
     }
 
     await this.validateEncryptionCidIntegrity(signaturePayload);
+    this.validateEncryptedPublicationIntegrity();
 
     validateModuleUrlNormalized(this.message.descriptor.module);
     if (this.message.descriptor.schema !== undefined) {
@@ -740,6 +765,32 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
           `CID ${expectedEncryptionCid} of encryption property in message does not match encryptionCid in authorization: ${actualEncryptionCid}`
         );
       }
+    }
+  }
+
+  /**
+   * Enforces the atomic invariant on encrypted records:
+   * `descriptor.published === true` if and only if `encryption.disclosedCek !== undefined`.
+   */
+  private validateEncryptedPublicationIntegrity(): void {
+    if (this.message.encryption === undefined) {
+      return;
+    }
+
+    const isPublished = this.message.descriptor.published === true;
+    const hasDisclosedCek = this.message.encryption.disclosedCek !== undefined;
+    if (isPublished && !hasDisclosedCek) {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekMissing,
+        'encrypted published RecordsWrite must include encryption.disclosedCek.'
+      );
+    }
+
+    if (!isPublished && hasDisclosedCek) {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedCekNotAllowed,
+        'encryption.disclosedCek is only allowed when descriptor.published is true.'
+      );
     }
   }
 
