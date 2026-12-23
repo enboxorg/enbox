@@ -13,8 +13,10 @@ export default defineConfig({
   },
   test: {
     include: [
+      'tests/anonymous-dwn-api.spec.ts',
       'tests/hd-identity-vault.spec.ts',
       'tests/permissions-api.spec.ts',
+      'tests/public-audience-reader.spec.ts',
       'tests/public-audience-writers.spec.ts',
       'tests/remote-dwn-response.spec.ts',
       'tests/sync-admit-closure.spec.ts',
@@ -36,6 +38,7 @@ export default defineConfig({
     testTimeout : 10_000,
     coverage: {
       include: [
+        'src/anonymous-dwn-api.ts',
         'src/dwn-api.ts',
         'src/dwn-encryption.ts',
         'src/hd-identity-vault.ts',

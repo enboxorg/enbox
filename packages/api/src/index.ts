@@ -76,6 +76,7 @@ export type {
   TypedModule,
   TypeNameAtPath,
 } from './module-types.js';
+export * from './public-audience-view.js';
 export * from './read-only-record.js';
 export {
   RecordValidationError,

@@ -1,3 +1,4 @@
+import type { DidResolver } from '@enbox/dids';
 import type {
   DataEncodedRecordsWriteMessage,
   DerivedPrivateJwk,
@@ -1293,7 +1294,7 @@ export async function unsealPublicAudiencePrivateKey(params: {
 
 /** Authenticates a retained or fetched publishable root `RecordsWrite` and returns a cloned `publicAudience` bundle. */
 export async function verifyAuthenticatedPublicAudienceRootRecord(params: {
-  didResolver: EnboxPlatformAgent['did'];
+  didResolver: DidResolver;
   tenantDid: string;
   expectedModule: string;
   expectedRootPath: string;
@@ -1334,6 +1335,72 @@ export async function verifyAuthenticatedPublicAudienceRootRecord(params: {
     );
   }
   return structuredClone(parsed.message.encryption.publicAudience);
+}
+
+/** Verified published `$publicAudience` root context used to authenticate and decrypt listed children. */
+export type VerifiedPublicAudienceContext = {
+  allowedMemberPaths: readonly string[];
+  audiencePrivateKeyBytes: Uint8Array;
+  keyId: string;
+  module: string;
+  recordsWrite: RecordsWriteMessage;
+  rootContextId: string;
+  rootPath: string;
+  rootRecordId: string;
+  tenantDid: string;
+};
+
+/** Authenticates a published `$publicAudience` root page and returns the verified child-verification context. */
+export async function verifyPublishedPublicAudienceRoot(params: {
+  allowedMemberPaths: readonly string[];
+  didResolver: DidResolver;
+  expectedModule: string;
+  expectedRecordId: string;
+  expectedRootPath: string;
+  initialWrite?: RecordsWriteMessage;
+  recordsWrite: RecordsWriteMessage;
+  tenantDid: string;
+}): Promise<VerifiedPublicAudienceContext> {
+  const { allowedMemberPaths, didResolver, expectedModule, expectedRecordId, expectedRootPath, initialWrite, recordsWrite, tenantDid } = params;
+  const contextSegments = recordsWrite.contextId.split('/');
+  if (contextSegments.length !== expectedRootPath.split('/').length || contextSegments.at(-1) !== expectedRecordId) {
+    throw new Error(
+      `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' has invalid contextId '${recordsWrite.contextId}' for '${expectedRootPath}'.`
+    );
+  }
+
+  const rootCheck = { didResolver, expectedContextId: recordsWrite.contextId, expectedModule, expectedRecordId, expectedRootPath, tenantDid };
+  const bundle = await verifyAuthenticatedPublicAudienceRootRecord({ ...rootCheck, message: recordsWrite });
+  const audiencePrivateKeyBytes = Records.getDisclosedAudienceKeyBytes(recordsWrite);
+  if (audiencePrivateKeyBytes === undefined) {
+    throw new Error(`AgentDwnApi: '$publicAudience' root '${expectedRecordId}' is not published with a disclosedAudienceKey.`);
+  }
+
+  const isInitial = await RecordsWrite.isInitialWrite(recordsWrite);
+  if (initialWrite !== undefined) {
+    if (isInitial) {
+      throw new Error(`AgentDwnApi: initial '$publicAudience' root '${expectedRecordId}' must not attach an initialWrite.`);
+    }
+    await verifyAuthenticatedPublicAudienceRootRecord({ ...rootCheck, message: initialWrite });
+    if (!await RecordsWrite.isInitialWrite(initialWrite)) {
+      throw new Error(`AgentDwnApi: attached initialWrite for '${expectedRecordId}' is not an initial write.`);
+    }
+    RecordsWrite.verifyEqualityOfImmutableProperties(initialWrite, recordsWrite);
+  } else if (!isInitial) {
+    throw new Error(`AgentDwnApi: updated '$publicAudience' root '${expectedRecordId}' requires its initialWrite for verification.`);
+  }
+
+  return {
+    allowedMemberPaths : [...allowedMemberPaths],
+    audiencePrivateKeyBytes,
+    keyId              : bundle.keyId,
+    module             : expectedModule,
+    recordsWrite,
+    rootContextId      : recordsWrite.contextId,
+    rootPath           : expectedRootPath,
+    rootRecordId       : expectedRecordId,
+    tenantDid,
+  };
 }
 
 /** Verifies an embedded `authorDelegatedGrant` is an authentic initial `PermissionsModule` grant covering the root write. */

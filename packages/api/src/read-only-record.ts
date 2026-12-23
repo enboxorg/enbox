@@ -2,13 +2,23 @@
 
 import type { AnonymousDwnApi } from '@enbox/agent';
 import type { RecordData } from './record-data.js';
-import type { RecordsWriteMessage, RecordsWriteTags } from '@enbox/dwn-sdk-js';
+import type { RecordsReadReply, RecordsWriteMessage, RecordsWriteTags } from '@enbox/dwn-sdk-js';
 
 import { getRecordAuthor } from '@enbox/agent';
 import { isNewerRecordsWrite } from './utils.js';
 import { Records } from '@enbox/dwn-sdk-js';
 import { Convert, Stream } from '@enbox/common';
 import { createRecordData, extractVerifiedReadData } from './record-data.js';
+
+/**
+ * Optional scoped accessor for records bound to an open {@link PublicAudienceView}.
+ *
+ * @internal
+ */
+export type PublicAudienceRecordAccessor = {
+  getPrivateKeyBytes: () => Uint8Array;
+  readScopedRecord: (recordId: string, dataCid: string) => Promise<RecordsReadReply>;
+};
 
 /**
  * Construction options for a {@link ReadOnlyRecord}.
@@ -28,6 +38,8 @@ export type ReadOnlyRecordOptions = {
   remoteOrigin: string;
   /** The {@link AnonymousDwnApi} instance used to re-fetch data when needed. */
   anonymousDwn: AnonymousDwnApi;
+  /** @internal Scoped read/decrypt hooks for `$publicAudience` member records. */
+  publicAudienceAccessor?: PublicAudienceRecordAccessor;
 };
 
 /**
@@ -48,6 +60,7 @@ export type ReadOnlyRecordOptions = {
 export class ReadOnlyRecord {
   // Private backing fields.
   private readonly _anonymousDwn: AnonymousDwnApi;
+  private readonly _publicAudienceAccessor?: PublicAudienceRecordAccessor;
   private readonly _remoteOrigin: string;
   private _rawMessage: RecordsWriteMessage;
   private _author: string;
@@ -57,9 +70,10 @@ export class ReadOnlyRecord {
   private _readableStream?: ReadableStream;
 
   constructor(options: ReadOnlyRecordOptions) {
-    const { rawMessage, initialWrite, encodedData, data, remoteOrigin, anonymousDwn } = options;
+    const { rawMessage, initialWrite, encodedData, data, remoteOrigin, anonymousDwn, publicAudienceAccessor } = options;
 
     this._anonymousDwn = anonymousDwn;
+    this._publicAudienceAccessor = publicAudienceAccessor;
     this._remoteOrigin = remoteOrigin;
     const { encodedData: _encodedData, initialWrite: _initialWrite, ...cleanRawMessage } = rawMessage as RecordsWriteMessage & {
       encodedData?: unknown;
@@ -264,10 +278,20 @@ export class ReadOnlyRecord {
   // Private helpers
   // ---------------------------------------------------------------------------
 
-  /** Decrypts a published encrypted record stream using `encryption.disclosedAudienceKey`; plaintext passes through. */
+  /** Decrypts a published or `$publicAudience`-bound encrypted record stream; plaintext passes through. */
   private async maybeDecryptData(stream: ReadableStream<Uint8Array>): Promise<ReadableStream<Uint8Array>> {
     if (this._rawMessage.encryption === undefined) {
       return stream;
+    }
+    if (this._publicAudienceAccessor !== undefined) {
+      let audiencePrivateKeyBytes: Uint8Array;
+      try {
+        audiencePrivateKeyBytes = this._publicAudienceAccessor.getPrivateKeyBytes();
+      } catch (error) {
+        void stream.cancel().catch((): void => {});
+        throw error;
+      }
+      return Records.decryptWithPublicAudience(this._rawMessage, stream, audiencePrivateKeyBytes);
     }
     return Records.decryptPublic(this._rawMessage, stream);
   }
@@ -277,9 +301,11 @@ export class ReadOnlyRecord {
    */
   private async readRecordData(): Promise<ReadableStream<Uint8Array>> {
     try {
-      const reply = await this._anonymousDwn.recordsRead(this._remoteOrigin, {
-        filter: { recordId: this.id, dataCid: this.dataCid },
-      });
+      const reply = this._publicAudienceAccessor === undefined
+        ? await this._anonymousDwn.recordsRead(this._remoteOrigin, {
+          filter: { recordId: this.id, dataCid: this.dataCid },
+        })
+        : await this._publicAudienceAccessor.readScopedRecord(this.id, this.dataCid);
       const { recordsWrite, data } = extractVerifiedReadData(reply, this.id, this.dataCid);
 
       if (await isNewerRecordsWrite(recordsWrite, this._rawMessage)) {

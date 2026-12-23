@@ -106,3 +106,28 @@ The high-level [`@enbox/api` shared-context API](/docs/packages/api#shared-conte
 uses this convention for following, invitations, and membership management.
 Applications select the exact context path; its definition supplies the role
 candidates without a separate app-level list.
+
+## Public encrypted records (`$publishable` and `$publicAudience`)
+
+To allow an owner (or authorized delegate) to publish an encrypted record — and
+optionally a fixed set of its direct encrypted children — without re-encrypting
+child payloads, declare `$publishable: true` on a mutable, encrypted, non-`$role`,
+non-`$ref`, non-`$immutable` root rule set. Optionally list direct encrypted
+local child names in `$publicAudience`:
+
+- Every `$publishable: true` root creates a per-record X25519 audience keypair
+  stored in `encryption.publicAudience` (sealed to the root's `$keyAgreement`
+  key) and wraps its own CEK under `derivationScheme: 'publicAudience'`.
+- Listed `$publicAudience` direct children (including `$immutable: true` and
+  `$squash: true` children) wrap their CEKs to the root's immutable
+  `publicAudience.publicKeyJwk`. Role-based child writers must hold `read` on
+  the root so they can authenticate the root's audience key.
+- Publishing the root (`published: true`) discloses `encryption.disclosedAudienceKey`
+  in a single root write; withdrawing (`published: false`) removes it without
+  touching any child records.
+- Anonymous readers decrypt standalone `$publishable: true` roots via
+  `Records.decryptPublic()` and read, query, count, or subscribe to listed
+  children via unsigned `publicAudience: true` requests bound to exact
+  `(module, modulePath, parentId)`. When the root is withdrawn or deleted,
+  scoped requests return an opaque `404` and active subscriptions terminate
+  with `RecordsSubscribeDeliveryAuthorizationFailed`.

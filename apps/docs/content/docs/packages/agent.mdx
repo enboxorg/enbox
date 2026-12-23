@@ -12,7 +12,7 @@ description: Low-level agent runtime for DID and DWN operations — identity man
 - **DWN sync** — Live WebSocket sync that pushes local changes to the user's remote DWN and pulls remote changes down as they happen, backed by a periodic durable-feed settle check with a configurable cadence.
 - **Key storage** — Wraps cryptographic keys in an encrypted vault (backed by LevelDB or IndexedDB depending on the environment). Keys never leave the vault in plaintext.
 - **Permissions** — Manages permission grants and requests between DIDs, including delegated access patterns.
-- **Anonymous access** — Provides an `AnonymousDwnApi` for unsigned read-only queries against remote DWNs.
+- **Anonymous access** — Provides an `AnonymousDwnApi` for unsigned read-only queries against remote DWNs, including verified scoped `publicAudience: true` reads, queries, counts, and subscriptions bound to a `VerifiedPublicAudienceContext`.
 
 ## Browser runtime
 
@@ -40,7 +40,9 @@ Most applications should use `@enbox/api` (which wraps the agent internally) rat
 | Export | Description |
 |---|---|
 | `EnboxAgent` | The agent interface — DID and DWN operations |
-| `AnonymousDwnApi` | Read-only DWN API for unsigned queries |
+| `AnonymousDwnApi` | Read-only DWN API for unsigned queries and verified scoped `publicAudience: true` requests |
+| `verifyPublishedPublicAudienceRoot` | Authenticates a published `$publicAudience` root page (including embedded `authorDelegatedGrant` checks) and returns a `VerifiedPublicAudienceContext` |
+| `VerifiedPublicAudienceContext` | Verified root-page scope and disclosed audience key required by `AnonymousDwnApi` for `publicAudience: true` operations |
 | `DwnInterface` | Enum of DWN message types (RecordsWrite, RecordsQuery, etc.) |
 | `DwnResponseStatus` | Standard `{ code, detail }` response from DWN operations |
 | `DwnPaginationCursor` | Cursor type for paginated queries |

@@ -710,6 +710,80 @@ const { records } = await dwn.records.query({
 });
 ```
 
+### Public encrypted records and `$publicAudience` pages
+
+Mark an encrypted root rule set `$publishable: true` so the owner (or a
+delegate with read and write authority whose grant does not prohibit
+publication) can publish and withdraw it with a single metadata update. Add
+`$publicAudience` to also expose specific direct encrypted children (such as
+immutable CRDT deltas and attachments) under that same toggle without rewriting
+any child records:
+
+```ts
+import { defineModule, Enbox, recordCodecs } from '@enbox/api';
+
+const NotebookModule = defineModule({
+  definition: {
+    module    : 'https://example.com/modules/notebook',
+    published : true,
+    types     : {
+      page       : { dataFormats: ['application/json'], encryptionRequired: true },
+      delta      : { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+      attachment : { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+    },
+    structure: {
+      page: {
+        $publishable    : true,
+        $publicAudience : ['delta', 'attachment'],
+        delta           : { $immutable: true, $squash: true },
+        attachment      : { $immutable: true },
+      },
+    },
+  } as const,
+  codecs: {
+    page       : recordCodecs.json<{ title: string }>(),
+    delta      : recordCodecs.bytes(),
+    attachment : recordCodecs.bytes(),
+  },
+});
+
+// Anonymous reader opening a published page by owner DID and page record ID:
+const { dwn } = Enbox.anonymous();
+const view = await dwn.records.openPublicAudience({
+  from     : ownerDid,
+  module   : NotebookModule,
+  recordId : pageId,
+});
+
+const title = await view.page.data.json();
+const { records: deltas } = await view.query('delta');
+const { record: attachment } = await view.read('attachment', attachmentId);
+const { count } = await view.count('delta');
+const { subscription } = await view.subscribe('delta', (event) => {
+  if (event.type === 'write') {
+    // event.record is verified and bound to the page's audience key
+  }
+});
+
+await subscription?.close();
+await view.close();
+```
+
+Standalone `$publishable: true` records without `$publicAudience` decrypt
+automatically through `dwn.records.read()` / `dwn.records.query()`. For
+`$publicAudience` pages, `openPublicAudience()` authenticates the published
+root against the module definition, verifies every returned child signature and
+audience wrap, zeroes the active audience key on `view.close()` or withdrawal
+(`RecordsSubscribeDeliveryAuthorizationFailed`), and re-verifies the root page
+before resuming subscriptions after a transport reconnect.
+
+> **Sharing guarantee:** Publishing discloses the page's audience key while the
+> page is public so anonymous readers can decrypt the page, its retained listed
+> children, and new changes saved while shared. Stopping sharing (`published: false`)
+> stops serving the page and closes active public views; anyone who kept the
+> disclosed key could still decrypt later ciphertexts if they obtain them. Start
+> a new private page for confidential work.
+
 Raw DWN methods, explicit foreign-tenant routing, module-role invocation,
 and exact response envelopes are advanced escape hatches. Managed shared
 contexts should use `@enbox/contexts` (`bindContexts`, `members`, and `context.records`) instead of
