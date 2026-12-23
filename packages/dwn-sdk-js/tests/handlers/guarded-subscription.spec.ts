@@ -176,4 +176,100 @@ describe('createGuardedSubscriptionHandler', () => {
       await Promise.all([firstDelivery, secondDelivery]);
     }
   });
+
+  it('should wait for an in-flight async listener before emitting a terminal error', async () => {
+    let closeCount = 0;
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    const timeline: string[] = [];
+    let releaseListener!: () => void;
+    let signalListenerStarted!: () => void;
+    const listenerBlocked = new Promise<void>((resolve): void => { releaseListener = resolve; });
+    const listenerStarted = new Promise<void>((resolve): void => { signalListenerStarted = resolve; });
+
+    const guarded = createGuardedSubscriptionHandler({
+      rethrowSetupErrors : true,
+      listener           : async (message): Promise<void> => {
+        inFlight++;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        timeline.push(`start:${message.type}`);
+        if (message.type === 'event') {
+          signalListenerStarted();
+          await listenerBlocked;
+        }
+        timeline.push(`end:${message.type}`);
+        inFlight--;
+      },
+      processEvent: async (event): Promise<SubscriptionEvent> => event,
+    });
+    await guarded.setSubscription({
+      id    : 'subscription',
+      close : async (): Promise<void> => { closeCount++; },
+    });
+
+    const firstEvent = subscriptionEvent('1');
+    const firstDelivery = guarded.listener(firstEvent);
+    await listenerStarted;
+
+    const terminalDelivery = guarded.emitTerminalError(
+      firstEvent.cursor,
+      DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
+      'public audience withdrawn',
+    );
+    for (let turn = 0; turn < 5; turn++) {
+      await Promise.resolve();
+    }
+    expect(timeline).toEqual(['start:event']);
+    expect(closeCount).toBe(1);
+
+    releaseListener();
+    await Promise.all([firstDelivery, terminalDelivery]);
+
+    expect(maxConcurrent).toBe(1);
+    expect(timeline).toEqual(['start:event', 'end:event', 'start:error', 'end:error']);
+    expect(closeCount).toBe(1);
+  });
+
+  it('should skip emitting a terminal error if an in-flight async listener rejects', async () => {
+    const deliveredTypes: string[] = [];
+    let releaseListener!: () => void;
+    let signalListenerStarted!: () => void;
+    const listenerBlocked = new Promise<void>((resolve): void => { releaseListener = resolve; });
+    const listenerStarted = new Promise<void>((resolve): void => { signalListenerStarted = resolve; });
+
+    const guarded = createGuardedSubscriptionHandler({
+      rethrowSetupErrors : true,
+      listener           : async (message): Promise<void> => {
+        deliveredTypes.push(message.type);
+        if (message.type === 'event') {
+          signalListenerStarted();
+          await listenerBlocked;
+          throw new Error('in-flight listener failed');
+        }
+      },
+      processEvent: async (event): Promise<SubscriptionEvent> => event,
+    });
+    await guarded.setSubscription({
+      id    : 'subscription',
+      close : async (): Promise<void> => {},
+    });
+
+    const firstEvent = subscriptionEvent('1');
+    const firstDelivery = guarded.listener(firstEvent);
+    await listenerStarted;
+
+    const terminalDelivery = guarded.emitTerminalError(
+      firstEvent.cursor,
+      DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
+      'public audience withdrawn',
+    );
+    releaseListener();
+
+    await expect(firstDelivery).rejects.toThrow('in-flight listener failed');
+    await terminalDelivery;
+
+    expect(deliveredTypes).toEqual(['event']);
+    expect(guarded.hasListenerError).toBe(true);
+    expect((guarded.listenerError as Error).message).toBe('in-flight listener failed');
+  });
 });

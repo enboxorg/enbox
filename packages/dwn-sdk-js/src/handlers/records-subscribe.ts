@@ -321,12 +321,20 @@ export class RecordsSubscribeHandler implements MethodHandler {
     guarded: ControlledGuardedSubscriptionHandler,
     subscriptionSignal?: AbortSignal,
   ): Promise<RecordsSubscribeReply | undefined> {
+    const abortOrListenerError = (): RecordsSubscribeReply | undefined => {
+      if (!subscriptionSignal?.aborted && !guarded.hasListenerError) {
+        return undefined;
+      }
+      return RecordsSubscribeHandler.mapCursorSubscribeErrorToReply(
+        subscriptionSignal?.aborted ? subscriptionSignal.reason : guarded.listenerError,
+      );
+    };
+
     const setupError = async (): Promise<RecordsSubscribeReply | undefined> => {
-      if (subscriptionSignal?.aborted || guarded.hasListenerError) {
+      const errorReply = abortOrListenerError();
+      if (errorReply !== undefined) {
         await guarded.abortSetup();
-        return RecordsSubscribeHandler.mapCursorSubscribeErrorToReply(
-          subscriptionSignal?.aborted ? subscriptionSignal.reason : guarded.listenerError,
-        );
+        return errorReply;
       }
       if (guarded.isClosed) {
         await guarded.abortSetup();
@@ -355,7 +363,7 @@ export class RecordsSubscribeHandler implements MethodHandler {
       } else {
         await guarded.abortSetup();
       }
-      return { status: { code: 404, detail: 'Not Found' } };
+      return abortOrListenerError() ?? { status: { code: 404, detail: 'Not Found' } };
     }
 
     guarded.openDelivery();

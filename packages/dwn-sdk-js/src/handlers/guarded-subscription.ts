@@ -106,9 +106,12 @@ export function createGuardedSubscriptionHandler(input: {
       terminalError = { type: 'error', cursor: message.cursor, error: { code, detail } };
     };
 
-    const outgoing: SubscriptionMessage | undefined = message.type === 'event'
-      ? await input.processEvent(message, fail)
-      : (await input.onEose!(message, fail) ? message : undefined);
+    let outgoing: SubscriptionMessage | undefined;
+    if (message.type === 'event') {
+      outgoing = await input.processEvent(message, fail);
+    } else if (await input.onEose!(message, fail)) {
+      outgoing = message;
+    }
     // Cancellation may land while authorization or projection is reading storage.
     if (input.signal?.aborted) {
       return;
@@ -132,7 +135,13 @@ export function createGuardedSubscriptionHandler(input: {
     get listenerError(): unknown { return listenerError; },
     listener: (message): Promise<void> => {
       const next = deliveryQueue.then((): Promise<void> => deliver(message));
-      deliveryQueue = next.catch((): Promise<void> => closeSubscription());
+      deliveryQueue = next.catch((error): Promise<void> => {
+        if (!hasListenerError) {
+          hasListenerError = true;
+          listenerError = error;
+        }
+        return closeSubscription();
+      });
       return input.rethrowSetupErrors && !setupComplete ? next : deliveryQueue;
     },
     setSubscription: async (eventSubscription): Promise<void> => {
@@ -146,8 +155,10 @@ export function createGuardedSubscriptionHandler(input: {
       return closeSubscription();
     },
     emitTerminalError: async (cursor, code, detail): Promise<void> => {
+      settleGate(false);
       await closeSubscription();
-      if (!terminalErrorEmitted && !input.signal?.aborted) {
+      await deliveryQueue;
+      if (!terminalErrorEmitted && !hasListenerError && !input.signal?.aborted) {
         terminalErrorEmitted = true;
         await callListener({ type: 'error', cursor, error: { code, detail } });
       }

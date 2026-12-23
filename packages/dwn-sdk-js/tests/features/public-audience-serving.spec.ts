@@ -645,6 +645,46 @@ export function testPublicAudienceServing(): void {
       expect(postEoseMsgs.at(-1)?.type).toBe('error');
       sinon.restore();
 
+      // 4b. Cursor post-EOSE withdrawal while a live async listener is in flight and rejects -> returns 500 (not 404) without overlapping error.
+      pageA = await publishPage(alice, pageA);
+      const drainLiveDelta = await buildPublicAudienceMemberWrite({
+        author: alice, definition: setup.definition, modulePath: 'notebook/page/delta', parentPage: pageA, roleAudiences: setup.roleAudiences,
+      });
+      let signalDrainLive!: () => void;
+      let releaseDrainLive!: () => void;
+      const drainLiveStarted = new Promise<void>((r): void => { signalDrainLive = r; });
+      const drainLiveGate = new Promise<void>((r): void => { releaseDrainLive = r; });
+      const drainMsgs: SubscriptionMessage[] = [];
+      sinon.stub(eventLog, 'subscribe').callsFake(async (...args): Promise<EventSubscription> => {
+        const sub = await originalSubscribe(...args);
+        const origClose = sub.close.bind(sub);
+        sub.close = async (): Promise<void> => { releaseDrainLive(); await origClose(); };
+        expect((await dwn.processMessage(alice.did, drainLiveDelta.message, { dataStream: drainLiveDelta.dataStream })).status.code).toBe(202);
+        await drainLiveStarted;
+        pageA = await withdrawPage(alice, pageA);
+        return sub;
+      });
+      try {
+        const drainReply = await dwn.processMessage(alice.did, (await RecordsSubscribe.create({
+          filter: deltaFilter, cursor: cursorBeforeReplay, publicAudience: true,
+        })).message, {
+          subscriptionHandler: async (msg): Promise<void> => {
+            drainMsgs.push(msg);
+            if (msg.type === 'event' && (msg.event.message as RecordsWriteMessage).recordId === drainLiveDelta.message.recordId) {
+              signalDrainLive();
+              await drainLiveGate;
+              throw new Error('in-flight cursor throw');
+            }
+          },
+        });
+        expect(drainReply.status.code).toBe(500);
+        expect(drainReply.status.detail).toContain('in-flight cursor throw');
+        expect(drainMsgs.some((m): boolean => m.type === 'error')).toBe(false);
+      } finally {
+        releaseDrainLive();
+        sinon.restore();
+      }
+
       // 5. Cursor mid-replay withdrawal after 1st event -> emits terminal error, closes, opaque 404 (not 200!).
       pageA = await publishPage(alice, pageA);
       const midReplayMsgs: SubscriptionMessage[] = [];
