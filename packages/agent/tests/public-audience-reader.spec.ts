@@ -1505,6 +1505,46 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
         publicAudience        : true,
         publicAudienceContext : ctx,
       })).rejects.toThrow('does not match verified tenant');
+
+      // publicAudience: true without publicAudienceContext MUST fail fast before calling RPC or invoking handlers.
+      const failFastRpcSpy = sinon.spy(inProcessRpc, 'sendDwnRequest');
+      const failFastHandlerSpy = sinon.spy();
+      try {
+        await expect(anonymousDwn.recordsSubscribe(
+          aliceDid.uri,
+          {
+            cursor         : makeCursor('1'),
+            filter         : deltaFilter,
+            publicAudience : true,
+          },
+          failFastHandlerSpy,
+        )).rejects.toThrow('require a verified publicAudienceContext');
+
+        await expect(anonymousDwn.recordsQuery(aliceDid.uri, {
+          filter         : deltaFilter,
+          publicAudience : true,
+        })).rejects.toThrow('require a verified publicAudienceContext');
+
+        await expect(anonymousDwn.recordsRead(aliceDid.uri, {
+          filter: {
+            module     : moduleDef.module,
+            modulePath : 'notebook/page/attachment',
+            parentId   : ctx.rootRecordId,
+            recordId   : setup.attachmentWrite.recordId,
+          },
+          publicAudience: true,
+        })).rejects.toThrow('require a verified publicAudienceContext');
+
+        await expect(anonymousDwn.recordsCount(aliceDid.uri, {
+          filter         : deltaFilter,
+          publicAudience : true,
+        })).rejects.toThrow('require a verified publicAudienceContext');
+
+        expect(failFastRpcSpy.called).toBe(false);
+        expect(failFastHandlerSpy.called).toBe(false);
+      } finally {
+        failFastRpcSpy.restore();
+      }
     });
 
     it('keeps a fresh replica private while only retained initial ancestry is present, then serves once live publication arrives', async () => {

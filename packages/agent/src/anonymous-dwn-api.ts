@@ -291,6 +291,14 @@ export class AnonymousDwnApi {
     },
   ): Promise<TReply> {
     const publicAudienceContext = options?.publicAudienceContext;
+    if (
+      (message.descriptor as { publicAudience?: true }).publicAudience === true &&
+      publicAudienceContext === undefined
+    ) {
+      throw new Error(
+        'AnonymousDwnApi: publicAudience requests require a verified publicAudienceContext.'
+      );
+    }
     if (publicAudienceContext !== undefined) {
       assertPublicAudienceRequestMatchesContext(target, message, publicAudienceContext);
     }
