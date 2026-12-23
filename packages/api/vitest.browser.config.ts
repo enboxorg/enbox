@@ -30,9 +30,10 @@ export default defineConfig({
     },
   },
   test: {
-    // Exercise native File branding and local DWN round trips without network services.
+    // Exercise native File branding, visibility helpers, and local DWN round trips without network services.
     include: [
       'tests/record-file.spec.ts',
+      'tests/record-public-visibility.spec.ts',
       'tests/utils.spec.ts',
     ],
     testTimeout : 15_000,

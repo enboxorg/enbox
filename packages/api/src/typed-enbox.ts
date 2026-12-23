@@ -65,6 +65,7 @@ import {
   authoredModuleDefinitionsEqual,
   DateSort,
   FilterUtility,
+  getRuleSetAtPath,
   getTypeName,
   Modules,
   preloadModuleDefinitions,
@@ -148,9 +149,11 @@ export type ContextRecord<T = unknown> = Pick<
   | 'dateCreated'
   | 'datePublished'
   | 'deleted'
+  | 'effectivePublicVisibility'
   | 'id'
   | 'parentId'
   | 'published'
+  | 'publishedAncestors'
   | 'recipient'
   | 'tags'
   | 'timestamp'
@@ -1061,6 +1064,8 @@ export class TypedEnbox<
   private _dependenciesReady: Promise<void> | undefined;
   /** @internal */
   private _configured: boolean = false;
+  /** @internal Active installed definition observed during configuration or auto-configure. */
+  private _installedDefinition?: ModuleDefinition;
   /** @internal */
   private _ensureReadyPromise: Promise<void> | null = null;
   /** @internal */
@@ -1178,6 +1183,7 @@ export class TypedEnbox<
         includeMetadata: options?.updateMetadata === true,
       });
       if (definitionMatches && encryptionKeysComplete) {
+        this._installedDefinition = existing.definition;
         this._configured = true;
         return { status: { code: 200, detail: 'OK' }, module: existing };
       }
@@ -1188,6 +1194,7 @@ export class TypedEnbox<
     });
 
     if (result.status.code === 202) {
+      this._installedDefinition = result.module?.definition ?? this._definition;
       this._configured = true;
     }
 
@@ -1205,6 +1212,7 @@ export class TypedEnbox<
     const module = query.modules[0];
     if (module !== undefined) {
       assertInstalledDependencyKeys(module.definition);
+      this._installedDefinition = module.definition;
       this._configured = true;
       return { status: query.status, module };
     }
@@ -1900,6 +1908,10 @@ export class TypedEnbox<
     } else if (parentContextId !== undefined) {
       throw new TypeError(`TypedEnbox.records.create: root path '${normalizedPath}' does not accept parentContextId.`);
     }
+    this.assertPublishableWriteCapability('TypedEnbox.records.create', normalizedPath, node, {
+      from      : request.from,
+      published : request.published,
+    });
     const typeEntry = node.recordType;
 
     const codec = this.resolveNodeCodec(normalizedPath, node) as RecordCodec<DataForPath<C, Path>>;
@@ -2048,12 +2060,14 @@ export class TypedEnbox<
       const encryptionKeysComplete = !(this._requiresKeyAgreement || Modules.requiresKeyAgreement(existing.definition))
         || collectMissingKeyAgreementPaths(existing.definition).length === 0;
       if (definitionsMatch && encryptionKeysComplete) {
+        this._installedDefinition = existing.definition;
         this._configured = true;
         return;
       }
 
       if (!this._dwn.isDelegate && !definitionsMatch) {
         await this.assertComposedLocalRepresentations(existing.definition);
+        this.assertInstalledLocalPublishablePolicies(existing.definition);
         if (!encryptionKeysComplete) {
           throw new Error(
             `TypedEnbox: installed module '${this._definition.module}' has incomplete $keyAgreement metadata; ` +
@@ -2065,6 +2079,7 @@ export class TypedEnbox<
           `TypedEnbox: installed module '${this._definition.module}' differs from the provided definition. ` +
           'Call configure() to update it.',
         );
+        this._installedDefinition = existing.definition;
         this._configured = true;
         return;
       }
@@ -2080,7 +2095,64 @@ export class TypedEnbox<
       definition: this._definition,
     });
     requireDwnSuccess('TypedEnbox automatic module configure', result);
+    this._installedDefinition = result.module?.definition ?? this._definition;
     this._configured = true;
+  }
+
+  /** Rejects an installed module whose existing paths carry an incompatible `$publishable` policy. */
+  private assertInstalledLocalPublishablePolicies(installed: ModuleDefinition): void {
+    for (const [path, expected] of this._resolvedGraph.nodesByDeclaredPath) {
+      if (expected.kind !== 'record' || expected.owningModuleUri !== this._definition.module) {
+        continue;
+      }
+
+      const installedRuleSet = getRuleSetAtPath(path, installed.structure);
+      if (installedRuleSet !== undefined && installedRuleSet.$publishable !== expected.ruleSet.$publishable) {
+        throw new Error(
+          `TypedEnbox: installed module '${installed.module}' has a different $publishable policy at '${path}' ` +
+          `(installed: ${String(installedRuleSet.$publishable)}, expected: ${String(expected.ruleSet.$publishable)}); ` +
+          '$publishable is immutable per module URI.',
+        );
+      }
+    }
+  }
+
+  /**
+   * Verifies that the installed module path supports encrypted selective publication
+   * before dispatching a write/publish operation.
+   */
+  private assertPublishableWriteCapability(
+    operation: 'TypedEnbox.records.create' | 'TypedEnbox.records.set',
+    normalizedPath: string,
+    node: ResolvedModuleNode,
+    options: { from?: string; published?: boolean },
+  ): void {
+    if (node.recordType.encryptionRequired !== true) {
+      return;
+    }
+
+    const isLocalTarget = options.from === undefined || options.from === this._dwn.connectedDid;
+    const installedDefinition = isLocalTarget ? this._installedDefinition : undefined;
+    const ruleSet = installedDefinition !== undefined
+      ? getRuleSetAtPath(normalizedPath, installedDefinition.structure)
+      : node.ruleSet;
+
+    if (ruleSet === undefined) {
+      if (options.published === true || node.ruleSet.$publishable !== undefined) {
+        throw new Error(
+          `${operation}: installed module '${this._definition.module}' does not define path '${normalizedPath}'. ` +
+          'Call configure() to update it.',
+        );
+      }
+      return;
+    }
+
+    if (options.published === true && ruleSet.$publishable !== true) {
+      throw new Error(
+        `${operation}: cannot publish encrypted record at '${this._definition.module}/${normalizedPath}': ` +
+        'the module path does not declare $publishable: true.',
+      );
+    }
   }
 
   private dependencyApi(module: ModuleDependency): TypedEnbox {
@@ -2235,6 +2307,7 @@ export class TypedEnbox<
       return verified;
     };
     const result = await importModule(remoteModule);
+    this._installedDefinition = result.module?.definition ?? remoteModule.definition;
     this._configured = true;
     return result;
   }
@@ -2700,6 +2773,9 @@ export class TypedEnbox<
           });
         }
 
+        this.assertPublishableWriteCapability('TypedEnbox.records.set', normalizedPath, this._assertValidPath(normalizedPath), {
+          published: request.published,
+        });
         const record = this.bindCodec<Path>(normalizedPath, existing);
         const update: RecordUpdateParams<DataForPath<C, Path>> = {
           data          : request.data,

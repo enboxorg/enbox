@@ -394,7 +394,7 @@ export class DwnApi {
     }, missingGrantPolicy);
 
     const agentResponse = await this.dispatchDwnRequest(agentRequest, remoteTarget);
-    const { entries = [], status, cursor } = agentResponse.reply;
+    const { entries = [], publishedAncestors = [], status, cursor } = agentResponse.reply;
     const dataAccess = captureRecordDataAccess(agentRequest, remoteTarget !== undefined);
     const records = entries.map((entry) => {
       const { encodedData, initialWrite, ...recordsWrite } = entry;
@@ -403,6 +403,7 @@ export class DwnApi {
         initialWrite,
         message    : recordsWrite as DwnMessage[DwnInterface.RecordsWrite],
         moduleRole : agentRequest.messageParams.moduleRole,
+        publishedAncestors,
         storedData : encodedData,
       });
     });
@@ -434,7 +435,7 @@ export class DwnApi {
     });
 
     const agentResponse = await this.dispatchDwnRequest(agentRequest, remoteTarget);
-    const { entry, roleRecordId, status } = agentResponse.reply;
+    const { entry, publishedAncestors = [], roleRecordId, status } = agentResponse.reply;
 
     let record: Record | undefined;
     if (200 <= status.code && status.code <= 299) {
@@ -443,6 +444,7 @@ export class DwnApi {
         initialWrite : entry.initialWrite,
         message      : entry.recordsWrite,
         moduleRole   : agentRequest.messageParams.moduleRole,
+        publishedAncestors,
         storedData   : entry.data,
       });
     }
@@ -532,6 +534,7 @@ export class DwnApi {
     initialWrite?: DwnMessage[DwnInterface.RecordsWrite];
     message: DwnMessage[DwnInterface.RecordsWrite | DwnInterface.RecordsDelete];
     moduleRole?: string;
+    publishedAncestors?: readonly DwnMessage[DwnInterface.RecordsWrite][];
     storedData?: StoredRecordData;
   }): Record {
     const options = {
@@ -542,6 +545,7 @@ export class DwnApi {
       moduleRole   : params.moduleRole,
       ...params.message,
       ...(params.initialWrite === undefined ? {} : { initialWrite: params.initialWrite }),
+      ...(params.publishedAncestors === undefined ? {} : { publishedAncestors: params.publishedAncestors }),
       ...(params.storedData === undefined ? {} : { storedData: params.storedData }),
     } as RecordOptions;
 

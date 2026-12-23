@@ -6,6 +6,7 @@
  * @module
  */
 
+import type { RecordsWriteMessage } from '@enbox/dwn-sdk-js';
 import type {
   DecryptRecordDataParams,
   DwnInterface,
@@ -13,6 +14,10 @@ import type {
   DwnMessageDescriptor,
   DwnPublicKeyJwk,
 } from '@enbox/agent';
+
+import type { EffectivePublicVisibility } from './record-public-visibility.js';
+
+export type { EffectivePublicVisibility } from './record-public-visibility.js';
 
 /**
  * Package-internal execution context for records bound to one tenant and
@@ -50,7 +55,7 @@ export async function invalidateRecordReplica(context?: RecordExecutionContext):
 /** Authorization and routing context used when opening a record's raw stored bytes. */
 export type RecordDataAccess = Pick<
   DecryptRecordDataParams,
-  'author' | 'target' | 'granteeDid' | 'delegatedGrant'
+  'author' | 'target' | 'granteeDid' | 'delegatedGrant' | 'publishedAncestors'
 > & {
   /** Whether reads for this source are dispatched to a remote DWN. */
   remote: boolean;
@@ -118,6 +123,12 @@ export type RecordModel = Pick<RecordMetadata, 'dateCreated' | 'authorization'> 
 
   /** Whether the initial write carried the module squash directive. */
   squash?: boolean;
+
+  /** Effective public visibility snapshot for this record handle. */
+  effectivePublicVisibility?: EffectivePublicVisibility;
+
+  /** Verified latest published ancestor headers covering this record. */
+  publishedAncestors?: readonly RecordsWriteMessage[];
 };
 
 /**
@@ -162,6 +173,13 @@ export type RecordOptions = DwnMessage[DwnInterface.RecordsWrite | DwnInterface.
 
   /** The module role under which this record is written. */
   moduleRole?: string;
+
+  /**
+   * Verified latest published ancestor headers covering this record (or an empty
+   * array when server ancestry was evaluated and no covering published ancestor
+   * exists). Omit when ancestor state was not evaluated.
+   */
+  publishedAncestors?: readonly RecordsWriteMessage[];
 
 };
 

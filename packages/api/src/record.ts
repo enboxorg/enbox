@@ -1,6 +1,8 @@
 /// <reference types="@enbox/dwn-sdk-js" />
 
+import type { EffectivePublicVisibility } from './record-public-visibility.js';
 import type { RecordData } from './record-data.js';
+import type { RecordsWriteMessage } from '@enbox/dwn-sdk-js';
 
 import { invalidateRecordReplica } from './record-types.js';
 import type {
@@ -35,19 +37,32 @@ import { Convert, isEmptyObject, removeUndefinedProperties, Stream } from '@enbo
 import { captureRecordDataAccess } from './record-data-access.js';
 import { createRecordData } from './record-data.js';
 import { dataToBlob } from './utils.js';
+import {
+  computeEffectivePublicVisibility,
+  EMPTY_PUBLISHED_ANCESTORS,
+  filterCoveringPublishedAncestors,
+} from './record-public-visibility.js';
 import { encodeRecordValue, getRecordCodecBinding } from './record-codec.js';
 import { isCanonicalConflictStatus, requireDwnSuccess } from './dwn-response-error.js';
+
+type StoredRecordDataReadMetadata = {
+  initialWrite?: DwnMessage[DwnInterface.RecordsWrite];
+  publishedAncestors: readonly RecordsWriteMessage[];
+  recordsWrite: DwnMessage[DwnInterface.RecordsWrite];
+};
 
 type StoredRecordDataReadParams = {
   agent: EnboxAgent;
   dataAccess: RecordDataAccess;
   dataCid: string;
   moduleRole?: string;
+  onReadMetadata?: (metadata: StoredRecordDataReadMetadata) => void;
   recordId: string;
 };
 
 // Re-export the Record types from the class's primary module.
 export type {
+  EffectivePublicVisibility,
   ImmutableRecordProperties,
   OptionalRecordProperties,
   RecordDeleteParams,
@@ -143,6 +158,12 @@ export class Record<T = unknown> implements RecordModel {
   private readonly _recordId: string;
   /** Role under which the record is written. */
   private _moduleRole?: RecordOptions['moduleRole'];
+  /**
+   * Verified latest published ancestor headers covering this record.
+   * `undefined` indicates ancestor state has not been evaluated on this handle;
+   * an empty array indicates server evaluation returned no covering published ancestors.
+   */
+  private _publishedAncestors?: readonly RecordsWriteMessage[];
 
   /** Cached reconstructed raw message, invalidated when record state changes. */
   private _rawMessageCache?: DwnMessage[DwnInterface.RecordsWrite] | DwnMessage[DwnInterface.RecordsDelete];
@@ -243,6 +264,22 @@ export class Record<T = unknown> implements RecordModel {
   /** Record's initial write if the record has been updated */
   get initialWrite(): RecordOptions['initialWrite'] { return this._initialWrite; }
 
+  /** Verified latest published ancestor headers covering this record. */
+  get publishedAncestors(): readonly RecordsWriteMessage[] {
+    return this._publishedAncestors ?? EMPTY_PUBLISHED_ANCESTORS;
+  }
+
+  /** Effective public visibility snapshot for this record handle. */
+  get effectivePublicVisibility(): EffectivePublicVisibility {
+    return computeEffectivePublicVisibility({
+      deleted            : this.deleted,
+      published          : this.published,
+      contextId          : this._contextId,
+      encryption         : this._encryption,
+      publishedAncestors : this._publishedAncestors,
+    });
+  }
+
   /**
    * Returns a copy of the raw `RecordsWriteMessage` that was used to create the current `Record` instance.
    * The result is cached and only rebuilt when the record's state changes (via `update()` or `delete()`).
@@ -299,8 +336,6 @@ export class Record<T = unknown> implements RecordModel {
     this._permissionsApi = permissionsApi ?? new AgentPermissionsApi({ agent });
     this._executionContext = executionContext;
 
-    this._dataAccess = options.dataAccess;
-
     // RecordsWriteMessage properties.
     this._attestation = options.attestation;
     this._authorization = options.authorization;
@@ -310,6 +345,15 @@ export class Record<T = unknown> implements RecordModel {
     this._initialWrite = options.initialWrite;
     this._recordId = this.isRecordsDeleteDescriptor(options.descriptor) ? options.descriptor.recordId : options.recordId;
     this._moduleRole = options.moduleRole;
+
+    const rawPublishedAncestors = options.publishedAncestors ?? options.dataAccess.publishedAncestors;
+    this._publishedAncestors = this.deleted
+      ? undefined
+      : filterCoveringPublishedAncestors(
+        { contextId: this._contextId, encryption: this._encryption },
+        rawPublishedAncestors,
+      );
+    this._dataAccess = Record.withPublishedAncestors(options.dataAccess, this._publishedAncestors);
 
     if (!this.deleted) {
       this._storedData = this.createStoredDataSource(options.storedData);
@@ -335,8 +379,9 @@ export class Record<T = unknown> implements RecordModel {
       return this._agent.decryptRecordData({
         ...this._dataAccess,
         dataStream,
-        moduleRole   : this.moduleRole,
-        recordsWrite : this.rawMessage as DwnMessage[DwnInterface.RecordsWrite],
+        moduleRole         : this.moduleRole,
+        publishedAncestors : this._publishedAncestors === undefined ? undefined : [...this._publishedAncestors],
+        recordsWrite       : this.rawMessage as DwnMessage[DwnInterface.RecordsWrite],
       });
     }, this.dataFormat);
   }
@@ -373,27 +418,29 @@ export class Record<T = unknown> implements RecordModel {
    */
   toJSON(): RecordModel {
     return {
-      attestation   : this.attestation,
-      author        : this.author,
-      authorization : this.authorization,
-      contextId     : this.contextId,
-      dataCid       : this.dataCid,
-      dataFormat    : this.dataFormat,
-      dataSize      : this.dataSize,
-      dateCreated   : this.dateCreated,
-      datePublished : this.datePublished,
-      encryption    : this.encryption,
-      parentId      : this.parentId,
-      module        : this.module,
-      modulePath    : this.modulePath,
-      moduleRole    : this.moduleRole,
-      published     : this.published,
-      recipient     : this.recipient,
-      recordId      : this.id,
-      schema        : this.schema,
-      squash        : this.squash,
-      tags          : this.tags,
-      timestamp     : this.timestamp,
+      attestation               : this.attestation,
+      author                    : this.author,
+      authorization             : this.authorization,
+      contextId                 : this.contextId,
+      dataCid                   : this.dataCid,
+      dataFormat                : this.dataFormat,
+      dataSize                  : this.dataSize,
+      dateCreated               : this.dateCreated,
+      datePublished             : this.datePublished,
+      effectivePublicVisibility : this.effectivePublicVisibility,
+      encryption                : this.encryption,
+      parentId                  : this.parentId,
+      module                    : this.module,
+      modulePath                : this.modulePath,
+      moduleRole                : this.moduleRole,
+      published                 : this.published,
+      publishedAncestors        : this.publishedAncestors,
+      recipient                 : this.recipient,
+      recordId                  : this.id,
+      schema                    : this.schema,
+      squash                    : this.squash,
+      tags                      : this.tags,
+      timestamp                 : this.timestamp,
     };
   }
 
@@ -529,10 +576,10 @@ export class Record<T = unknown> implements RecordModel {
     // whoever signed this update, which may differ from the previous author.
     const msg = responseMessage as DwnMessage[DwnInterface.RecordsWrite];
     const updatedAuthor = getRecordAuthor(msg) ?? this._author;
-    // A mutation of a locally replicated record does not turn later data reads
-    // into network requests; the replica remains this handle's read source.
+    // RecordsWrite does not evaluate ancestor publication state, so clear any
+    // cached ancestor snapshot instead of carrying stale visibility across updates.
     const dataAccess = this._executionContext !== undefined
-      ? this._dataAccess
+      ? Record.withPublishedAncestors(this._dataAccess, undefined)
       : captureRecordDataAccess(requestOptions, isRemote);
     // Mutate this record's internal state so callers keep one canonical handle.
     // A cross-tenant update re-homes the authoritative copy on the target
@@ -545,6 +592,7 @@ export class Record<T = unknown> implements RecordModel {
     this._initialWrite = initialWrite;
     this._moduleRole = effectiveModuleRole;
     this._author = updatedAuthor;
+    this._publishedAncestors = undefined;
     this._dataAccess = dataAccess;
     this._storedData = this.createStoredDataSource(responseData);
     this._rawMessageDirty = true; // Force rawMessage cache rebuild.
@@ -676,6 +724,8 @@ export class Record<T = unknown> implements RecordModel {
     this._authorization = deleteMsg.authorization;
     this._contextId = undefined;
     this._moduleRole = effectiveModuleRole;
+    this._publishedAncestors = undefined;
+    this._dataAccess = Record.withPublishedAncestors(this._dataAccess, undefined);
     this._storedData = undefined;
     this._rawMessageDirty = true;
     await invalidateRecordReplica(this._executionContext);
@@ -744,11 +794,14 @@ export class Record<T = unknown> implements RecordModel {
       : storedData instanceof Blob ? storedData : undefined;
     let dataStream = storedData instanceof ReadableStream ? storedData : undefined;
     const readParams: StoredRecordDataReadParams = {
-      agent      : this._agent,
-      dataAccess : { ...this._dataAccess },
+      agent          : this._agent,
+      dataAccess     : { ...this._dataAccess },
       dataCid,
-      moduleRole : this._moduleRole,
-      recordId   : this.id,
+      moduleRole     : this._moduleRole,
+      onReadMetadata : (metadata): void => {
+        this.applyLazyReadMetadata(dataCid, metadata);
+      },
+      recordId: this.id,
     };
 
     return {
@@ -783,12 +836,37 @@ export class Record<T = unknown> implements RecordModel {
     return this._storedData.open();
   }
 
+  /** Refreshes handle metadata and `publishedAncestors` from a same-dataCid lazy `RecordsRead` reply. */
+  private applyLazyReadMetadata(dataCid: string, metadata: StoredRecordDataReadMetadata): void {
+    if (this.deleted || this.dataCid !== dataCid) {
+      return;
+    }
+
+    const { initialWrite, publishedAncestors, recordsWrite } = metadata;
+    if (recordsWrite.descriptor.messageTimestamp >= this._descriptor.messageTimestamp) {
+      this._descriptor = recordsWrite.descriptor;
+      this._encryption = recordsWrite.encryption;
+      this._authorization = recordsWrite.authorization;
+      this._attestation = recordsWrite.attestation;
+      this._author = getRecordAuthor(recordsWrite) ?? this._author;
+      this._initialWrite = initialWrite ?? this._initialWrite;
+      this._rawMessageDirty = true;
+    }
+
+    this._publishedAncestors = filterCoveringPublishedAncestors(
+      { contextId: this._contextId, encryption: this._encryption },
+      publishedAncestors,
+    );
+    this._dataAccess = Record.withPublishedAncestors(this._dataAccess, this._publishedAncestors);
+  }
+
   /** Reads raw stored bytes and rejects a response for any other data version. */
   private static async readStoredRecordData({
     agent,
     dataAccess,
     dataCid,
     moduleRole,
+    onReadMetadata,
     recordId,
   }: StoredRecordDataReadParams): Promise<ReadableStream<Uint8Array>> {
     const { author, delegatedGrant, granteeDid, remote, target } = dataAccess;
@@ -809,7 +887,7 @@ export class Record<T = unknown> implements RecordModel {
       agent.processDwnRequest(readRequest);
 
     try {
-      const { reply: { status, entry } } = await agentResponsePromise;
+      const { reply: { status, entry, publishedAncestors } } = await agentResponsePromise;
       if (status.code !== 200) {
         throw new Error(`${status.code}: ${status.detail}`);
       }
@@ -828,12 +906,27 @@ export class Record<T = unknown> implements RecordModel {
         );
       }
 
+      onReadMetadata?.({
+        initialWrite       : entry.initialWrite,
+        publishedAncestors : publishedAncestors ?? [],
+        recordsWrite       : entry.recordsWrite,
+      });
       return entry.data;
 
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       throw new Error(`Record: Unable to read stored data: ${detail}`, { cause: error });
     }
+  }
+
+  private static withPublishedAncestors(
+    dataAccess: RecordDataAccess,
+    publishedAncestors: readonly RecordsWriteMessage[] | undefined,
+  ): RecordDataAccess {
+    const { publishedAncestors: _ignored, ...rest } = dataAccess;
+    return publishedAncestors === undefined
+      ? rest
+      : { ...rest, publishedAncestors: [...publishedAncestors] };
   }
 
   private static isStoredDataSource(storedData: StoredRecordData): storedData is StoredRecordDataSource {

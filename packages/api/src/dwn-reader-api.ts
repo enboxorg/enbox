@@ -161,7 +161,7 @@ export class DwnReaderApi {
     return {
       /**
        * Query public records from a remote DWN.
-       * Only published records are returned.
+       * Returns directly published records and encrypted records with verified published ancestry.
        */
       query: async (request: ReaderRecordsQueryRequest): Promise<ReaderRecordsQueryResponse> => {
         const reply = await this._anonymousDwn.recordsQuery(request.from, {
@@ -170,29 +170,34 @@ export class DwnReaderApi {
           pagination : request.pagination,
         });
 
-        const { entries = [], status, cursor } = reply;
+        const { entries = [], publishedAncestors = [], status, cursor } = reply;
 
-        const records = entries.map((entry) => new ReadOnlyRecord({
-          rawMessage   : entry,
-          initialWrite : entry.initialWrite,
-          encodedData  : entry.encodedData,
-          remoteOrigin : request.from,
-          anonymousDwn : this._anonymousDwn,
-        }));
+        const records = entries.map((entry) => {
+          const { encodedData, initialWrite, ...recordsWrite } = entry;
+          return new ReadOnlyRecord({
+            rawMessage   : recordsWrite,
+            initialWrite,
+            encodedData,
+            publishedAncestors,
+            remoteOrigin : request.from,
+            anonymousDwn : this._anonymousDwn,
+          });
+        });
 
         return { records, status, cursor };
       },
 
       /**
        * Read a specific public record from a remote DWN.
-       * Succeeds for published records and module records with `{ who: 'anyone', can: ['read'] }`.
+       * Succeeds for published records, publicly-inherited encrypted records, and
+       * plaintext module records with `{ who: 'anyone', can: ['read'] }`.
        */
       read: async (request: ReaderRecordsReadRequest): Promise<ReaderRecordsReadResponse> => {
         const reply = await this._anonymousDwn.recordsRead(request.from, {
           filter: request.filter,
         });
 
-        const { entry, status } = reply;
+        const { entry, publishedAncestors = [], status } = reply;
 
         let record: ReadOnlyRecord | undefined;
         if (200 <= status.code && status.code <= 299 && entry?.recordsWrite) {
@@ -200,6 +205,7 @@ export class DwnReaderApi {
             rawMessage   : entry.recordsWrite,
             initialWrite : entry.initialWrite,
             data         : entry.data,
+            publishedAncestors,
             remoteOrigin : request.from,
             anonymousDwn : this._anonymousDwn,
           });
@@ -210,7 +216,7 @@ export class DwnReaderApi {
 
       /**
        * Count public records on a remote DWN.
-       * Only published records are counted.
+       * Only published records (and publicly-inherited encrypted records) are counted.
        */
       count: async (request: ReaderRecordsCountRequest): Promise<ReaderRecordsCountResponse> => {
         const reply = await this._anonymousDwn.recordsCount(request.from, {

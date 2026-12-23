@@ -22,6 +22,7 @@ export function recordRepresentationsEqual(expected: ResolvedModuleNode, actual:
     || (expected.recordType.encryptionRequired === true) !== (actual.recordType.encryptionRequired === true)
     || (expected.ruleSet.$role === true) !== (actual.ruleSet.$role === true)
     || (expected.ruleSet.$squash === true) !== (actual.ruleSet.$squash === true)
+    || expected.ruleSet.$publishable !== actual.ruleSet.$publishable
     || expected.physicalAncestors.length !== actual.physicalAncestors.length
   ) {
     return false;

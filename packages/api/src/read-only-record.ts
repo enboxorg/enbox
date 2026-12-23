@@ -1,12 +1,20 @@
 /// <reference types="@enbox/dwn-sdk-js" />
 
 import type { AnonymousDwnApi } from '@enbox/agent';
+import type { EffectivePublicVisibility } from './record-public-visibility.js';
 import type { RecordData } from './record-data.js';
 import type { RecordsWriteDescriptor, RecordsWriteMessage, RecordsWriteTags } from '@enbox/dwn-sdk-js';
 
 import { createRecordData } from './record-data.js';
-import { getRecordAuthor } from '@enbox/agent';
+import {
+  computeEffectivePublicVisibility,
+  EMPTY_PUBLISHED_ANCESTORS,
+  filterCoveringPublishedAncestors,
+} from './record-public-visibility.js';
 import { Convert, Stream } from '@enbox/common';
+import { decryptPublicRecordData, getRecordAuthor } from '@enbox/agent';
+
+export type { EffectivePublicVisibility } from './record-public-visibility.js';
 
 /**
  * Construction options for a {@link ReadOnlyRecord}.
@@ -26,6 +34,12 @@ export type ReadOnlyRecordOptions = {
   remoteOrigin: string;
   /** The {@link AnonymousDwnApi} instance used to re-fetch data when needed. */
   anonymousDwn: AnonymousDwnApi;
+  /**
+   * Verified latest published ancestor headers covering this record (or an empty
+   * array when server ancestry was evaluated and no covering published ancestor
+   * exists). Omit when ancestor state was not evaluated.
+   */
+  publishedAncestors?: readonly RecordsWriteMessage[];
 };
 
 /**
@@ -47,39 +61,36 @@ export class ReadOnlyRecord {
   // Private backing fields.
   private readonly _anonymousDwn: AnonymousDwnApi;
   private readonly _remoteOrigin: string;
-  private readonly _author: string;
+  private _rawMessage: RecordsWriteMessage;
+  private _author: string;
   private readonly _creator: string;
-  private readonly _descriptor: RecordsWriteDescriptor;
+  private _descriptor: RecordsWriteDescriptor;
   private readonly _recordId: string;
   private readonly _contextId?: string;
-  private readonly _initialWrite?: RecordsWriteMessage;
+  private _initialWrite?: RecordsWriteMessage;
   private readonly _encodedData?: Blob;
   private _readableStream?: ReadableStream;
-  private readonly _authorization: RecordsWriteMessage['authorization'];
-  private readonly _attestation?: RecordsWriteMessage['attestation'];
-  private readonly _encryption?: RecordsWriteMessage['encryption'];
+  private _publishedAncestors?: readonly RecordsWriteMessage[];
+  private _authorization: RecordsWriteMessage['authorization'];
+  private _attestation?: RecordsWriteMessage['attestation'];
+  private _encryption?: RecordsWriteMessage['encryption'];
 
   constructor(options: ReadOnlyRecordOptions) {
-    const { rawMessage, initialWrite, encodedData, data, remoteOrigin, anonymousDwn } = options;
+    const { rawMessage, initialWrite, encodedData, data, remoteOrigin, anonymousDwn, publishedAncestors } = options;
 
     this._anonymousDwn = anonymousDwn;
     this._remoteOrigin = remoteOrigin;
+    this._rawMessage = rawMessage;
 
     // Extract the author DID from the authorization signature. The author is
     // the DID that signed the most recent RecordsWrite message. For records
     // returned from anonymous queries, the authorization will be present (the
     // remote DWN always returns the full message), but we guard against
     // malformed messages gracefully.
-    try {
-      this._author = getRecordAuthor(rawMessage) ?? 'unknown';
-    } catch {
-      this._author = 'unknown';
-    }
-    try {
-      this._creator = initialWrite ? (getRecordAuthor(initialWrite) ?? this._author) : this._author;
-    } catch {
-      this._creator = this._author;
-    }
+    this._author = ReadOnlyRecord.resolveAuthor(rawMessage, 'unknown');
+    this._creator = initialWrite
+      ? ReadOnlyRecord.resolveAuthor(initialWrite, this._author)
+      : this._author;
     this._descriptor = rawMessage.descriptor;
     this._recordId = rawMessage.recordId;
     this._contextId = rawMessage.contextId;
@@ -87,8 +98,9 @@ export class ReadOnlyRecord {
     this._authorization = rawMessage.authorization;
     this._attestation = rawMessage.attestation;
     this._encryption = rawMessage.encryption;
+    this._publishedAncestors = filterCoveringPublishedAncestors(rawMessage, publishedAncestors);
 
-    if (encodedData) {
+    if (encodedData !== undefined) {
       this._encodedData = new Blob(
         [Convert.base64Url(encodedData).toUint8Array() as BlobPart],
         { type: this.dataFormat },
@@ -183,6 +195,21 @@ export class ReadOnlyRecord {
   /** The DID of the remote DWN this record was fetched from. */
   get remoteOrigin(): string { return this._remoteOrigin; }
 
+  /** Verified latest published ancestor headers covering this record. */
+  get publishedAncestors(): readonly RecordsWriteMessage[] {
+    return this._publishedAncestors ?? EMPTY_PUBLISHED_ANCESTORS;
+  }
+
+  /** Effective public visibility snapshot for this record handle. */
+  get effectivePublicVisibility(): EffectivePublicVisibility {
+    return computeEffectivePublicVisibility({
+      contextId          : this._contextId,
+      encryption         : this._encryption,
+      published          : this.published,
+      publishedAncestors : this._publishedAncestors,
+    });
+  }
+
   // ---------------------------------------------------------------------------
   // Data access
   // ---------------------------------------------------------------------------
@@ -190,7 +217,8 @@ export class ReadOnlyRecord {
   /**
    * Returns the data of the current record.
    * If the data is not available in-memory, it is fetched from the remote DWN
-   * using an anonymous `RecordsRead`.
+   * using an anonymous `RecordsRead`. Publicly-disclosed encrypted payloads are
+   * transparently decrypted after verifying `dataCid` and `dataSize`.
    *
    * @returns A data accessor with `blob()`, `bytes()`, `json()`, `text()`, and `stream()` methods.
    *
@@ -198,17 +226,26 @@ export class ReadOnlyRecord {
    */
   get data(): RecordData {
     return createRecordData(async (): Promise<ReadableStream> => {
-      if (this._encodedData) {
-        return Stream.fromBlob(this._encodedData);
-      }
-      if (this._readableStream) {
-        const currentStream = this._readableStream;
+      let dataStream: ReadableStream<Uint8Array>;
+      if (this._encodedData !== undefined) {
+        dataStream = Stream.fromBlob(this._encodedData) as ReadableStream<Uint8Array>;
+      } else if (this._readableStream !== undefined) {
+        dataStream = this._readableStream as ReadableStream<Uint8Array>;
         this._readableStream = undefined;
-        return currentStream;
+      } else {
+        // Re-fetch the data from the remote DWN using an anonymous RecordsRead.
+        dataStream = await this.readRecordData();
       }
 
-      // Re-fetch the data from the remote DWN using an anonymous RecordsRead.
-      return this.readRecordData();
+      if (this._encryption === undefined) {
+        return dataStream;
+      }
+
+      return decryptPublicRecordData(
+        this._rawMessage,
+        dataStream,
+        this._publishedAncestors === undefined ? undefined : [...this._publishedAncestors],
+      );
     }, this.dataFormat);
   }
 
@@ -222,26 +259,28 @@ export class ReadOnlyRecord {
    */
   toJSON(): Record<string, unknown> {
     return {
-      attestation   : this.attestation,
-      author        : this.author,
-      authorization : this.authorization,
-      contextId     : this.contextId,
-      dataCid       : this.dataCid,
-      dataFormat    : this.dataFormat,
-      dataSize      : this.dataSize,
-      dateCreated   : this.dateCreated,
-      datePublished : this.datePublished,
-      encryption    : this.encryption,
-      parentId      : this.parentId,
-      module        : this.module,
-      modulePath    : this.modulePath,
-      published     : this.published,
-      recipient     : this.recipient,
-      recordId      : this.id,
-      schema        : this.schema,
-      squash        : this.squash,
-      tags          : this.tags,
-      timestamp     : this.timestamp,
+      attestation               : this.attestation,
+      author                    : this.author,
+      authorization             : this.authorization,
+      contextId                 : this.contextId,
+      dataCid                   : this.dataCid,
+      dataFormat                : this.dataFormat,
+      dataSize                  : this.dataSize,
+      dateCreated               : this.dateCreated,
+      datePublished             : this.datePublished,
+      effectivePublicVisibility : this.effectivePublicVisibility,
+      encryption                : this.encryption,
+      parentId                  : this.parentId,
+      module                    : this.module,
+      modulePath                : this.modulePath,
+      published                 : this.published,
+      publishedAncestors        : this.publishedAncestors,
+      recipient                 : this.recipient,
+      recordId                  : this.id,
+      schema                    : this.schema,
+      squash                    : this.squash,
+      tags                      : this.tags,
+      timestamp                 : this.timestamp,
     };
   }
 
@@ -268,9 +307,10 @@ export class ReadOnlyRecord {
   // ---------------------------------------------------------------------------
 
   /**
-   * Fetches the record's data from the remote DWN using an anonymous `RecordsRead`.
+   * Fetches the record's data from the remote DWN using an anonymous `RecordsRead`
+   * and refreshes record metadata and `publishedAncestors` from the reply.
    */
-  private async readRecordData(): Promise<ReadableStream> {
+  private async readRecordData(): Promise<ReadableStream<Uint8Array>> {
     try {
       const reply = await this._anonymousDwn.recordsRead(this._remoteOrigin, {
         filter: { recordId: this._recordId, dataCid: this.dataCid },
@@ -280,10 +320,45 @@ export class ReadOnlyRecord {
         throw new Error(`${reply.status.code}: ${reply.status.detail}`);
       }
 
-      return reply.entry.data;
+      const { recordsWrite, initialWrite, data } = reply.entry;
+      if (recordsWrite.recordId !== this._recordId) {
+        throw new Error(`the DWN returned record '${recordsWrite.recordId}' while reading '${this._recordId}'`);
+      }
+      if (recordsWrite.descriptor.dataCid !== this.dataCid) {
+        throw new Error(
+          `the DWN returned data CID '${recordsWrite.descriptor.dataCid}' for source CID '${this.dataCid}'`
+        );
+      }
+
+      if (recordsWrite.descriptor.messageTimestamp >= this._descriptor.messageTimestamp) {
+        this._rawMessage = recordsWrite;
+        this._descriptor = recordsWrite.descriptor;
+        this._encryption = recordsWrite.encryption;
+        this._authorization = recordsWrite.authorization;
+        this._attestation = recordsWrite.attestation;
+        this._author = ReadOnlyRecord.resolveAuthor(recordsWrite, this._author);
+        if (initialWrite !== undefined) {
+          this._initialWrite = initialWrite;
+        }
+      }
+
+      this._publishedAncestors = filterCoveringPublishedAncestors(
+        this._rawMessage,
+        reply.publishedAncestors ?? [],
+      );
+
+      return data;
     } catch (error: unknown) {
       const message = (error instanceof Error) ? error.message : 'Unknown error';
       throw new Error(`ReadOnlyRecord: Error reading data for record '${this._recordId}': ${message}`, { cause: error });
+    }
+  }
+
+  private static resolveAuthor(message: RecordsWriteMessage, fallback: string): string {
+    try {
+      return getRecordAuthor(message) ?? fallback;
+    } catch {
+      return fallback;
     }
   }
 }

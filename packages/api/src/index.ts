@@ -96,7 +96,9 @@ export * from './service-config-module.js';
 export * from './typed-enbox.js';
 export {
   AudienceDecryptError,
+  PublishableContextKeyError,
   type AudienceDecryptFailureCause,
+  type PublishableContextKeyErrorReason,
   type ReplicationCurrentness,
 } from '@enbox/agent';
 export type { DwnEndpointResolution } from '@enbox/dids';
