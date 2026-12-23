@@ -13,9 +13,9 @@ import type { DwnPermissionConditions, DwnPermissionScope, EnboxPlatformAgent } 
 import type { EnboxRpc, EnboxRpcRequest, EnboxRpcResponse } from '@enbox/dwn-clients';
 
 import sinon from 'sinon';
-import { rmSync } from 'node:fs';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
 
+import { rmSync } from 'node:fs';
 import { X25519 } from '@enbox/crypto';
 import {
   DataStream,

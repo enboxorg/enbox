@@ -16,6 +16,7 @@ export default defineConfig({
       'tests/hd-identity-vault.spec.ts',
       'tests/permissions-api.spec.ts',
       'tests/public-audience-writers.spec.ts',
+      'tests/remote-dwn-response.spec.ts',
       'tests/sync-admit-closure.spec.ts',
       'tests/sync-durable-feed-reconciler.spec.ts',
       'tests/sync-followed-modules.spec.ts',
