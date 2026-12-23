@@ -14,6 +14,7 @@ import dexModuleDefinition from '../vectors/module-definitions/dex.json' with { 
 import minimalModuleDefinition from '../vectors/module-definitions/minimal.json' with { type: 'json' };
 import sinon from 'sinon';
 
+import { createNotesdPublicAudienceDefinition } from '../utils/public-audience-test-helpers.js';
 import { EncryptionControlDeliveryRecipientAuthority } from '../../src/types/encryption-types.js';
 import { GeneralJwsBuilder } from '../../src/jose/jws/general/builder.js';
 import { lexicographicalCompare } from '../../src/utils/string.js';
@@ -2767,6 +2768,41 @@ export function testModulesConfigureHandler(): void {
           expect(recordsReply.status.code).toBe(200);
           expect(recordsReply.entries).toHaveLength(1);
           expect(recordsReply.entries![0].recordId).toBe(note.message.recordId);
+        });
+
+        it('should enforce immutable $publishable and $publicAudience policy while allowing member reordering', async () => {
+          const alice = await TestDataGenerator.generateDidKeyPersona();
+          const keyDeriver = TestDataGenerator.createModulePathKeyDeriver(alice.keyId, alice.encryptionKeyPair.privateJwk);
+          const moduleUri = 'https://example.com/modules/pub-policy-immutable/v1';
+
+          const base = createNotesdPublicAudienceDefinition(moduleUri);
+          const install = async (def: ModuleDefinition): Promise<{ status: { code: number; detail: string } }> => {
+            await Time.minimalSleep();
+            const withKeys = await Modules.deriveAndInjectPublicEncryptionKeys(def, keyDeriver);
+            const config = await TestDataGenerator.generateModulesConfigure({ author: alice, moduleDefinition: withKeys });
+            return dwn.processMessage(alice.did, config.message);
+          };
+
+          expect((await install(base)).status.code).toBe(202);
+
+          // Reordering $publicAudience members is allowed.
+          const reordered = structuredClone(base);
+          ((reordered.structure.notebook as ModuleRuleSet).page as ModuleRuleSet).$publicAudience = ['attachment', 'delta'];
+          expect((await install(reordered)).status.code).toBe(202);
+
+          // Changing $publicAudience member set -> 400 ModulesConfigurePublishablePolicyImmutable.
+          const shrunk = structuredClone(base);
+          ((shrunk.structure.notebook as ModuleRuleSet).page as ModuleRuleSet).$publicAudience = ['delta'];
+          const shrunkReply = await install(shrunk);
+          expect(shrunkReply.status.code).toBe(400);
+          expect(shrunkReply.status.detail).toContain(DwnErrorCode.ModulesConfigurePublishablePolicyImmutable);
+
+          // Removing $publishable: true -> 400 ModulesConfigurePublishablePolicyImmutable.
+          const unpublishable = structuredClone(base);
+          delete (unpublishable.structure.standaloneDoc as ModuleRuleSet).$publishable;
+          const unpubReply = await install(unpublishable);
+          expect(unpubReply.status.code).toBe(400);
+          expect(unpubReply.status.detail).toContain(DwnErrorCode.ModulesConfigurePublishablePolicyImmutable);
         });
       });
     });

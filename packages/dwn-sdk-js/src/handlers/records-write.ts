@@ -7,6 +7,7 @@ import type { HandlerDependencies, MethodHandler } from '../types/method-handler
 import type { RecordsQueryReplyEntry, RecordsWriteMessage } from '../types/records-types.js';
 
 import { authenticate } from '../core/auth.js';
+import { canonicalJsonStringify } from '@enbox/common';
 import { Cid } from '../utils/cid.js';
 import { DataStream } from '../utils/data-stream.js';
 import { DwnConstant } from '../core/dwn-constant.js';
@@ -86,7 +87,7 @@ export class RecordsWriteHandler implements MethodHandler {
     // authentication & authorization
     try {
       await authenticate(message.authorization, this.deps.didResolver, message.attestation);
-      await this.authorizeRecordsWrite(tenant, recordsWrite);
+      await this.authorizeRecordsWrite(tenant, recordsWrite, moduleRuleSet);
     } catch (e) {
       return messageReplyFromError(e, 401);
     }
@@ -587,6 +588,9 @@ export class RecordsWriteHandler implements MethodHandler {
   }): Promise<{ messageToCommit: RecordsQueryReplyEntry; isLatestBaseState: boolean; associatedExternalRef: boolean }> {
     const { tenant, message, incomingCid, newMessageIsInitialWrite, preparedMessageWithData, newestExistingMessage } = input;
     if (preparedMessageWithData !== undefined) {
+      if (!newMessageIsInitialWrite) {
+        this.verifyEncryptedMetadataUpdateInvariant(message, newestExistingMessage, false);
+      }
       return { messageToCommit: preparedMessageWithData, isLatestBaseState: true, associatedExternalRef: false };
     }
 
@@ -594,12 +598,58 @@ export class RecordsWriteHandler implements MethodHandler {
       const messageToCommit = await this.processMessageWithoutDataStream(
         tenant, message, newestExistingMessage as RecordsQueryReplyEntry, incomingCid
       );
+      this.verifyEncryptedMetadataUpdateInvariant(message, newestExistingMessage, true);
       const associatedExternalRef = message.descriptor.dataSize > DwnConstant.maxDataSizeAllowedToBeEncoded;
       return { messageToCommit, isLatestBaseState: true, associatedExternalRef };
     }
 
     // Initial write without data is stored as non-latest ancestry state (`isLatestBaseState = false`).
     return { messageToCommit: message as RecordsQueryReplyEntry, isLatestBaseState: false, associatedExternalRef: false };
+  }
+
+  /**
+   * Prevents metadata-only (same-ciphertext) updates on encrypted records from mutating
+   * `algorithm`, `initializationVector`, `keyEncryption`, `publicAudience`, or an already-present
+   * `disclosedAudienceKey`. Only toggling `disclosedAudienceKey` on publish/withdraw is allowed.
+   */
+  private verifyEncryptedMetadataUpdateInvariant(
+    message: RecordsWriteMessage,
+    newestExistingMessage: GenericMessage | undefined,
+    isDatalessUpdate: boolean,
+  ): void {
+    if (
+      newestExistingMessage === undefined ||
+      !Records.isRecordsWrite(newestExistingMessage) ||
+      message.encryption === undefined ||
+      newestExistingMessage.encryption === undefined
+    ) {
+      return;
+    }
+
+    const sameCiphertext = isDatalessUpdate || (
+      message.descriptor.dataSize > 0 &&
+      message.descriptor.dataCid === newestExistingMessage.descriptor.dataCid
+    );
+    if (!sameCiphertext) {
+      return;
+    }
+
+    const { disclosedAudienceKey: existingDisclosed, ...existingCore } = newestExistingMessage.encryption;
+    const { disclosedAudienceKey: incomingDisclosed, ...incomingCore } = message.encryption;
+
+    if (canonicalJsonStringify(existingCore) !== canonicalJsonStringify(incomingCore)) {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteEncryptionMetadataMutationNotAllowed,
+        'metadata-only update on an encrypted record cannot modify algorithm, initializationVector, keyEncryption, or publicAudience.'
+      );
+    }
+
+    if (existingDisclosed !== undefined && incomingDisclosed !== undefined && existingDisclosed !== incomingDisclosed) {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteEncryptionMetadataMutationNotAllowed,
+        'metadata-only update on a published encrypted record cannot modify disclosedAudienceKey.'
+      );
+    }
   }
 
   private shouldRetryLatestStateConflict(error: unknown, attempt: number): boolean {
@@ -624,6 +674,7 @@ export class RecordsWriteHandler implements MethodHandler {
 
       if (error.code === DwnErrorCode.RecordsWriteGetInitialWriteNotFound ||
         error.code === DwnErrorCode.RecordsWriteImmutablePropertyChanged ||
+        error.code === DwnErrorCode.RecordsWriteEncryptionMetadataMutationNotAllowed ||
         error.code === DwnErrorCode.RecordsWriteMissingEncodedDataInPrevious ||
         error.code === DwnErrorCode.RecordsWriteMissingDataInPrevious ||
         error.code === DwnErrorCode.RecordsWriteNotAllowedAfterDelete ||
@@ -953,7 +1004,11 @@ export class RecordsWriteHandler implements MethodHandler {
     }
   }
 
-  private async authorizeRecordsWrite(tenant: string, recordsWrite: RecordsWrite): Promise<void> {
+  private async authorizeRecordsWrite(
+    tenant: string,
+    recordsWrite: RecordsWrite,
+    moduleRuleSet: ModuleRuleSet,
+  ): Promise<void> {
     // if owner signature is given (`owner` is not `undefined`), it must be the same as the tenant DID
     if (recordsWrite.owner !== undefined && recordsWrite.owner !== tenant) {
       throw new DwnError(
@@ -973,6 +1028,16 @@ export class RecordsWriteHandler implements MethodHandler {
 
     if (recordsWrite.isSignedByOwnerDelegate) {
       await recordsWrite.authorizeOwnerDelegate(this.deps.validationStateReader);
+    }
+
+    if (moduleRuleSet.$publishable === true) {
+      if (recordsWrite.author !== tenant) {
+        throw new DwnError(
+          DwnErrorCode.ModuleAuthorizationPublishableRootAuthorNotTenant,
+          `publishable root path '${recordsWrite.message.descriptor.modulePath}' can only be written by the tenant.`
+        );
+      }
+      return;
     }
 
     if (recordsWrite.owner !== undefined) {

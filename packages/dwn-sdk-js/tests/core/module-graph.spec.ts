@@ -8,6 +8,7 @@ import { messageReplyFromError } from '../../src/core/message-reply.js';
 import { replicationApplyResultFromReply } from '../../src/core/replication-apply.js';
 import { resolveModuleGraph } from '../../src/core/module-graph.js';
 import { TestDataGenerator } from '../utils/test-data-generator.js';
+import { validateImportedModuleContracts } from '../../src/core/module-upgrade.js';
 import { describe, expect, it } from 'bun:test';
 import { DwnError, DwnErrorCode } from '../../src/core/dwn-error.js';
 import { loadModuleGraph, preloadModuleDefinitions } from '../../src/core/module-graph-loader.js';
@@ -428,5 +429,91 @@ describe('preloadModuleDefinitions', () => {
     base.uses = { messages: messagesUri };
     await expect(preloadModuleDefinitions(messagesDefinition(), async (): Promise<ModuleDefinition> => base))
       .rejects.toThrow(DwnErrorCode.ModulesConfigureInvalidUsesCycle);
+  });
+
+  it('rejects cross-module $publicAudience nested beneath a $publicAudience member and protects imported $publicAudience contracts', () => {
+    const providerUri = 'https://example.com/modules/notes-provider';
+    const extUri = 'https://example.com/modules/notes-ext';
+    const providerV1: ModuleDefinition = {
+      module        : providerUri,
+      published     : true,
+      $keyAgreement : keyAgreement,
+      types         : {
+        page       : { dataFormats: ['application/json'], encryptionRequired: true },
+        delta      : { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+        attachment : { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+      },
+      structure: {
+        page: {
+          $keyAgreement   : keyAgreement,
+          $publishable    : true,
+          $publicAudience : ['delta', 'attachment'],
+          delta           : { $keyAgreement: keyAgreement },
+          attachment      : { $keyAgreement: keyAgreement },
+        },
+      },
+    };
+
+    // Nested $publicAudience attached beneath a provider $publicAudience member (page/delta) is rejected.
+    const nestedUnderMember: ModuleDefinition = {
+      module        : extUri,
+      published     : true,
+      $keyAgreement : keyAgreement,
+      uses          : { notes: providerUri },
+      types         : {
+        subPage : { dataFormats: ['application/json'], encryptionRequired: true },
+        item    : { dataFormats: ['application/json'], encryptionRequired: true },
+      },
+      structure: {
+        deltaRef: {
+          $ref    : 'notes:page/delta',
+          subPage : {
+            $keyAgreement   : keyAgreement,
+            $publishable    : true,
+            $publicAudience : ['item'],
+            item            : { $keyAgreement: keyAgreement },
+          },
+        },
+      },
+    };
+    expect(() => resolveModuleGraph(nestedUnderMember, lookup(providerV1)))
+      .toThrow(DwnErrorCode.ModulesConfigureInvalidPublicAudience);
+
+    // Attached directly beneath the $publicAudience root (external module, NOT a listed member) is allowed.
+    const consumerOnPage: ModuleDefinition = {
+      module        : extUri,
+      published     : true,
+      $keyAgreement : keyAgreement,
+      uses          : { notes: providerUri },
+      types         : {
+        subPage : { dataFormats: ['application/json'], encryptionRequired: true },
+        item    : { dataFormats: ['application/json'], encryptionRequired: true },
+      },
+      structure: {
+        pageRef: {
+          $ref    : 'notes:page',
+          subPage : {
+            $keyAgreement   : keyAgreement,
+            $publishable    : true,
+            $publicAudience : ['item'],
+            item            : { $keyAgreement: keyAgreement },
+          },
+        },
+      },
+    };
+    const before = resolveModuleGraph(consumerOnPage, lookup(providerV1));
+
+    // Reordering provider $publicAudience preserves imported attachment contract.
+    const providerReordered = structuredClone(providerV1);
+    (providerReordered.structure.page as ModuleRuleSet).$publicAudience = ['attachment', 'delta'];
+    const afterReordered = resolveModuleGraph(consumerOnPage, lookup(providerReordered));
+    expect(() => validateImportedModuleContracts(before, afterReordered)).not.toThrow();
+
+    // Changing provider $publicAudience member set breaks imported attachment contract.
+    const providerChanged = structuredClone(providerV1);
+    (providerChanged.structure.page as ModuleRuleSet).$publicAudience = ['delta'];
+    const afterChanged = resolveModuleGraph(consumerOnPage, lookup(providerChanged));
+    expect(() => validateImportedModuleContracts(before, afterChanged))
+      .toThrow(DwnErrorCode.ModulesConfigureIncompatibleContractUpdate);
   });
 });

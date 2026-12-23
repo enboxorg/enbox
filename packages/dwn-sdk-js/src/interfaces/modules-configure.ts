@@ -44,10 +44,17 @@ type RuleSetValidationInput = {
   types: ModuleTypes;
   rootStructure: ModuleDefinition['structure'];
   requireKeyAgreement: boolean;
+  insidePublicAudienceMember?: boolean;
 };
 
 export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
   private static readonly maxRecordNestingDepth = DwnConstant.maxRecordNestingDepth;
+  private static readonly publishableRootForbiddenWriteActions = new Set<string>([
+    ModuleAction.Create,
+    ModuleAction.Update,
+    ModuleAction.CoUpdate,
+    ModuleAction.Squash,
+  ]);
 
   public static async parse(message: ModulesConfigureMessage): Promise<ModulesConfigure> {
     ModulesConfigure.validateReservedEncryptionControlPath(message.descriptor?.definition);
@@ -333,6 +340,7 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     ModulesConfigure.validateTagSchemas(ruleSet, modulePath);
     ModulesConfigure.validateActionRules(input);
     ModulesConfigure.validateEncryptedRecordRules(input);
+    ModulesConfigure.validatePublishableAndPublicAudience(input);
     ModulesConfigure.warnConflictingDirectives(ruleSet, modulePath);
 
     for (const recordType in ruleSet) {
@@ -348,7 +356,14 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
         );
       }
       const childPath = modulePath === '' ? recordType : `${modulePath}/${recordType}`;
-      ModulesConfigure.validateRuleSetRecursively({ ...input, ruleSet: childRuleSet, modulePath: childPath });
+      const childInsidePublicAudienceMember =
+        input.insidePublicAudienceMember === true || ruleSet.$publicAudience?.includes(recordType) === true;
+      ModulesConfigure.validateRuleSetRecursively({
+        ...input,
+        ruleSet                    : childRuleSet,
+        modulePath                 : childPath,
+        insidePublicAudienceMember : childInsidePublicAudienceMember,
+      });
     }
   }
 
@@ -592,6 +607,140 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     ModulesConfigure.validateEncryptedReadRoles(actionRules, input);
   }
 
+  private static validatePublishableAndPublicAudience(input: RuleSetValidationInput): void {
+    const { ruleSet, modulePath, types } = input;
+    if (modulePath === '' || ruleSet.$ref !== undefined) {
+      return;
+    }
+
+    if (ruleSet.$publicAudience !== undefined && ruleSet.$publishable !== true) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublicAudience,
+        `'$publicAudience' at module path '${modulePath}' requires '$publishable: true'.`
+      );
+    }
+
+    if (ruleSet.$publishable !== true) {
+      return;
+    }
+
+    const typeName = modulePath.split('/').pop()!;
+    if (types[typeName]?.encryptionRequired !== true) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublishable,
+        `'$publishable: true' at module path '${modulePath}' requires 'encryptionRequired: true' on type '${typeName}'.`
+      );
+    }
+
+    if (ruleSet.$role === true) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublishable,
+        `'$publishable: true' is not allowed on role path '${modulePath}'.`
+      );
+    }
+
+    if (ruleSet.$immutable === true) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublishable,
+        `'$publishable: true' is not allowed on immutable path '${modulePath}'.`
+      );
+    }
+
+    for (const actionRule of ruleSet.$actions ?? []) {
+      if (actionRule.can.some((action): boolean => ModulesConfigure.publishableRootForbiddenWriteActions.has(action))) {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigureInvalidPublishable,
+          `'$publishable: true' path '${modulePath}' cannot grant collaborator write actions in '$actions'; publishable roots are tenant-managed.`
+        );
+      }
+    }
+
+    if (ruleSet.$publicAudience !== undefined) {
+      ModulesConfigure.validatePublicAudienceMembers(input);
+    }
+  }
+
+  private static validatePublicAudienceMembers(input: RuleSetValidationInput): void {
+    const { ruleSet, modulePath, recordTypeNames, types } = input;
+    if (input.insidePublicAudienceMember === true) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidPublicAudience,
+        `nested '$publicAudience' at module path '${modulePath}' is not allowed inside another '$publicAudience' member.`
+      );
+    }
+
+    const rootReadRoles = new Set(
+      (ruleSet.$actions ?? [])
+        .filter((rule): boolean => rule.role !== undefined && rule.can.includes(ModuleAction.Read))
+        .map((rule): string => rule.role!)
+    );
+
+    for (const memberName of ruleSet.$publicAudience!) {
+      const childRuleSet = Object.hasOwn(ruleSet, memberName) ? ruleSet[memberName] as ModuleRuleSet : undefined;
+      if (childRuleSet === undefined) {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigureInvalidPublicAudience,
+          `'$publicAudience' member '${memberName}' at module path '${modulePath}' is not a direct child in structure.`
+        );
+      }
+
+      if (childRuleSet.$ref !== undefined) {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigureInvalidPublicAudience,
+          `'$publicAudience' member '${memberName}' at module path '${modulePath}' cannot be a '$ref' node.`
+        );
+      }
+
+      if (childRuleSet.$role === true) {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigureInvalidPublicAudience,
+          `'$publicAudience' member '${memberName}' at module path '${modulePath}' cannot be a '$role' node.`
+        );
+      }
+
+      if (!recordTypeNames.includes(memberName)) {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigureInvalidRuleSetRecordType,
+          `Rule set ${memberName} is not declared as an allowed type in the module definition.`
+        );
+      }
+
+      if (types[memberName]?.encryptionRequired !== true) {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigureInvalidPublicAudience,
+          `'$publicAudience' member '${memberName}' at module path '${modulePath}' must require encryption.`
+        );
+      }
+
+      if (childRuleSet.$publishable === true) {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigureInvalidPublicAudience,
+          `'$publicAudience' member '${memberName}' at module path '${modulePath}' cannot declare '$publishable: true'.`
+        );
+      }
+
+      if (childRuleSet.$publicAudience !== undefined) {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigureInvalidPublicAudience,
+          `'$publicAudience' member '${memberName}' at module path '${modulePath}' cannot declare nested '$publicAudience'.`
+        );
+      }
+
+      for (const actionRule of childRuleSet.$actions ?? []) {
+        const grantsWrite = actionRule.can.some(
+          (action): boolean => ModulesConfigure.publishableRootForbiddenWriteActions.has(action)
+        );
+        if (grantsWrite && actionRule.role !== undefined && !rootReadRoles.has(actionRule.role)) {
+          throw new DwnError(
+            DwnErrorCode.ModulesConfigureInvalidPublicAudience,
+            `'$publicAudience' member '${modulePath}/${memberName}' grants write access to role '${actionRule.role}', ` +
+            `which must also have 'read' access on '${modulePath}'.`
+          );
+        }
+      }
+    }
+  }
+
   private static validateEncryptedReadRoles(actionRules: ModuleActionRule[], input: RuleSetValidationInput): void {
     const { modulePath, rootStructure, requireKeyAgreement } = input;
     for (const actionRule of actionRules) {
@@ -701,7 +850,10 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     }
 
     // validate that `$ref` nodes do not have other directives
-    const forbiddenDirectives = ['$role', '$size', '$tags', '$keyAgreement', '$encryption', '$recordLimit', '$immutable', '$delivery', '$squash'] as const;
+    const forbiddenDirectives = [
+      '$role', '$size', '$tags', '$keyAgreement', '$encryption',
+      '$recordLimit', '$immutable', '$delivery', '$squash', '$publishable', '$publicAudience',
+    ] as const;
     for (const directive of forbiddenDirectives) {
       if (ruleSet[directive] !== undefined) {
         throw new DwnError(
