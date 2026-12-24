@@ -1281,7 +1281,7 @@ export async function unsealPublicAudiencePrivateKey(params: {
     key: await X25519.bytesToPrivateKey({ privateKeyBytes }),
   });
   if (
-    derived.x !== (params.publicAudience.publicKeyJwk as { x?: string }).x ||
+    !isPublicKeyJwkEqual(derived, params.publicAudience.publicKeyJwk) ||
     await Encryption.getKeyId(derived as PublicKeyJwk) !== params.publicAudience.keyId
   ) {
     throw new Error(

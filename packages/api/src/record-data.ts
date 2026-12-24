@@ -17,6 +17,8 @@
  * @module
  */
 
+import type { RecordsReadReply, RecordsWriteMessage } from '@enbox/dwn-sdk-js';
+
 import { Stream } from '@enbox/common';
 
 /**
@@ -237,4 +239,35 @@ export function createRecordData(
   };
 
   return dataObj;
+}
+
+/** @internal Extracts verified read stream + message, cancelling `entry.data` on mismatch. */
+export function extractVerifiedReadData(
+  reply: RecordsReadReply,
+  recordId: string,
+  dataCid: string,
+): { data: ReadableStream<Uint8Array>; recordsWrite: RecordsWriteMessage } {
+  if (reply.status.code !== 200) {
+    throw new Error(`${reply.status.code}: ${reply.status.detail}`);
+  }
+  const entry = reply.entry;
+  if (entry?.recordsWrite === undefined || entry.data === undefined) {
+    throw new Error('the DWN returned no stored record data');
+  }
+  if (entry.recordsWrite.recordId !== recordId) {
+    void entry.data.cancel().catch((): void => {});
+    throw new Error(
+      `the DWN returned record '${entry.recordsWrite.recordId}' while reading '${recordId}'`
+    );
+  }
+  if (entry.recordsWrite.descriptor.dataCid !== dataCid) {
+    void entry.data.cancel().catch((): void => {});
+    throw new Error(
+      `the DWN returned data CID '${entry.recordsWrite.descriptor.dataCid}' for source CID '${dataCid}'`
+    );
+  }
+  return {
+    data         : entry.data as ReadableStream<Uint8Array>,
+    recordsWrite : entry.recordsWrite,
+  };
 }

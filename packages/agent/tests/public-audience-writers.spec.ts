@@ -9,8 +9,7 @@ import type {
   RecordsReadReply,
   RecordsWriteMessage,
 } from '@enbox/dwn-sdk-js';
-import type { DwnPermissionConditions, DwnPermissionScope, DwnResponse, EnboxPlatformAgent } from '../src/index.js';
-import type { EnboxRpc, EnboxRpcRequest, EnboxRpcResponse } from '@enbox/dwn-clients';
+import type { DwnPermissionConditions, DwnPermissionScope, DwnResponse } from '../src/index.js';
 
 import sinon from 'sinon';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
@@ -52,6 +51,8 @@ import {
   verifyAuthenticatedPublicAudienceRootRecord,
 } from '../src/dwn-encryption.js';
 
+import { createLocalDwnRpc } from './utils/local-dwn-rpc-shim.js';
+import { signerForDid } from './utils/did-signer.js';
 import { TestAgent } from './utils/test-agent.js';
 
 const textEncoder = new TextEncoder();
@@ -111,32 +112,6 @@ const notesdModuleDefinition: ModuleDefinition = {
     },
   },
 };
-
-async function signerForDid(did: BearerDid): Promise<MessageSigner> {
-  const vm = did.document.verificationMethod![0];
-  const signer = await did.getSigner({ methodId: vm.id });
-  return {
-    algorithm : signer.algorithm,
-    keyId     : vm.id.startsWith('#') ? `${did.uri}${vm.id}` : vm.id,
-    sign      : async (data: Uint8Array): Promise<Uint8Array> => signer.sign({ data }),
-  };
-}
-
-function createInProcessRpc(agent: EnboxPlatformAgent): EnboxRpc {
-  return {
-    getServerInfo  : async (): Promise<never> => { throw new Error('not implemented'); },
-    sendDwnRequest : async (request: EnboxRpcRequest): Promise<EnboxRpcResponse> => {
-      const dataStream = request.data instanceof ReadableStream
-        ? request.data as ReadableStream<Uint8Array>
-        : request.data instanceof Blob
-          ? request.data.stream() as ReadableStream<Uint8Array>
-          : request.data instanceof Uint8Array
-            ? DataStream.fromBytes(request.data)
-            : undefined;
-      return await agent.dwn.node.processMessage(request.targetDid, request.message, { dataStream });
-    },
-  };
-}
 
 function metadataUpdateParams(
   message: RecordsWriteMessage,
@@ -322,7 +297,7 @@ describe('publicAudience writers & key lifecycle', () => {
     delegateProhibited = await makeIdentity('DelegateProhibited');
     stranger = await makeIdentity('Stranger');
 
-    harness.agent.rpc.sendDwnRequest = createInProcessRpc(harness.agent).sendDwnRequest;
+    harness.agent.rpc.sendDwnRequest = createLocalDwnRpc(harness.agent.dwn.node).sendDwnRequest;
 
     const modRes = await harness.agent.dwn.processRequest({
       author        : owner.uri,

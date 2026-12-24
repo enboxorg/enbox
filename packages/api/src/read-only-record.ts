@@ -4,11 +4,11 @@ import type { AnonymousDwnApi } from '@enbox/agent';
 import type { RecordData } from './record-data.js';
 import type { RecordsWriteMessage, RecordsWriteTags } from '@enbox/dwn-sdk-js';
 
-import { createRecordData } from './record-data.js';
 import { getRecordAuthor } from '@enbox/agent';
 import { isNewerRecordsWrite } from './utils.js';
 import { Records } from '@enbox/dwn-sdk-js';
 import { Convert, Stream } from '@enbox/common';
+import { createRecordData, extractVerifiedReadData } from './record-data.js';
 
 /**
  * Construction options for a {@link ReadOnlyRecord}.
@@ -61,7 +61,11 @@ export class ReadOnlyRecord {
 
     this._anonymousDwn = anonymousDwn;
     this._remoteOrigin = remoteOrigin;
-    this._rawMessage = rawMessage;
+    const { encodedData: _encodedData, initialWrite: _initialWrite, ...cleanRawMessage } = rawMessage as RecordsWriteMessage & {
+      encodedData?: unknown;
+      initialWrite?: unknown;
+    };
+    this._rawMessage = cleanRawMessage;
 
     // Extract the author DID from the authorization signature. The author is
     // the DID that signed the most recent RecordsWrite message. For records
@@ -276,31 +280,14 @@ export class ReadOnlyRecord {
       const reply = await this._anonymousDwn.recordsRead(this._remoteOrigin, {
         filter: { recordId: this.id, dataCid: this.dataCid },
       });
-
-      if (reply.status.code !== 200 || !reply.entry?.recordsWrite || !reply.entry.data) {
-        throw new Error(`${reply.status.code}: ${reply.status.detail}`);
-      }
-
-      const { recordsWrite, data } = reply.entry;
-      if (recordsWrite.recordId !== this.id) {
-        void data.cancel().catch((): void => {});
-        throw new Error(
-          `the DWN returned record '${recordsWrite.recordId}' while reading '${this.id}'`
-        );
-      }
-      if (recordsWrite.descriptor.dataCid !== this.dataCid) {
-        void data.cancel().catch((): void => {});
-        throw new Error(
-          `the DWN returned data CID '${recordsWrite.descriptor.dataCid}' for source CID '${this.dataCid}'`
-        );
-      }
+      const { recordsWrite, data } = extractVerifiedReadData(reply, this.id, this.dataCid);
 
       if (await isNewerRecordsWrite(recordsWrite, this._rawMessage)) {
         this._rawMessage = recordsWrite;
         this._author = getRecordAuthor(recordsWrite) ?? this._author;
       }
 
-      return data as ReadableStream<Uint8Array>;
+      return data;
     } catch (error: unknown) {
       const message = (error instanceof Error) ? error.message : 'Unknown error';
       throw new Error(`ReadOnlyRecord: Error reading data for record '${this.id}': ${message}`, { cause: error });

@@ -5,9 +5,9 @@ import type { ModuleDefinition, RecordsWriteMessage } from '@enbox/dwn-sdk-js';
 import sinon from 'sinon';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
 
+import { EnboxUserAgent } from '@enbox/agent';
 import { PlatformAgentTestHarness } from '@enbox/agent/test';
-import { DwnInterface, EnboxUserAgent } from '@enbox/agent';
-import { Message, resolveModuleGraph } from '@enbox/dwn-sdk-js';
+import { resolveModuleGraph } from '@enbox/dwn-sdk-js';
 
 import { defineModule } from '../src/define-module.js';
 import { Enbox } from '../src/enbox.js';
@@ -16,6 +16,7 @@ import { recordCodecs } from '../src/record-codec.js';
 import { recordRepresentationsEqual } from '../src/module-definition-utils.js';
 
 import { testDwnUrl } from './utils/test-config.js';
+import { publishModule, publishRecord } from './utils/test-dwn-operations.js';
 
 const notesdDefinition = {
   module    : 'https://example.com/modules/api-public-audience',
@@ -185,23 +186,9 @@ describe('@enbox/api publicAudience writers, ReadOnlyRecord decryption & definit
       aliceDid = identity.did;
 
       enbox = new Enbox({ agent: harness.agent, connectedDid: aliceDid.uri });
-      await enbox.using(typedNotesd).configure();
-
-      // Mirror the installed module definition to the remote DWN so remote writes & anonymous reads work.
-      const modQuery = await harness.agent.dwn.processRequest({
-        author        : aliceDid.uri,
-        target        : aliceDid.uri,
-        messageType   : DwnInterface.ModulesQuery,
-        messageParams : { filter: { module: notesdDefinition.module } },
-      });
-      const configuredDef = modQuery.reply.entries![0].descriptor.definition;
-      const sendMod = await harness.agent.dwn.sendRequest({
-        author        : aliceDid.uri,
-        target        : aliceDid.uri,
-        messageType   : DwnInterface.ModulesConfigure,
-        messageParams : { definition: configuredDef },
-      });
-      expect(sendMod.reply.status.code).toBe(202);
+      const { module } = await enbox.using(typedNotesd).configure();
+      const sendMod = await publishModule(harness.agent, module!, aliceDid.uri, aliceDid.uri);
+      expect(sendMod.status.code).toBe(202);
     });
 
     afterAll(async () => {
@@ -223,30 +210,19 @@ describe('@enbox/api publicAudience writers, ReadOnlyRecord decryption & definit
       })).rejects.toThrow('does not allow publishing');
     });
 
-    async function pushRecord(record: { rawMessage: Record<string, unknown> }): Promise<void> {
-      const messageCid = await Message.getCid(record.rawMessage as unknown as RecordsWriteMessage);
-      const res = await harness.agent.dwn.sendRequest({
-        author      : aliceDid.uri,
-        target      : aliceDid.uri,
-        messageType : DwnInterface.RecordsWrite,
-        messageCid,
-      });
-      expect([202, 204]).toContain(res.reply.status.code);
-    }
-
     it('publishes, refreshes metadata on lazy reads, decrypts >30KB payloads anonymously, withdraws, and replaces data', async () => {
       const app = enbox.using(typedNotesd);
       const anon = Enbox.anonymous();
 
       // 1. Notebook + page + delta + attachment via TypedEnbox.
       const nb = await app.records.create('notebook', { data: { title: 'Public Docs' } });
-      await pushRecord(nb);
+      await publishRecord(harness.agent, nb, aliceDid.uri, aliceDid.uri);
 
       const page = await app.records.create('notebook/page', {
         data            : { title: 'Hello Public World' },
         parentContextId : nb.contextId,
       });
-      await pushRecord(page);
+      await publishRecord(harness.agent, page, aliceDid.uri, aliceDid.uri);
 
       const delta = await app.records.create('notebook/page/delta', {
         data            : new TextEncoder().encode('delta-payload'),
@@ -260,7 +236,7 @@ describe('@enbox/api publicAudience writers, ReadOnlyRecord decryption & definit
       await page.update({ published: true });
       expect(page.published).toBe(true);
       expect(page.encryption?.disclosedAudienceKey).toBeDefined();
-      await pushRecord(page);
+      await publishRecord(harness.agent, page, aliceDid.uri, aliceDid.uri);
 
       // Anonymous query (inline <= 30KB) decrypts page automatically via ReadOnlyRecord.
       const anonPageQuery = await anon.dwn.records.query({
@@ -277,7 +253,7 @@ describe('@enbox/api publicAudience writers, ReadOnlyRecord decryption & definit
         published : true,
         tags      : { rev: '1' },
       });
-      await pushRecord(largeRec);
+      await publishRecord(harness.agent, largeRec, aliceDid.uri, aliceDid.uri);
 
       // Obtain a stale query handle before metadata update (no inline encodedData because > 30KB).
       const staleAnonQuery = await anon.dwn.records.query({
@@ -296,7 +272,7 @@ describe('@enbox/api publicAudience writers, ReadOnlyRecord decryption & definit
 
       // Perform a metadata-only tag update (same dataCid, newer timestamp) locally and remotely.
       await largeRec.update({ tags: { rev: '2' } });
-      await pushRecord(largeRec);
+      await publishRecord(harness.agent, largeRec, aliceDid.uri, aliceDid.uri);
 
       // Reading data from both stale handles decrypts correctly AND refreshes tags via isNewerRecordsWrite.
       expect(await staleAnonRecord.data.text()).toBe(largeBody);
@@ -316,7 +292,7 @@ describe('@enbox/api publicAudience writers, ReadOnlyRecord decryption & definit
       // 3. Withdraw page -> anonymous query returns 0 records; replacement-data republish works.
       await page.update({ published: false });
       expect(page.encryption?.disclosedAudienceKey).toBeUndefined();
-      await pushRecord(page);
+      await publishRecord(harness.agent, page, aliceDid.uri, aliceDid.uri);
 
       const withdrawnQuery = await anon.dwn.records.query({
         from   : aliceDid.uri,
@@ -325,7 +301,7 @@ describe('@enbox/api publicAudience writers, ReadOnlyRecord decryption & definit
       expect(withdrawnQuery.records).toHaveLength(0);
 
       await page.update({ data: { title: 'Updated Public Page' }, published: true });
-      await pushRecord(page);
+      await publishRecord(harness.agent, page, aliceDid.uri, aliceDid.uri);
       const republishedQuery = await anon.dwn.records.query({
         from   : aliceDid.uri,
         filter : { recordId: page.id },

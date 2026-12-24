@@ -33,7 +33,7 @@ import {
 import { Convert, isEmptyObject, removeUndefinedProperties, Stream } from '@enbox/common';
 
 import { captureRecordDataAccess } from './record-data-access.js';
-import { createRecordData } from './record-data.js';
+import { createRecordData, extractVerifiedReadData } from './record-data.js';
 import { dataToBlob, isNewerRecordsWrite } from './utils.js';
 import { encodeRecordValue, getRecordCodecBinding } from './record-codec.js';
 import { isCanonicalConflictStatus, requireDwnSuccess } from './dwn-response-error.js';
@@ -828,29 +828,8 @@ export class Record<T = unknown> implements RecordModel {
       agent.processDwnRequest(readRequest);
 
     try {
-      const { reply: { status, entry } } = await agentResponsePromise;
-      if (status.code !== 200) {
-        throw new Error(`${status.code}: ${status.detail}`);
-      }
-      if (entry?.recordsWrite === undefined || entry.data === undefined) {
-        throw new Error('the DWN returned no stored record data');
-      }
-      if (entry.recordsWrite.recordId !== recordId) {
-        throw new Error(
-          `the DWN returned record '${entry.recordsWrite.recordId}' while reading '${recordId}'`
-        );
-      }
-      if (entry.recordsWrite.descriptor.dataCid !== dataCid) {
-        throw new Error(
-          `the DWN returned data CID '${entry.recordsWrite.descriptor.dataCid}' ` +
-          `for source CID '${dataCid}'`
-        );
-      }
-
-      return {
-        data         : entry.data,
-        recordsWrite : entry.recordsWrite,
-      };
+      const { reply } = await agentResponsePromise;
+      return extractVerifiedReadData(reply, recordId, dataCid);
 
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
