@@ -122,13 +122,17 @@ function ancestry(node: Pick<ResolvedModuleNode, 'physicalAncestors'>): readonly
 
 function attachmentContract(node: ResolvedModuleNode): unknown {
   return {
-    owner     : [node.owningModuleUri, node.owningModulePath],
-    ancestors : ancestry(node),
-    role      : node.ruleSet.$role === true,
-    squash    : node.ruleSet.$squash === true,
-    schema    : node.recordType.schema,
-    formats   : node.recordType.dataFormats === undefined ? undefined : [...new Set(node.recordType.dataFormats)].sort(lexicographicalCompare),
-    encrypted : node.recordType.encryptionRequired === true,
+    owner          : [node.owningModuleUri, node.owningModulePath],
+    ancestors      : ancestry(node),
+    role           : node.ruleSet.$role === true,
+    squash         : node.ruleSet.$squash === true,
+    schema         : node.recordType.schema,
+    formats        : node.recordType.dataFormats === undefined ? undefined : [...new Set(node.recordType.dataFormats)].sort(lexicographicalCompare),
+    encrypted      : node.recordType.encryptionRequired === true,
+    publishable    : node.ruleSet.$publishable === true,
+    publicAudience : node.ruleSet.$publicAudience === undefined
+      ? undefined
+      : [...node.ruleSet.$publicAudience].sort(lexicographicalCompare),
   };
 }
 

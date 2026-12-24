@@ -7,6 +7,10 @@
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]+$"
     },
+    "base64url32Bytes": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}$"
+    },
     "uuid": {
       "type": "string",
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -23,6 +27,53 @@
       "type": "string",
       "maxLength": 600,
       "pattern": "^[a-zA-Z0-9]+(\\/[a-zA-Z0-9]+)*$"
+    },
+    "x25519PublicKey": {
+      "allOf": [
+        {
+          "$ref": "https://identity.foundation/dwn/json-schemas/public-jwk.json"
+        }
+      ],
+      "type": "object",
+      "required": [
+        "kty",
+        "crv",
+        "x"
+      ],
+      "properties": {
+        "kty": {
+          "const": "OKP"
+        },
+        "crv": {
+          "const": "X25519"
+        },
+        "x": {
+          "$ref": "#/$defs/base64url"
+        }
+      }
+    },
+    "x25519KeyWrapBase": {
+      "type": "object",
+      "required": [
+        "algorithm",
+        "keyId",
+        "ephemeralPublicKey",
+        "encryptedKey"
+      ],
+      "properties": {
+        "algorithm": {
+          "const": "X25519-HKDF-SHA256+A256KW"
+        },
+        "keyId": {
+          "$ref": "#/$defs/base64url32Bytes"
+        },
+        "ephemeralPublicKey": {
+          "$ref": "#/$defs/x25519PublicKey"
+        },
+        "encryptedKey": {
+          "$ref": "#/$defs/base64url"
+        }
+      }
     }
   },
   "definitions": {

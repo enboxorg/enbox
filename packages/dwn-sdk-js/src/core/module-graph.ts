@@ -109,6 +109,7 @@ class ModuleGraphResolver {
     }
     for (const node of this._nodes.values()) {
       this.resolveActions(node);
+      this.validateCrossModulePublicAudienceNesting(node);
     }
     const nodesByDeclaredPath = new Map<string, ResolvedModuleNode>();
     for (const node of this._nodes.values()) {
@@ -379,5 +380,26 @@ class ModuleGraphResolver {
     }
     actorKeys.add(actorKey);
     return Object.freeze({ rule, resolvedActor });
+  }
+
+  private validateCrossModulePublicAudienceNesting(node: ResolvedModuleNode): void {
+    if (node.kind !== 'record' || node.declaredRuleSet.$publicAudience === undefined) {
+      return;
+    }
+
+    for (let i = 0; i < node.physicalAncestors.length - 1; i += 1) {
+      const ancestor = node.physicalAncestors[i];
+      const nextStep = node.physicalAncestors[i + 1];
+      if (
+        ancestor.owningModuleUri === nextStep.owningModuleUri &&
+        ancestor.ruleSet.$publicAudience?.includes(nextStep.typeName) === true
+      ) {
+        throw new DwnError(
+          DwnErrorCode.ModulesConfigureInvalidPublicAudience,
+          `nested '$publicAudience' at '${node.declaringModulePath}' in '${node.declaringModuleUri}' ` +
+          `cannot be attached beneath '$publicAudience' member '${ancestor.owningModulePath}/${nextStep.typeName}'.`
+        );
+      }
+    }
   }
 }

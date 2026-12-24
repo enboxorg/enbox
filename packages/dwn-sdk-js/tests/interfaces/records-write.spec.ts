@@ -16,6 +16,10 @@ import { Time } from '../../src/utils/time.js';
 import { X25519 } from '@enbox/crypto';
 
 import {
+  buildPublicAudienceRootWrite,
+  createNotesdPublicAudienceDefinition,
+} from '../utils/public-audience-test-helpers.js';
+import {
   ContentEncryptionAlgorithm,
   DwnInterfaceName,
   DwnMethodName,
@@ -24,6 +28,7 @@ import {
   KeyAgreementAlgorithm,
   KeyDerivationScheme,
   Message,
+  Modules,
   PermissionsModule,
   ROLE_AUDIENCE_DERIVATION_SCHEME,
 } from '../../src/index.js';
@@ -68,7 +73,7 @@ describe('RecordsWrite', () => {
         validationStateReader : createTestValidationStateReader({ messageStore: messageStoreStub }),
         dataStore             : {} as any,
       });
-      await (handler as any).authorizeRecordsWrite(alice.did, recordsWrite);
+      await (handler as any).authorizeRecordsWrite(alice.did, recordsWrite, {});
     });
 
     it('should include permissionGrantId in the descriptor when provided', async () => {
@@ -774,6 +779,64 @@ describe('RecordsWrite', () => {
       expect(recordsWrite.signaturePayload).toBeUndefined();
 
       expect(() => recordsWrite.message).toThrow(DwnErrorCode.RecordsWriteMissingSigner);
+    });
+  });
+
+  describe('encrypted publication integrity & createFrom()', () => {
+    it('should enforce atomic published <-> disclosedAudienceKey and strip disclosedAudienceKey on createFrom withdraw', async () => {
+      const alice = await TestDataGenerator.generatePersona();
+      const definition = await Modules.deriveAndInjectPublicEncryptionKeys(
+        createNotesdPublicAudienceDefinition('https://example.com/pub-integrity'),
+        TestDataGenerator.createModulePathKeyDeriver(alice.keyId, alice.encryptionKeyPair.privateJwk),
+      );
+      const validPub = await buildPublicAudienceRootWrite({
+        author: alice, definition, modulePath: 'standaloneDoc', published: true,
+      });
+      await expect(RecordsWrite.parse(validPub.message)).resolves.toBeDefined();
+
+      // Published encrypted write without disclosedAudienceKey fails parse().
+      const { disclosedAudienceKey: _disclosed, ...withoutDisclosed } = validPub.message.encryption!;
+      const pubWithoutKey = await RecordsWrite.createFrom({
+        encryption          : withoutDisclosed,
+        published           : true,
+        recordsWriteMessage : validPub.message,
+        signer              : Jws.createSigner(alice),
+      });
+      await expect(RecordsWrite.parse(pubWithoutKey.message))
+        .rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyMissing);
+
+      // Unpublished encrypted write with disclosedAudienceKey fails parse().
+      const unpubWithKey = await RecordsWrite.createFrom({
+        encryption          : validPub.message.encryption,
+        published           : false,
+        recordsWriteMessage : validPub.message,
+        signer              : Jws.createSigner(alice),
+      });
+      await expect(RecordsWrite.parse(unpubWithKey.message))
+        .rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyNotAllowed);
+
+      // createFrom rejects passing both encryption and encryptionInput.
+      const dummyEncryptionInput: EncryptionInput = {
+        initializationVector : TestDataGenerator.randomBytes(16),
+        key                  : TestDataGenerator.randomBytes(32),
+        keyEncryptionInputs  : [],
+      };
+      await expect(RecordsWrite.createFrom({
+        encryption          : validPub.message.encryption,
+        encryptionInput     : dummyEncryptionInput,
+        recordsWriteMessage : validPub.message,
+        signer              : Jws.createSigner(alice),
+      })).rejects.toThrow(DwnErrorCode.RecordsWriteCreateEncryptionAndEncryptionInputMutuallyExclusive);
+
+      // createFrom(published: false) strips disclosedAudienceKey while keeping publicAudience.
+      const withdrawn = await RecordsWrite.createFrom({
+        published           : false,
+        recordsWriteMessage : validPub.message,
+        signer              : Jws.createSigner(alice),
+      });
+      expect(withdrawn.message.encryption?.disclosedAudienceKey).toBeUndefined();
+      expect(withdrawn.message.encryption?.publicAudience).toEqual(validPub.publicAudience);
+      await expect(RecordsWrite.parse(withdrawn.message)).resolves.toBeDefined();
     });
   });
 

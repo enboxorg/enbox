@@ -97,6 +97,8 @@ export type RecordsWriteOptions = {
 export type {
   EncryptionInput,
   ModulePathKeyEncryptionInput,
+  PublicAudienceBundle,
+  PublicAudienceKeyEncryptionInput,
   SourceRoleAudienceKeyEncryptionInput,
   X25519KeyEncryptionInput,
 } from '../utils/encryption.js';
@@ -127,6 +129,7 @@ export type CreateFromOptions = {
   delegatedGrant?: DataEncodedRecordsWriteMessage;
 
   attestationSigners?: MessageSigner[];
+  encryption?: DwnEncryption;
   encryptionInput?: EncryptionInput;
   moduleRole?: string;
 };
@@ -263,7 +266,7 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
     const { encodedData: _, initialWrite: __, ...messageToValidate } = message as RecordsWriteMessage & Record<string, unknown>;
     Message.validateJsonSchema(messageToValidate);
     if (message.encryption !== undefined) {
-      Encryption.validateEncryptionProperty(message.encryption);
+      await Encryption.validateEncryptionIntegrity(message.encryption);
     }
 
     // asynchronous checks that are required by the constructor to initialize members properly
@@ -449,6 +452,21 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
       }
     }
 
+    let inheritedEncryption: DwnEncryption | undefined;
+    if (
+      options.encryption === undefined &&
+      options.encryptionInput === undefined &&
+      options.data === undefined &&
+      sourceMessage.encryption !== undefined
+    ) {
+      if (published === true || sourceMessage.encryption.disclosedAudienceKey === undefined) {
+        inheritedEncryption = sourceMessage.encryption;
+      } else {
+        const { disclosedAudienceKey: _, ...withoutDisclosedAudienceKey } = sourceMessage.encryption;
+        inheritedEncryption = withoutDisclosedAudienceKey;
+      }
+    }
+
     const createOptions: RecordsWriteOptions = {
       // immutable properties below, just copy from the source message
       recipient          : sourceMessage.descriptor.recipient,
@@ -472,7 +490,7 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
       // finally still need signers
       signer             : options.signer,
       attestationSigners : options.attestationSigners,
-      encryption         : options.encryptionInput === undefined && options.data === undefined ? sourceMessage.encryption : undefined,
+      encryption         : options.encryption ?? inheritedEncryption,
       encryptionInput    : options.encryptionInput,
     };
 
@@ -664,6 +682,7 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
     }
 
     await this.validateEncryptionCidIntegrity(signaturePayload);
+    this.validateEncryptedPublicationIntegrity();
 
     validateModuleUrlNormalized(this.message.descriptor.module);
     if (this.message.descriptor.schema !== undefined) {
@@ -740,6 +759,35 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
           `CID ${expectedEncryptionCid} of encryption property in message does not match encryptionCid in authorization: ${actualEncryptionCid}`
         );
       }
+    }
+  }
+
+  /**
+   * Enforces the atomic encrypted publication invariant:
+   * published encrypted records must disclose `disclosedAudienceKey`, and unpublished
+   * encrypted records must not carry `disclosedAudienceKey`.
+   */
+  private validateEncryptedPublicationIntegrity(): void {
+    const encryption = this.message.encryption;
+    if (encryption === undefined) {
+      return;
+    }
+
+    const isPublished = this.message.descriptor.published === true;
+    const hasDisclosedAudienceKey = encryption.disclosedAudienceKey !== undefined;
+
+    if (isPublished && !hasDisclosedAudienceKey) {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyMissing,
+        'published encrypted RecordsWrite must include encryption.disclosedAudienceKey.'
+      );
+    }
+
+    if (!isPublished && hasDisclosedAudienceKey) {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyNotAllowed,
+        'unpublished encrypted RecordsWrite must not include encryption.disclosedAudienceKey.'
+      );
     }
   }
 

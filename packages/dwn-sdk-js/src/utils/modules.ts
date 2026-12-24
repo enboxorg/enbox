@@ -3,6 +3,7 @@ import type { ModuleDefinition, ModuleRuleSet } from '../types/modules-types.js'
 
 import { canonicalJsonStringify } from '@enbox/common';
 import { KeyDerivationScheme } from '../utils/hd-key.js';
+import { lexicographicalCompare } from './string.js';
 
 /**
  * Result of parsing a cross-module reference in `alias:path` format.
@@ -54,24 +55,28 @@ export function getTypeName(modulePath: string): string {
 }
 
 /**
- * Removes runtime-injected encryption metadata before comparing authored
- * module policy. Returns a new value without mutating the definition.
+ * Normalizes a module definition for policy comparison without mutating it, sorting
+ * `$publicAudience` member arrays and optionally stripping `$encryption`/`$keyAgreement`.
  */
-function stripModuleEncryptionMetadata(value: unknown): unknown {
+function normalizeModulePolicyForComparison(value: unknown, stripEncryptionMetadata: boolean): unknown {
   if (value === null || value === undefined || typeof value !== 'object') {
     return value;
   }
 
   if (Array.isArray(value)) {
-    return value.map((item) => stripModuleEncryptionMetadata(item));
+    return value.map((item): unknown => normalizeModulePolicyForComparison(item, stripEncryptionMetadata));
   }
 
   const result: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (key === '$encryption' || key === '$keyAgreement') {
+    if (stripEncryptionMetadata && (key === '$encryption' || key === '$keyAgreement')) {
       continue;
     }
-    result[key] = stripModuleEncryptionMetadata(entry);
+    if (key === '$publicAudience' && Array.isArray(entry)) {
+      result[key] = [...entry].sort((left, right): number => lexicographicalCompare(String(left), String(right)));
+      continue;
+    }
+    result[key] = normalizeModulePolicyForComparison(entry, stripEncryptionMetadata);
   }
   return result;
 }
@@ -99,16 +104,35 @@ export function authoredModuleDefinitionsEqual(
   right: ModuleDefinition,
   options?: { includeMetadata?: boolean },
 ): boolean {
-  const prepare = (definition: ModuleDefinition): unknown => stripModuleEncryptionMetadata(
+  const prepare = (definition: ModuleDefinition): unknown => normalizeModulePolicyForComparison(
     options?.includeMetadata === true ? definition : stripTopLevelModuleMetadata(definition),
+    true,
   );
   return canonicalJsonStringify(prepare(left)) === canonicalJsonStringify(prepare(right));
 }
 
 /** Whether two module definitions have the same enforced policy and encryption keys (ignoring top-level metadata). */
 export function enforcedModuleDefinitionsEqual(left: ModuleDefinition, right: ModuleDefinition): boolean {
-  return canonicalJsonStringify(stripTopLevelModuleMetadata(left))
-    === canonicalJsonStringify(stripTopLevelModuleMetadata(right));
+  return canonicalJsonStringify(normalizeModulePolicyForComparison(stripTopLevelModuleMetadata(left), false))
+    === canonicalJsonStringify(normalizeModulePolicyForComparison(stripTopLevelModuleMetadata(right), false));
+}
+
+/** Returns the declaring `$publicAudience` root metadata when `modulePath` is a listed direct child. */
+export function getPublicAudienceRootForChild(
+  definition: ModuleDefinition,
+  modulePath: string,
+): { rootPath: string; rootRuleSet: ModuleRuleSet } | undefined {
+  const lastSlash = modulePath.lastIndexOf('/');
+  if (lastSlash === -1) {
+    return undefined;
+  }
+
+  const rootPath = modulePath.slice(0, lastSlash);
+  const childName = modulePath.slice(lastSlash + 1);
+  const rootRuleSet = getRuleSetAtPath(rootPath, definition.structure);
+  return rootRuleSet?.$publicAudience?.includes(childName) === true
+    ? { rootPath, rootRuleSet }
+    : undefined;
 }
 
 /**
