@@ -186,7 +186,9 @@ describe('SyncEngineLevel lifecycle', () => {
 
   it('should time out close without closing storage later after the active sync settles', async () => {
     const engine = new SyncEngineLevel({ db });
-    const clock = sinon.useFakeTimers();
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+    });
     const syncStarted = createDeferred();
     const releaseSync = createDeferred();
     sinon.stub(engine as never, 'getSyncTargets').callsFake(async (): Promise<[]> => {
@@ -215,7 +217,9 @@ describe('SyncEngineLevel lifecycle', () => {
 
   it('should retain a timed-out subscription close across lifecycle retries', async () => {
     const engine = new SyncEngineLevel({ db });
-    const clock = sinon.useFakeTimers();
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+    });
     const closeStarted = createDeferred();
     const releaseClose = createDeferred();
     const { controller } = activateAdministrativeLink(engine, 'did:example:alice', 'initializing');
@@ -251,7 +255,9 @@ describe('SyncEngineLevel lifecycle', () => {
 
   it('should share one close deadline across subscription and sync-lock waits', async () => {
     const engine = new SyncEngineLevel({ db });
-    const clock = sinon.useFakeTimers();
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+    });
     const closeStarted = createDeferred();
     const releaseClose = createDeferred();
     const { controller } = activateAdministrativeLink(engine, 'did:example:alice', 'initializing');
@@ -290,7 +296,9 @@ describe('SyncEngineLevel lifecycle', () => {
 
   it('should never run a close that times out behind an earlier lifecycle transition', async () => {
     const engine = new SyncEngineLevel({ db });
-    const clock = sinon.useFakeTimers();
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+    });
     const startEntered = createDeferred();
     const releaseStart = createDeferred();
     sinon.stub(engine as never, 'startLiveSync').callsFake(async (): Promise<void> => {
@@ -318,7 +326,9 @@ describe('SyncEngineLevel lifecycle', () => {
 
   it('should time out clear without deleting durable state later after background work settles', async () => {
     const engine = new SyncEngineLevel({ db });
-    const clock = sinon.useFakeTimers();
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+    });
     const did = 'did:example:alice';
     const releaseTask = createDeferred();
     const taskStarted = createDeferred();
@@ -361,7 +371,9 @@ describe('SyncEngineLevel lifecycle', () => {
 
   it('should cancel a registration that times out behind another sync owner', async () => {
     const engine = new SyncEngineLevel({ db });
-    const clock = sinon.useFakeTimers();
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+    });
     const did = 'did:example:alice';
     expect(engine['_lifecycle'].tryAcquireSync()).toBe(true);
 
@@ -383,7 +395,9 @@ describe('SyncEngineLevel lifecycle', () => {
 
   it('should cancel a registration that times out behind a cross-context identity mutation', async () => {
     const engine = new SyncEngineLevel({ db });
-    const clock = sinon.useFakeTimers();
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+    });
     const did = 'did:example:alice';
     const releaseLock = createDeferred();
     const lockStarted = createDeferred();
@@ -413,7 +427,9 @@ describe('SyncEngineLevel lifecycle', () => {
 
   it('should not persist a registration after its preparation times out', async () => {
     const engine = new SyncEngineLevel({ db });
-    const clock = sinon.useFakeTimers();
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+    });
     const did = 'did:example:alice';
     const releaseValidation = createDeferred();
     const validationStarted = createDeferred();
@@ -443,7 +459,9 @@ describe('SyncEngineLevel lifecycle', () => {
 
   it('should preserve an identity when stopped-runtime work does not drain before unregister timeout', async () => {
     const engine = new SyncEngineLevel({ db });
-    const clock = sinon.useFakeTimers();
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+    });
     const did = 'did:example:alice';
     const releaseTask = createDeferred();
     const taskStarted = createDeferred();
@@ -481,7 +499,9 @@ describe('SyncEngineLevel lifecycle', () => {
 
   it('should finish unregister atomically after its preparation consumes almost all of the deadline', async () => {
     const engine = new SyncEngineLevel({ db });
-    const clock = sinon.useFakeTimers();
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+    });
     const did = 'did:example:alice';
     await engine.setIdentityOptions({ did, options: { modules: 'all' } });
 
@@ -521,7 +541,9 @@ describe('SyncEngineLevel lifecycle', () => {
 
   it('should preserve old identity options when live work does not drain before update timeout', async () => {
     const engine = new SyncEngineLevel({ db });
-    const clock = sinon.useFakeTimers();
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+    });
     const did = 'did:example:alice';
     const oldOptions = { modules: 'all' as const };
     const updatedOptions = { modules: 'all' as const, delegateDid: 'did:example:delegate' };
@@ -696,7 +718,9 @@ describe('SyncEngineLevel lifecycle', () => {
 
   it('should recover exhausted durable repairs through sync, settle, and explicit retry', async () => {
     const engine = new SyncEngineLevel({ db });
-    const clock = sinon.useFakeTimers();
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+    });
     const internal = engine as any;
     const tenantDid = 'did:example:repair-retry';
     const remoteEndpoint = 'https://repair.example.com';
@@ -1883,7 +1907,10 @@ describe('SyncEngineLevel lifecycle', () => {
     const initStub = sinon.stub(engine as any, 'initializeLinkTarget');
     initStub.resolves({ status: 'active', durableLinkIdentityKey: 'key' });
 
-    const clock = sinon.useFakeTimers({ shouldClearNativeTimers: true });
+    const clock = sinon.useFakeTimers({
+      shouldClearNativeTimers : true,
+      toFake                  : ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+    });
 
     // A 429 with Retry-After 60s parked this link on the retry ladder.
     (engine as any).scheduleLinkInitRetry(target, linkKey, 60_000);

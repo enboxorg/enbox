@@ -85,7 +85,7 @@ export class LevelStorage implements StorageAdapter {
 
   async get(key: string): Promise<string | null> {
     try {
-      return await this._db.get(key);
+      return (await this._db.get(key)) ?? null;
     } catch (error) {
       const e = error as { code?: string };
       if (e.code === 'LEVEL_NOT_FOUND') {

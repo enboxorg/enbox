@@ -1,6 +1,6 @@
 {
   "name": "@enbox/crypto",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "Enbox cryptographic library",
   "type": "module",
   "main": "./dist/esm/index.js",
@@ -67,26 +67,26 @@
     "access": "public"
   },
   "engines": {
-    "bun": ">=1.4.4"
+    "bun": ">=1.4.5"
   },
   "dependencies": {
     "@enbox/common": "workspace:*",
-    "@noble/ciphers": "2.2.0",
-    "@noble/curves": "2.2.0",
-    "@noble/hashes": "2.2.0",
-    "cborg": "4.5.8"
+    "@noble/ciphers": "2.5.0",
+    "@noble/curves": "2.5.1",
+    "@noble/hashes": "2.5.1",
+    "cborg": "7.0.1"
   },
   "devDependencies": {
-    "@types/node": "22.19.15",
-    "@types/sinon": "17.0.3",
-    "@typescript-eslint/eslint-plugin": "8.72.0",
-    "@typescript-eslint/parser": "8.72.0",
-    "@vitest/browser-playwright": "4.1.12",
-    "@vitest/coverage-istanbul": "4.1.12",
-    "eslint": "9.7.0",
-    "fast-check": "4.5.3",
-    "sinon": "18.0.0",
-    "typescript": "5.9.3",
-    "vitest": "4.1.12"
+    "@types/node": "26.6.12",
+    "@types/sinon": "22.0.2",
+    "@typescript-eslint/eslint-plugin": "8.76.0",
+    "@typescript-eslint/parser": "8.76.0",
+    "@vitest/browser-playwright": "5.1.2",
+    "@vitest/coverage-istanbul": "5.1.2",
+    "eslint": "10.17.0",
+    "fast-check": "5.0.1",
+    "sinon": "22.1.0",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
   }
 }

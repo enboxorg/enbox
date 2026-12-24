@@ -9,7 +9,7 @@ on:
       dwn_url:
         description: 'DWN server URL to test against'
         required: false
-        default: 'https://dev.aws.dwn.enbox.id'
+        default: 'https://dev.dwn.enbox.id'
       use_local_server:
         description: 'Start a local DWN server instead of using a remote one'
         required: false
@@ -51,7 +51,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
 
       - name: Restore bun cache
         uses: actions/cache@v6

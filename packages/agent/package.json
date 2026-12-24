@@ -1,6 +1,6 @@
 {
   "name": "@enbox/agent",
-  "version": "0.8.58",
+  "version": "0.8.59",
   "type": "module",
   "main": "./dist/esm/index.js",
   "module": "./dist/esm/index.js",
@@ -78,35 +78,35 @@
     "access": "public"
   },
   "engines": {
-    "bun": ">=1.4.4"
+    "bun": ">=1.4.5"
   },
   "dependencies": {
-    "@scure/bip39": "2.2.0",
+    "@scure/bip39": "2.5.0",
     "@enbox/connect": "workspace:*",
     "@enbox/dwn-clients": "workspace:*",
     "@enbox/dwn-sdk-js": "workspace:*",
     "@enbox/common": "workspace:*",
     "@enbox/crypto": "workspace:*",
     "@enbox/dids": "workspace:*",
-    "@noble/curves": "2.2.0",
-    "@noble/hashes": "2.2.0",
-    "abstract-level": "1.0.4",
+    "@noble/curves": "2.5.1",
+    "@noble/hashes": "2.5.1",
+    "abstract-level": "3.1.1",
     "interface-blockstore": "7.0.1",
     "interface-store": "8.0.0",
-    "ipfs-unixfs-exporter": "16.0.2",
-    "level": "8.0.1"
+    "ipfs-unixfs-exporter": "16.2.7",
+    "level": "10.0.0"
   },
   "devDependencies": {
-    "@types/node": "22.19.15",
-    "@types/sinon": "17.0.3",
-    "@typescript-eslint/eslint-plugin": "8.72.0",
-    "@typescript-eslint/parser": "8.72.0",
-    "@vitest/browser-playwright": "4.1.12",
-    "@vitest/coverage-istanbul": "4.1.12",
-    "bun-types": "1.4.3",
-    "eslint": "9.7.0",
-    "sinon": "18.0.0",
-    "typescript": "5.9.3",
-    "vitest": "4.1.12"
+    "@types/node": "26.6.12",
+    "@types/sinon": "22.0.2",
+    "@typescript-eslint/eslint-plugin": "8.76.0",
+    "@typescript-eslint/parser": "8.76.0",
+    "@vitest/browser-playwright": "5.1.2",
+    "@vitest/coverage-istanbul": "5.1.2",
+    "bun-types": "1.4.5",
+    "eslint": "10.17.0",
+    "sinon": "22.1.0",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
   }
 }

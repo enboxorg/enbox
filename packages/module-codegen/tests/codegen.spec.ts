@@ -94,7 +94,7 @@ async function loadStandaloneValidators(source: string): Promise<Record<string, 
 
 async function expectGeneratedModuleToTypecheck(path: string): Promise<void> {
   const typecheck = Bun.spawn([
-    'bun', 'tsc', '--noEmit', '--strict', '--skipLibCheck',
+    'bun', 'tsc', '--ignoreConfig', '--noEmit', '--strict', '--skipLibCheck',
     '--module', 'ESNext', '--moduleResolution', 'Bundler', '--target', 'ES2022',
     '--lib', 'ES2022,DOM,DOM.Iterable', path,
   ], { cwd: PACKAGE_DIR, stderr: 'pipe', stdout: 'pipe' });

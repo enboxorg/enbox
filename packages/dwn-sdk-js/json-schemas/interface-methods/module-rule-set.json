@@ -12,28 +12,7 @@
       ],
       "properties": {
         "publicKeyJwk": {
-          "allOf": [
-            {
-              "$ref": "https://identity.foundation/dwn/json-schemas/public-jwk.json"
-            }
-          ],
-          "type": "object",
-          "required": [
-            "kty",
-            "crv",
-            "x"
-          ],
-          "properties": {
-            "kty": {
-              "const": "OKP"
-            },
-            "crv": {
-              "const": "X25519"
-            },
-            "x": {
-              "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/base64url"
-            }
-          }
+          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/x25519PublicKey"
         }
       }
     },
@@ -153,6 +132,21 @@
     "$immutable": {
       "$comment": "When true, records at this module path cannot be updated after initial write",
       "type": "boolean"
+    },
+    "$publishable": {
+      "$comment": "When true on a mutable, encrypted, non-role module path, records may be selectively published via encryption.publicAudience and encryption.disclosedAudienceKey.",
+      "const": true
+    },
+    "$publicAudience": {
+      "$comment": "When set on a $publishable: true module path, lists unique, case-sensitive direct child names that participate in this record's public audience.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[^$/][^/]*$"
+      }
     },
     "$delivery": {
       "$comment": "Delivery strategy hint for records at this module path. 'direct' = origin pushes to all participant DWN endpoints; 'subscribe' = participant providers subscribe to the origin DWN.",

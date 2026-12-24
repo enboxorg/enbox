@@ -62,7 +62,7 @@ describe('composition-aware code generation', () => {
     await writeFile(output, consumer.code);
 
     const typecheck = Bun.spawn([
-      'bun', 'tsc', '--noEmit', '--strict', '--skipLibCheck', '--module', 'ESNext',
+      'bun', 'tsc', '--ignoreConfig', '--noEmit', '--strict', '--skipLibCheck', '--module', 'ESNext',
       '--moduleResolution', 'Bundler', '--target', 'ES2022', '--lib', 'ES2022,DOM,DOM.Iterable', output,
     ], { stderr: 'pipe', stdout: 'pipe' });
     const [stdout, stderr, exitCode] = await Promise.all([

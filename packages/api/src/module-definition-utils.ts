@@ -20,6 +20,7 @@ export function recordRepresentationsEqual(expected: ResolvedModuleNode, actual:
     || expected.owningModulePath !== actual.owningModulePath
     || expected.recordType.schema !== actual.recordType.schema
     || (expected.recordType.encryptionRequired === true) !== (actual.recordType.encryptionRequired === true)
+    || (expected.ruleSet.$publishable === true) !== (actual.ruleSet.$publishable === true)
     || (expected.ruleSet.$role === true) !== (actual.ruleSet.$role === true)
     || (expected.ruleSet.$squash === true) !== (actual.ruleSet.$squash === true)
     || expected.physicalAncestors.length !== actual.physicalAncestors.length
@@ -33,10 +34,11 @@ export function recordRepresentationsEqual(expected: ResolvedModuleNode, actual:
       return false;
     }
   }
-  return sameDataFormats(expected.recordType.dataFormats, actual.recordType.dataFormats);
+  return sameStringSet(expected.recordType.dataFormats, actual.recordType.dataFormats)
+    && sameStringSet(expected.ruleSet.$publicAudience, actual.ruleSet.$publicAudience);
 }
 
-function sameDataFormats(
+function sameStringSet(
   expected: readonly string[] | undefined,
   actual: readonly string[] | undefined,
 ): boolean {
@@ -45,5 +47,5 @@ function sameDataFormats(
   }
   const left = [...new Set(expected)].sort(lexicographicalCompare);
   const right = [...new Set(actual)].sort(lexicographicalCompare);
-  return left.length === right.length && left.every((format, index) => format === right[index]);
+  return left.length === right.length && left.every((value, index) => value === right[index]);
 }

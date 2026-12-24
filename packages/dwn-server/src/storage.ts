@@ -202,7 +202,9 @@ export function makePostgresPoolEndIdempotent(pool: EndablePool, onFirstEnd?: ()
   pool.end = (): Promise<void> => {
     if (completion === undefined) {
       onFirstEnd?.();
-      completion = end();
+      const pending = end();
+      completion = pending;
+      return pending;
     }
     return completion;
   };
@@ -611,7 +613,7 @@ export function getDialectFromUrl(connectionUrl: URL): Dialect {
 }
 
 function invalidStorageSchemeMessage(protocol: string): string {
-  const schemes = [];
+  const schemes: string[] = [];
   for (const [_, value] of Object.entries(BackendTypes)) {
     schemes.push(value);
   }

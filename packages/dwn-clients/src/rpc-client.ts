@@ -350,7 +350,7 @@ export class HttpEnboxRpcClient extends HttpDwnRpcClient implements EnboxRpc {
         throw new Error(`HTTP (${response.status}) - ${response.statusText}`);
       }
     } catch (error: any) {
-      throw new Error(`Error encountered while processing response from ${request.url}: ${error.message}`);
+      throw new Error(`Error encountered while processing response from ${request.url}: ${error.message}`, { cause: error });
     }
 
     return jsonRpcResponse.result as DidRpcResponse;

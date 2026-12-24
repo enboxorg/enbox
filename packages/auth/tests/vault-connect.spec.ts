@@ -40,7 +40,7 @@ describe('vaultConnect', () => {
     // Vault was initialized with the password
     expect(initCalls).toHaveLength(1);
     expect(initCalls[0].password).toBe('test-pass');
-    expect(initCalls[0].dwnEndpoints).toEqual(['https://enbox-dwn.fly.dev']);
+    expect(initCalls[0].dwnEndpoints).toEqual(['https://dev.dwn.enbox.id']);
 
     // Identity was created
     expect(createCalls).toHaveLength(1);

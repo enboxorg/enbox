@@ -385,7 +385,9 @@ describe('SyncEngineLevel — identity management', () => {
     });
 
     it('should fence old delegate init retries while keeping replacement retries and future captures viable', async () => {
-      const clock = sinon.useFakeTimers();
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+      });
       const engine = new SyncEngineLevel({ db });
       const did = 'did:example:delegate-retry-removal';
       const first = { did, delegateDid: 'did:example:first', authorization: { kind: 'delegate' }, authorizationEpoch: 'first' };
@@ -409,7 +411,9 @@ describe('SyncEngineLevel — identity management', () => {
     });
 
     it('should fence an init retry rearmed by old delegate work that finishes during removal', async () => {
-      const clock = sinon.useFakeTimers();
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+      });
       const engine = new SyncEngineLevel({ db });
       const did = 'did:example:delegate-retry-rearm';
       const target = { did, delegateDid: 'did:example:first', authorization: { kind: 'delegate' }, authorizationEpoch: 'first' };
@@ -849,7 +853,9 @@ describe('SyncEngineLevel — identity management', () => {
     });
 
     it('should throw when sync lock does not clear within timeout', async () => {
-      const clock = sinon.useFakeTimers();
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+      });
       try {
         const engine = new SyncEngineLevel({ db });
         const lifecycle = (engine as any)._lifecycle;
@@ -1240,7 +1246,9 @@ describe('SyncEngineLevel — identity management', () => {
     // unconditionally, not only when links are rebuilt.
 
     it('setIdentityOptions should cancel a pending init retry even without an active link', async () => {
-      const clock = sinon.useFakeTimers();
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+      });
       try {
         const engine = new SyncEngineLevel({ db });
         await engine.setIdentityOptions({ did: 'did:example:staleretry', options: { modules: 'all' } });
@@ -1279,7 +1287,9 @@ describe('SyncEngineLevel — identity management', () => {
     });
 
     it('removeIdentity should cancel a pending init retry even without an active link', async () => {
-      const clock = sinon.useFakeTimers();
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+      });
       try {
         const engine = new SyncEngineLevel({ db });
         await engine.setIdentityOptions({ did: 'did:example:staleretry2', options: { modules: 'all' } });

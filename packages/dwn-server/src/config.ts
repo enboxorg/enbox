@@ -108,7 +108,7 @@ export const config = {
   maxInFlight: Number.parseInt(process.env.DWN_MAX_IN_FLIGHT || '32'),
 
   // whether to enable 'ws:'
-  webSocketSupport: { on: true, off: false }[process.env.DS_WEBSOCKET_SERVER] ?? true,
+  webSocketSupport: ({ on: true, off: false } as Record<string, boolean>)[process.env.DS_WEBSOCKET_SERVER ?? ''] ?? true,
 
   /**
    * Path to DWN EventBus plugin to use for cross-process durable-log wakes.
@@ -174,7 +174,7 @@ export const config = {
 
   /**
    * WebAuthn Relying Party ID for admin passkey authentication. Typically
-   * the hostname of the DWN server (e.g. `dev.aws.dwn.enbox.id`). When not
+   * the hostname of the DWN server (e.g. `dev.dwn.enbox.id`). When not
    * set, the hostname is extracted from `DWN_BASE_URL` at runtime.
    *
    * @see https://github.com/enboxorg/enbox/issues/546

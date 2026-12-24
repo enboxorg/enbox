@@ -1,5 +1,5 @@
 import type { DwnDatabaseType } from '../src/types.js';
-import type { Migration } from 'kysely';
+import type { Migration } from 'kysely/migration';
 
 import { allDwnMigrations } from '../src/migrations/index.js';
 import { migration001InitialSchema } from '../src/migrations/001-initial-schema.js';

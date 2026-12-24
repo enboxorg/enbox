@@ -3,9 +3,10 @@ import type { RecordsWriteMessage } from '../types/records-types.js';
 import type { ValidationStateReader } from '../types/validation-state-reader.js';
 import type { GenericMessage, GenericMessageReply } from '../types/message-types.js';
 import type { HandlerDependencies, MethodHandler } from '../types/method-handler.js';
-import type { ModuleDefinition, ModulesConfigureMessage } from '../types/modules-types.js';
+import type { ModuleDefinition, ModuleRuleSet, ModulesConfigureMessage } from '../types/modules-types.js';
 
 import { authenticate } from '../core/auth.js';
+import { canonicalJsonStringify } from '@enbox/common';
 import { isEncryptionControlPath } from '../core/constants.js';
 import { lexicographicalCompare } from '../utils/string.js';
 import { Message } from '../core/message.js';
@@ -19,7 +20,7 @@ import { resolveModuleGraph } from '../core/module-graph.js';
 import { StorageController } from '../store/storage-controller.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
-import { enforcedModuleDefinitionsEqual, getRuleSetAtPath, getTypeName } from '../utils/modules.js';
+import { enforcedModuleDefinitionsEqual, getRuleSetAtPath, getTypeName, walkModuleRuleSets } from '../utils/modules.js';
 import { validateImportedModuleContracts, validateModuleUpgrade } from '../core/module-upgrade.js';
 
 type StoredInitialWriteConfigValidity = 'valid' | 'invalid' | 'unknown';
@@ -27,9 +28,11 @@ type StoredInitialWriteConfigValidity = 'valid' | 'invalid' | 'unknown';
 const STORED_INITIAL_WRITE_CONFIG_INVALID_CODES = new Set<string>([
   DwnErrorCode.EncryptionControlValidateAudienceRolePathInvalid,
   DwnErrorCode.EncryptionControlValidateAudienceSealKeyIdMismatch,
+  DwnErrorCode.ModuleAuthorizationEncryptedPublishNotAllowed,
   DwnErrorCode.ModuleAuthorizationEncryptionKeyAgreementMissing,
   DwnErrorCode.ModuleAuthorizationEncryptionModulePathEntryMissing,
   DwnErrorCode.ModuleAuthorizationEncryptionNotAllowed,
+  DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceInvalid,
   DwnErrorCode.ModuleAuthorizationEncryptionRequired,
   DwnErrorCode.ModuleAuthorizationEncryptionRoleAudienceEntryMissing,
   DwnErrorCode.ModuleAuthorizationIncorrectDataFormat,
@@ -39,6 +42,7 @@ const STORED_INITIAL_WRITE_CONFIG_INVALID_CODES = new Set<string>([
   DwnErrorCode.ModuleAuthorizationMaxSizeInvalid,
   DwnErrorCode.ModuleAuthorizationMinSizeInvalid,
   DwnErrorCode.ModuleAuthorizationMissingRuleSet,
+  DwnErrorCode.ModuleAuthorizationPublishableRootAuthorNotTenant,
   DwnErrorCode.ModuleAuthorizationRefNodeWriteNotAllowed,
   DwnErrorCode.ModuleAuthorizationSquashNotEnabled,
   DwnErrorCode.ModuleAuthorizationSquashNotInitialWrite,
@@ -46,6 +50,8 @@ const STORED_INITIAL_WRITE_CONFIG_INVALID_CODES = new Set<string>([
   DwnErrorCode.ModuleAuthorizationStoredInitialWriteActionRulesNotFound,
   DwnErrorCode.ModuleAuthorizationStoredInitialWriteRoleMissingRecipient,
   DwnErrorCode.ModuleAuthorizationTagsInvalidSchema,
+  DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyMissing,
+  DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyNotAllowed,
 ]);
 
 export class ModulesConfigureHandler implements MethodHandler {
@@ -107,6 +113,10 @@ export class ModulesConfigureHandler implements MethodHandler {
     try {
       prefetchedRecordsWrites = await this.validateEncryptionPolicyIsImmutable(
         tenant,
+        message.descriptor.definition,
+        newestMessage,
+      );
+      ModulesConfigureHandler.validatePublishablePolicyIsImmutable(
         message.descriptor.definition,
         newestMessage,
       );
@@ -299,6 +309,38 @@ export class ModulesConfigureHandler implements MethodHandler {
     }
 
     return false;
+  }
+
+  /** Prevents changing `$publishable` or the declared `$publicAudience` member set under an existing module URI. */
+  private static validatePublishablePolicyIsImmutable(
+    incomingDefinition: ModuleDefinition,
+    previousConfiguration: ModulesConfigureMessage | undefined,
+  ): void {
+    if (previousConfiguration === undefined) {
+      return;
+    }
+
+    const previousPolicy = ModulesConfigureHandler.collectPublishablePolicy(previousConfiguration.descriptor.definition);
+    const incomingPolicy = ModulesConfigureHandler.collectPublishablePolicy(incomingDefinition);
+    if (canonicalJsonStringify(previousPolicy) !== canonicalJsonStringify(incomingPolicy)) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigurePublishablePolicyImmutable,
+        `cannot change '$publishable' or '$publicAudience' policy for module '${incomingDefinition.module}'; ` +
+        'install the changed definition under a new module URI.'
+      );
+    }
+  }
+
+  private static collectPublishablePolicy(definition: ModuleDefinition): Record<string, string[] | null> {
+    const policy: Record<string, string[] | null> = {};
+    walkModuleRuleSets(definition.structure as ModuleRuleSet, (modulePath, ruleSet): void => {
+      if (ruleSet.$publishable === true) {
+        policy[modulePath] = ruleSet.$publicAudience === undefined
+          ? null
+          : [...ruleSet.$publicAudience].sort(lexicographicalCompare);
+      }
+    });
+    return policy;
   }
 
   private async purgeRecordsInvalidatedByModuleConfig(

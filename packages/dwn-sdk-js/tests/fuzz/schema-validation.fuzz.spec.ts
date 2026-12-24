@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { DwnError } from '../../src/core/dwn-error.js';
 import { validateJsonSchema } from '../../src/schema-validator.js';
@@ -48,9 +48,9 @@ describe('Schema validation — fuzz', () => {
 
   describe('validateJsonSchema — crash resistance with arbitrary JSON objects', () => {
     for (const schemaName of allSchemaNames) {
-      it(`should not crash on arbitrary JSON for schema '${schemaName}'`, () => {
-        fc.assert(
-          fc.property(arbitraryJsonObject(), (payload) => {
+      it(`should not crash on arbitrary JSON for schema '${schemaName}'`, async () => {
+        await fc.assert(
+          fc.asyncProperty(arbitraryJsonObject(), (payload) => {
             try {
               validateJsonSchema(schemaName, payload);
             } catch (error) {
@@ -66,9 +66,9 @@ describe('Schema validation — fuzz', () => {
 
   describe('validateJsonSchema — crash resistance with primitive values', () => {
     for (const schemaName of messageSchemaNames) {
-      it(`should reject primitives for schema '${schemaName}' without crashing`, () => {
-        fc.assert(
-          fc.property(
+      it(`should reject primitives for schema '${schemaName}' without crashing`, async () => {
+        await fc.assert(
+          fc.asyncProperty(
             fc.oneof(fc.string(), fc.integer(), fc.boolean(), fc.constant(null)),
             (payload) => {
               try {
@@ -85,9 +85,9 @@ describe('Schema validation — fuzz', () => {
   });
 
   describe('validateJsonSchema — crash resistance with message-shaped objects', () => {
-    it('should not crash on semi-valid message structures', () => {
-      fc.assert(
-        fc.property(
+    it('should not crash on semi-valid message structures', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.constantFrom(...messageSchemaNames),
           semiValidMessage(),
           (schemaName, message) => {
@@ -104,9 +104,9 @@ describe('Schema validation — fuzz', () => {
   });
 
   describe('validateJsonSchema — unknown schema name', () => {
-    it('should throw DwnError for unknown schema names', () => {
-      fc.assert(
-        fc.property(
+    it('should throw DwnError for unknown schema names', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.string({ minLength: 1, maxLength: 50 }).filter(
             (s) => !allSchemaNames.includes(s)
           ),
@@ -126,9 +126,9 @@ describe('Schema validation — fuzz', () => {
   });
 
   describe('validateJsonSchema — deeply nested objects', () => {
-    it('should handle deeply nested structures without stack overflow', () => {
-      fc.assert(
-        fc.property(
+    it('should handle deeply nested structures without stack overflow', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.constantFrom(...messageSchemaNames),
           fc.integer({ min: 5, max: 50 }),
           (schemaName, depth) => {
@@ -150,9 +150,9 @@ describe('Schema validation — fuzz', () => {
   });
 
   describe('validateJsonSchema — objects with many properties', () => {
-    it('should handle objects with many additional properties', () => {
-      fc.assert(
-        fc.property(
+    it('should handle objects with many additional properties', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.constantFrom(...messageSchemaNames),
           fc.dictionary(
             fc.string({ minLength: 1, maxLength: 30 }),

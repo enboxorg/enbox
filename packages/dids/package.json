@@ -1,6 +1,6 @@
 {
   "name": "@enbox/dids",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "description": "TBD DIDs library",
   "type": "module",
   "main": "./dist/esm/index.js",
@@ -78,7 +78,7 @@
     "access": "public"
   },
   "engines": {
-    "bun": ">=1.4.4"
+    "bun": ">=1.4.5"
   },
   "dependencies": {
     "@dnsquery/dns-packet": "6.1.1",
@@ -86,8 +86,8 @@
     "@enbox/crypto": "workspace:*"
   },
   "peerDependencies": {
-    "abstract-level": "1.0.4",
-    "level": "8.0.1"
+    "abstract-level": "3.1.1",
+    "level": "10.0.0"
   },
   "peerDependenciesMeta": {
     "abstract-level": {
@@ -98,16 +98,16 @@
     }
   },
   "devDependencies": {
-    "@types/node": "22.19.15",
-    "@typescript-eslint/eslint-plugin": "8.72.0",
-    "@typescript-eslint/parser": "8.72.0",
-    "@vitest/browser-playwright": "4.1.12",
-    "@vitest/coverage-istanbul": "4.1.12",
-    "abstract-level": "1.0.4",
-    "bun-types": "1.4.3",
-    "eslint": "9.7.0",
-    "level": "8.0.1",
-    "typescript": "5.9.3",
-    "vitest": "4.1.12"
+    "@types/node": "26.6.12",
+    "@typescript-eslint/eslint-plugin": "8.76.0",
+    "@typescript-eslint/parser": "8.76.0",
+    "@vitest/browser-playwright": "5.1.2",
+    "@vitest/coverage-istanbul": "5.1.2",
+    "abstract-level": "3.1.1",
+    "bun-types": "1.4.5",
+    "eslint": "10.17.0",
+    "level": "10.0.0",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
   }
 }

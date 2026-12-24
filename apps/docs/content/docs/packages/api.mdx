@@ -710,6 +710,116 @@ const { records } = await dwn.records.query({
 });
 ```
 
+### Public encrypted records and `$publicAudience` pages
+
+Mark an encrypted root rule set `$publishable: true` so the owner (or a
+delegate with read and write authority whose grant does not prohibit
+publication) can publish and withdraw it with a single metadata update. Add
+`$publicAudience` to also expose specific direct encrypted children (such as
+immutable CRDT deltas and attachments) under that same toggle without rewriting
+any child records:
+
+```ts
+import { defineModule, Enbox, recordCodecs } from '@enbox/api';
+
+const NotebookModule = defineModule({
+  definition: {
+    module    : 'https://example.com/modules/notebook',
+    published : true,
+    types     : {
+      page       : { dataFormats: ['application/json'], encryptionRequired: true },
+      delta      : { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+      attachment : { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+    },
+    structure: {
+      page: {
+        $publishable    : true,
+        $publicAudience : ['delta', 'attachment'],
+        delta           : { $immutable: true, $squash: true },
+        attachment      : { $immutable: true },
+      },
+    },
+  } as const,
+  codecs: {
+    page       : recordCodecs.json<{ title: string }>(),
+    delta      : recordCodecs.bytes(),
+    attachment : recordCodecs.bytes(),
+  },
+});
+
+// Anonymous reader opening a published page by owner DID and page record ID:
+const { dwn } = Enbox.anonymous();
+const view = await dwn.records.openPublicAudience({
+  from     : ownerDid,
+  module   : NotebookModule,
+  recordId : pageId,
+});
+
+// `view.page` is a verified snapshot; call `await view.refreshPage()` on focus
+// or page updates to read newer page metadata/content.
+const { title } = await view.page.data.json() as { title: string };
+
+// Subscribe with `{ initial: true }` to deliver all retained frames (draining
+// pagination and deduplicating overlap), recover missed writes on pre-cursor
+// reconnects, and reopen automatically after a terminal progress gap:
+const subscription = await view.subscribe('delta', { initial: true }, async (event) => {
+  if (event.type === 'write') {
+    const bytes = await event.record.data.bytes();
+    applyDelta(bytes, {
+      recordId         : event.record.id,
+      snapshot         : event.record.squash,
+      messageTimestamp : event.record.timestamp,
+    });
+  }
+});
+
+const { record: attachment } = await view.read('attachment', attachmentId);
+const { count } = await view.count('delta');
+
+await subscription.close();
+await view.close();
+```
+
+Standalone `$publishable: true` records without `$publicAudience` decrypt
+automatically through `dwn.records.read()` / `dwn.records.query()`. For
+`$publicAudience` pages, `openPublicAudience()` authenticates the published
+root against the module definition, verifies every returned child signature and
+audience wrap, and re-verifies the root page before resuming subscriptions after
+a transport reconnect. Use `view.subscribe(child, { initial: true }, handler)`
+when you want the SDK to own initial snapshot draining, overlap deduplication,
+pre-cursor reconnect recovery, and progress-gap re-hydration; the lower-level
+`view.subscribe(child, handler, options?)` form remains available for callers
+managing snapshots themselves. Overlapping live events wait behind initial
+snapshot delivery before invoking the callback and acknowledging on the
+transport; if a live callback rejects (for example, a transient failure while
+fetching a non-inline payload), that managed subscription closes before
+acknowledging the failed event and emits a terminal `error` event while leaving
+`view` and other subscriptions open so the caller can reopen it. Similarly, a
+temporary outage (`5xx`, timeout, or network failure) during reconnect page
+re-verification stops only that subscription with `SubscriptionRecoveryFailed`
+without closing `view` or sibling subscriptions, reserving
+`RecordsSubscribeDeliveryAuthorizationFailed` (and closing `view`) for confirmed
+denial, withdrawal, or audience mismatch. Pre-cursor reconnect recovery re-delivers retained writes
+(sufficient for append-only deltas) and cannot synthesize delete events for
+items removed while offline; applications maintaining a removable list such as
+attachments should refresh via `view.query(...)` on `reconnected` if they need
+offline removals reflected. `view.page` holds the verified page snapshot from
+open or the latest refresh; call `await view.refreshPage()` to fetch a newer
+published page update without reopening the view.
+
+> **Sharing and withdrawal guarantee:** Publishing discloses the page's audience
+> key while the page is public so anonymous readers can decrypt the page, its
+> retained listed children, and new changes saved while shared. Once withdrawal
+> (`published: false`) is applied, the serving DWN stops serving new scoped
+> reads, queries, counts, and subscriptions (`404`). Active subscribed views
+> close automatically and zero their audience key on the terminal
+> `RecordsSubscribeDeliveryAuthorizationFailed` event; non-subscribed snapshot
+> views remain open locally until the caller invokes `view.close()` (a `404` on
+> a single individual attachment does not by itself imply the page was
+> withdrawn). Anyone who kept the disclosed key could still decrypt later
+> ciphertexts if they obtain them — start a new private page for confidential
+> work.
+
 Raw DWN methods, explicit foreign-tenant routing, module-role invocation,
 and exact response envelopes are advanced escape hatches. Managed shared
 contexts should use `@enbox/contexts` (`bindContexts`, `members`, and `context.records`) instead of

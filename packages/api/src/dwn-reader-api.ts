@@ -9,6 +9,13 @@ import type {
   RecordsFilter,
 } from '@enbox/dwn-sdk-js';
 
+import type { TypedModule } from './module-types.js';
+import type {
+  OpenPublicAudienceRequest,
+  PublicAudienceChildName,
+} from './public-audience-view.js';
+
+import { PublicAudienceView } from './public-audience-view.js';
 import { ReadOnlyRecord } from './read-only-record.js';
 
 // ---------------------------------------------------------------------------
@@ -151,12 +158,15 @@ export class DwnReaderApi {
   }
 
   /**
-   * API to interact with public DWN records (query, read, count).
+   * API to interact with public DWN records (query, read, count, openPublicAudience).
    */
   get records(): {
     query: (request: ReaderRecordsQueryRequest) => Promise<ReaderRecordsQueryResponse>;
     read: (request: ReaderRecordsReadRequest) => Promise<ReaderRecordsReadResponse>;
     count: (request: ReaderRecordsCountRequest) => Promise<ReaderRecordsCountResponse>;
+    openPublicAudience: <M extends ModuleDefinition | TypedModule>(
+      request: OpenPublicAudienceRequest<M>,
+    ) => Promise<PublicAudienceView<PublicAudienceChildName<M>>>;
     } {
     return {
       /**
@@ -220,6 +230,16 @@ export class DwnReaderApi {
         const { count, status } = reply;
 
         return { count, status };
+      },
+
+      /**
+       * Opens and authenticates a published `$publicAudience` page, returning a scoped
+       * {@link PublicAudienceView} for querying, reading, counting, and subscribing to listed children.
+       */
+      openPublicAudience: async <M extends ModuleDefinition | TypedModule>(
+        request: OpenPublicAudienceRequest<M>,
+      ): Promise<PublicAudienceView<PublicAudienceChildName<M>>> => {
+        return PublicAudienceView.open(this._anonymousDwn, request);
       },
     };
   }

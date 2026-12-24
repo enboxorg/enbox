@@ -60,12 +60,22 @@ export { Encoder } from './utils/encoder.js';
 export { assertValidSubtreeFilters, FilterUtility, isSubtreeFilter } from './utils/filter.js';
 export { MessagesSubscribe } from './interfaces/messages-subscribe.js';
 export type { MessagesSubscribeOptions } from './interfaces/messages-subscribe.js';
-export { Encryption, ContentEncryptionAlgorithm, KeyAgreementAlgorithm, ROLE_AUDIENCE_DERIVATION_SCHEME, SEAL_DERIVATION_SCHEME } from './utils/encryption.js';
+export {
+  ContentEncryptionAlgorithm,
+  Encryption,
+  KeyAgreementAlgorithm,
+  PUBLIC_AUDIENCE_DERIVATION_SCHEME,
+  PUBLIC_AUDIENCE_SEAL_DERIVATION_SCHEME,
+  ROLE_AUDIENCE_DERIVATION_SCHEME,
+  SEAL_DERIVATION_SCHEME,
+} from './utils/encryption.js';
 export type {
   DwnEncryption,
   KeyUnwrapPayload,
   ModulePathKeyEncryption,
   ModulePathKeyEncryptionInput,
+  PublicAudienceBundle,
+  PublicAudienceKeyEncryptionInput,
   SealKeyWrap,
   SealKeyWrapInput,
   SealUnwrapInput,
@@ -105,6 +115,7 @@ export {
   Modules,
   authoredModuleDefinitionsEqual,
   enforcedModuleDefinitionsEqual,
+  getPublicAudienceRootForChild,
   getRecordsWriteRoleIdentity,
   getRoleAudienceContextId,
   getRoleContextPrefix,
@@ -123,6 +134,8 @@ export { ModulesConfigure } from './interfaces/modules-configure.js';
 export type { ModulesConfigureOptions } from './interfaces/modules-configure.js';
 export { ModulesQuery } from './interfaces/modules-query.js';
 export type { ModulesQueryOptions } from './interfaces/modules-query.js';
+export { matchesPublicAudienceMember } from './core/public-audience.js';
+export type { PublicAudienceMemberScope } from './core/public-audience.js';
 export { Records } from './utils/records.js';
 export { RecordsDelete } from './interfaces/records-delete.js';
 export type { RecordsDeleteOptions } from './interfaces/records-delete.js';

@@ -150,7 +150,7 @@ export function createMockAgent(overrides: MockAgentOverrides = {}): EnboxUserAg
   const identityGetDwnEndpointStatus = overrides.identityGetDwnEndpointStatus ?? (async (params: any): Promise<any> => ({
     status    : 'ready',
     didUri    : params.didUri,
-    endpoints : ['https://enbox-dwn.fly.dev'],
+    endpoints : ['https://dev.dwn.enbox.id'],
   }));
 
   return {
@@ -244,7 +244,7 @@ export function createMockAgent(overrides: MockAgentOverrides = {}): EnboxUserAg
         maxFileSize              : 10_000_000,
         server                   : '@enbox/dwn-server',
         sdkVersion               : '0.0.1',
-        url                      : 'https://enbox-dwn.fly.dev',
+        url                      : 'https://dev.dwn.enbox.id',
         version                  : '0.0.1',
         webSocketSupport         : true,
       })),

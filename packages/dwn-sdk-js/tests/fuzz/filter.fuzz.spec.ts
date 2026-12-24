@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { equalFilter, filter, keyValues, oneOfFilter, rangeFilter } from './arbitraries/filter.arbitrary.js';
 import { FilterSelector, FilterUtility, isSubtreeFilter } from '../../src/utils/filter.js';
@@ -15,9 +15,9 @@ describe('FilterUtility — fuzz', () => {
   ).map((characters) => characters.join(''));
 
   describe('matchFilter — empty filter matches everything', () => {
-    it('should return true for any keyValues when filter is empty', () => {
-      fc.assert(
-        fc.property(keyValues(), (kv) => {
+    it('should return true for any keyValues when filter is empty', async () => {
+      await fc.assert(
+        fc.asyncProperty(keyValues(), (kv) => {
           const result = FilterUtility.matchFilter(kv, {});
           expect(result).toBe(true);
         }),
@@ -27,9 +27,9 @@ describe('FilterUtility — fuzz', () => {
   });
 
   describe('matchFilter — crash resistance', () => {
-    it('should not crash on arbitrary filter and keyValues combinations', () => {
-      fc.assert(
-        fc.property(keyValues(), filter(), (kv, f) => {
+    it('should not crash on arbitrary filter and keyValues combinations', async () => {
+      await fc.assert(
+        fc.asyncProperty(keyValues(), filter(), (kv, f) => {
           // Should return a boolean without crashing
           const result = FilterUtility.matchFilter(kv, f);
           expect(typeof result).toBe('boolean');
@@ -40,9 +40,9 @@ describe('FilterUtility — fuzz', () => {
   });
 
   describe('matchAnyFilter — empty array matches everything', () => {
-    it('should return true when the filter array is empty', () => {
-      fc.assert(
-        fc.property(keyValues(), (kv) => {
+    it('should return true when the filter array is empty', async () => {
+      await fc.assert(
+        fc.asyncProperty(keyValues(), (kv) => {
           const result = FilterUtility.matchAnyFilter(kv, []);
           expect(result).toBe(true);
         }),
@@ -52,9 +52,9 @@ describe('FilterUtility — fuzz', () => {
   });
 
   describe('matchFilter — equal filter consistency', () => {
-    it('should match when the indexed value equals the filter value', () => {
-      fc.assert(
-        fc.property(
+    it('should match when the indexed value equals the filter value', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.string({ minLength: 1, maxLength: 10 }),
           equalFilter(),
           (key, value) => {
@@ -69,9 +69,9 @@ describe('FilterUtility — fuzz', () => {
   });
 
   describe('matchFilter — oneOf filter contains value', () => {
-    it('should match when the indexed value is in the OneOfFilter array', () => {
-      fc.assert(
-        fc.property(
+    it('should match when the indexed value is in the OneOfFilter array', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.string({ minLength: 1, maxLength: 10 }),
           oneOfFilter(),
           (key, values) => {
@@ -88,9 +88,9 @@ describe('FilterUtility — fuzz', () => {
   });
 
   describe('matchFilter — range filter within bounds', () => {
-    it('should match when a numeric value falls within the range', () => {
-      fc.assert(
-        fc.property(
+    it('should match when a numeric value falls within the range', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.string({ minLength: 1, maxLength: 10 }),
           fc.integer({ min: -500, max: 500 }),
           (key, value) => {
@@ -106,9 +106,9 @@ describe('FilterUtility — fuzz', () => {
   });
 
   describe('matchFilter — missing key returns false', () => {
-    it('should return false when the filter references a key not in keyValues', () => {
-      fc.assert(
-        fc.property(
+    it('should return false when the filter references a key not in keyValues', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.string({ minLength: 1, maxLength: 10 }),
           equalFilter(),
           (key, value) => {
@@ -124,9 +124,9 @@ describe('FilterUtility — fuzz', () => {
   });
 
   describe('constructPrefixFilterAsRangeFilter — prefix match property', () => {
-    it('should match strings that start with the prefix', () => {
-      fc.assert(
-        fc.property(
+    it('should match strings that start with the prefix', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.string({ minLength: 1, maxLength: 20 }),
           fc.string({ minLength: 0, maxLength: 20 }),
           (prefix, suffix) => {
@@ -144,9 +144,9 @@ describe('FilterUtility — fuzz', () => {
   });
 
   describe('matchesSubtree — segment boundary property', () => {
-    it('should match exact paths and descendants without matching prefix siblings', () => {
-      fc.assert(
-        fc.property(pathSegment, pathSegment, pathSegment, (root, branch, suffix) => {
+    it('should match exact paths and descendants without matching prefix siblings', async () => {
+      await fc.assert(
+        fc.asyncProperty(pathSegment, pathSegment, pathSegment, (root, branch, suffix) => {
           const subtree = `${root}/${branch}`;
 
           expect(FilterUtility.matchesSubtree(subtree, subtree)).toBe(true);
@@ -163,9 +163,9 @@ describe('FilterUtility — fuzz', () => {
   });
 
   describe('filter value classification — mutual exclusivity', () => {
-    it('should classify each filter value into exactly one category', () => {
-      fc.assert(
-        fc.property(
+    it('should classify each filter value into exactly one category', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.oneof(equalFilter(), rangeFilter(), oneOfFilter(), pathSegment.map((subtree) => ({ subtree }))),
           (filterValue) => {
             const isEqual = FilterUtility.isEqualFilter(filterValue);
@@ -184,9 +184,9 @@ describe('FilterUtility — fuzz', () => {
   });
 
   describe('convertRangeCriterion — consistency', () => {
-    it('should produce a valid RangeFilter or undefined for any input', () => {
-      fc.assert(
-        fc.property(
+    it('should produce a valid RangeFilter or undefined for any input', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.record({
             from : fc.option(fc.string({ minLength: 1, maxLength: 30 }), { nil: undefined }),
             to   : fc.option(fc.string({ minLength: 1, maxLength: 30 }), { nil: undefined }),
@@ -215,9 +215,9 @@ describe('FilterUtility — fuzz', () => {
 describe('FilterSelector — fuzz', () => {
 
   describe('reduceFilter — returns a subset', () => {
-    it('should return a filter with at most 1 property', () => {
-      fc.assert(
-        fc.property(filter(), (f) => {
+    it('should return a filter with at most 1 property', async () => {
+      await fc.assert(
+        fc.asyncProperty(filter(), (f) => {
           const reduced = FilterSelector.reduceFilter(f);
           const reducedKeys = Object.keys(reduced);
 
@@ -236,9 +236,9 @@ describe('FilterSelector — fuzz', () => {
   });
 
   describe('reduceFilter — reduced key is from original filter', () => {
-    it('should select a key that exists in the original filter', () => {
-      fc.assert(
-        fc.property(filter(), (f) => {
+    it('should select a key that exists in the original filter', async () => {
+      await fc.assert(
+        fc.asyncProperty(filter(), (f) => {
           const reduced = FilterSelector.reduceFilter(f);
           const reducedKeys = Object.keys(reduced);
           const originalKeys = Object.keys(f);

@@ -12,6 +12,7 @@
     "declaration": true,
     "declarationMap": true,
     "declarationDir": "dist/types",
+    "rootDir": ".",
     "outDir": "dist/esm",
     "sourceMap": true,
     // `NodeNext` will throw compilation errors if relative import paths are missing file extension

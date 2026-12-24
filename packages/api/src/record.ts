@@ -33,8 +33,8 @@ import {
 import { Convert, isEmptyObject, removeUndefinedProperties, Stream } from '@enbox/common';
 
 import { captureRecordDataAccess } from './record-data-access.js';
-import { createRecordData } from './record-data.js';
-import { dataToBlob } from './utils.js';
+import { createRecordData, extractVerifiedReadData } from './record-data.js';
+import { dataToBlob, isNewerRecordsWrite } from './utils.js';
 import { encodeRecordValue, getRecordCodecBinding } from './record-codec.js';
 import { isCanonicalConflictStatus, requireDwnSuccess } from './dwn-response-error.js';
 
@@ -762,7 +762,9 @@ export class Record<T = unknown> implements RecordModel {
           dataStream = undefined;
           return stream;
         }
-        return Record.readStoredRecordData(readParams);
+        const { data, recordsWrite } = await Record.readStoredRecordData(readParams);
+        await this.refreshFromRecordsWrite(recordsWrite);
+        return data;
       },
     };
   }
@@ -783,6 +785,20 @@ export class Record<T = unknown> implements RecordModel {
     return this._storedData.open();
   }
 
+  /** Refreshes descriptor and encryption metadata from a newer same-version read. */
+  private async refreshFromRecordsWrite(incoming: DwnMessage[DwnInterface.RecordsWrite]): Promise<void> {
+    const current = this.rawMessage as DwnMessage[DwnInterface.RecordsWrite];
+    if (!await isNewerRecordsWrite(incoming, current)) {
+      return;
+    }
+    this._descriptor = incoming.descriptor;
+    this._attestation = incoming.attestation;
+    this._authorization = incoming.authorization;
+    this._encryption = incoming.encryption;
+    this._author = getRecordAuthor(incoming) ?? this._author;
+    this._rawMessageDirty = true;
+  }
+
   /** Reads raw stored bytes and rejects a response for any other data version. */
   private static async readStoredRecordData({
     agent,
@@ -790,7 +806,10 @@ export class Record<T = unknown> implements RecordModel {
     dataCid,
     moduleRole,
     recordId,
-  }: StoredRecordDataReadParams): Promise<ReadableStream<Uint8Array>> {
+  }: StoredRecordDataReadParams): Promise<{
+    data: ReadableStream<Uint8Array>;
+    recordsWrite: DwnMessage[DwnInterface.RecordsWrite];
+  }> {
     const { author, delegatedGrant, granteeDid, remote, target } = dataAccess;
     const readRequest: ProcessDwnRequest<DwnInterface.RecordsRead> = {
       author,
@@ -809,30 +828,12 @@ export class Record<T = unknown> implements RecordModel {
       agent.processDwnRequest(readRequest);
 
     try {
-      const { reply: { status, entry } } = await agentResponsePromise;
-      if (status.code !== 200) {
-        throw new Error(`${status.code}: ${status.detail}`);
-      }
-      if (entry?.recordsWrite === undefined || entry.data === undefined) {
-        throw new Error('the DWN returned no stored record data');
-      }
-      if (entry.recordsWrite.recordId !== recordId) {
-        throw new Error(
-          `the DWN returned record '${entry.recordsWrite.recordId}' while reading '${recordId}'`
-        );
-      }
-      if (entry.recordsWrite.descriptor.dataCid !== dataCid) {
-        throw new Error(
-          `the DWN returned data CID '${entry.recordsWrite.descriptor.dataCid}' ` +
-          `for source CID '${dataCid}'`
-        );
-      }
-
-      return entry.data;
+      const { reply } = await agentResponsePromise;
+      return extractVerifiedReadData(reply, recordId, dataCid);
 
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      throw new Error(`Record: Unable to read stored data: ${detail}`);
+      throw new Error(`Record: Unable to read stored data: ${detail}`, { cause: error });
     }
   }
 

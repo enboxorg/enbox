@@ -1,9 +1,9 @@
 import type { RecordsWrite } from '../interfaces/records-write.js';
 import type { RecordsWriteMessage } from '../types/records-types.js';
-import type { ResolvedModuleNode } from './module-graph.js';
-import type { SourceRoleAudienceKeyEncryption } from '../utils/encryption.js';
 import type { ValidationStateReader } from '../types/validation-state-reader.js';
 import type { ModuleDefinition, ModuleRuleSet, ModuleType, ModuleTypes } from '../types/modules-types.js';
+import type { PublicAudienceKeyEncryption, SourceRoleAudienceKeyEncryption } from '../utils/encryption.js';
+import type { ResolvedAncestorStep, ResolvedModuleNode } from './module-graph.js';
 
 import { getRoleAudienceContextId } from './module-role-records.js';
 import { getTypeName } from '../utils/modules.js';
@@ -12,7 +12,7 @@ import { ModuleAction } from '../types/modules-types.js';
 import { Records } from '../utils/records.js';
 import { validateModuleTags } from '../utils/module-tags.js';
 import { DwnError, DwnErrorCode } from './dwn-error.js';
-import { Encryption, ROLE_AUDIENCE_DERIVATION_SCHEME } from '../utils/encryption.js';
+import { Encryption, PUBLIC_AUDIENCE_DERIVATION_SCHEME, ROLE_AUDIENCE_DERIVATION_SCHEME } from '../utils/encryption.js';
 import { ENCRYPTION_MODULE_GRANT_KEY_PATH, ENCRYPTION_MODULE_URI } from './constants.js';
 
 type ResolvedRoleAudience = {
@@ -36,7 +36,7 @@ export async function verifyModulePathAndContextId(
   inboundMessage: RecordsWrite,
   validationStateReader: ValidationStateReader,
   node: ResolvedModuleNode,
-): Promise<void> {
+): Promise<RecordsWriteMessage | undefined> {
   const { parentId, modulePath } = inboundMessage.message.descriptor;
   const expectedParent = node.expectedParent;
   if (parentId === undefined) {
@@ -44,7 +44,7 @@ export async function verifyModulePathAndContextId(
       throw new DwnError(DwnErrorCode.ModuleAuthorizationParentlessIncorrectModulePath,
         `declared module path '${modulePath}' requires a physical parent.`);
     }
-    return;
+    return undefined;
   }
   if (expectedParent === undefined) {
     throw new DwnError(DwnErrorCode.ModuleAuthorizationIncorrectModulePath,
@@ -69,6 +69,8 @@ export async function verifyModulePathAndContextId(
     throw new DwnError(DwnErrorCode.ModuleAuthorizationIncorrectContextId,
       `declared contextId '${inboundMessage.message.contextId}' is not expected context '${expectedContextId}'.`);
   }
+
+  return parentMessage;
 }
 
 /**
@@ -136,17 +138,26 @@ export async function verifyModulePathEncryptionIfNeeded(
   resolvedNode: ResolvedModuleNode,
   moduleType: ModuleType,
   validationStateReader: ValidationStateReader,
-): Promise<void> {
+): Promise<PublicAudienceKeyEncryption | undefined> {
   if (moduleType.encryptionRequired !== true) {
-    return;
+    return undefined;
   }
 
   const ruleSet = resolvedNode.ruleSet;
+  if (ruleSet?.$publishable !== true && inboundMessage.descriptor.published === true) {
+    throw new DwnError(
+      DwnErrorCode.ModuleAuthorizationEncryptedPublishNotAllowed,
+      `encrypted record at module path '${inboundMessage.descriptor.modulePath}' ` +
+      `cannot be published unless the rule set declares '$publishable: true'.`
+    );
+  }
+
   if (ruleSet?.$keyAgreement?.publicKeyJwk === undefined) {
     const usesDynamicCoreRecipientKey = moduleDefinition.module === ENCRYPTION_MODULE_URI &&
       inboundMessage.descriptor.modulePath === ENCRYPTION_MODULE_GRANT_KEY_PATH;
     if (usesDynamicCoreRecipientKey) {
-      return;
+      verifyPublicAudienceEncryptionConfig(inboundMessage, resolvedNode, undefined);
+      return undefined;
     }
 
     throw new DwnError(
@@ -168,7 +179,107 @@ export async function verifyModulePathEncryptionIfNeeded(
     );
   }
 
+  const memberPublicAudienceWrap = verifyPublicAudienceEncryptionConfig(inboundMessage, resolvedNode, keyId);
   await verifyRoleAudienceEncryptionIfNeeded(tenant, inboundMessage, resolvedNode, validationStateReader);
+  return memberPublicAudienceWrap;
+}
+
+function getDirectPublicAudienceParent(node: ResolvedModuleNode): ResolvedAncestorStep | undefined {
+  const parent = node.physicalAncestors.at(-1);
+  return parent !== undefined &&
+    parent.owningModuleUri === node.owningModuleUri &&
+    parent.ruleSet.$publicAudience?.includes(node.typeName) === true
+    ? parent
+    : undefined;
+}
+
+/**
+ * Config-owned `$publishable` / `$publicAudience` encryption invariants (zero store reads;
+ * shared between live admission and `validateStoredInitialWrite`). Returns the matched member
+ * `publicAudience` wrap for listed `$publicAudience` direct children.
+ */
+function verifyPublicAudienceEncryptionConfig(
+  inboundMessage: RecordsWriteMessage,
+  resolvedNode: ResolvedModuleNode,
+  rootPathKeyId: string | undefined,
+): PublicAudienceKeyEncryption | undefined {
+  const encryption = inboundMessage.encryption!;
+  const { module, modulePath } = inboundMessage.descriptor;
+
+  if (resolvedNode.ruleSet.$publishable === true) {
+    const bundle = encryption.publicAudience;
+    if (bundle === undefined || bundle.sealedPrivateKey.keyId !== rootPathKeyId) {
+      throw new DwnError(
+        DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceInvalid,
+        `publishable root '${modulePath}' requires encryption.publicAudience sealed to its $keyAgreement key.`
+      );
+    }
+    if (Encryption.findSinglePublicAudienceWrap(encryption.keyEncryption, {
+      keyId         : bundle.keyId,
+      module,
+      rootContextId : inboundMessage.contextId,
+      rootPath      : modulePath,
+    }) === undefined) {
+      throw new DwnError(
+        DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceInvalid,
+        `publishable root '${modulePath}' requires exactly one publicAudience self-wrap matching its publicAudience.keyId and root context.`
+      );
+    }
+    return undefined;
+  }
+
+  if (encryption.publicAudience !== undefined) {
+    throw new DwnError(
+      DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceInvalid,
+      `encryption.publicAudience is only allowed on '$publishable: true' paths; rejected at '${modulePath}'.`
+    );
+  }
+
+  const audienceParent = getDirectPublicAudienceParent(resolvedNode);
+  if (audienceParent !== undefined) {
+    const memberWrap = Encryption.findSinglePublicAudienceWrap(encryption.keyEncryption, {
+      module,
+      rootContextId : Records.getParentContextFromOfContextId(inboundMessage.contextId),
+      rootPath      : audienceParent.owningModulePath,
+    });
+    if (memberWrap === undefined) {
+      throw new DwnError(
+        DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceInvalid,
+        `publicAudience member '${modulePath}' requires exactly one publicAudience wrap matching its parent root.`
+      );
+    }
+    return memberWrap;
+  }
+
+  if (encryption.keyEncryption.some((entry): boolean => entry.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME)) {
+    throw new DwnError(
+      DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceInvalid,
+      `publicAudience keyEncryption entries are not allowed at non-audience path '${modulePath}'.`
+    );
+  }
+
+  return undefined;
+}
+
+/**
+ * Live-ancestry check binding a `$publicAudience` member's wrap `keyId` to its retained parent's
+ * immutable `publicAudience.keyId`. Invoked only during live admission (never `validateStoredInitialWrite`).
+ */
+export function verifyPublicAudienceMemberParentKey(
+  memberEntry: PublicAudienceKeyEncryption | undefined,
+  parentMessage: RecordsWriteMessage | undefined,
+): void {
+  if (memberEntry === undefined) {
+    return;
+  }
+
+  const parentKeyId = parentMessage?.encryption?.publicAudience?.keyId;
+  if (parentKeyId === undefined || memberEntry.keyId !== parentKeyId) {
+    throw new DwnError(
+      DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceParentKeyMismatch,
+      `publicAudience keyEncryption keyId '${memberEntry.keyId}' does not match parent publicAudience keyId '${parentKeyId}'.`
+    );
+  }
 }
 
 async function verifyRoleAudienceEncryptionIfNeeded(

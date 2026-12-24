@@ -387,6 +387,10 @@ export class AgentPermissionsApi implements PermissionsApi {
       scope       : createGrantParams.scope,
     };
 
+    if (createGrantParams.conditions !== undefined) {
+      permissionGrantData.conditions = createGrantParams.conditions;
+    }
+
     if (createGrantParams.connectSession) {
       permissionGrantData.connectSession = createGrantParams.connectSession;
     }

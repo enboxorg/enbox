@@ -1,6 +1,6 @@
 {
   "name": "@enbox/module-codegen",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "description": "CLI tool to generate typed modules from DWN module definitions and JSON Schemas",
   "type": "module",
   "main": "./dist/esm/index.js",
@@ -48,12 +48,12 @@
     "access": "public"
   },
   "engines": {
-    "bun": ">=1.4.4"
+    "bun": ">=1.4.5"
   },
   "dependencies": {
     "@enbox/common": "workspace:*",
     "@enbox/dwn-sdk-js": "workspace:*",
-    "ajv": "8.18.0",
+    "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
     "esbuild": "0.28.2",
     "json-schema-to-typescript": "16.0.0"
@@ -62,10 +62,10 @@
     "@enbox/api": "workspace:*",
     "@enbox/browser": "workspace:*",
     "@types/json-schema": "7.0.15",
-    "@typescript-eslint/eslint-plugin": "8.72.0",
-    "@typescript-eslint/parser": "8.72.0",
-    "bun-types": "1.4.3",
-    "eslint": "9.7.0",
-    "typescript": "5.9.3"
+    "@typescript-eslint/eslint-plugin": "8.76.0",
+    "@typescript-eslint/parser": "8.76.0",
+    "bun-types": "1.4.5",
+    "eslint": "10.17.0",
+    "typescript": "6.0.3"
   }
 }

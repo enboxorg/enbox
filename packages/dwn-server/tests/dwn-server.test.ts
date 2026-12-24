@@ -2,7 +2,6 @@ import type { Dialect } from '@enbox/dwn-sql-store';
 import type { Dwn } from '@enbox/dwn-sdk-js';
 import type { EventBus } from '../src/event-bus.js';
 
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { TestDataGenerator } from '@enbox/dwn-sdk-js';
 import { tmpdir } from 'node:os';
@@ -684,26 +683,35 @@ describe('DwnServer', () => {
       }
     });
 
-    it('should borrow a cross-module (CJS) Kysely instance cleanly and preserve it across WebhookManager.close()', async () => {
+    it('should borrow a cross-module Kysely instance cleanly and preserve it across WebhookManager.close()', async () => {
       ({ dwn } = await getTestDwn());
-      const tempDir = mkdtempSync(join(tmpdir(), 'dwn-server-cjs-kysely-'));
-      const dbPath = join(tempDir, 'cjs.sqlite');
-      const require = createRequire(import.meta.url);
-      const { Kysely: CjsKysely } = require('kysely') as { Kysely: typeof Kysely };
+      const tempDir = mkdtempSync(join(tmpdir(), 'dwn-server-foreign-kysely-'));
+      const dbPath = join(tempDir, 'foreign.sqlite');
 
       const dialect = new SqliteDialect({
         database: async (): Promise<ReturnType<typeof createBunSqliteDatabase>> => createBunSqliteDatabase(dbPath),
       });
-      const cjsDb = new CjsKysely<Record<string, unknown>>({ dialect });
+      const underlyingDb = new Kysely<Record<string, unknown>>({ dialect });
+      // Wrap with a foreign prototype so `instanceof Kysely` is false (simulating
+      // a second installed copy of ESM-only `kysely` in another node_modules tree).
+      const foreignDb = new Proxy(underlyingDb, {
+        get(target, prop): unknown {
+          const value = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+        getPrototypeOf(): object {
+          return Object.prototype;
+        },
+      });
 
       try {
-        // Confirm distinct module identity so this test exercises the cross-module path.
-        expect(cjsDb).not.toBeInstanceOf(Kysely);
+        // Confirm distinct prototype identity so this test exercises the non-instanceof path.
+        expect(foreignDb).not.toBeInstanceOf(Kysely);
 
         const server = new DwnServer({
           dwn,
           registerProcessHandlers : false,
-          serverDatabase          : { db: cjsDb, dialect },
+          serverDatabase          : { db: foreignDb, dialect },
           config                  : {
             ...dwnServerConfig,
             adminToken           : 'test-admin-token',
@@ -715,16 +723,16 @@ describe('DwnServer', () => {
         await server.stop();
 
         // WebhookManager.close() must NOT destroy a borrowed Kysely instance.
-        const borrowedWebhooks = await WebhookManager.create(cjsDb);
+        const borrowedWebhooks = await WebhookManager.create(foreignDb);
         await borrowedWebhooks.close();
-        const afterBorrowedClose = await sql<{ ok: number }>`SELECT 1 AS ok`.execute(cjsDb);
+        const afterBorrowedClose = await sql<{ ok: number }>`SELECT 1 AS ok`.execute(foreignDb);
         expect(afterBorrowedClose.rows[0].ok).toBe(1);
 
         // WebhookManager.close() MUST destroy its own Kysely when constructed from a Dialect.
         const ownedWebhooks = await WebhookManager.create(dialect);
         await ownedWebhooks.close();
       } finally {
-        await cjsDb.destroy();
+        await underlyingDb.destroy();
         rmSync(tempDir, { recursive: true, force: true });
       }
     });

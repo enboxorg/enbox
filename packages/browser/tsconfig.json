@@ -1,10 +1,20 @@
 {
   "extends": "../../tsconfig.json",
   "compilerOptions": {
-    "lib": ["DOM", "ES6", "WebWorker", "ES2021.String", "ES2022.Object"],
+    "lib": [
+      "DOM",
+      "ES6",
+      "WebWorker",
+      "ES2021.String",
+      "ES2022.Object"
+    ],
     "strict": true,
     "declarationDir": "dist/types",
-    "outDir": "dist/esm"
+    "outDir": "dist/esm",
+    "rootDir": "src",
+    "types": [
+      "node"
+    ]
   },
   "include": [
     "src"

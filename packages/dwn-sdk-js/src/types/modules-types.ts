@@ -241,6 +241,7 @@ type ModuleRuleSetValue =
   | ModuleTagsDefinition
   | ModuleSizeDefinition
   | ModuleRecordLimitDefinition
+  | readonly string[]
   // `ModuleDeliveryStrategy` ('direct' | 'subscribe') is intentionally omitted here: its
   // values are already covered by the `string` member below (see the `$delivery` field typing).
   | boolean
@@ -313,6 +314,18 @@ export type ModuleRuleSet = {
    * cannot be removed.
    */
   $immutable?: boolean;
+
+  /**
+   * When `true` on an encrypted, mutable, non-role module path, records may be selectively
+   * published by disclosing their per-record public-audience key (`encryption.disclosedAudienceKey`).
+   */
+  $publishable?: true;
+
+  /**
+   * When set on a `$publishable: true` module path, lists unique direct child names whose
+   * records inherit anonymous read access whenever the parent record is published.
+   */
+  $publicAudience?: readonly string[];
 
   /**
    * Delivery strategy hint for records at this module path.

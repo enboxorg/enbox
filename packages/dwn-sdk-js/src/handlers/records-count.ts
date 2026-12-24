@@ -9,7 +9,8 @@ import { Message } from '../core/message.js';
 import { messageReplyFromError } from '../core/message-reply.js';
 import { Records } from '../utils/records.js';
 import { RecordsCount } from '../interfaces/records-count.js';
-import { authorizeRecordsCollection, buildRecordsSnapshotFilters } from './records-collection.js';
+import { withPublicAudienceScope } from '../core/public-audience.js';
+import { authorizeRecordsCollection, buildRecordsSnapshotFilters, countPublicAudienceRecords } from './records-collection.js';
 import {
   countRecordsWithRecordLimitOccupancy,
   queryRecordsWithRecordLimitOccupancy,
@@ -29,6 +30,13 @@ export class RecordsCountHandler implements MethodHandler {
       recordsCount = await RecordsCount.parse(message);
     } catch (error) {
       return messageReplyFromError(error, 400);
+    }
+
+    if (message.descriptor.publicAudience === true) {
+      return withPublicAudienceScope(tenant, recordsCount.message, this.deps.validationStateReader, async (scope): Promise<RecordsCountReply> => ({
+        status : { code: 200, detail: 'OK' },
+        count  : await countPublicAudienceRecords(tenant, recordsCount, scope, this.deps),
+      }));
     }
 
     const requester = Message.getRequester(recordsCount.message);

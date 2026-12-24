@@ -47,14 +47,12 @@ const fetchNotFoundResponse = (): { status: number; statusText: string; ok: bool
 function pinPublicGatewayDefault(): void {
   let originalUri: string | undefined;
   let originalAllow: string | undefined;
-  // eslint-disable-next-line mocha/no-top-level-hooks
   beforeEach(() => {
     originalUri = process.env.DID_DHT_GATEWAY_URI;
     originalAllow = process.env.DID_DHT_ALLOW_PRIVATE_GATEWAY;
     process.env.DID_DHT_GATEWAY_URI = 'https://test-mock-gateway.example.com';
     delete process.env.DID_DHT_ALLOW_PRIVATE_GATEWAY;
   });
-  // eslint-disable-next-line mocha/no-top-level-hooks
   afterEach(() => {
     if (originalUri === undefined) {
       delete process.env.DID_DHT_GATEWAY_URI;

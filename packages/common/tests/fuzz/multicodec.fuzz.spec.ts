@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { Multicodec } from '../../src/multicodec.js';
 
@@ -19,9 +19,9 @@ const registeredCodecs = [
 describe('Multicodec — fuzz', () => {
 
   describe('addPrefix / removePrefix roundtrip', () => {
-    it('should return the original data and correct code/name for any registered codec', () => {
-      fc.assert(
-        fc.property(
+    it('should return the original data and correct code/name for any registered codec', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.constantFrom(...registeredCodecs),
           fc.uint8Array({ minLength: 0, maxLength: 256 }),
           (codec, data) => {
@@ -39,9 +39,9 @@ describe('Multicodec — fuzz', () => {
   });
 
   describe('getCodeFromData consistency', () => {
-    it('should extract the same code that was used to prefix', () => {
-      fc.assert(
-        fc.property(
+    it('should extract the same code that was used to prefix', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.constantFrom(...registeredCodecs),
           fc.uint8Array({ minLength: 0, maxLength: 128 }),
           (codec, data) => {
@@ -56,9 +56,9 @@ describe('Multicodec — fuzz', () => {
   });
 
   describe('prefixed data length', () => {
-    it('should be original data length plus the varint prefix length', () => {
-      fc.assert(
-        fc.property(
+    it('should be original data length plus the varint prefix length', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.constantFrom(...registeredCodecs),
           fc.uint8Array({ minLength: 0, maxLength: 256 }),
           (codec, data) => {

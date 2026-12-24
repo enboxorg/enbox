@@ -1,5 +1,5 @@
 import type { Dialect } from './dialect/dialect.js';
-import type { Migration, MigrationProvider } from 'kysely';
+import type { Migration, MigrationProvider } from 'kysely/migration';
 
 /**
  * Factory function type for DWN migrations. Each migration module exports a

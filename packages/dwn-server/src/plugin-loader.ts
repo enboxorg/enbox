@@ -11,7 +11,7 @@ export class PluginLoader {
       const instance: T = new module.default() as T;
       return instance;
     } catch (error) {
-      throw new Error(`Failed to load component at ${filePath}: ${error.message}`);
+      throw new Error(`Failed to load component at ${filePath}: ${error.message}`, { cause: error });
     }
   }
 }

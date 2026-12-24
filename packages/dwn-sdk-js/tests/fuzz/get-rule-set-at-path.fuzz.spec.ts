@@ -2,7 +2,7 @@ import type { ModuleRuleSet } from '../../src/types/modules-types.js';
 
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { getRuleSetAtPath } from '../../src/utils/modules.js';
 
@@ -19,9 +19,9 @@ describe('getRuleSetAtPath — fuzz', () => {
     .filter((s) => !s.includes('/') && !s.startsWith('$'));
 
   describe('single-level path resolution', () => {
-    it('should return the rule set for a root-level type', () => {
-      fc.assert(
-        fc.property(arbTypeName, (typeName) => {
+    it('should return the rule set for a root-level type', async () => {
+      await fc.assert(
+        fc.asyncProperty(arbTypeName, (typeName) => {
           const ruleSet: ModuleRuleSet = { $size: { min: 0, max: 100 } };
           const structure = { [typeName]: ruleSet };
           const result = getRuleSetAtPath(typeName, structure);
@@ -33,9 +33,9 @@ describe('getRuleSetAtPath — fuzz', () => {
   });
 
   describe('nested path resolution', () => {
-    it('should walk nested structure segments correctly', () => {
-      fc.assert(
-        fc.property(
+    it('should walk nested structure segments correctly', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.array(arbTypeName, { minLength: 2, maxLength: 4 })
             .filter((segs) => new Set(segs).size === segs.length), // unique segments
           (segments) => {
@@ -58,9 +58,9 @@ describe('getRuleSetAtPath — fuzz', () => {
   });
 
   describe('missing path returns undefined', () => {
-    it('should return undefined for a path that does not exist', () => {
-      fc.assert(
-        fc.property(
+    it('should return undefined for a path that does not exist', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           arbTypeName,
           arbTypeName.filter((s) => s !== 'existing'),
           (missingName, _otherName) => {
@@ -79,9 +79,9 @@ describe('getRuleSetAtPath — fuzz', () => {
   });
 
   describe('deep missing path returns undefined', () => {
-    it('should return undefined when an intermediate segment is missing', () => {
-      fc.assert(
-        fc.property(
+    it('should return undefined when an intermediate segment is missing', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           arbTypeName,
           arbTypeName,
           arbTypeName,

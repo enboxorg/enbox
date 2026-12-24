@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { DateSort } from '../../src/types/records-types.js';
 import { Records } from '../../src/utils/records.js';
@@ -10,9 +10,9 @@ const numRuns = Number(process.env.FAST_CHECK_NUM_RUNS) || 100;
 describe('Records utility functions — fuzz', () => {
 
   describe('getParentContextFromOfContextId', () => {
-    it('should return everything up to the last / for multi-segment contextIds', () => {
-      fc.assert(
-        fc.property(
+    it('should return everything up to the last / for multi-segment contextIds', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.array(
             fc.string({ minLength: 1, maxLength: 10 }).filter((s) => !s.includes('/')),
             { minLength: 2, maxLength: 6 },
@@ -28,9 +28,9 @@ describe('Records utility functions — fuzz', () => {
       );
     });
 
-    it('should return empty string for root contextIds (no /)', () => {
-      fc.assert(
-        fc.property(
+    it('should return empty string for root contextIds (no /)', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.string({ minLength: 1, maxLength: 20 }).filter((s) => !s.includes('/')),
           (contextId) => {
             expect(Records.getParentContextFromOfContextId(contextId)).toBe('');
@@ -46,9 +46,9 @@ describe('Records utility functions — fuzz', () => {
   });
 
   describe('buildTagIndexes — tag. prefix', () => {
-    it('should prefix all keys with tag.', () => {
-      fc.assert(
-        fc.property(
+    it('should prefix all keys with tag.', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.dictionary(
             fc.string({ minLength: 1, maxLength: 10 }).filter((s) => !s.startsWith('tag.')),
             fc.oneof(fc.string(), fc.integer(), fc.boolean()),
@@ -73,9 +73,9 @@ describe('Records utility functions — fuzz', () => {
   });
 
   describe('filterIncludesPublishedRecords / filterIncludesUnpublishedRecords', () => {
-    it('should always include at least one class of records', () => {
-      fc.assert(
-        fc.property(
+    it('should always include at least one class of records', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.record({
             published     : fc.constantFrom(undefined, true, false),
             datePublished : fc.constantFrom(undefined, { from: '2024-01-01' }),

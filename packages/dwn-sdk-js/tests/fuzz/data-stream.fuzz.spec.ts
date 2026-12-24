@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { DataStream } from '../../src/utils/data-stream.js';
 
@@ -40,9 +40,9 @@ describe('DataStream — fuzz', () => {
       );
     });
 
-    it('should return empty array for count < 1', () => {
-      fc.assert(
-        fc.property(
+    it('should return empty array for count < 1', async () => {
+      await fc.assert(
+        fc.asyncProperty(
           fc.uint8Array({ minLength: 1, maxLength: 64 }),
           fc.integer({ min: -10, max: 0 }),
           (bytes, count) => {

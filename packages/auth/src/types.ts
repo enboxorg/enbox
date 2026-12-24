@@ -840,7 +840,7 @@ export interface StorageAdapter {
 export const INSECURE_DEFAULT_PASSWORD = 'insecure-static-phrase';
 
 /** Default DWN endpoints for new identities when none are configured. */
-export const DEFAULT_DWN_ENDPOINTS = ['https://enbox-dwn.fly.dev'];
+export const DEFAULT_DWN_ENDPOINTS = ['https://dev.dwn.enbox.id'];
 
 /**
  * Storage keys used by the auth manager for session persistence.

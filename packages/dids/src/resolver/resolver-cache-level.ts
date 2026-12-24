@@ -316,7 +316,11 @@ export class DidResolverCacheLevel implements DidResolverCache {
 
   private async readEntry(didUri: string): Promise<CachedDidResolutionResult | undefined> {
     try {
-      return JSON.parse(await this.cache.get(didUri));
+      const serialized = await this.cache.get(didUri);
+      if (serialized === undefined) {
+        return undefined;
+      }
+      return JSON.parse(serialized);
     } catch (error: any) {
       if (error.notFound) {
         return;
@@ -327,9 +331,12 @@ export class DidResolverCacheLevel implements DidResolverCache {
 
   private async readLastUsedAt(didUri: string): Promise<number> {
     try {
-      const lastUsedAt = Number(await this.cache.get(this.accessKey(didUri)));
-      if (Number.isFinite(lastUsedAt)) {
-        return lastUsedAt;
+      const raw = await this.cache.get(this.accessKey(didUri));
+      if (raw !== undefined) {
+        const lastUsedAt = Number(raw);
+        if (Number.isFinite(lastUsedAt)) {
+          return lastUsedAt;
+        }
       }
     } catch (error: any) {
       if (!error.notFound) {

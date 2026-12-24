@@ -26,6 +26,7 @@ import {
   verifyImmutability,
   verifyModulePathAndContextId,
   verifyModulePathEncryptionIfNeeded,
+  verifyPublicAudienceMemberParentKey,
   verifySizeLimit,
   verifySquashEligibility,
   verifyTagsIfNeeded,
@@ -59,10 +60,11 @@ export class ModuleAuthorization {
     const resolvedNode = ModuleAuthorization.getRecordNode(incomingMessage.message.descriptor.modulePath, resolvedGraph, true);
     const ruleSet = resolvedNode.ruleSet;
     const moduleType = verifyType(incomingMessage.message, moduleDefinition.types);
-    await verifyModulePathEncryptionIfNeeded(
+    const memberPublicAudienceWrap = await verifyModulePathEncryptionIfNeeded(
       tenant, incomingMessage.message, moduleDefinition, resolvedNode, moduleType, validationStateReader,
     );
-    await verifyModulePathAndContextId(tenant, incomingMessage, validationStateReader, resolvedNode);
+    const parentMessage = await verifyModulePathAndContextId(tenant, incomingMessage, validationStateReader, resolvedNode);
+    verifyPublicAudienceMemberParentKey(memberPublicAudienceWrap, parentMessage);
 
     // Validate as a role record if the incoming message is writing a role record
     await verifyAsRoleRecordIfNeeded(
@@ -352,12 +354,38 @@ export class ModuleAuthorization {
     );
   }
 
+  /**
+   * Enforces tenant-only authorship on `$publishable: true` roots.
+   * Returns `true` when the path is a `$publishable` root and `incomingMessage.author === tenant`,
+   * `false` when the path is not `$publishable`, and throws `ModuleAuthorizationPublishableRootAuthorNotTenant` otherwise.
+   */
+  public static verifyPublishableRootAuthorIfNeeded(
+    tenant: string,
+    incomingMessage: RecordsWrite,
+    ruleSet: ModuleRuleSet,
+  ): boolean {
+    if (ruleSet.$publishable !== true) {
+      return false;
+    }
+    if (incomingMessage.author !== tenant) {
+      throw new DwnError(
+        DwnErrorCode.ModuleAuthorizationPublishableRootAuthorNotTenant,
+        `publishable root path '${incomingMessage.message.descriptor.modulePath}' can only be written by the tenant.`
+      );
+    }
+    return true;
+  }
+
   private static verifyStoredInitialWriteCreateAction(
     tenant: string,
     incomingMessage: RecordsWrite,
     ruleSet: ModuleRuleSet,
     graph: ResolvedModuleGraph,
   ): void {
+    if (ModuleAuthorization.verifyPublishableRootAuthorIfNeeded(tenant, incomingMessage, ruleSet)) {
+      return;
+    }
+
     if (ModuleAuthorization.isStoredInitialWriteDirectlyAuthorized(tenant, incomingMessage)) {
       return;
     }

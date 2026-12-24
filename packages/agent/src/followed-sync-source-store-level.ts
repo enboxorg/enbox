@@ -27,7 +27,7 @@ export class FollowedSyncSourceStoreLevel implements FollowedSyncSourceStore {
   }
 
   public async get(id: string): Promise<FollowedSyncSource | undefined> {
-    let value: string;
+    let value: string | undefined;
     try {
       value = await this.sources.get(id);
     } catch (error: unknown) {
@@ -35,6 +35,10 @@ export class FollowedSyncSourceStoreLevel implements FollowedSyncSourceStore {
         return undefined;
       }
       throw error;
+    }
+
+    if (value === undefined) {
+      return undefined;
     }
 
     try {
@@ -58,13 +62,16 @@ export class FollowedSyncSourceStoreLevel implements FollowedSyncSourceStore {
 
   public async replace(source: FollowedSyncSource, replacedIds: readonly string[] = []): Promise<void> {
     const normalized = normalizeFollowedSyncSource(source);
-    const batch = this.sources.batch().put(normalized.id, JSON.stringify(normalized));
+    const operations: Array<
+      | { type: 'put'; key: string; value: string }
+      | { type: 'del'; key: string }
+    > = [{ type: 'put', key: normalized.id, value: JSON.stringify(normalized) }];
     for (const id of new Set(replacedIds)) {
       if (id !== normalized.id) {
-        batch.del(id);
+        operations.push({ type: 'del', key: id });
       }
     }
-    await batch.write();
+    await this.sources.batch(operations);
   }
 
   private static parse(id: string, value: string): FollowedSyncSource {

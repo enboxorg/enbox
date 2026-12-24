@@ -4,7 +4,15 @@ import { x25519 } from '@noble/curves/ed25519.js';
 import type { Jwk } from '../jose/jwk.js';
 import type { ComputePublicKeyParams, GetPublicKeyParams } from '../types/params-direct.js';
 
-import { computeJwkThumbprint, isOkpPrivateJwk, isOkpPublicJwk } from '../jose/jwk.js';
+import { CryptoUtils } from '../utils.js';
+import { computeJwkThumbprint, isOkpPrivateJwk, isOkpPublicJwk, isX25519PublicJwk } from '../jose/jwk.js';
+
+/**
+ * Fixed 32-byte probe scalar used by {@link X25519.validatePublicKey} to reject low-order points.
+ * After RFC 7748 clamping (`k = 8 * m` with `2^251 <= m < 2^252 < l`), `X25519(k, u)` yields
+ * all-zero output (or throws) if and only if `u` is a low-order Curve25519 point.
+ */
+const X25519_VALIDATION_SCALAR = new Uint8Array(32).fill(1);
 
 /**
  * The `X25519` class provides a comprehensive suite of utilities for working with the X25519
@@ -392,5 +400,38 @@ export class X25519 {
     const sharedSecret = x25519.getSharedSecret(privateKeyABytes, publicKeyBBytes);
 
     return sharedSecret;
+  }
+
+  /**
+   * Validates that the provided value is a canonical X25519 public JWK and does not represent a
+   * low-order Curve25519 point.
+   *
+   * @param params - The parameters for public key validation.
+   * @param params.key - The value to validate as an X25519 public JWK.
+   *
+   * @throws Error if `key` is not a canonical X25519 public JWK or represents a low-order point.
+   */
+  public static async validatePublicKey({ key }: {
+    key: unknown;
+  }): Promise<void> {
+    if (!isX25519PublicJwk(key)) {
+      if (!Array.isArray(key) && isOkpPublicJwk(key) && key.crv === 'X25519') {
+        throw new Error('X25519: The provided public key \'x\' is not canonical 32-byte base64url.');
+      }
+      throw new Error('X25519: The provided key is not a valid X25519 OKP public key.');
+    }
+
+    const publicKeyBytes = Convert.base64Url(key.x).toUint8Array();
+
+    let sharedSecret: Uint8Array;
+    try {
+      sharedSecret = x25519.getSharedSecret(X25519_VALIDATION_SCALAR, publicKeyBytes);
+    } catch (error) {
+      throw new Error('X25519: The provided public key must not be a low-order point.', { cause: error });
+    }
+
+    if (CryptoUtils.isAllZeroBytes(sharedSecret)) {
+      throw new Error('X25519: The provided public key must not be a low-order point.');
+    }
   }
 }

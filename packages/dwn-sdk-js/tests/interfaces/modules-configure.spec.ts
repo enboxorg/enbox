@@ -1,5 +1,6 @@
 import type { ModuleDefinition, ModuleRuleSet, ModulesConfigureDescriptor, ModulesConfigureMessage } from '../../src/index.js';
 
+import { createNotesdPublicAudienceDefinition } from '../utils/public-audience-test-helpers.js';
 import dexModuleDefinition from '../vectors/module-definitions/dex.json' with { type: 'json' };
 import { Jws } from '../../src/utils/jws.js';
 import { ModuleAction } from '../../src/types/modules-types.js';
@@ -14,6 +15,8 @@ import {
   DwnInterfaceName,
   DwnMethodName,
   enforcedModuleDefinitionsEqual,
+  getPublicAudienceRootForChild,
+  getRuleSetAtPath,
   Message,
   Modules,
 } from '../../src/index.js';
@@ -1396,6 +1399,98 @@ describe('ModulesConfigure', () => {
           expect(authoredModuleDefinitionsEqual(withTopMeta, encryptedWithMeta, { includeMetadata: true })).toBe(true);
           expect(authoredModuleDefinitionsEqual(plainV1, withTopMeta, { includeMetadata: true })).toBe(false);
           expect(authoredModuleDefinitionsEqual(withTopMeta, withDifferentTopMeta, { includeMetadata: true })).toBe(false);
+        });
+      });
+
+      describe('$publishable and $publicAudience validation', () => {
+        it('should accept standalone $publishable and Notesd notebook/page $publicAudience shapes and expose lookup helpers', () => {
+          const def = createNotesdPublicAudienceDefinition();
+          expect(() => ModulesConfigure.validateModuleDefinition(def, { requireKeyAgreement: false })).not.toThrow();
+
+          expect(getRuleSetAtPath('notebook/page', def.structure)?.$publicAudience).toEqual(['delta', 'attachment']);
+          expect(getRuleSetAtPath('standaloneDoc', def.structure)?.$publicAudience).toBeUndefined();
+          expect(getPublicAudienceRootForChild(def, 'notebook/page/delta')?.rootPath).toBe('notebook/page');
+          expect(getPublicAudienceRootForChild(def, 'notebook/page/attachment')?.rootPath).toBe('notebook/page');
+          expect(getPublicAudienceRootForChild(def, 'notebook/page/privateNote')).toBeUndefined();
+          expect(getPublicAudienceRootForChild(def, 'standaloneDoc')).toBeUndefined();
+
+          // Reordered $publicAudience member arrays compare equal in both authored & enforced policy checks.
+          const reordered = structuredClone(def);
+          ((reordered.structure.notebook as ModuleRuleSet).page as ModuleRuleSet).$publicAudience = ['attachment', 'delta'];
+          expect(authoredModuleDefinitionsEqual(def, reordered)).toBe(true);
+          expect(enforcedModuleDefinitionsEqual(def, reordered)).toBe(true);
+        });
+
+        it('should reject invalid $publishable declarations', () => {
+          const makeDef = (structure: ModuleDefinition['structure']): ModuleDefinition => ({
+            module    : 'https://example.com/publishable-policy',
+            published : true,
+            types     : {
+              plain  : { dataFormats: ['application/json'] },
+              secret : { dataFormats: ['application/json'], encryptionRequired: true },
+              role   : { dataFormats: ['application/json'], encryptionRequired: true },
+            },
+            structure,
+          });
+
+          const invalidStructures: ModuleDefinition['structure'][] = [
+            { plain: { $publishable: true } },
+            { role: { $role: true, $publishable: true } },
+            { secret: { $publishable: true, $immutable: true } },
+            { secret: { $publishable: true, $actions: [{ who: 'anyone', can: [ModuleAction.Create] }] } },
+            { secret: { $publishable: true, $actions: [{ who: 'anyone', can: [ModuleAction.Create, ModuleAction.Update] }] } },
+            { secret: { $publishable: true, $actions: [{ who: 'anyone', can: [ModuleAction.CoUpdate] }] } },
+            { secret: { $publishable: true, $actions: [{ who: 'anyone', can: [ModuleAction.Squash] }] } },
+          ];
+          for (const structure of invalidStructures) {
+            expect(() => ModulesConfigure.validateModuleDefinition(makeDef(structure), { requireKeyAgreement: false }))
+              .toThrow(DwnErrorCode.ModulesConfigureInvalidPublishable);
+          }
+
+          // $ref node with $publishable
+          expect(() => ModulesConfigure.validateModuleDefinition({
+            module    : 'https://example.com/ref-pub',
+            published : true,
+            uses      : { ext: 'https://example.com/ext' },
+            types     : { child: { dataFormats: ['application/json'], encryptionRequired: true } },
+            structure : { extRoot: { $ref: 'ext:doc', $publishable: true, child: {} } },
+          }, { requireKeyAgreement: false })).toThrow(DwnErrorCode.ModulesConfigureInvalidRefNodeHasDirectives);
+        });
+
+        it('should reject invalid $publicAudience member declarations', () => {
+          const pageOf = (def: ModuleDefinition): ModuleRuleSet =>
+            (def.structure.notebook as ModuleRuleSet).page as ModuleRuleSet;
+
+          const cases: Array<[(def: ModuleDefinition) => void, DwnErrorCode]> = [
+            [(def): void => { delete pageOf(def).$publishable; }, DwnErrorCode.ModulesConfigureInvalidPublicAudience],
+            [(def): void => { pageOf(def).$publicAudience = ['nonexistent']; }, DwnErrorCode.ModulesConfigureInvalidPublicAudience],
+            [(def): void => { def.types.delta = { schema: 'https://notesd.example/schemas/delta', dataFormats: ['application/octet-stream'] }; }, DwnErrorCode.ModulesConfigureInvalidPublicAudience],
+            [(def): void => { (pageOf(def).delta as ModuleRuleSet).$role = true; }, DwnErrorCode.ModulesConfigureInvalidPublicAudience],
+            [(def): void => { def.uses = { ext: 'https://example.com/ext' }; pageOf(def).delta = { $ref: 'ext:delta' }; }, DwnErrorCode.ModulesConfigureInvalidPublicAudience],
+            [(def): void => { delete def.types.delta; }, DwnErrorCode.ModulesConfigureInvalidRuleSetRecordType],
+            [(def): void => {
+              const d = pageOf(def).delta as ModuleRuleSet; delete d.$immutable; d.$publishable = true;
+            }, DwnErrorCode.ModulesConfigureInvalidPublicAudience],
+            [(def): void => {
+              def.types.leaf = { dataFormats: ['application/json'], encryptionRequired: true };
+              const d = pageOf(def).delta as ModuleRuleSet;
+              delete d.$immutable;
+              d.$publicAudience = ['leaf'];
+              d.leaf = {};
+            }, DwnErrorCode.ModulesConfigureInvalidPublicAudience],
+            [(def): void => {
+              def.types.sub = { dataFormats: ['application/json'], encryptionRequired: true };
+              def.types.leaf = { dataFormats: ['application/json'], encryptionRequired: true };
+              (pageOf(def).delta as ModuleRuleSet).sub = { $publishable: true, $publicAudience: ['leaf'], leaf: {} };
+            }, DwnErrorCode.ModulesConfigureInvalidPublicAudience],
+            [(def): void => { pageOf(def).$actions = [{ role: 'notebook/admin', can: [ModuleAction.Read] }]; }, DwnErrorCode.ModulesConfigureInvalidPublicAudience],
+          ];
+
+          for (const [mutate, expectedCode] of cases) {
+            const def = createNotesdPublicAudienceDefinition();
+            mutate(def);
+            expect(() => ModulesConfigure.validateModuleDefinition(def, { requireKeyAgreement: false })).toThrow(expectedCode);
+          }
         });
       });
     });

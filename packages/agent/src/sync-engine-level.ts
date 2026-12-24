@@ -1230,7 +1230,7 @@ export class SyncEngineLevel implements SyncEngine {
       return await this._identityStore.get(did);
     } catch (error: unknown) {
       const code = (error as { code?: string }).code;
-      throw new Error(`SyncEngineLevel: Error reading level: ${code}.`);
+      throw new Error(`SyncEngineLevel: Error reading level: ${code}.`, { cause: error });
     }
   }
 

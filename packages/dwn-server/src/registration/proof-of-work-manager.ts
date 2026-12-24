@@ -201,8 +201,8 @@ export class ProofOfWorkManager {
 
   private removeProofOfWorkOlderThanOneMinute (): void {
     const oneMinuteAgo = Date.now() - 60 * 1000;
-    for (const proofOfWorkId of this.proofOfWorkOfLastMinute.keys()) {
-      if (this.proofOfWorkOfLastMinute.get(proofOfWorkId) < oneMinuteAgo) {
+    for (const [proofOfWorkId, timestamp] of this.proofOfWorkOfLastMinute.entries()) {
+      if (timestamp < oneMinuteAgo) {
         this.proofOfWorkOfLastMinute.delete(proofOfWorkId);
       }
     }
@@ -296,7 +296,7 @@ export class ProofOfWorkManager {
   /**
    * Only used by refreshMaximumAllowedHashValue() to reduce the challenge difficulty gradually.
    */
-  private hashValueIncrementPerEvaluation = BigInt(1);
+  private hashValueIncrementPerEvaluation: bigint | undefined = BigInt(1);
 
   /**
    * Verifies that the supplied string is a HEX string.

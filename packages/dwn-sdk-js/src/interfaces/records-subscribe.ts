@@ -11,6 +11,7 @@ import { Records } from '../utils/records.js';
 import { RecordsGrantAuthorization } from '../core/records-grant-authorization.js';
 import { removeUndefinedProperties } from '@enbox/common';
 import { Time } from '../utils/time.js';
+import { validatePublicAudienceRequest } from '../core/public-audience.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
 import { validateModuleUrlNormalized, validateSchemaUrlNormalized } from '../utils/url.js';
@@ -34,6 +35,9 @@ export type RecordsSubscribeOptions = {
    * The delegated grant to sign on behalf of the logical author, which is the grantor (`grantedBy`) of the delegated grant.
    */
   delegatedGrant?: DataEncodedRecordsWriteMessage;
+
+  /** Requests anonymous member access scoped to one live published `$publicAudience` root page. */
+  publicAudience?: true;
 };
 
 /**
@@ -42,6 +46,11 @@ export type RecordsSubscribeOptions = {
 export class RecordsSubscribe extends AbstractMessage<RecordsSubscribeMessage> {
 
   public static async parse(message: RecordsSubscribeMessage): Promise<RecordsSubscribe> {
+    if (message.descriptor.publicAudience === true) {
+      validatePublicAudienceRequest(message);
+      return new RecordsSubscribe(message);
+    }
+
     Records.validatePublishedSort(
       message.descriptor.filter,
       message.descriptor.dateSort,
@@ -101,6 +110,7 @@ export class RecordsSubscribe extends AbstractMessage<RecordsSubscribeMessage> {
       messageTimestamp : options.messageTimestamp ?? Time.getCurrentTimestamp(),
       filter           : Records.normalizeFilter(options.filter),
       ...permissionGrantInvocation,
+      publicAudience   : options.publicAudience,
       dateSort         : options.dateSort,
       pagination       : options.pagination,
       cursor           : options.cursor,

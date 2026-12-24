@@ -122,7 +122,7 @@ export class DwnRegistrar {
 
     let iterations = 0;
     let responseNonce;
-    let qualifiedSolutionNonceFound = false;
+    let qualifiedSolutionNonceFound: boolean;
     do {
       signal?.throwIfAborted();
       responseNonce = await this.generateNonce();

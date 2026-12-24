@@ -2,7 +2,11 @@
   "extends": "../../tsconfig.json",
   "compilerOptions": {
     "declarationDir": "dist/types",
-    "outDir": "dist/esm"
+    "outDir": "dist/esm",
+    "rootDir": "src",
+    "types": [
+      "node"
+    ]
   },
   "include": [
     "src"

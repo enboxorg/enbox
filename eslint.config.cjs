@@ -3,12 +3,10 @@ const globals = require("globals");
 const tsParser = require("@typescript-eslint/parser");
 const tsPlugin = require("@typescript-eslint/eslint-plugin");
 const stylisticPlugin = require("@stylistic/eslint-plugin");
-const mochaPlugin = require("eslint-plugin-mocha");
 
 /** @type {import('eslint').Linter.Config[]} */
 module.exports = [
   eslint.configs.recommended,
-  mochaPlugin.configs.flat.recommended,
   {
     languageOptions: {
       parser: tsParser,
@@ -28,7 +26,6 @@ module.exports = [
     plugins: {
       "@typescript-eslint": tsPlugin,
       "@stylistic": stylisticPlugin,
-      mocha: mochaPlugin,
     },
     files: ["**/*.ts"],
     // IMPORTANT and confusing: `ignores` only exclude files from the `files` setting.
@@ -91,15 +88,13 @@ module.exports = [
         allowSeparatedGroups  : true,
       }],
 
-      // mocha rules
-      "mocha/no-exclusive-tests"   : "warn",
-      "mocha/no-setup-in-describe" : "off",
-      "mocha/no-mocha-arrows"      : "off",
-      "mocha/max-top-level-suites" : "off",
-      "mocha/no-identical-title"   : "off",
-      "mocha/no-pending-tests"     : "off",
-      "mocha/no-skipped-tests"     : "off",
-      "mocha/no-sibling-hooks"     : "off",
+      // forbid exclusive tests (.only)
+      "no-restricted-properties": [
+        "warn",
+        { object: "describe", property: "only", message: "Remove .only from describe() before committing." },
+        { object: "it", property: "only", message: "Remove .only from it() before committing." },
+        { object: "test", property: "only", message: "Remove .only from test() before committing." },
+      ],
     },
   },
   {

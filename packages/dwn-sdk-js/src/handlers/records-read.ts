@@ -17,6 +17,11 @@ import { RecordsGrantAuthorization } from '../core/records-grant-authorization.j
 import { RecordsRead } from '../interfaces/records-read.js';
 import { RecordsReadReplicationSupport } from '../core/records-read-replication-support.js';
 import { RecordsWrite } from '../interfaces/records-write.js';
+import {
+  buildPublicAudienceChildFilter,
+  matchesPublicAudienceMember,
+  withPublicAudienceScope,
+} from '../core/public-audience.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
 
@@ -71,6 +76,10 @@ export class RecordsReadHandler implements MethodHandler {
       recordsRead = await RecordsRead.parse(message);
     } catch (e) {
       return messageReplyFromError(e, 400);
+    }
+
+    if (message.descriptor.publicAudience === true) {
+      return this.handlePublicAudienceRead(tenant, recordsRead);
     }
 
     // authentication
@@ -195,6 +204,37 @@ export class RecordsReadHandler implements MethodHandler {
     }
 
     return this.buildActiveRecordReply(tenant, recordsRead, candidate, resolvedRole);
+  }
+
+  private handlePublicAudienceRead(tenant: string, recordsRead: RecordsRead): Promise<RecordsReadReply> {
+    return withPublicAudienceScope(
+      tenant,
+      recordsRead.message,
+      this.deps.validationStateReader,
+      async (scope): Promise<RecordsReadReply> => {
+        const childQuery = buildPublicAudienceChildFilter(recordsRead.message.descriptor.filter, scope, 'snapshot');
+        const { messages } = await this.deps.messageStore.query(tenant, [childQuery], undefined, { limit: 1 });
+        const candidate = messages[0] as RecordsQueryReplyEntry | undefined;
+        if (
+          candidate === undefined ||
+          !Records.isRecordsWrite(candidate) ||
+          !matchesPublicAudienceMember(candidate, scope) ||
+          !await isRecordLimitOccupant({
+            messageStore          : this.deps.messageStore,
+            validationStateReader : this.deps.validationStateReader,
+            tenant,
+            message               : candidate,
+            messageTimestamp      : recordsRead.message.descriptor.messageTimestamp,
+          })
+        ) {
+          return { status: { code: 404, detail: 'Not Found' } };
+        }
+        return this.buildActiveRecordReply(tenant, recordsRead, candidate, undefined);
+      },
+      async (reply): Promise<void> => {
+        await reply.entry?.data?.cancel().catch((): void => {});
+      },
+    );
   }
 
   private async buildActiveRecordReply(
