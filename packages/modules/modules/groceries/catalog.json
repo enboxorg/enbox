@@ -1,0 +1,14 @@
+{
+  "category": "Food and shopping",
+  "description": "Shopping lists, items, quantities, units, stores, substitutions, and purchased state.",
+  "captureExamples": [
+    "We need milk, oats, and two lemons."
+  ],
+  "capture": {
+    "identity": "Match the selected list and item, including quantity/variant distinctions.",
+    "exclude": [
+      "Existing pantry inventory or an aspirational wishlist."
+    ],
+    "workflow": "Record shopping intent, then update purchase state when known; link purchases and pantry items instead of copying their histories."
+  }
+}

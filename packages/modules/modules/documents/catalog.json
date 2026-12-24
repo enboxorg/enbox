@@ -1,0 +1,14 @@
+{
+  "category": "People and identity",
+  "description": "General personal contracts, agreements, certificates, diplomas, legal filings, and amendments.",
+  "captureExamples": [
+    "Save my consulting agreement with Northwind Studio, effective January 15, 2026."
+  ],
+  "capture": {
+    "identity": "Match the document title, issuer/counterparty, or reference number.",
+    "exclude": [
+      "Government ID issuances (Identity Documents), medical records (Medical Records), insurance policies (Insurance), or residential leases (Housing)."
+    ],
+    "workflow": "Store formal personal documents and link underlying binary scans via Files; record addenda and renewals as document/amendment children."
+  }
+}

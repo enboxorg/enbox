@@ -1697,6 +1697,115 @@ describe('generateModuleCode()', () => {
     expect(code).toContain('"Field Notes"');
     expect(code).toContain('"Render a list + editor.\\nSupport instant search."');
   });
+
+  it('should preserve $publishable and $publicAudience literal tuples and typecheck with PublicAudienceChildName', async () => {
+    const schemasDir = join(TMP_DIR, 'publishable-schemas');
+    await mkdir(schemasDir, { recursive: true });
+    await writeFile(join(schemasDir, 'page.json'), JSON.stringify({
+      $id                  : 'https://example.com/schemas/publishable/page',
+      type                 : 'object',
+      properties           : { title: { type: 'string' } },
+      required             : ['title'],
+      additionalProperties : false,
+    }), 'utf-8');
+
+    const definition = {
+      module    : 'https://example.com/modules/publishable-notes',
+      published : true,
+      types     : {
+        page: {
+          schema             : 'https://example.com/schemas/publishable/page',
+          dataFormats        : ['application/json'],
+          encryptionRequired : true,
+        },
+        delta: {
+          dataFormats        : ['application/octet-stream'],
+          encryptionRequired : true,
+        },
+        attachment: {
+          dataFormats        : ['application/octet-stream'],
+          encryptionRequired : true,
+        },
+      },
+      structure: {
+        page: {
+          $publishable    : true,
+          $publicAudience : ['delta', 'attachment'],
+          delta           : { $immutable: true, $squash: true },
+          attachment      : { $immutable: true },
+        },
+      },
+    };
+
+    const { code } = await generateModuleCode(definition, {
+      schemasDir,
+      moduleName: 'PublishableNotes',
+    });
+
+    expect(code).toContain('$publishable    : true,');
+    expect(code).toContain('$publicAudience : ["delta", "attachment"],');
+    expect(code).toContain('export const PublishableNotesDefinition = {');
+    expect(code).toContain('} as const satisfies ModuleDefinition;');
+
+    const generatedPath = join(TMP_DIR, 'publishable-notes.generated.ts');
+    const typeCheckPath = join(TMP_DIR, 'publishable-notes.check.ts');
+    await Bun.write(generatedPath, code);
+    await Bun.write(typeCheckPath, [
+      `import type { PublicAudienceChildName } from '@enbox/api';`,
+      `import { PublishableNotesModule } from './publishable-notes.generated.js';`,
+      `type Child = PublicAudienceChildName<typeof PublishableNotesModule>;`,
+      `const validDelta: Child = 'delta';`,
+      `const validAttachment: Child = 'attachment';`,
+      `// @ts-expect-error unlisted child is rejected by literal $publicAudience tuple`,
+      `const invalidChild: Child = 'other';`,
+      `void validDelta; void validAttachment; void invalidChild;`,
+    ].join('\n'));
+    await expectGeneratedModuleToTypecheck(typeCheckPath);
+  });
+
+  it('should reject invalid $publishable and $publicAudience definitions', async () => {
+    const schemasDir = join(TMP_DIR, 'invalid-publishable-schemas');
+    await mkdir(schemasDir, { recursive: true });
+
+    await expect(generateModuleCode({
+      module    : 'https://example.com/modules/invalid-publishable-plaintext',
+      published : true,
+      types     : { note: { dataFormats: ['text/plain'] } },
+      structure : { note: { $publishable: true } },
+    }, { schemasDir, moduleName: 'InvalidPlaintext' })).rejects.toThrow('encryptionRequired');
+
+    await expect(generateModuleCode({
+      module    : 'https://example.com/modules/invalid-publishable-cowrite',
+      published : true,
+      types     : {
+        note   : { dataFormats: ['text/plain'], encryptionRequired: true },
+        editor : { dataFormats: ['text/plain'] },
+      },
+      structure: {
+        note: {
+          $publishable : true,
+          $actions     : [{ role: 'note/editor', can: ['read', 'co-update'] }],
+          editor       : { $role: true },
+        },
+      },
+    }, { schemasDir, moduleName: 'InvalidCoWrite' })).rejects.toThrow('collaborator write actions');
+
+    await expect(generateModuleCode({
+      module    : 'https://example.com/modules/invalid-public-audience',
+      published : true,
+      types     : {
+        note : { dataFormats: ['text/plain'], encryptionRequired: true },
+        tag  : { dataFormats: ['text/plain'] },
+      },
+      structure: {
+        note: {
+          $publishable    : true,
+          $publicAudience : ['tag'],
+          tag             : {},
+        },
+      },
+    }, { schemasDir, moduleName: 'InvalidAudience' })).rejects.toThrow('must require encryption');
+  });
 });
 
 // ---------------------------------------------------------------------------

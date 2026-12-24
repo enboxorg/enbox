@@ -1,0 +1,14 @@
+{
+  "category": "Health",
+  "description": "User-reported symptom episodes, onset, duration, severity, and context.",
+  "captureExamples": [
+    "The headache started after lunch."
+  ],
+  "capture": {
+    "identity": "Match the reported symptom episode and observation interval.",
+    "exclude": [
+      "An inferred diagnosis or an unreported symptom."
+    ],
+    "workflow": "Record user-reported observations and context, retaining uncertainty and source evidence."
+  }
+}

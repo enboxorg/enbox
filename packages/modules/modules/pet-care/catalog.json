@@ -1,0 +1,14 @@
+{
+  "category": "Home",
+  "description": "Pets, care routines, vet visits, and health-document references.",
+  "captureExamples": [
+    "Luna has a vet appointment next Tuesday."
+  ],
+  "capture": {
+    "identity": "Match the animal identity and care/visit occurrence.",
+    "exclude": [
+      "A planned care reminder as performed care or inferred veterinary advice."
+    ],
+    "workflow": "Maintain pet facts and care observations with linked veterinary documents."
+  }
+}

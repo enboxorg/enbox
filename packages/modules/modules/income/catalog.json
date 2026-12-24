@@ -1,0 +1,14 @@
+{
+  "category": "Money",
+  "description": "Income streams, paystubs or payouts, deductions, and tax filings.",
+  "captureExamples": [
+    "My January paystub from Cedar Maps was $6,500 gross and $4,850 net."
+  ],
+  "capture": {
+    "identity": "Match the employer or payer stream, payment date/period, or tax year and jurisdiction.",
+    "exclude": [
+      "Outgoing expenses, bills owed, or bank account ledger balances."
+    ],
+    "workflow": "Maintain income streams, record received paystubs/payouts under the matching stream, and track tax filings with linked document scans."
+  }
+}

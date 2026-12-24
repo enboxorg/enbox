@@ -1,0 +1,18 @@
+{
+  "category": "Home",
+  "description": "Personal device identity, configuration metadata, service history, and ownership/account references.",
+  "captureExamples": [
+    "I replaced my old laptop with this one."
+  ],
+  "capture": {
+    "identity": "Resolve the existing Belongings item first.",
+    "exclude": [
+      "Duplicating manufacturer, model, serial number, ownership state, or maintenance history."
+    ],
+    "workflow": "Store operational device details and dated configuration snapshots; use Belongings for identity and Maintenance for repairs."
+  },
+  "notes": [
+    "The parent Belongings item owns name, manufacturer, model, serial number, and ownership state. Device data describes computing capabilities and operational state.",
+    "Use Maintenance item/service records on that same Belongings item for repairs. Configuration records are timestamped snapshots; device fields describe current configuration."
+  ]
+}

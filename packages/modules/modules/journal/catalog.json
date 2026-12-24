@@ -1,0 +1,14 @@
+{
+  "category": "Notes and media",
+  "description": "Dated personal journal entries in the user's own words.",
+  "captureExamples": [
+    "Journal entry: today I finally finished the garden fence."
+  ],
+  "capture": {
+    "identity": "Match the day and the entry text.",
+    "exclude": [
+      "A mood rating, a task, or a fact to remember about the user."
+    ],
+    "workflow": "Keep the user's words as written and date the entry to the day it describes."
+  }
+}

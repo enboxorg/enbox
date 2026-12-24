@@ -11,7 +11,7 @@ import type {
   ProfileSnapshot,
 } from '../src/profile-reader.js';
 
-import { ProfileDefinition } from '../src/profile.js';
+import { ProfileDefinition } from '../src/generated/profile.js';
 import { createProfileReader, isRetryableProfileReadStatus } from '../src/profile-reader.js';
 
 // ---------------------------------------------------------------------------

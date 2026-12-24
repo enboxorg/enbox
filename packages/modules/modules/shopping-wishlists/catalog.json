@@ -1,0 +1,14 @@
+{
+  "category": "Food and shopping",
+  "description": "Desired products, variants, quantity, priority, budget, and retailer links.",
+  "captureExamples": [
+    "I'm looking for a blue rain jacket in size medium."
+  ],
+  "capture": {
+    "identity": "Match the selected list and product variant/source.",
+    "exclude": [
+      "An expression of interest as a completed purchase or current inventory."
+    ],
+    "workflow": "Maintain desired items and target prices; link actual purchases when they occur."
+  }
+}

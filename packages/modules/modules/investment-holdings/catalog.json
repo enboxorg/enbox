@@ -1,0 +1,18 @@
+{
+  "category": "Money",
+  "description": "Accounts, owned positions, lots, quantities, acquisition costs, and investment transactions.",
+  "captureExamples": [
+    "I bought ten shares of NVDA."
+  ],
+  "capture": {
+    "identity": "Match the Financial Accounts parent, instrument identifiers and selected dated position.",
+    "exclude": [
+      "An intention to buy or a watchlist observation."
+    ],
+    "workflow": "Record ownership snapshots and authored lot/trade history; link optional ledger entries and research interests."
+  },
+  "notes": [
+    "Positions attach directly to Financial Accounts; ledger installation is optional. Watchlist interest is a separate fact and uses the same shared Instrument value schema.",
+    "Match an existing account and instrument before updating a position snapshot; quantities and asOf describe ownership, not an intention to buy."
+  ]
+}

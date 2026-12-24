@@ -1,0 +1,14 @@
+{
+  "category": "Health",
+  "description": "Personal measurements with values, units, timestamps, and measurement sources.",
+  "captureExamples": [
+    "Log today's weight measurement."
+  ],
+  "capture": {
+    "identity": "Match the subject context, kind, observation time and source.",
+    "exclude": [
+      "A target value or an inferred clinical interpretation."
+    ],
+    "workflow": "Record measurements with explicit units and provenance; preserve missing values as missing."
+  }
+}

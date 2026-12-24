@@ -1,0 +1,14 @@
+{
+  "category": "Travel",
+  "description": "Saved locations, addresses, coordinates, and personal annotations.",
+  "captureExamples": [
+    "Save this cafe as a place I'd like to visit."
+  ],
+  "capture": {
+    "identity": "Match coordinates, address or a qualified external place identifier.",
+    "exclude": [
+      "A planned visit as proof of being at a place."
+    ],
+    "workflow": "Maintain place metadata and links; keep events and route observations in their own records."
+  }
+}

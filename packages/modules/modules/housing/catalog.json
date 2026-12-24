@@ -1,0 +1,14 @@
+{
+  "category": "Home",
+  "description": "Homes, address history, occupancy, leases, rent/deposit details, and document references.",
+  "captureExamples": [
+    "My lease ends on August 31."
+  ],
+  "capture": {
+    "identity": "Match the residence address and occupancy/lease period.",
+    "exclude": [
+      "A place bookmark or a utility account as the same entity."
+    ],
+    "workflow": "Maintain residence and occupancy identity, linking agreements and related services."
+  }
+}

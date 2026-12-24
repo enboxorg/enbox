@@ -1,0 +1,14 @@
+{
+  "category": "Health",
+  "description": "Sleep sessions, bedtime/wake times, interruptions, and reported quality.",
+  "captureExamples": [
+    "I slept from 11 pm until 7 am."
+  ],
+  "capture": {
+    "identity": "Match the observed sleep interval and source.",
+    "exclude": [
+      "A bedtime goal as an observed sleep session."
+    ],
+    "workflow": "Record actual sleep intervals and supplied quality observations."
+  }
+}

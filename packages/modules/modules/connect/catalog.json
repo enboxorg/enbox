@@ -1,0 +1,14 @@
+{
+  "category": "Platform",
+  "description": "Wallet discovery information.",
+  "captureExamples": [
+    "Use this web wallet."
+  ],
+  "capture": {
+    "identity": "Match the owner's wallet discovery record.",
+    "exclude": [
+      "Personal wallet secrets or application data."
+    ],
+    "workflow": "Publish wallet discovery endpoints using the established Connect contract."
+  }
+}

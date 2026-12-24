@@ -3,18 +3,22 @@
   "version": "0.2.131",
   "description": "Standard reusable DWN module definitions for the Enbox ecosystem",
   "type": "module",
-  "main": "./dist/esm/index.js",
-  "module": "./dist/esm/index.js",
-  "types": "./dist/types/index.d.ts",
+  "main": "./dist/esm/generated/index.js",
+  "module": "./dist/esm/generated/index.js",
+  "types": "./dist/types/generated/index.d.ts",
   "scripts": {
-    "clean": "rm -rf dist",
-    "build:esm": "rm -rf dist/esm dist/types && bun tsc -p tsconfig.json && bun run typecheck:contracts",
+    "clean": "rm -rf dist src/generated",
+    "build:esm": "bun run generate && rm -rf dist/esm dist/types && bun tsc -p tsconfig.json && bun run typecheck:contracts && bun run typecheck:authoring && bun run typecheck:examples",
     "build": "bun run clean && bun run build:esm",
     "lint": "eslint . --max-warnings 0",
     "lint:fix": "eslint . --fix",
-    "test:node": "bun test .spec.ts",
-    "test:node:coverage": "bun test --coverage --coverage-reporter=text --coverage-reporter=lcov --coverage-dir=coverage .spec.ts",
-    "typecheck:contracts": "bun tsc -p type-tests/tsconfig.json"
+    "test:node": "bun run generate && bun run check:generated && bun test .spec.ts",
+    "test:node:coverage": "bun run generate && bun run check:generated && bun test --coverage --coverage-reporter=text --coverage-reporter=lcov --coverage-dir=coverage .spec.ts",
+    "typecheck:contracts": "bun tsc -p type-tests/tsconfig.json",
+    "generate": "bun build/generate.mjs",
+    "check:generated": "bun build/generate.mjs --check",
+    "typecheck:authoring": "bun tsc -p modules/tsconfig.json",
+    "typecheck:examples": "bun tsc -p examples/tsconfig.json"
   },
   "homepage": "https://github.com/enboxorg/enbox/tree/main/packages/modules#readme",
   "bugs": "https://github.com/enboxorg/enbox/issues",
@@ -26,14 +30,56 @@
   "license": "Apache-2.0",
   "files": [
     "dist",
-    "schemas",
-    "src"
+    "directory",
+    "src/schema-values",
+    "INTERCHANGE.md",
+    "RECIPE-INTERCHANGE.md"
   ],
   "exports": {
     ".": {
-      "types": "./dist/types/index.d.ts",
-      "import": "./dist/esm/index.js"
-    }
+      "types": "./dist/types/generated/index.d.ts",
+      "import": "./dist/esm/generated/index.js"
+    },
+    "./authoring": {
+      "types": "./dist/types/authoring.d.ts",
+      "import": "./dist/esm/authoring.js"
+    },
+    "./catalog": {
+      "types": "./dist/types/catalog.d.ts",
+      "import": "./dist/esm/catalog.js"
+    },
+    "./catalog-types": {
+      "types": "./dist/types/catalog-types.d.ts",
+      "import": "./dist/esm/catalog-types.js"
+    },
+    "./interchange": {
+      "types": "./dist/types/interchange.d.ts",
+      "import": "./dist/esm/interchange.js"
+    },
+    "./profile-codecs": {
+      "types": "./dist/types/profile-codecs.d.ts",
+      "import": "./dist/esm/profile-codecs.js"
+    },
+    "./profile-reader": {
+      "types": "./dist/types/profile-reader.d.ts",
+      "import": "./dist/esm/profile-reader.js"
+    },
+    "./recipe-interchange": {
+      "types": "./dist/types/recipe-interchange.d.ts",
+      "import": "./dist/esm/recipe-interchange.js"
+    },
+    "./schema-values": {
+      "types": "./dist/types/schema-values.d.ts",
+      "import": "./dist/esm/schema-values.js"
+    },
+    "./*": {
+      "types": "./dist/types/generated/*.d.ts",
+      "import": "./dist/esm/generated/*.js"
+    },
+    "./artifacts/*": "./dist/artifacts/*",
+    "./package.json": "./package.json",
+    "./schemas/*": "./src/schema-values/*",
+    "./directory/*": "./directory/*"
   },
   "keywords": [
     "decentralized",
@@ -53,11 +99,15 @@
   },
   "devDependencies": {
     "@enbox/agent": "workspace:*",
+    "@enbox/contexts": "0.1.1",
+    "@enbox/crdt": "0.3.1",
+    "@enbox/crypto": "workspace:*",
     "@enbox/dids": "workspace:*",
     "@typescript-eslint/eslint-plugin": "8.76.0",
     "@typescript-eslint/parser": "8.76.0",
     "bun-types": "1.4.5",
     "eslint": "10.17.0",
     "typescript": "6.0.3"
-  }
+  },
+  "sideEffects": false
 }

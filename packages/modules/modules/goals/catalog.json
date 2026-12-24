@@ -1,0 +1,14 @@
+{
+  "category": "Plans and tasks",
+  "description": "Explicit personal targets, measures, deadlines, and progress observations.",
+  "captureExamples": [
+    "I want to complete a ten-kilometre run by September."
+  ],
+  "capture": {
+    "identity": "Match the user's selected outcome and time horizon.",
+    "exclude": [
+      "A single scheduled task or an unsupported claim of progress."
+    ],
+    "workflow": "Maintain intended outcomes and append observed progress with evidence."
+  }
+}

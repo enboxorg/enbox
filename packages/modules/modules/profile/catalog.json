@@ -1,0 +1,15 @@
+{
+  "name": "Profiles",
+  "category": "People and identity",
+  "description": "The user's self-authored display identity, biography, images, and links.",
+  "captureExamples": [
+    "Update my public bio to this text."
+  ],
+  "capture": {
+    "identity": "Match the owner's self-published profile and selected profile links.",
+    "exclude": [
+      "Private contact-book annotations about other people."
+    ],
+    "workflow": "Publish deliberate profile fields and media using the established public profile paths."
+  }
+}

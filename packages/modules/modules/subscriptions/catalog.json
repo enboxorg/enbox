@@ -1,0 +1,14 @@
+{
+  "category": "Money",
+  "description": "Services, plans, recurring charges, trials, renewal dates, and cancellation state.",
+  "captureExamples": [
+    "My music subscription renews monthly."
+  ],
+  "capture": {
+    "identity": "Match service/account and subscription instance or plan period.",
+    "exclude": [
+      "A recurring charge as proof of current subscription terms."
+    ],
+    "workflow": "Maintain supplied subscription terms and changes; link accounts and bills without inventing cancellation actions."
+  }
+}

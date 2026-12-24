@@ -1,0 +1,94 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://enbox.id/modules/income/v1/schemas/tax-filing",
+  "title": "TaxFilingData",
+  "description": "An annual or periodic tax return or filing record.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "taxYear": {
+      "type": "integer",
+      "minimum": 1900,
+      "maximum": 2200
+    },
+    "jurisdiction": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "filingType": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "filed",
+        "accepted",
+        "amended"
+      ]
+    },
+    "filedOn": {
+      "type": "string",
+      "format": "date"
+    },
+    "totalIncome": {
+      "$ref": "https://enbox.id/schemas/common/money/v1"
+    },
+    "taxPaid": {
+      "$ref": "https://enbox.id/schemas/common/money/v1"
+    },
+    "refundAmount": {
+      "$ref": "https://enbox.id/schemas/common/money/v1"
+    },
+    "amountOwed": {
+      "$ref": "https://enbox.id/schemas/common/money/v1"
+    },
+    "referenceNumber": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "documents": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 50,
+      "items": {
+        "$ref": "https://enbox.id/schemas/common/record-reference/v1"
+      }
+    },
+    "notes": {
+      "$ref": "https://enbox.id/schemas/common/note-text/v1"
+    },
+    "source": {
+      "$ref": "https://enbox.id/schemas/common/provenance/v1"
+    },
+    "labels": {
+      "$ref": "https://enbox.id/schemas/common/labels/v1"
+    }
+  },
+  "required": [
+    "taxYear",
+    "jurisdiction",
+    "status"
+  ],
+  "examples": [
+    {
+      "taxYear": 2025,
+      "jurisdiction": "US-Federal",
+      "filingType": "Form 1040",
+      "status": "filed",
+      "filedOn": "2026-04-10",
+      "totalIncome": {
+        "amount": "84000.00",
+        "currency": "USD"
+      },
+      "taxPaid": {
+        "amount": "15200.00",
+        "currency": "USD"
+      }
+    }
+  ]
+}

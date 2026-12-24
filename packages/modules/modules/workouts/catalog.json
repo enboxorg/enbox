@@ -1,0 +1,14 @@
+{
+  "category": "Health",
+  "description": "Exercise sessions, routines, sets/reps, distance, duration, and performance.",
+  "captureExamples": [
+    "I ran five kilometres this morning."
+  ],
+  "capture": {
+    "identity": "Match the actual workout occurrence and selected routine.",
+    "exclude": [
+      "A routine or scheduled exercise as completed activity."
+    ],
+    "workflow": "Keep reusable routines and actual exercise observations distinct, linking route data."
+  }
+}

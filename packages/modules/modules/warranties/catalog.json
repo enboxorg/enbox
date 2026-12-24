@@ -1,0 +1,14 @@
+{
+  "category": "Home",
+  "description": "Coverage terms, covered items, dates, providers, claim references, and evidence.",
+  "captureExamples": [
+    "The washing machine has a three-year warranty."
+  ],
+  "capture": {
+    "identity": "Resolve the Belongings item and warranty provider/policy period.",
+    "exclude": [
+      "A general insurance policy or an unverified claim outcome."
+    ],
+    "workflow": "Attach coverage and claim records to the existing item and link evidence."
+  }
+}
