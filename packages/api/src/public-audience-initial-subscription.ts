@@ -18,25 +18,34 @@ import { DateSort, DwnErrorCode } from '@enbox/dwn-sdk-js';
 
 import { PublicAudienceAccessLostError } from './public-audience-view.js';
 
-export type ManagedRawSubscribeHooks = {
-  onAccessLost: (detail: string, cursor?: ProgressToken) => Promise<void> | void;
-  onResubscribe: (cursor: ProgressToken | undefined) => void;
+export type TrackedPublicAudienceSubscription = PublicAudienceSubscription & {
+  notifyAccessLost?: (detail: string, cursor?: ProgressToken) => Promise<void> | void;
 };
 
 export type InitialSubscriptionHost<ChildName extends string> = {
   childName: ChildName;
+  closeWithAccessLost: (detail: string, cursor?: ProgressToken) => Promise<void>;
   isClosed: () => boolean;
   subscribeRaw: (
     handler: PublicAudienceSubscriptionHandler,
     options: PublicAudienceSubscribeOptions,
-    hooks: ManagedRawSubscribeHooks,
+    onResubscribe: (cursor: ProgressToken | undefined) => void,
   ) => Promise<PublicAudienceSubscribeResponse>;
-  track: (handle: PublicAudienceSubscription) => () => void;
+  track: (handle: TrackedPublicAudienceSubscription) => () => void;
   view: PublicAudienceView<ChildName>;
 };
 
 type ErrorEvent = Extract<PublicAudienceSubscriptionEvent, { type: 'error' }>;
-type HydrationState = { buffered: PublicAudienceSubscriptionEvent[]; error?: ErrorEvent };
+type HydrationGate = {
+  error?: ErrorEvent;
+  promise: Promise<void>;
+  release: () => void;
+};
+
+/** HTTP/DWN status codes that indicate actual denial or a missing/withdrawn published page. */
+export function isPublicAudienceAccessDeniedStatus(code: number): boolean {
+  return code === 401 || code === 403 || code === 404 || code === 410;
+}
 
 function isAccessLostCode(code: string | undefined): boolean {
   return code === DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed;
@@ -48,25 +57,29 @@ function isProgressGapError(error: { code: string; detail: string }): boolean {
     || (error.code === 'SubscriptionRecoveryFailed' && /\b410\b|ProgressGap|Progress token gap/i.test(error.detail));
 }
 
+function isCursorEvent(event: PublicAudienceSubscriptionEvent): boolean {
+  return event.type === 'write' || event.type === 'delete' || event.type === 'eose';
+}
+
 /**
- * Coordinates `{ initial: true }` delivery, pagination draining, overlap buffering,
- * pre-cursor reconnect re-drain, and progress-gap recovery for {@link PublicAudienceView.subscribe}.
+ * Coordinates `{ initial: true }` delivery, pagination draining, startup backpressure
+ * barrier, pre-cursor reconnect re-drain, and progress-gap recovery for
+ * {@link PublicAudienceView.subscribe}.
  */
 export class PublicAudienceInitialSubscription<ChildName extends string = string> {
   private readonly _host: InitialSubscriptionHost<ChildName>;
   private readonly _handler: PublicAudienceSubscriptionHandler;
   private readonly _queryOptions: PublicAudienceQueryOptions;
   private readonly _seenWrites = new Map<string, string>();
-  private readonly _handle: PublicAudienceSubscription;
+  private readonly _handle: TrackedPublicAudienceSubscription;
 
   private _untrack?: () => void;
   private _activeSub?: PublicAudienceSubscription;
   private _generation = 0;
   private _closed = false;
   private _accessLostForwarded = false;
-  private _hasProgressToken = false;
   private _lastResubscribeHadCursor?: boolean;
-  private _hydration?: HydrationState;
+  private _hydration?: HydrationGate;
   private _queue: Promise<void> = Promise.resolve();
 
   private constructor(
@@ -81,7 +94,10 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
       filter     : options.filter,
       pagination : options.pagination,
     };
-    this._handle = { close: (): Promise<void> => this.close() };
+    this._handle = {
+      close            : (): Promise<void> => this.close(),
+      notifyAccessLost : (detail, cursor): Promise<void> | void => this.notifyAccessLost(detail, cursor),
+    };
   }
 
   public static async open<ChildName extends string>(
@@ -97,7 +113,9 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
   public async close(): Promise<void> {
     this._closed = true;
     this._generation += 1;
+    const gate = this._hydration;
     this._hydration = undefined;
+    gate?.release();
     this._untrack?.();
     this._untrack = undefined;
     const sub = this._activeSub;
@@ -112,10 +130,9 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
     try {
       await this.openAndHydrateGeneration();
     } catch (error) {
+      await this.close();
       if (isAccessLostCode((error as { code?: string })?.code)) {
-        await this._host.view.close();
-      } else {
-        await this.close();
+        await this._host.closeWithAccessLost(error instanceof Error ? error.message : String(error));
       }
       throw error;
     }
@@ -123,56 +140,56 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
 
   private async openAndHydrateGeneration(): Promise<void> {
     const gen = ++this._generation;
-    this._hasProgressToken = false;
     this._lastResubscribeHadCursor = undefined;
-    const hydration: HydrationState = { buffered: [] };
-    this._hydration = hydration;
+    let release!: () => void;
+    const promise = new Promise<void>((resolve): void => { release = resolve; });
+    const gate: HydrationGate = { promise, release };
+    this._hydration = gate;
 
-    const reply = await this._host.subscribeRaw(
-      (event): Promise<void> | void => this.onRawEvent(gen, event),
-      this._queryOptions,
-      {
-        onAccessLost  : (detail, cursor): Promise<void> | void => this.onAccessLost(gen, detail, cursor),
-        onResubscribe : (cursor): void => {
+    let succeeded = false;
+    try {
+      const reply = await this._host.subscribeRaw(
+        (event): Promise<void> | void => this.onRawEvent(gen, event),
+        this._queryOptions,
+        (cursor): void => {
           if (gen === this._generation) {
             this._lastResubscribeHadCursor = cursor !== undefined;
           }
         },
-      },
-    );
+      );
 
-    try {
-      this.assertHydrationActive(gen);
-      this.assertOkStatus(reply.status, 'subscribe', reply.subscription !== undefined);
-    } catch (error) {
-      await reply.subscription?.close();
-      throw error;
-    }
-
-    this._activeSub = reply.subscription;
-
-    await this.deliverSnapshotRecords(reply.records, gen);
-    if (reply.cursor !== undefined) {
-      await this.drainQueryPages(reply.cursor, gen);
-    }
-    while (hydration.buffered.length > 0) {
-      const batch = hydration.buffered;
-      hydration.buffered = [];
-      for (const event of batch) {
-        this.assertHydrationActive(gen);
-        await this.processLiveEvent(gen, event, false);
+      try {
+        this.assertHydrationActive(gen, gate);
+        this.assertOkStatus(reply.status, 'subscribe', reply.subscription !== undefined);
+      } catch (error) {
+        await reply.subscription?.close();
+        throw error;
       }
-    }
 
-    this.assertHydrationActive(gen);
-    this._hydration = undefined;
+      this._activeSub = reply.subscription;
+
+      await this.deliverSnapshotRecords(reply.records, gen, gate);
+      if (reply.cursor !== undefined) {
+        await this.drainQueryPages(reply.cursor, gen, gate);
+      }
+      this.assertHydrationActive(gen, gate);
+      succeeded = true;
+    } finally {
+      if (!succeeded && gen === this._generation) {
+        this._generation += 1;
+      }
+      if (this._hydration === gate) {
+        this._hydration = undefined;
+      }
+      gate.release();
+    }
   }
 
   private assertOkStatus(status: { code: number; detail: string }, operation: string, hasRequiredResult = true): void {
     if (status.code === 200 && hasRequiredResult) {
       return;
     }
-    if (status.code === 404) {
+    if (isPublicAudienceAccessDeniedStatus(status.code)) {
       throw new PublicAudienceAccessLostError(
         `PublicAudienceView: ${operation} unavailable (${status.code}: ${status.detail}).`,
         DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
@@ -181,20 +198,21 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
     throw new Error(`PublicAudienceView: ${operation} failed (${status.code}: ${status.detail}).`);
   }
 
-  private assertHydrationActive(gen: number): void {
-    if (this._hydration?.error !== undefined) {
-      const { code, detail } = this._hydration.error.error;
-      throw new PublicAudienceAccessLostError(detail, code);
+  private assertHydrationActive(gen: number, gate?: HydrationGate): void {
+    const activeGate = gate ?? this._hydration;
+    if (activeGate?.error !== undefined) {
+      const { code, detail } = activeGate.error.error;
+      if (isAccessLostCode(code)) {
+        throw new PublicAudienceAccessLostError(detail, code);
+      }
+      throw Object.assign(new Error(detail), { code });
     }
     if (this._closed || gen !== this._generation || this._host.isClosed()) {
       throw new PublicAudienceAccessLostError('PublicAudienceView: view has been closed or lost access.');
     }
   }
 
-  private onAccessLost(gen: number, detail: string, cursor?: ProgressToken): Promise<void> | void {
-    if (gen !== this._generation) {
-      return;
-    }
+  private notifyAccessLost(detail: string, cursor?: ProgressToken): Promise<void> | void {
     const errorEvent: ErrorEvent = {
       type  : 'error',
       ...(cursor === undefined ? {} : { cursor }),
@@ -202,13 +220,14 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
     };
     if (this._hydration !== undefined) {
       this._hydration.error ??= errorEvent;
-      return;
+      this._hydration.release();
+      return this.close();
     }
     if (this._accessLostForwarded) {
       return;
     }
     this._accessLostForwarded = true;
-    return this._host.view.close().then((): Promise<void> =>
+    return this.close().then((): Promise<void> =>
       this.enqueue((): Promise<void> => this.notifyErrorSafely(errorEvent)));
   }
 
@@ -216,15 +235,30 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
     if (this._closed || gen !== this._generation) {
       return;
     }
-    if (this._hydration !== undefined) {
-      if (event.type === 'error') {
-        this._hydration.error ??= event;
-      } else {
-        this._hydration.buffered.push(event);
-      }
+    const gate = this._hydration;
+    if (event.type === 'error' && gate !== undefined) {
+      gate.error ??= event;
+      gate.release();
       return;
     }
-    return this.enqueue((): Promise<void> => this.processLiveEvent(gen, event));
+    return this.enqueue((): Promise<void> => this.deliverAfterGate(gate, gen, event));
+  }
+
+  private async deliverAfterGate(
+    gate: HydrationGate | undefined,
+    gen: number,
+    event: PublicAudienceSubscriptionEvent,
+  ): Promise<void> {
+    if (gate !== undefined) {
+      await gate.promise;
+      if (gate.error !== undefined || this._closed || gen !== this._generation) {
+        if (isCursorEvent(event)) {
+          throw new SubscriptionHandlerTerminalError('PublicAudienceInitialSubscription closed before delivery.');
+        }
+        return;
+      }
+    }
+    await this.processLiveEvent(gen, event);
   }
 
   private enqueue(task: () => Promise<void>): Promise<void> {
@@ -233,7 +267,7 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
     return run;
   }
 
-  private async processLiveEvent(gen: number, event: PublicAudienceSubscriptionEvent, live = true): Promise<void> {
+  private async processLiveEvent(gen: number, event: PublicAudienceSubscriptionEvent): Promise<void> {
     if (this._closed || gen !== this._generation) {
       return;
     }
@@ -248,9 +282,6 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
     try {
       await this.dispatchEvent(event);
     } catch (error) {
-      if (!live) {
-        throw error;
-      }
       await this.failLiveDelivery(gen, event, error);
     }
   }
@@ -280,13 +311,10 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
         this._seenWrites.delete(event.recordId);
       }
     }
-    if ('cursor' in event && event.cursor !== undefined) {
-      this._hasProgressToken = true;
-    }
   }
 
   private async handleReconnected(gen: number): Promise<void> {
-    const hadCursor = this._lastResubscribeHadCursor ?? this._hasProgressToken;
+    const hadCursor = this._lastResubscribeHadCursor === true;
     this._lastResubscribeHadCursor = undefined;
     try {
       if (!hadCursor) {
@@ -333,13 +361,22 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
       if (this._accessLostForwarded) {
         return;
       }
-      this._accessLostForwarded = true;
-      await this._host.view.close();
-    } else if (this._closed) {
+      await this._host.closeWithAccessLost(detail, cursor);
+      if (!this._accessLostForwarded) {
+        this._accessLostForwarded = true;
+        await this.close();
+        await this.notifyErrorSafely({
+          type  : 'error',
+          ...(cursor === undefined ? {} : { cursor }),
+          error : { code, detail },
+        });
+      }
       return;
-    } else {
-      await this.close();
     }
+    if (this._closed) {
+      return;
+    }
+    await this.close();
     await this.notifyErrorSafely({
       type  : 'error',
       ...(cursor === undefined ? {} : { cursor }),
@@ -355,10 +392,14 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
     }
   }
 
-  private async drainQueryPages(initialCursor: DwnPaginationCursor | undefined, gen: number): Promise<void> {
+  private async drainQueryPages(
+    initialCursor: DwnPaginationCursor | undefined,
+    gen: number,
+    gate?: HydrationGate,
+  ): Promise<void> {
     let cursor = initialCursor;
     do {
-      this.assertHydrationActive(gen);
+      this.assertHydrationActive(gen, gate);
       const pagination = cursor === undefined
         ? this._queryOptions.pagination
         : { ...this._queryOptions.pagination, cursor };
@@ -366,18 +407,18 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
       try {
         reply = await this._host.view.query(this._host.childName, { ...this._queryOptions, pagination });
       } catch (error) {
-        this.assertHydrationActive(gen);
+        this.assertHydrationActive(gen, gate);
         throw error;
       }
       this.assertOkStatus(reply.status, 'query');
-      await this.deliverSnapshotRecords(reply.records, gen);
+      await this.deliverSnapshotRecords(reply.records, gen, gate);
       cursor = reply.cursor;
     } while (cursor !== undefined);
   }
 
-  private async deliverSnapshotRecords(records: ReadOnlyRecord[], gen: number): Promise<void> {
+  private async deliverSnapshotRecords(records: ReadOnlyRecord[], gen: number, gate?: HydrationGate): Promise<void> {
     for (const record of records) {
-      this.assertHydrationActive(gen);
+      this.assertHydrationActive(gen, gate);
       await this.deliverWrite({ type: 'write', record });
     }
   }

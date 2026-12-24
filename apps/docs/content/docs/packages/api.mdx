@@ -789,11 +789,17 @@ a transport reconnect. Use `view.subscribe(child, { initial: true }, handler)`
 when you want the SDK to own initial snapshot draining, overlap deduplication,
 pre-cursor reconnect recovery, and progress-gap re-hydration; the lower-level
 `view.subscribe(child, handler, options?)` form remains available for callers
-managing snapshots themselves. If a live callback rejects (for example, a
-transient failure while fetching a non-inline payload), that managed
-subscription closes before acknowledging the failed event and emits a terminal
-`error` event while leaving `view` and other subscriptions open so the caller
-can reopen it. Pre-cursor reconnect recovery re-delivers retained writes
+managing snapshots themselves. Overlapping live events wait behind initial
+snapshot delivery before invoking the callback and acknowledging on the
+transport; if a live callback rejects (for example, a transient failure while
+fetching a non-inline payload), that managed subscription closes before
+acknowledging the failed event and emits a terminal `error` event while leaving
+`view` and other subscriptions open so the caller can reopen it. Similarly, a
+temporary outage (`5xx`, timeout, or network failure) during reconnect page
+re-verification stops only that subscription with `SubscriptionRecoveryFailed`
+without closing `view` or sibling subscriptions, reserving
+`RecordsSubscribeDeliveryAuthorizationFailed` (and closing `view`) for confirmed
+denial, withdrawal, or audience mismatch. Pre-cursor reconnect recovery re-delivers retained writes
 (sufficient for append-only deltas) and cannot synthesize delete events for
 items removed while offline; applications maintaining a removable list such as
 attachments should refresh via `view.query(...)` on `reconnected` if they need

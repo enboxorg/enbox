@@ -14,6 +14,7 @@ import {
   createJsonRpcSuccessResponse,
   EnboxRpcClient,
   parseHttpDwnRpcRequestBody,
+  SubscriptionHandlerTerminalError,
   WebSocketDwnRpcClient,
 } from '@enbox/dwn-clients';
 import {
@@ -637,6 +638,224 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
     }
   }, 20_000);
 
+  it('holds overlapping live writes behind initial hydration without ACKing early (1 ACK on success, 0 ACKs on failure)', async () => {
+    await WebSocketDwnRpcClient.closeAllConnections();
+    const { NotebookModule, writeDelta, writePage } = await setupLiveNotebook('ws-overlap-barrier', 'Overlap Barrier Notebook');
+    const page = await writePage('Overlap Page', { published: true });
+    await writeDelta(page, 'hello');
+
+    const { dwn: anonDwn } = Enbox.anonymous();
+    const view = await anonDwn.records.openPublicAudience({
+      from: aliceDid.uri, module: NotebookModule, recordId: page.recordId,
+    });
+    const pool = WebSocketDwnRpcClient as unknown as {
+      connections: Map<string, {
+        socket: { send: (data: unknown) => void };
+        subscriptions: Map<string, { closed: boolean; currentId: string; lastCursor?: ProgressToken }>;
+      }>;
+    };
+    const trackAcks = (): { getAcks: () => number; tracked: { closed: boolean; currentId: string; lastCursor?: ProgressToken } } => {
+      const [conn] = [...pool.connections.values()];
+      const tracked = [...conn.subscriptions.values()].at(-1)!;
+      const subId = tracked.currentId;
+      let acks = 0;
+      const origSend = conn.socket.send.bind(conn.socket);
+      sinon.stub(conn.socket, 'send').callsFake((payload: unknown): void => {
+        const msg = payload as { method?: string; subscription?: { id?: string } };
+        if (msg?.method === 'rpc.ack' && msg?.subscription?.id === subId) {
+          acks += 1;
+        }
+        origSend(payload);
+      });
+      return { getAcks: (): number => acks, tracked };
+    };
+
+    try {
+      // Case 1: Overlapping live write succeeds after snapshot barrier releases -> 0 ACKs while held, 1 ACK after live callback succeeds.
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((resolve): void => { releaseFirst = resolve; });
+      const delivered: string[] = [];
+      let snapshotStarted = false;
+      const openSub1 = view.subscribe('delta', { initial: true }, async (event): Promise<void> => {
+        if (event.type === 'write') {
+          if (!snapshotStarted) {
+            snapshotStarted = true;
+            await firstGate;
+          }
+          delivered.push(await event.record.data.text());
+        }
+      });
+      await pollUntil(() => { expect(snapshotStarted).toBe(true); });
+      const { getAcks: getAcks1, tracked: tracked1 } = trackAcks();
+
+      await Time.minimalSleep();
+      await writeDelta(page, ' world', { author: editorDid.uri, moduleRole: 'notebook/editor' });
+      await Bun.sleep(250);
+      expect(delivered).toEqual([]);
+      expect(getAcks1()).toBe(0);
+      expect(tracked1.lastCursor).toBeUndefined();
+
+      releaseFirst();
+      const sub1 = await openSub1;
+      await pollUntil(() => {
+        expect(delivered).toEqual(['hello', ' world']);
+        expect(getAcks1()).toBe(1);
+      });
+      expect(tracked1.lastCursor).toBeDefined();
+      await sub1.close();
+      sinon.restore();
+
+      // Case 2: Overlapping live write callback rejects -> 0 ACKs while held, 0 ACKs after failure, sub closes, view stays open.
+      let releaseSecond!: () => void;
+      const secondGate = new Promise<void>((resolve): void => { releaseSecond = resolve; });
+      let snapshotCalls = 0;
+      const errors2: { code: string; detail: string }[] = [];
+      const openSub2 = view.subscribe('delta', { initial: true }, async (event): Promise<void> => {
+        if (event.type === 'write') {
+          snapshotCalls += 1;
+          if (snapshotCalls === 1) {
+            await secondGate;
+          } else if (snapshotCalls > 2) {
+            throw new Error('overlapping live write failed');
+          }
+        } else if (event.type === 'error') {
+          errors2.push(event.error);
+        }
+      });
+      await pollUntil(() => { expect(snapshotCalls).toBe(1); });
+      const { getAcks: getAcks2, tracked: tracked2 } = trackAcks();
+
+      await Time.minimalSleep();
+      await writeDelta(page, '!', { author: editorDid.uri, moduleRole: 'notebook/editor' });
+      await Bun.sleep(250);
+      expect(snapshotCalls).toBe(1);
+      expect(getAcks2()).toBe(0);
+      expect(tracked2.lastCursor).toBeUndefined();
+
+      releaseSecond();
+      await openSub2;
+      await pollUntil(() => {
+        expect(errors2).toHaveLength(1);
+        expect(tracked2.closed).toBe(true);
+      });
+      expect(errors2[0].code).toBe('SubscriptionDeliveryFailed');
+      expect(getAcks2()).toBe(0);
+      expect(tracked2.lastCursor).toBeUndefined();
+      // View itself remains open and usable.
+      expect((await view.count('delta')).count).toBe(3);
+    } finally {
+      await view.close();
+      await WebSocketDwnRpcClient.closeAllConnections();
+    }
+  }, 20_000);
+
+  it('treats a 503 during reconnect refresh as recovery failure (keeping view open) while true withdrawal closes the view', async () => {
+    await WebSocketDwnRpcClient.closeAllConnections();
+    const { NotebookModule, setPagePublished, writeAttachment, writeDelta, writePage } = await setupLiveNotebook('ws-503-vs-withdraw', 'Outage Notebook');
+    const page = await writePage('Outage Page', { published: true });
+    await writeDelta(page, 'hello');
+
+    const { dwn: anonDwn } = Enbox.anonymous();
+    const view = await anonDwn.records.openPublicAudience({
+      from: aliceDid.uri, module: NotebookModule, recordId: page.recordId,
+    });
+    const pool = WebSocketDwnRpcClient as unknown as {
+      connections: Map<string, {
+        socket: {
+          options: { baseReconnectDelay?: number; maxReconnectDelay?: number };
+          socket: WebSocket;
+          reconnecting: boolean;
+          _reconnectWake?: () => void;
+        };
+      }>;
+    };
+    const dropSocket = async (checkDisconnected: () => void): Promise<void> => {
+      const [pooled] = [...pool.connections.values()];
+      expect(pooled).toBeDefined();
+      pooled.socket.options.baseReconnectDelay = 600_000;
+      pooled.socket.options.maxReconnectDelay = 600_000;
+      pooled.socket.socket.close();
+      await pollUntil(() => {
+        checkDisconnected();
+        expect(pooled.socket.reconnecting && pooled.socket._reconnectWake !== undefined).toBe(true);
+      });
+    };
+
+    try {
+      const events503: PublicAudienceSubscriptionEvent[] = [];
+      await view.subscribe('delta', { initial: true, pagination: { limit: 1 } }, async (event): Promise<void> => {
+        events503.push(event);
+      });
+      await dropSocket(() => { expect(events503.some((e): boolean => e.type === 'disconnected')).toBe(true); });
+
+      await Time.minimalSleep();
+      await writeDelta(page, ' world', { author: editorDid.uri, moduleRole: 'notebook/editor' });
+
+      // Inject a single 503 into reconnect root re-verification: stops ONLY delta sub with SubscriptionRecoveryFailed, NOT access loss!
+      const anonApi = (view as unknown as { _anonymousDwn: AnonymousDwnApi })._anonymousDwn;
+      const origReadRoot = anonApi.readPublishedPublicAudienceRoot.bind(anonApi);
+      const rootStub = sinon.stub(anonApi, 'readPublishedPublicAudienceRoot').callsFake(origReadRoot);
+      rootStub.onFirstCall().resolves({ status: { code: 503, detail: 'temporarily unavailable' } });
+
+      WebSocketDwnRpcClient.checkAllConnections();
+      await pollUntil(() => {
+        expect(events503.some((e): boolean => e.type === 'error')).toBe(true);
+      });
+      const recoveryError = events503.find((e): e is Extract<PublicAudienceSubscriptionEvent, { type: 'error' }> => e.type === 'error')!;
+      expect(recoveryError.error.code).toBe('SubscriptionRecoveryFailed');
+      expect(recoveryError.error.code).not.toBe(DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed);
+
+      // View remains open and usable; refreshPage() hitting a 503 throws plain Error without closing view or sibling subscriptions.
+      expect((await view.count('delta')).count).toBe(2);
+      const siblingAttachments: string[] = [];
+      const attachmentSub = await view.subscribe('attachment', { initial: true }, async (event): Promise<void> => {
+        if (event.type === 'write') {
+          siblingAttachments.push(await event.record.data.text());
+        }
+      });
+      rootStub.reset();
+      rootStub.callsFake(origReadRoot);
+      rootStub.onFirstCall().resolves({ status: { code: 503, detail: 'transient refresh outage' } });
+      try {
+        await view.refreshPage();
+        expect.unreachable('expected 503 refreshPage to reject');
+      } catch (error) {
+        expect(error).not.toBeInstanceOf(PublicAudienceAccessLostError);
+        expect((error as Error).message).toContain('503');
+      }
+      await Time.minimalSleep();
+      await writeAttachment(page, 'still-alive', { author: editorDid.uri, moduleRole: 'notebook/editor' });
+      await pollUntil(() => { expect(siblingAttachments).toEqual(['still-alive']); });
+
+      // Reopening delta subscription on the SAME view recovers both deltas; then true withdrawal while disconnected closes the view!
+      const eventsWithdraw: PublicAudienceSubscriptionEvent[] = [];
+      const recoveredTexts: string[] = [];
+      await view.subscribe('delta', { initial: true }, async (event): Promise<void> => {
+        eventsWithdraw.push(event);
+        if (event.type === 'write') {
+          recoveredTexts.push(await event.record.data.text());
+        }
+      });
+      expect(recoveredTexts).toEqual(['hello', ' world']);
+
+      sinon.restore();
+      await dropSocket(() => { expect(eventsWithdraw.some((e): boolean => e.type === 'disconnected')).toBe(true); });
+      await setPagePublished(page, false);
+
+      WebSocketDwnRpcClient.checkAllConnections();
+      await pollUntil(() => {
+        expect(eventsWithdraw.some((e): boolean =>
+          e.type === 'error' && e.error.code === DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
+        )).toBe(true);
+      });
+      await expect(view.count('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+      await attachmentSub.close();
+    } finally {
+      await view.close();
+      await WebSocketDwnRpcClient.closeAllConnections();
+    }
+  }, 20_000);
+
   it('closes a real WebSocket without sending rpc.ack when a malicious server emits a forged publicAudience frame', async () => {
     const NotebookModule = buildNotebookModule(`https://example.com/ws-forge/${crypto.randomUUID()}`);
     const def = NotebookModule.definition;
@@ -898,29 +1117,42 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       expect(inFlightReadStreamCancelled).toBe(true);
     });
 
-    it('handles { initial: true } overlap dedup, 410 progress-gap recovery, mid-hydration withdrawal, and pre-cursor reconnect race', async () => {
-      // 1. Buffered overlap dedup, cursor-present reconnect skip, 410 progress-gap recovery, and withdrawal stop.
+    it('handles { initial: true } barrier overlap dedup, 410 progress-gap recovery, mid-hydration withdrawal, and pre-cursor reconnect race', async () => {
+      // 1. Overlapping live write waits behind pagination barrier, deduplicates,
+      // skips query on cursor reconnect, recovers 410 gap, and stops on withdrawal.
       const view = await openStubView();
       const subHandlers: ((m: DwnSubscriptionMessage) => Promise<void>)[] = [];
+      const subBeforeResubscribes: ((cursor?: ProgressToken) => Promise<void> | void)[] = [];
       const subCloses: sinon.SinonStub[] = [];
-      subscribeStub.callsFake(async (_t, _p, h): Promise<RecordsSubscribeReply> => {
+      subscribeStub.callsFake(async (_t, p, h): Promise<RecordsSubscribeReply> => {
         subHandlers.push(h);
+        subBeforeResubscribes.push(p.beforeResubscribe);
         const closeStub = sinon.stub().resolves();
         subCloses.push(closeStub);
         return subHandlers.length === 1
           ? { cursor: { messageCid: 'c1', value: 'v1' }, entries: [delta1], status: { code: 200, detail: 'OK' }, subscription: { close: closeStub, id: 'init-sub-1' } }
           : { entries: [delta1, delta2, delta3], status: { code: 200, detail: 'OK' }, subscription: { close: closeStub, id: 'init-sub-2' } };
       });
+      // Drive overlapping live event independently from the simulated query (matching real HTTP/WS concurrency).
+      let overlapSettled = false;
+      let overlappingLivePromise: Promise<void> | undefined;
       queryStub.callsFake(async () => {
-        await subHandlers[0]({ cursor: makeCursor('10'), event: { message: delta2 }, type: 'event' });
+        overlappingLivePromise = Promise.resolve(subHandlers[0]({ cursor: makeCursor('10'), event: { message: delta2 }, type: 'event' }))
+          .then((): void => { overlapSettled = true; });
+        await Promise.resolve();
+        expect(overlapSettled).toBe(false);
         return { entries: [delta2], status: { code: 200, detail: 'OK' } };
       });
 
       const initEvents: PublicAudienceSubscriptionEvent[] = [];
       const initSub = await view.subscribe('delta', { initial: true, pagination: { limit: 1 } }, (event): void => { initEvents.push(event); });
+      await overlappingLivePromise;
+      expect(overlapSettled).toBe(true);
       expect(initEvents.filter((e): boolean => e.type === 'write').map((e): string => (e as { record: { id: string } }).record.id))
         .toEqual([delta1.recordId, delta2.recordId]);
 
+      // Cursor-present reconnect via actual beforeResubscribe(cursor) hook skips redundant query.
+      await subBeforeResubscribes[0](makeCursor('10'));
       const queryCallsBeforeReconnected = queryStub.callCount;
       await subHandlers[0]({ type: 'reconnected' });
       expect(queryStub.callCount).toBe(queryCallsBeforeReconnected);
@@ -948,10 +1180,12 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       await expect(view.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
       await initSub.close();
 
-      // 2. Mid-hydration withdrawal rejects initial subscribe() with RecordsSubscribeDeliveryAuthorizationFailed.
+      // 2. Mid-hydration withdrawal releases waiting live write with SubscriptionHandlerTerminalError (no ACK) and rejects subscribe().
       const viewMidWithdraw = await openStubView();
       const subMidWithdraw = stubSubscribe({ cursor: { messageCid: 'c10', value: 'v10' }, entries: [delta1] });
+      let parkedWritePromise: Promise<void> | undefined;
       queryStub.callsFake(async () => {
+        parkedWritePromise = Promise.resolve(subMidWithdraw.getHandler()({ cursor: makeCursor('98'), event: { message: delta3 }, type: 'event' }));
         await subMidWithdraw.getHandler()({
           cursor: makeCursor('99'), error: { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed, detail: 'withdrawn mid-hydration' }, type: 'error',
         });
@@ -964,6 +1198,7 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
         expect(error).toBeInstanceOf(PublicAudienceAccessLostError);
         expect((error as PublicAudienceAccessLostError).code).toBe(DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed);
       }
+      await expect(parkedWritePromise).rejects.toBeInstanceOf(SubscriptionHandlerTerminalError);
 
       // 3. Pre-cursor reconnect race: live cursor write before 'reconnected' after beforeResubscribe(undefined) still recovers missed delta2.
       const viewRace = await openStubView();

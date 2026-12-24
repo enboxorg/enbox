@@ -7,15 +7,15 @@ import type {
   RecordsDeleteMessage, RecordsFilter, RecordsQueryReplyEntry, RecordsWriteMessage,
 } from '@enbox/dwn-sdk-js';
 
-import type { ManagedRawSubscribeHooks } from './public-audience-initial-subscription.js';
 import type { TypedModule } from './module-types.js';
+import type { InitialSubscriptionHost, TrackedPublicAudienceSubscription } from './public-audience-initial-subscription.js';
 import type { ReaderRecordsCountResponse, ReaderRecordsQueryResponse, ReaderRecordsReadResponse } from './dwn-reader-api.js';
 
 import { DwnErrorCode, Records } from '@enbox/dwn-sdk-js';
 
 import { isNewerRecordsWrite } from './utils.js';
-import { PublicAudienceInitialSubscription } from './public-audience-initial-subscription.js';
 import { createPublicAudienceRecord, ReadOnlyRecord } from './read-only-record.js';
+import { isPublicAudienceAccessDeniedStatus, PublicAudienceInitialSubscription } from './public-audience-initial-subscription.js';
 
 type ExtractPublicAudienceChildren<R> = string extends keyof R ? string : {
   [K in Extract<keyof R, string>]: K extends '$publicAudience'
@@ -88,7 +88,7 @@ type FetchedPage = {
 export class PublicAudienceView<ChildName extends string = string> {
   private readonly _anonymousDwn: AnonymousDwnApi;
   private readonly _definition: ModuleDefinition;
-  private readonly _subscriptions = new Set<PublicAudienceSubscription>();
+  private readonly _subscriptions = new Set<TrackedPublicAudienceSubscription>();
   private readonly _getActiveContext = (): VerifiedPublicAudienceContext => this.requireActiveContext();
   private _context?: VerifiedPublicAudienceContext;
   private _page: ReadOnlyRecord;
@@ -130,7 +130,14 @@ export class PublicAudienceView<ChildName extends string = string> {
 
   /** Re-fetches and verifies the published root page, updating {@link page} when a newer write exists. */
   public async refreshPage(): Promise<ReadOnlyRecord> {
-    await this.reverifyPublishedPage();
+    try {
+      await this.reverifyPublishedPage();
+    } catch (error) {
+      if (error instanceof PublicAudienceAccessLostError && error.code === DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed) {
+        await this.closeWithAccessLost(error.message);
+      }
+      throw error;
+    }
     return this._page;
   }
 
@@ -198,17 +205,19 @@ export class PublicAudienceView<ChildName extends string = string> {
       const options = handlerOrOptions;
       const handler = optionsOrHandler as PublicAudienceSubscriptionHandler;
       this.buildScopedFilter(childName, options.filter);
-      return PublicAudienceInitialSubscription.open({
+      const host: InitialSubscriptionHost<ChildName> = {
         childName,
-        isClosed     : (): boolean => this.isClosed,
-        subscribeRaw : (rawHandler, rawOptions, hooks): Promise<PublicAudienceSubscribeResponse> =>
-          this.subscribeRaw(childName, rawHandler, rawOptions, hooks),
+        closeWithAccessLost : (detail, cursor): Promise<void> => this.closeWithAccessLost(detail, cursor),
+        isClosed            : (): boolean => this.isClosed,
+        subscribeRaw        : (rawHandler, rawOptions, onResubscribe): Promise<PublicAudienceSubscribeResponse> =>
+          this.subscribeRaw(childName, rawHandler, rawOptions, onResubscribe),
         track: (handle): (() => void) => {
           this._subscriptions.add(handle);
           return (): void => { this._subscriptions.delete(handle); };
         },
         view: this,
-      }, options, handler);
+      };
+      return PublicAudienceInitialSubscription.open(host, options, handler);
     }
     return this.subscribeRaw(childName, handlerOrOptions, optionsOrHandler as PublicAudienceSubscribeOptions | undefined);
   }
@@ -217,28 +226,18 @@ export class PublicAudienceView<ChildName extends string = string> {
     childName: ChildName,
     handler: PublicAudienceSubscriptionHandler,
     options?: PublicAudienceSubscribeOptions,
-    managedHooks?: ManagedRawSubscribeHooks,
+    onResubscribe?: (cursor: ProgressToken | undefined) => void,
   ): Promise<PublicAudienceSubscribeResponse> {
     const { ctx, filter } = this.buildScopedFilter(childName, options?.filter);
-    let handle: PublicAudienceSubscription | undefined;
-    const onAccessLost = managedHooks?.onAccessLost ?? this.createRawAccessLostNotifier(handler);
-
-    const beforeResubscribe = async (cursor?: ProgressToken): Promise<void> => {
-      try {
-        await this.reverifyPublishedPage();
-      } catch (error) {
-        if (!this.isClosed) {
-          await onAccessLost(error instanceof Error ? error.message : String(error), cursor);
-        }
-        throw error;
-      }
-      managedHooks?.onResubscribe(cursor);
-    };
+    const isManaged = onResubscribe !== undefined;
+    let handle: TrackedPublicAudienceSubscription | undefined;
+    const getHandle = (): PublicAudienceSubscription | undefined => handle;
+    const notifyRawAccessLost = isManaged ? undefined : this.createRawAccessLostNotifier(handler, getHandle);
 
     const reply = await this._anonymousDwn.recordsSubscribe(
       ctx.tenantDid,
       {
-        beforeResubscribe,
+        beforeResubscribe     : (cursor?: ProgressToken): Promise<void> => this.reverifyBeforeResubscribe(cursor, onResubscribe),
         cursor                : options?.cursor,
         dateSort              : options?.dateSort,
         filter,
@@ -247,14 +246,7 @@ export class PublicAudienceView<ChildName extends string = string> {
       },
       async (message: DwnSubscriptionMessage): Promise<void> => {
         if (message.type === 'error') {
-          if (message.error.code === DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed) {
-            await onAccessLost(message.error.detail, message.cursor);
-            return;
-          }
-          if (message.error.code === 'PublicAudienceVerificationFailed' && handle !== undefined) {
-            await handle.close();
-          }
-          await handler({ type: 'error', cursor: message.cursor, error: message.error });
+          await this.handleRawSubscriptionError(message, handler, getHandle, notifyRawAccessLost);
           return;
         }
         if (this.isClosed) {
@@ -265,7 +257,7 @@ export class PublicAudienceView<ChildName extends string = string> {
     );
 
     if (reply.subscription !== undefined) {
-      handle = this.wrapRemoteSubscription(reply.subscription, managedHooks === undefined);
+      handle = this.wrapRemoteSubscription(reply.subscription, !isManaged, notifyRawAccessLost);
       if (this.isClosed) {
         await handle.close();
         return { cursor: reply.cursor, records: [], status: reply.status };
@@ -275,8 +267,41 @@ export class PublicAudienceView<ChildName extends string = string> {
     return { cursor: reply.cursor, records: this.mapMemberRecords(reply.entries), status: reply.status, subscription: handle };
   }
 
+  private async reverifyBeforeResubscribe(
+    cursor: ProgressToken | undefined,
+    onResubscribe?: (cursor: ProgressToken | undefined) => void,
+  ): Promise<void> {
+    try {
+      await this.reverifyPublishedPage();
+    } catch (error) {
+      if (error instanceof PublicAudienceAccessLostError && error.code === DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed) {
+        await this.closeWithAccessLost(error.message, cursor);
+      }
+      throw error;
+    }
+    onResubscribe?.(cursor);
+  }
+
+  private async handleRawSubscriptionError(
+    message: Extract<DwnSubscriptionMessage, { type: 'error' }>,
+    handler: PublicAudienceSubscriptionHandler,
+    getHandle: () => PublicAudienceSubscription | undefined,
+    notifyRawAccessLost?: (detail: string, cursor?: ProgressToken) => Promise<void>,
+  ): Promise<void> {
+    if (message.error.code === DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed) {
+      await this.closeWithAccessLost(message.error.detail, message.cursor);
+      await notifyRawAccessLost?.(message.error.detail, message.cursor);
+      return;
+    }
+    if (message.error.code === 'PublicAudienceVerificationFailed' || message.error.code === 'SubscriptionRecoveryFailed') {
+      await getHandle()?.close();
+    }
+    await handler({ type: 'error', cursor: message.cursor, error: message.error });
+  }
+
   private createRawAccessLostNotifier(
     handler: PublicAudienceSubscriptionHandler,
+    getHandle: () => PublicAudienceSubscription | undefined,
   ): (detail: string, cursor?: ProgressToken) => Promise<void> {
     let notified = false;
     return async (detail: string, cursor?: ProgressToken): Promise<void> => {
@@ -284,7 +309,7 @@ export class PublicAudienceView<ChildName extends string = string> {
         return;
       }
       notified = true;
-      await this.close();
+      await getHandle()?.close();
       try {
         await handler({
           type  : 'error',
@@ -315,9 +340,13 @@ export class PublicAudienceView<ChildName extends string = string> {
     };
   }
 
-  private wrapRemoteSubscription(remoteSub: { close: () => Promise<void> }, trackInView: boolean): PublicAudienceSubscription {
+  private wrapRemoteSubscription(
+    remoteSub: { close: () => Promise<void> },
+    trackInView: boolean,
+    notifyAccessLost?: (detail: string, cursor?: ProgressToken) => Promise<void>,
+  ): TrackedPublicAudienceSubscription {
     let handleClosed = false;
-    const handle: PublicAudienceSubscription = {
+    const handle: TrackedPublicAudienceSubscription = {
       close: async (): Promise<void> => {
         if (handleClosed) {
           return;
@@ -328,6 +357,7 @@ export class PublicAudienceView<ChildName extends string = string> {
         }
         await remoteSub.close();
       },
+      notifyAccessLost,
     };
     if (trackInView && !this.isClosed) {
       this._subscriptions.add(handle);
@@ -337,13 +367,33 @@ export class PublicAudienceView<ChildName extends string = string> {
 
   /** Zeroes the active audience private key bytes and closes all tracked subscriptions. */
   public async close(): Promise<void> {
+    this.clearContext();
+    const subscriptions = [...this._subscriptions];
+    this._subscriptions.clear();
+    await Promise.allSettled(subscriptions.map((subscription): Promise<void> => subscription.close()));
+  }
+
+  private clearContext(): void {
     if (this._context !== undefined) {
       this._context.audiencePrivateKeyBytes.fill(0);
       this._context = undefined;
     }
+  }
+
+  private async closeWithAccessLost(detail: string, cursor?: ProgressToken): Promise<void> {
+    if (this.isClosed) {
+      return;
+    }
+    this.clearContext();
     const subscriptions = [...this._subscriptions];
     this._subscriptions.clear();
-    await Promise.allSettled(subscriptions.map((subscription): Promise<void> => subscription.close()));
+    await Promise.allSettled(subscriptions.map(async (subscription): Promise<void> => {
+      if (subscription.notifyAccessLost !== undefined) {
+        await subscription.notifyAccessLost(detail, cursor);
+      } else {
+        await subscription.close();
+      }
+    }));
   }
 
   private static async fetchAndVerifyPage(
@@ -356,20 +406,21 @@ export class PublicAudienceView<ChildName extends string = string> {
       moduleDefinition: definition,
       recordId,
     });
-    if (reply.status.code !== 200 || reply.context === undefined || reply.recordsWrite === undefined) {
-      void reply.data?.cancel().catch((): void => {});
-      throw new PublicAudienceAccessLostError(
-        `PublicAudienceView: failed to open published page '${recordId}' from '${from}' (${reply.status.code}: ${reply.status.detail}).`,
-        DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
-      );
+    if (reply.status.code === 200 && reply.context !== undefined && reply.recordsWrite !== undefined) {
+      return {
+        context      : reply.context,
+        data         : reply.data,
+        initialWrite : reply.initialWrite,
+        recordsWrite : reply.recordsWrite,
+      };
     }
 
-    return {
-      context      : reply.context,
-      data         : reply.data,
-      initialWrite : reply.initialWrite,
-      recordsWrite : reply.recordsWrite,
-    };
+    void reply.data?.cancel().catch((): void => {});
+    const detail = `PublicAudienceView: failed to open published page '${recordId}' from '${from}' (${reply.status.code}: ${reply.status.detail}).`;
+    if (reply.status.code === 200 || isPublicAudienceAccessDeniedStatus(reply.status.code)) {
+      throw new PublicAudienceAccessLostError(detail, DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed);
+    }
+    throw new Error(detail);
   }
 
   private static createPageRecord(anonymousDwn: AnonymousDwnApi, remoteOrigin: string, fetched: FetchedPage): ReadOnlyRecord {
