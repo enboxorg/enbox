@@ -3,7 +3,7 @@
 import type { AnonymousDwnApi, DwnPaginationCursor, DwnResponseStatus, VerifiedPublicAudienceContext } from '@enbox/agent';
 import type {
   DateSort, GenericMessage, ModuleDefinition, ModuleRuleSet, Pagination, ProgressToken,
-  RecordsDeleteMessage, RecordsFilter, RecordsReadReply, RecordsWriteMessage,
+  RecordsDeleteMessage, RecordsFilter, RecordsQueryReplyEntry, RecordsReadReply, RecordsWriteMessage,
 } from '@enbox/dwn-sdk-js';
 import type { DwnSubscriptionMessage, ResubscribeFactory } from '@enbox/dwn-clients';
 
@@ -91,7 +91,6 @@ export class PublicAudienceView<ChildName extends string = string> {
   private readonly _subscriptions = new Set<PublicAudienceSubscription>();
   private _context?: VerifiedPublicAudienceContext;
   private _page: ReadOnlyRecord;
-  private _closed = false;
   private _reverifyPromise?: Promise<void>;
 
   private constructor(
@@ -106,6 +105,10 @@ export class PublicAudienceView<ChildName extends string = string> {
     this._page = page;
   }
 
+  private get isClosed(): boolean {
+    return this._context === undefined;
+  }
+
   /** Opens and authenticates a published `$publicAudience` root page against the known module definition. */
   public static async open<M extends PublicAudienceModuleInput>(
     anonymousDwn: AnonymousDwnApi,
@@ -115,9 +118,7 @@ export class PublicAudienceView<ChildName extends string = string> {
       ? (request.module as TypedModule).definition
       : request.module as ModuleDefinition;
     const fetched = await PublicAudienceView.fetchAndVerifyPage(anonymousDwn, request.from, definition, request.recordId);
-    const page = new ReadOnlyRecord({
-      anonymousDwn, data: fetched.data, initialWrite: fetched.initialWrite, rawMessage: fetched.recordsWrite, remoteOrigin: request.from,
-    });
+    const page = PublicAudienceView.createPageRecord(anonymousDwn, request.from, fetched);
     return new PublicAudienceView(anonymousDwn, definition, fetched.context, page);
   }
 
@@ -138,9 +139,7 @@ export class PublicAudienceView<ChildName extends string = string> {
     const reply = await this._anonymousDwn.recordsQuery(ctx.tenantDid, {
       dateSort: options?.dateSort, filter, pagination: options?.pagination, publicAudienceContext: ctx,
     });
-    const records = (reply.entries ?? []).map((entry): ReadOnlyRecord =>
-      this.createMemberRecord(entry, modulePath, entry.encodedData, undefined, entry.initialWrite));
-    return { cursor: reply.cursor, records, status: reply.status };
+    return { cursor: reply.cursor, records: this.mapMemberRecords(reply.entries, modulePath), status: reply.status };
   }
 
   /** Reads a specific listed direct child under this published page. */
@@ -201,7 +200,7 @@ export class PublicAudienceView<ChildName extends string = string> {
       return PublicAudienceInitialSubscription.open({
         closeView             : (): Promise<void> => this.close(),
         createAccessLostError : (detail, code): Error => new PublicAudienceAccessLostError(detail, code),
-        isViewClosed          : (): boolean => this._closed || this._context === undefined,
+        isViewClosed          : (): boolean => this.isClosed,
         query                 : (queryOptions): Promise<ReaderRecordsQueryResponse> => this.query(childName, queryOptions),
         refreshPage           : (): Promise<ReadOnlyRecord> => this.refreshPage(),
         registerHandle        : (handle): void => { this._subscriptions.add(handle); },
@@ -240,7 +239,7 @@ export class PublicAudienceView<ChildName extends string = string> {
       try {
         await this.reverifyPublishedPage();
       } catch (error) {
-        if (!this._closed) {
+        if (!this.isClosed) {
           await notifyAccessLost(error instanceof Error ? error.message : String(error), cursor);
         }
         throw error;
@@ -276,39 +275,41 @@ export class PublicAudienceView<ChildName extends string = string> {
           await handler({ type: 'error', cursor: message.cursor, error: message.error });
           return;
         }
-        if (this._closed) {
+        if (this.isClosed) {
           return;
         }
-        if (message.type === 'event') {
-          await handler(Records.isRecordsWrite(message.event.message)
-            ? {
-              type   : 'write',
-              cursor : message.cursor,
-              record : this.createMemberRecord(message.event.message, modulePath, message.encodedData, undefined, message.event.initialWrite),
-            }
-            : {
-              type         : 'delete',
-              cursor       : message.cursor,
-              initialWrite : message.event.initialWrite,
-              recordId     : (message.event.message as RecordsDeleteMessage).descriptor.recordId,
-            });
-          return;
-        }
-        await handler(message);
+        await handler(message.type === 'event' ? this.translateSubscriptionEvent(message, modulePath) : message);
       },
     );
 
     if (reply.subscription !== undefined) {
       handle = this.trackRemoteSubscription(reply.subscription);
-      if (this._closed) {
+      if (this.isClosed) {
         await handle.close();
         return { cursor: reply.cursor, records: [], status: reply.status };
       }
     }
 
-    const records = (reply.entries ?? []).map((entry): ReadOnlyRecord =>
-      this.createMemberRecord(entry, modulePath, entry.encodedData, undefined, entry.initialWrite));
-    return { cursor: reply.cursor, records, status: reply.status, subscription: handle };
+    return { cursor: reply.cursor, records: this.mapMemberRecords(reply.entries, modulePath), status: reply.status, subscription: handle };
+  }
+
+  private translateSubscriptionEvent(
+    message: Extract<DwnSubscriptionMessage, { type: 'event' }>,
+    modulePath: string,
+  ): PublicAudienceSubscriptionEvent {
+    if (Records.isRecordsWrite(message.event.message)) {
+      return {
+        type   : 'write',
+        cursor : message.cursor,
+        record : this.createMemberRecord(message.event.message, modulePath, message.encodedData, undefined, message.event.initialWrite),
+      };
+    }
+    return {
+      type         : 'delete',
+      cursor       : message.cursor,
+      initialWrite : message.event.initialWrite,
+      recordId     : (message.event.message as RecordsDeleteMessage).descriptor.recordId,
+    };
   }
 
   private trackRemoteSubscription(remoteSub: { close: () => Promise<void> }): PublicAudienceSubscription {
@@ -323,7 +324,7 @@ export class PublicAudienceView<ChildName extends string = string> {
         await remoteSub.close();
       },
     };
-    if (!this._closed) {
+    if (!this.isClosed) {
       this._subscriptions.add(handle);
     }
     return handle;
@@ -331,7 +332,6 @@ export class PublicAudienceView<ChildName extends string = string> {
 
   /** Zeroes the active audience private key bytes and closes all tracked subscriptions. */
   public async close(): Promise<void> {
-    this._closed = true;
     if (this._context !== undefined) {
       this._context.audiencePrivateKeyBytes.fill(0);
       this._context = undefined;
@@ -383,11 +383,26 @@ export class PublicAudienceView<ChildName extends string = string> {
     }
   }
 
+  private static createPageRecord(anonymousDwn: AnonymousDwnApi, remoteOrigin: string, fetched: FetchedPage): ReadOnlyRecord {
+    return new ReadOnlyRecord({
+      anonymousDwn,
+      data         : fetched.data,
+      initialWrite : fetched.initialWrite,
+      rawMessage   : fetched.recordsWrite,
+      remoteOrigin,
+    });
+  }
+
   private requireActiveContext(): VerifiedPublicAudienceContext {
-    if (this._closed || this._context === undefined) {
+    if (this._context === undefined) {
       throw new PublicAudienceAccessLostError('PublicAudienceView: view has been closed or lost access.');
     }
     return this._context;
+  }
+
+  private mapMemberRecords(entries: RecordsQueryReplyEntry[] | undefined, modulePath: string): ReadOnlyRecord[] {
+    return (entries ?? []).map((entry): ReadOnlyRecord =>
+      this.createMemberRecord(entry, modulePath, entry.encodedData, undefined, entry.initialWrite));
   }
 
   private buildScopedFilter(
@@ -431,7 +446,7 @@ export class PublicAudienceView<ChildName extends string = string> {
   }
 
   private assertStillActive(expected: VerifiedPublicAudienceContext, stream?: ReadableStream): void {
-    if (this._closed || this._context !== expected) {
+    if (this._context !== expected) {
       void stream?.cancel().catch((): void => {});
       throw new PublicAudienceAccessLostError('PublicAudienceView: view has been closed or lost access.');
     }
@@ -477,13 +492,7 @@ export class PublicAudienceView<ChildName extends string = string> {
 
       if (isNewer) {
         this._context = { ...current, recordsWrite: fetched.recordsWrite };
-        this._page = new ReadOnlyRecord({
-          anonymousDwn : this._anonymousDwn,
-          data         : fetched.data,
-          initialWrite : fetched.initialWrite,
-          rawMessage   : fetched.recordsWrite,
-          remoteOrigin : current.tenantDid,
-        });
+        this._page = PublicAudienceView.createPageRecord(this._anonymousDwn, current.tenantDid, fetched);
       } else {
         void fetched.data?.cancel().catch((): void => {});
       }

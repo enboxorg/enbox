@@ -44,6 +44,16 @@ type AnonymousPublicAudienceOptions = {
   publicAudienceContext?: VerifiedPublicAudienceContext;
 };
 
+type AnonymousSendOptions = {
+  publicAudienceContext?: VerifiedPublicAudienceContext;
+  resubscribeFactory?: ResubscribeFactory;
+  subscriptionHandler?: DwnSubscriptionHandler;
+};
+
+function publicAudienceFlag(ctx?: VerifiedPublicAudienceContext): true | undefined {
+  return ctx === undefined ? undefined : true;
+}
+
 /**
  * Parameters for an anonymous records query.
  * Mirrors the DWN SDK's `RecordsQueryOptions` without `signer` or delegation fields.
@@ -139,10 +149,10 @@ export class AnonymousDwnApi {
       dateSort         : params.dateSort,
       pagination       : params.pagination,
       messageTimestamp : params.messageTimestamp,
-      publicAudience   : params.publicAudienceContext === undefined ? undefined : true,
+      publicAudience   : publicAudienceFlag(params.publicAudienceContext),
     });
 
-    return await this.sendRequest<RecordsQueryReply>(target, recordsQuery.message, undefined, undefined, {
+    return await this.sendRequest<RecordsQueryReply>(target, recordsQuery.message, {
       publicAudienceContext: params.publicAudienceContext,
     });
   }
@@ -157,10 +167,10 @@ export class AnonymousDwnApi {
     const recordsRead = await RecordsRead.create({
       filter           : params.filter,
       messageTimestamp : params.messageTimestamp,
-      publicAudience   : params.publicAudienceContext === undefined ? undefined : true,
+      publicAudience   : publicAudienceFlag(params.publicAudienceContext),
     });
 
-    return await this.sendRequest<RecordsReadReply>(target, recordsRead.message, undefined, undefined, {
+    return await this.sendRequest<RecordsReadReply>(target, recordsRead.message, {
       publicAudienceContext: params.publicAudienceContext,
     });
   }
@@ -181,19 +191,14 @@ export class AnonymousDwnApi {
       pagination       : params.pagination,
       cursor           : params.cursor,
       messageTimestamp : params.messageTimestamp,
-      publicAudience   : params.publicAudienceContext === undefined ? undefined : true,
+      publicAudience   : publicAudienceFlag(params.publicAudienceContext),
     });
 
-    return await this.sendRequest<RecordsSubscribeReply>(
-      target,
-      recordsSubscribe.message,
-      undefined,
-      handler as DwnSubscriptionHandler,
-      {
-        publicAudienceContext : params.publicAudienceContext,
-        resubscribeFactory    : params.resubscribeFactory,
-      },
-    );
+    return await this.sendRequest<RecordsSubscribeReply>(target, recordsSubscribe.message, {
+      publicAudienceContext : params.publicAudienceContext,
+      resubscribeFactory    : params.resubscribeFactory,
+      subscriptionHandler   : handler as DwnSubscriptionHandler,
+    });
   }
 
   /**
@@ -205,10 +210,10 @@ export class AnonymousDwnApi {
     const recordsCount = await RecordsCount.create({
       filter           : params.filter,
       messageTimestamp : params.messageTimestamp,
-      publicAudience   : params.publicAudienceContext === undefined ? undefined : true,
+      publicAudience   : publicAudienceFlag(params.publicAudienceContext),
     });
 
-    return await this.sendRequest<RecordsCountReply>(target, recordsCount.message as RecordsCountMessage, undefined, undefined, {
+    return await this.sendRequest<RecordsCountReply>(target, recordsCount.message as RecordsCountMessage, {
       publicAudienceContext: params.publicAudienceContext,
     });
   }
@@ -241,12 +246,7 @@ export class AnonymousDwnApi {
   private async sendRequest<TReply>(
     target: string,
     message: GenericMessage,
-    data?: Blob,
-    subscriptionHandler?: DwnSubscriptionHandler,
-    options?: {
-      publicAudienceContext?: VerifiedPublicAudienceContext;
-      resubscribeFactory?: ResubscribeFactory;
-    },
+    options?: AnonymousSendOptions,
   ): Promise<TReply> {
     const publicAudienceContext = options?.publicAudienceContext;
     if (publicAudienceContext !== undefined) {
@@ -258,7 +258,7 @@ export class AnonymousDwnApi {
 
     for (const endpointUrl of dwnEndpointUrls) {
       try {
-        return await this.sendRequestToEndpoint<TReply>(endpointUrl, target, message, data, subscriptionHandler, options);
+        return await this.sendRequestToEndpoint<TReply>(endpointUrl, target, message, options);
       } catch (error: unknown) {
         errorMessages.push({
           url     : endpointUrl,
@@ -274,14 +274,10 @@ export class AnonymousDwnApi {
     endpointUrl: string,
     target: string,
     message: GenericMessage,
-    data?: Blob,
-    subscriptionHandler?: DwnSubscriptionHandler,
-    options?: {
-      publicAudienceContext?: VerifiedPublicAudienceContext;
-      resubscribeFactory?: ResubscribeFactory;
-    },
+    options?: AnonymousSendOptions,
   ): Promise<TReply> {
     const publicAudienceContext = options?.publicAudienceContext;
+    const subscriptionHandler = options?.subscriptionHandler;
     const dwnUrl = subscriptionHandler === undefined
       ? endpointUrl
       : await resolveDwnSubscriptionUrl(endpointUrl, this._rpcClient);
@@ -308,7 +304,6 @@ export class AnonymousDwnApi {
       dwnUrl,
       targetDid: target,
       message,
-      data,
       subscription,
     } as DwnRpcRequest);
 

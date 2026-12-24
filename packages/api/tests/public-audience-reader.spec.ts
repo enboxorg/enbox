@@ -4,7 +4,7 @@ import type { BearerDid, DidResolver } from '@enbox/dids';
 import type { MessageSigner, ModuleDefinition, ProgressToken, RecordsReadReply, RecordsSubscribeReply, RecordsWriteMessage } from '@enbox/dwn-sdk-js';
 
 import sinon from 'sinon';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 
 import { PlatformAgentTestHarness } from '@enbox/agent/test';
 import { rmSync } from 'node:fs';
@@ -850,512 +850,430 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
     }
   });
 
-  it('covers PublicAudienceView lifecycle: reconnect re-verification, delete/error events, stream cancellation, and close fencing', async () => {
-    const NotebookModule = buildNotebookModule(`https://example.com/unit-view/${crypto.randomUUID()}`);
-    const def = NotebookModule.definition;
-    await harness.agent.dwn.processRequest({
-      author: aliceDid.uri, target: aliceDid.uri, messageType: DwnInterface.ModulesConfigure, messageParams: { definition: def },
-    });
-    const { message: nb } = await harness.agent.dwn.processRequest({
-      author        : aliceDid.uri, target        : aliceDid.uri, messageType   : DwnInterface.RecordsWrite,
-      messageParams : { data: textEncoder.encode('{}'), dataFormat: 'application/json', module: def.module, modulePath: 'notebook', schema: def.types.notebook.schema },
-    });
-    const { message: page1 } = await harness.agent.dwn.processRequest({
-      author        : aliceDid.uri, target        : aliceDid.uri, messageType   : DwnInterface.RecordsWrite,
-      messageParams : { data: textEncoder.encode('{"title":"v1"}'), dataFormat: 'application/json', module: def.module, modulePath: 'notebook/page', parentContextId: nb!.contextId, published: true, schema: def.types.page.schema },
-    });
-    await Time.minimalSleep();
-    const { message: page2 } = await harness.agent.dwn.processRequest({
-      author        : aliceDid.uri, target        : aliceDid.uri, messageType   : DwnInterface.RecordsWrite,
-      messageParams : {
-        data            : textEncoder.encode('{"title":"v2"}'), dataFormat      : 'application/json',
-        dateCreated     : page1!.descriptor.dateCreated,
-        module          : def.module, modulePath      : 'notebook/page', parentContextId : nb!.contextId,
-        published       : true, recordId        : page1!.recordId, schema          : def.types.page.schema,
-      },
-    });
-    const { message: delta1 } = await harness.agent.dwn.processRequest({
-      author        : aliceDid.uri, target        : aliceDid.uri, messageType   : DwnInterface.RecordsWrite,
-      messageParams : { data: textEncoder.encode('d1'), dataFormat: 'application/octet-stream', module: def.module, modulePath: 'notebook/page/delta', parentContextId: page1!.contextId, schema: def.types.delta.schema },
-    });
-    const delDelta1 = await RecordsDelete.create({ recordId: delta1!.recordId, signer: await signerForDid(aliceDid) });
+  describe('PublicAudienceView unit lifecycle and { initial: true } recovery', () => {
+    let NotebookModule: ReturnType<typeof buildNotebookModule>;
+    let nb: RecordsWriteMessage;
+    let page1: RecordsWriteMessage;
+    let page2: RecordsWriteMessage;
+    let pageOther: RecordsWriteMessage;
+    let delta1: RecordsWriteMessage;
+    let delta2: RecordsWriteMessage;
+    let delta3: RecordsWriteMessage;
+    let delDelta1: RecordsDelete;
 
-    // Non-$publicAudience root path is rejected (cancelling unread stream).
-    let cancelledOnReject = false;
-    const cancelStream = (): ReadableStream<Uint8Array> => new ReadableStream({
-      cancel(): void { cancelledOnReject = true; },
-    });
-    const fakeAnon = {
-      didResolver      : harness.agent.did,
-      recordsRead      : sinon.stub(),
-      recordsQuery     : sinon.stub(),
-      recordsCount     : sinon.stub(),
-      recordsSubscribe : sinon.stub(),
-    } as unknown as AnonymousDwnApi;
+    let fakeAnon: AnonymousDwnApi;
+    let readStub: sinon.SinonStub;
+    let queryStub: sinon.SinonStub;
+    let subscribeStub: sinon.SinonStub;
 
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
-      entry  : { data: cancelStream(), recordsWrite: nb! },
-      status : { code: 200, detail: 'OK' },
-    } as RecordsReadReply);
-    await expect(PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: nb!.recordId }))
-      .rejects.toThrow('does not declare $publishable and $publicAudience');
-    expect(cancelledOnReject).toBe(true);
+    type StubSubscription = {
+      close: sinon.SinonStub;
+      getFactory: () => (cursor?: ProgressToken) => Promise<any>;
+      getHandler: () => (message: DwnSubscriptionMessage) => Promise<void>;
+    };
 
-    // Open view with page1, then exercise subscribe, delete/eose/lifecycle/error events, and reconnect re-verification.
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
-      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: page1! },
-      status : { code: 200, detail: 'OK' },
-    } as RecordsReadReply);
-    const view = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
-
-    let capturedHandler: ((m: DwnSubscriptionMessage) => Promise<void>) | undefined;
-    let capturedFactory: ((c?: ProgressToken) => Promise<any>) | undefined;
-    const closeSubStub = sinon.stub().resolves();
-    (fakeAnon.recordsSubscribe as sinon.SinonStub).callsFake(async (_target, params, handler): Promise<RecordsSubscribeReply> => {
-      capturedHandler = handler;
-      capturedFactory = params.resubscribeFactory;
-      return { entries: [], status: { code: 200, detail: 'OK' }, subscription: { close: closeSubStub, id: 'sub-1' } };
-    });
-
-    const events: PublicAudienceSubscriptionEvent[] = [];
-    const subRes = await view.subscribe('delta', (e): void => { events.push(e); });
-    expect(subRes.subscription).toBeDefined();
-
-    await capturedHandler!({ cursor: makeCursor('1'), type: 'eose' });
-    await capturedHandler!({ type: 'disconnected' });
-    await capturedHandler!({ attempt: 1, type: 'reconnecting' });
-    await capturedHandler!({ cursor: makeCursor('2'), event: { initialWrite: delta1!, message: delDelta1.message }, type: 'event' });
-    await capturedHandler!({ type: 'reconnected' });
-    await capturedHandler!({ cursor: makeCursor('3'), error: { code: 'TransientError', detail: 'boom' }, type: 'error' });
-    expect(events.map((e): string => e.type)).toEqual(['eose', 'disconnected', 'reconnecting', 'delete', 'reconnected', 'error']);
-
-    // Reconnect re-verification with same page (not newer) cancels unused stream; with newer page2 refreshes view.page!
-    let staleCancelled = false;
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
-      entry  : { data: new ReadableStream({ cancel(): void { staleCancelled = true; } }), recordsWrite: page1! },
+    const pageReadReply = (recordsWrite: RecordsWriteMessage, initialWrite?: RecordsWriteMessage): RecordsReadReply => ({
+      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), initialWrite, recordsWrite },
       status : { code: 200, detail: 'OK' },
     });
-    const [r1, r2] = await Promise.all([capturedFactory!(makeCursor('2')), capturedFactory!(makeCursor('2'))]);
-    expect((r1.descriptor as any).publicAudience).toBe(true);
-    expect((r2.descriptor as any).publicAudience).toBe(true);
-    expect(staleCancelled).toBe(true);
 
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
-      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), initialWrite: page1!, recordsWrite: page2! },
-      status : { code: 200, detail: 'OK' },
-    });
-    await capturedFactory!(makeCursor('3'));
-    expect(view.page.timestamp).toBe(page2!.descriptor.messageTimestamp);
+    const openStubView = async (): Promise<PublicAudienceView<'delta' | 'attachment'>> => {
+      readStub.resolves(pageReadReply(page1));
+      return PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1.recordId });
+    };
 
-    // Reconnect re-verification when page withdrawn -> closes view, emits access-lost error once, and throws!
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({ status: { code: 404, detail: 'Not Found' } });
-    await expect(capturedFactory!(makeCursor('4'))).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
-    expect(closeSubStub.calledOnce).toBe(true);
-    expect(events.at(-1)).toMatchObject({ type: 'error', error: { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed } });
-    // Post-close events are ignored & duplicate access-lost is suppressed.
-    await capturedHandler!({ type: 'reconnected' });
-    await capturedHandler!({ cursor: makeCursor('5'), error: { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed, detail: 'dup' }, type: 'error' });
-    expect(events.filter((e): boolean => e.type === 'error' && e.error.code === DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed)).toHaveLength(1);
-
-    // Unread member record stream is cancelled cleanly if view is closed before consumption.
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
-      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: page1! },
-      status : { code: 200, detail: 'OK' },
-    });
-    const view2 = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
-    let memberStreamCancelled = false;
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
-      entry  : { data: new ReadableStream({ cancel(): void { memberStreamCancelled = true; } }), recordsWrite: delta1! },
-      status : { code: 200, detail: 'OK' },
-    });
-    const unreadMember = await view2.read('delta', delta1!.recordId);
-    await view2.close();
-    await expect(unreadMember.record!.data.bytes()).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
-    expect(memberStreamCancelled).toBe(true);
-
-    // Reconnect with rotated/mismatched keyId rejects and closes view.
-    const { message: pageOther } = await harness.agent.dwn.processRequest({
-      author        : aliceDid.uri, target        : aliceDid.uri, messageType   : DwnInterface.RecordsWrite,
-      messageParams : { data: textEncoder.encode('{"title":"Other"}'), dataFormat: 'application/json', module: def.module, modulePath: 'notebook/page', parentContextId: nb!.contextId, published: true, schema: def.types.page.schema },
-    });
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
-      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: page1! },
-      status : { code: 200, detail: 'OK' },
-    });
-    const view3 = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
-    const closeSub3 = sinon.stub().resolves();
-    let factory3: ((c?: ProgressToken) => Promise<any>) | undefined;
-    (fakeAnon.recordsSubscribe as sinon.SinonStub).callsFake(async (_t, params, _h): Promise<RecordsSubscribeReply> => {
-      factory3 = params.resubscribeFactory;
-      // Close view3 mid-subscribe on next call? No, test normal subscription first.
-      return { entries: [], status: { code: 200, detail: 'OK' }, subscription: { close: closeSub3, id: 'sub-3' } };
-    });
-    await view3.subscribe('delta', (): void => {});
-    // Return a different page recordId so root verification rejects on reconnect and closes view3.
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
-      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: pageOther! },
-      status : { code: 200, detail: 'OK' },
-    });
-    await expect(factory3!()).rejects.toThrow();
-    expect(closeSub3.calledOnce).toBe(true);
-
-    // View closed while recordsSubscribe is in-flight closes the returned remote subscription immediately.
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
-      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: page1! },
-      status : { code: 200, detail: 'OK' },
-    });
-    const view4 = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
-    const closeMidFlight = sinon.stub().resolves();
-    (fakeAnon.recordsSubscribe as sinon.SinonStub).callsFake(async (): Promise<RecordsSubscribeReply> => {
-      await view4.close();
-      return { entries: [], status: { code: 200, detail: 'OK' }, subscription: { close: closeMidFlight, id: 'sub-4' } };
-    });
-    const midRes = await view4.subscribe('delta', (): void => {});
-    expect(midRes.subscription).toBeUndefined();
-    expect(closeMidFlight.calledOnce).toBe(true);
-
-    // view.close() racing with reverifyPublishedPage (returning newer page2) cancels fetched.data,
-    // does not resurrect _context, emits no spurious error event, and keeps the view closed.
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
-      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: page1! },
-      status : { code: 200, detail: 'OK' },
-    });
-    const view5 = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
-    const raceEvents: PublicAudienceSubscriptionEvent[] = [];
-    let raceFactory: ((c?: ProgressToken) => Promise<any>) | undefined;
-    (fakeAnon.recordsSubscribe as sinon.SinonStub).callsFake(async (_t, params): Promise<RecordsSubscribeReply> => {
-      raceFactory = params.resubscribeFactory;
-      return { entries: [], status: { code: 200, detail: 'OK' }, subscription: { close: async (): Promise<void> => {}, id: 'sub-5' } };
-    });
-    await view5.subscribe('delta', (event): void => { raceEvents.push(event); });
-
-    let resolveReverifyRead!: (value: RecordsReadReply) => void;
-    let reverifyStreamCancelled = false;
-    (fakeAnon.recordsRead as sinon.SinonStub).returns(new Promise<RecordsReadReply>((resolve) => {
-      resolveReverifyRead = resolve;
-    }));
-    const reverifyAttempt = raceFactory!(makeCursor('8'));
-    await view5.close();
-    resolveReverifyRead({
-      entry: {
-        data         : new ReadableStream({ cancel(): void { reverifyStreamCancelled = true; } }),
-        initialWrite : page1!,
-        recordsWrite : page2!,
-      },
-      status: { code: 200, detail: 'OK' },
-    });
-    await expect(reverifyAttempt).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
-    expect(reverifyStreamCancelled).toBe(true);
-    expect(raceEvents).toHaveLength(0);
-    await expect(view5.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
-
-    // view.close() racing with view.read() cancels reply.entry.data and rejects with PublicAudienceAccessLostError.
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
-      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: page1! },
-      status : { code: 200, detail: 'OK' },
-    });
-    const view6 = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
-    let resolveInFlightRead!: (value: RecordsReadReply) => void;
-    let inFlightReadStreamCancelled = false;
-    (fakeAnon.recordsRead as sinon.SinonStub).returns(new Promise<RecordsReadReply>((resolve) => {
-      resolveInFlightRead = resolve;
-    }));
-    const readAttempt = view6.read('delta', delta1!.recordId);
-    await view6.close();
-    resolveInFlightRead({
-      entry: {
-        data         : new ReadableStream({ cancel(): void { inFlightReadStreamCancelled = true; } }),
-        recordsWrite : delta1!,
-      },
-      status: { code: 200, detail: 'OK' },
-    });
-    await expect(readAttempt).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
-    expect(inFlightReadStreamCancelled).toBe(true);
-
-    // { initial: true } unit coverage: overlap buffering + dedup, cursor-present reconnect (skips query),
-    // terminal 410 progress gap automatic fresh resubscribe + re-hydration, and withdrawal/error stops without retry!
-    const { message: delta2 } = await harness.agent.dwn.processRequest({
-      author        : aliceDid.uri, target        : aliceDid.uri, messageType   : DwnInterface.RecordsWrite,
-      messageParams : { data: textEncoder.encode('d2'), dataFormat: 'application/octet-stream', module: def.module, modulePath: 'notebook/page/delta', parentContextId: page1!.contextId, schema: def.types.delta.schema },
-    });
-    const { message: delta3 } = await harness.agent.dwn.processRequest({
-      author        : aliceDid.uri, target        : aliceDid.uri, messageType   : DwnInterface.RecordsWrite,
-      messageParams : { data: textEncoder.encode('d3'), dataFormat: 'application/octet-stream', module: def.module, modulePath: 'notebook/page/delta', parentContextId: page1!.contextId, schema: def.types.delta.schema },
-    });
-
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
-      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: page1! },
-      status : { code: 200, detail: 'OK' },
-    });
-    const view7 = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
-    const subHandlers: ((m: DwnSubscriptionMessage) => Promise<void>)[] = [];
-    const subCloses: sinon.SinonStub[] = [];
-    (fakeAnon.recordsSubscribe as sinon.SinonStub).callsFake(async (_t, _p, h): Promise<RecordsSubscribeReply> => {
-      subHandlers.push(h);
-      const closeStub = sinon.stub().resolves();
-      subCloses.push(closeStub);
-      if (subHandlers.length === 1) {
+    const stubSubscribe = (overrides?: Partial<RecordsSubscribeReply>): StubSubscription => {
+      const close = sinon.stub().resolves();
+      let capturedHandler: ((message: DwnSubscriptionMessage) => Promise<void>) | undefined;
+      let capturedFactory: ((cursor?: ProgressToken) => Promise<any>) | undefined;
+      subscribeStub.callsFake(async (_target, params, handler): Promise<RecordsSubscribeReply> => {
+        capturedHandler = handler;
+        capturedFactory = params.resubscribeFactory;
         return {
-          cursor       : { messageCid: 'c1', value: 'v1' },
-          entries      : [delta1!],
+          entries      : [],
           status       : { code: 200, detail: 'OK' },
-          subscription : { close: closeStub, id: 'init-sub-1' },
+          subscription : { close, id: `sub-${crypto.randomUUID()}` },
+          ...overrides,
         };
-      }
+      });
       return {
-        entries      : [delta1!, delta2!, delta3!],
-        status       : { code: 200, detail: 'OK' },
-        subscription : { close: closeStub, id: 'init-sub-2' },
+        close,
+        getFactory : (): (cursor?: ProgressToken) => Promise<any> => capturedFactory!,
+        getHandler : (): (message: DwnSubscriptionMessage) => Promise<void> => capturedHandler!,
       };
-    });
-    // While draining cursor page 2, inject a buffered live overlap write (delta2) to verify buffering + deduplication!
-    (fakeAnon.recordsQuery as sinon.SinonStub).callsFake(async () => {
-      await subHandlers[0]({ cursor: makeCursor('10'), event: { message: delta2! }, type: 'event' });
-      return { entries: [delta2!], status: { code: 200, detail: 'OK' } };
-    });
+    };
 
-    const initEvents: PublicAudienceSubscriptionEvent[] = [];
-    const initSub = await view7.subscribe('delta', { initial: true, pagination: { limit: 1 } }, (event): void => {
-      initEvents.push(event);
-    });
-    expect(initEvents.filter((e): boolean => e.type === 'write').map((e) => (e as { record: { id: string } }).record.id))
-      .toEqual([delta1!.recordId, delta2!.recordId]);
-
-    // Since a live cursor event arrived during hydration, hasProgressToken is true -> 'reconnected' skips redundant query!
-    const queryCallsBeforeReconnected = (fakeAnon.recordsQuery as sinon.SinonStub).callCount;
-    await subHandlers[0]({ type: 'reconnected' });
-    expect((fakeAnon.recordsQuery as sinon.SinonStub).callCount).toBe(queryCallsBeforeReconnected);
-    expect(initEvents.at(-1)?.type).toBe('reconnected');
-
-    // Delete event clears seenWrites; subsequent terminal 410 progress gap opens fresh sub 2, delivers delta3 (deduping delta2), emits reconnected!
-    await subHandlers[0]({ cursor: makeCursor('11'), event: { initialWrite: delta1!, message: delDelta1.message }, type: 'event' });
-    await subHandlers[0]({
-      cursor : makeCursor('11'),
-      error  : { code: 'SubscriptionRecoveryFailed', detail: 'resubscription failed: 410 Progress token gap' },
-      type   : 'error',
-    });
-    await pollUntil(() => {
-      expect(subHandlers).toHaveLength(2);
-      expect(subCloses[0].calledOnce).toBe(true);
-      expect(initEvents.some((e): boolean => e.type === 'write' && e.record.id === delta3!.recordId)).toBe(true);
-      expect(initEvents.at(-1)?.type).toBe('reconnected');
-    });
-
-    // Withdrawal on active { initial: true } subscription closes view, surfaces error once, and does NOT retry!
-    await subHandlers[1]({
-      cursor : makeCursor('12'),
-      error  : { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed, detail: 'withdrawn' },
-      type   : 'error',
-    });
-    await pollUntil(() => {
-      expect(initEvents.at(-1)).toMatchObject({
-        type  : 'error',
-        error : { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed },
+    beforeAll(async () => {
+      NotebookModule = buildNotebookModule(`https://example.com/unit-view/${crypto.randomUUID()}`);
+      const def = NotebookModule.definition;
+      await harness.agent.dwn.processRequest({
+        author: aliceDid.uri, target: aliceDid.uri, messageType: DwnInterface.ModulesConfigure, messageParams: { definition: def },
       });
+      nb = (await harness.agent.dwn.processRequest({
+        author        : aliceDid.uri, target        : aliceDid.uri, messageType   : DwnInterface.RecordsWrite,
+        messageParams : { data: textEncoder.encode('{}'), dataFormat: 'application/json', module: def.module, modulePath: 'notebook', schema: def.types.notebook.schema },
+      })).message!;
+      page1 = (await harness.agent.dwn.processRequest({
+        author        : aliceDid.uri, target        : aliceDid.uri, messageType   : DwnInterface.RecordsWrite,
+        messageParams : { data: textEncoder.encode('{"title":"v1"}'), dataFormat: 'application/json', module: def.module, modulePath: 'notebook/page', parentContextId: nb.contextId, published: true, schema: def.types.page.schema },
+      })).message!;
+      await Time.minimalSleep();
+      page2 = (await harness.agent.dwn.processRequest({
+        author        : aliceDid.uri, target        : aliceDid.uri, messageType   : DwnInterface.RecordsWrite,
+        messageParams : {
+          data            : textEncoder.encode('{"title":"v2"}'), dataFormat      : 'application/json',
+          dateCreated     : page1.descriptor.dateCreated,
+          module          : def.module, modulePath      : 'notebook/page', parentContextId : nb.contextId,
+          published       : true, recordId        : page1.recordId, schema          : def.types.page.schema,
+        },
+      })).message!;
+      pageOther = (await harness.agent.dwn.processRequest({
+        author        : aliceDid.uri, target        : aliceDid.uri, messageType   : DwnInterface.RecordsWrite,
+        messageParams : { data: textEncoder.encode('{"title":"Other"}'), dataFormat: 'application/json', module: def.module, modulePath: 'notebook/page', parentContextId: nb.contextId, published: true, schema: def.types.page.schema },
+      })).message!;
+      const writeDelta = async (text: string): Promise<RecordsWriteMessage> => (await harness.agent.dwn.processRequest({
+        author        : aliceDid.uri, target        : aliceDid.uri, messageType   : DwnInterface.RecordsWrite,
+        messageParams : { data: textEncoder.encode(text), dataFormat: 'application/octet-stream', module: def.module, modulePath: 'notebook/page/delta', parentContextId: page1.contextId, schema: def.types.delta.schema },
+      })).message!;
+      delta1 = await writeDelta('d1');
+      delta2 = await writeDelta('d2');
+      delta3 = await writeDelta('d3');
+      delDelta1 = await RecordsDelete.create({ recordId: delta1.recordId, signer: await signerForDid(aliceDid) });
     });
-    expect(subHandlers).toHaveLength(2);
-    await expect(view7.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
-    await initSub.close();
 
-    // { initial: true } on 500 keeps view open; 404 on initial open or pagination drain closes view & zeroes keys;
-    // non-gap live error stops without retry.
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
-      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: page1! },
-      status : { code: 200, detail: 'OK' },
+    beforeEach(() => {
+      readStub = sinon.stub();
+      queryStub = sinon.stub();
+      subscribeStub = sinon.stub();
+      fakeAnon = {
+        didResolver      : harness.agent.did,
+        recordsCount     : sinon.stub(),
+        recordsQuery     : queryStub,
+        recordsRead      : readStub,
+        recordsSubscribe : subscribeStub,
+      } as unknown as AnonymousDwnApi;
     });
-    const view8 = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
-    (fakeAnon.recordsSubscribe as sinon.SinonStub).resolves({ status: { code: 500, detail: 'Server Error' } });
-    await expect(view8.subscribe('delta', { initial: true }, (): void => {})).rejects.toThrow('subscribe failed (500');
 
-    // View remains open after 500; non-gap live error stops sub without retry.
-    let view8Handler!: (m: DwnSubscriptionMessage) => Promise<void>;
-    const view8Close = sinon.stub().resolves();
-    (fakeAnon.recordsSubscribe as sinon.SinonStub).callsFake(async (_t, _p, h): Promise<RecordsSubscribeReply> => {
-      view8Handler = h;
-      return { entries: [], status: { code: 200, detail: 'OK' }, subscription: { close: view8Close, id: 'init-sub-8' } };
-    });
-    const view8Events: PublicAudienceSubscriptionEvent[] = [];
-    await view8.subscribe('delta', { initial: true }, (e): void => { view8Events.push(e); });
-    await view8Handler({ cursor: makeCursor('1'), error: { code: 'PublicAudienceVerificationFailed', detail: 'bad sig' }, type: 'error' });
-    expect(view8Close.called).toBe(true);
-    expect(view8Events.at(-1)).toMatchObject({ type: 'error', error: { code: 'PublicAudienceVerificationFailed' } });
+    it('rejects non-$publicAudience root paths and cancels unread member streams on close', async () => {
+      let cancelledOnReject = false;
+      readStub.resolves({
+        entry  : { data: new ReadableStream({ cancel(): void { cancelledOnReject = true; } }), recordsWrite: nb },
+        status : { code: 200, detail: 'OK' },
+      } as RecordsReadReply);
+      await expect(PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: nb.recordId }))
+        .rejects.toThrow('does not declare $publishable and $publicAudience');
+      expect(cancelledOnReject).toBe(true);
 
-    // Progress gap when page was withdrawn during recovery closes view and surfaces access-lost error without retrying.
-    (fakeAnon.recordsSubscribe as sinon.SinonStub).callsFake(async (_t, _p, h): Promise<RecordsSubscribeReply> => {
-      view8Handler = h;
-      return { entries: [], status: { code: 200, detail: 'OK' }, subscription: { close: sinon.stub().resolves(), id: 'init-sub-8b' } };
-    });
-    const view8bEvents: PublicAudienceSubscriptionEvent[] = [];
-    await view8.subscribe('delta', { initial: true }, (e): void => { view8bEvents.push(e); });
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({ status: { code: 404, detail: 'Not Found' } });
-    await view8Handler({ cursor: makeCursor('2'), error: { code: 'ProgressGap', detail: 'gap' }, type: 'error' });
-    await pollUntil(() => {
-      expect(view8bEvents.at(-1)).toMatchObject({
-        type  : 'error',
-        error : { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed },
+      const view = await openStubView();
+      let memberStreamCancelled = false;
+      readStub.resolves({
+        entry  : { data: new ReadableStream({ cancel(): void { memberStreamCancelled = true; } }), recordsWrite: delta1 },
+        status : { code: 200, detail: 'OK' },
       });
+      const unreadMember = await view.read('delta', delta1.recordId);
+      await view.close();
+      await expect(unreadMember.record!.data.bytes()).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+      expect(memberStreamCancelled).toBe(true);
     });
-    await expect(view8.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
 
-    // 404 on initial open closes the view itself (not just the subscription).
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
-      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: page1! },
-      status : { code: 200, detail: 'OK' },
-    });
-    const view8c = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
-    (fakeAnon.recordsSubscribe as sinon.SinonStub).resolves({ status: { code: 404, detail: 'Not Found' } });
-    await expect(view8c.subscribe('delta', { initial: true }, (): void => {})).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
-    await expect(view8c.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+    it('forwards raw subscription events, refreshes view.page on newer updates, and closes on withdrawal or mismatched root', async () => {
+      const view = await openStubView();
+      const sub = stubSubscribe();
+      const events: PublicAudienceSubscriptionEvent[] = [];
+      const subRes = await view.subscribe('delta', (e): void => { events.push(e); });
+      expect(subRes.subscription).toBeDefined();
 
-    // 404 during initial pagination drain closes the view and the opened subscription.
-    const view8d = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
-    const view8dClose = sinon.stub().resolves();
-    (fakeAnon.recordsSubscribe as sinon.SinonStub).resolves({
-      cursor       : { messageCid: 'c8d', value: 'v8d' },
-      entries      : [delta1!],
-      status       : { code: 200, detail: 'OK' },
-      subscription : { close: view8dClose, id: 'init-sub-8d' },
-    });
-    (fakeAnon.recordsQuery as sinon.SinonStub).resolves({ status: { code: 404, detail: 'Not Found' } });
-    await expect(view8d.subscribe('delta', { initial: true }, (): void => {})).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
-    expect(view8dClose.calledOnce).toBe(true);
-    await expect(view8d.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+      await sub.getHandler()({ cursor: makeCursor('1'), type: 'eose' });
+      await sub.getHandler()({ type: 'disconnected' });
+      await sub.getHandler()({ attempt: 1, type: 'reconnecting' });
+      await sub.getHandler()({ cursor: makeCursor('2'), event: { initialWrite: delta1, message: delDelta1.message }, type: 'event' });
+      await sub.getHandler()({ type: 'reconnected' });
+      await sub.getHandler()({ cursor: makeCursor('3'), error: { code: 'TransientError', detail: 'boom' }, type: 'error' });
+      expect(events.map((e): string => e.type)).toEqual(['eose', 'disconnected', 'reconnecting', 'delete', 'reconnected', 'error']);
 
-    // Pre-cursor reconnect re-drain failing with 500 surfaces SubscriptionRecoveryFailed without closing the view;
-    // failing with 404 closes the view with RecordsSubscribeDeliveryAuthorizationFailed.
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
-      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: page1! },
-      status : { code: 200, detail: 'OK' },
-    });
-    const view9 = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
-    let view9Handler!: (m: DwnSubscriptionMessage) => Promise<void>;
-    (fakeAnon.recordsSubscribe as sinon.SinonStub).callsFake(async (_t, _p, h): Promise<RecordsSubscribeReply> => {
-      view9Handler = h;
-      return { entries: [], status: { code: 200, detail: 'OK' }, subscription: { close: sinon.stub().resolves(), id: 'init-sub-9a' } };
-    });
-    const view9aEvents: PublicAudienceSubscriptionEvent[] = [];
-    await view9.subscribe('delta', { initial: true }, (e): void => { view9aEvents.push(e); });
-    (fakeAnon.recordsQuery as sinon.SinonStub).resolves({ status: { code: 500, detail: 'Temporary Error' } });
-    await view9Handler({ type: 'reconnected' });
-    await pollUntil(() => {
-      expect(view9aEvents.at(-1)).toMatchObject({
-        type  : 'error',
-        error : { code: 'SubscriptionRecoveryFailed' },
+      // Reconnect re-verification with same page (not newer) cancels unused stream; newer page2 refreshes view.page.
+      let staleCancelled = false;
+      readStub.resolves({
+        entry  : { data: new ReadableStream({ cancel(): void { staleCancelled = true; } }), recordsWrite: page1 },
+        status : { code: 200, detail: 'OK' },
       });
-    });
-    // View itself remains open after a non-404 query failure; next 404 re-drain closes it!
-    const view9bEvents: PublicAudienceSubscriptionEvent[] = [];
-    await view9.subscribe('delta', { initial: true }, (e): void => { view9bEvents.push(e); });
-    (fakeAnon.recordsQuery as sinon.SinonStub).resolves({ status: { code: 404, detail: 'Not Found' } });
-    await view9Handler({ type: 'reconnected' });
-    await pollUntil(() => {
-      expect(view9bEvents.at(-1)).toMatchObject({
-        type  : 'error',
-        error : { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed },
-      });
-    });
-    await expect(view9.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+      const [r1, r2] = await Promise.all([sub.getFactory()(makeCursor('2')), sub.getFactory()(makeCursor('2'))]);
+      expect((r1.descriptor as any).publicAudience).toBe(true);
+      expect((r2.descriptor as any).publicAudience).toBe(true);
+      expect(staleCancelled).toBe(true);
 
-    // Withdrawal arriving mid-hydration rejects initial subscribe() with RecordsSubscribeDeliveryAuthorizationFailed.
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
-      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: page1! },
-      status : { code: 200, detail: 'OK' },
-    });
-    const view10 = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
-    let view10Handler!: (m: DwnSubscriptionMessage) => Promise<void>;
-    (fakeAnon.recordsSubscribe as sinon.SinonStub).callsFake(async (_t, _p, h): Promise<RecordsSubscribeReply> => {
-      view10Handler = h;
-      return {
-        cursor       : { messageCid: 'c10', value: 'v10' },
-        entries      : [delta1!],
-        status       : { code: 200, detail: 'OK' },
-        subscription : { close: sinon.stub().resolves(), id: 'init-sub-10' },
-      };
-    });
-    (fakeAnon.recordsQuery as sinon.SinonStub).callsFake(async () => {
-      await view10Handler({
-        cursor : makeCursor('99'),
-        error  : { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed, detail: 'withdrawn mid-hydration' },
+      readStub.resolves(pageReadReply(page2, page1));
+      await sub.getFactory()(makeCursor('3'));
+      expect(view.page.timestamp).toBe(page2.descriptor.messageTimestamp);
+
+      // Reconnect re-verification when withdrawn closes view, emits access-lost once, and ignores post-close events.
+      readStub.resolves({ status: { code: 404, detail: 'Not Found' } });
+      await expect(sub.getFactory()(makeCursor('4'))).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+      expect(sub.close.calledOnce).toBe(true);
+      expect(events.at(-1)).toMatchObject({ type: 'error', error: { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed } });
+      await sub.getHandler()({ type: 'reconnected' });
+      await sub.getHandler()({
+        cursor : makeCursor('5'),
+        error  : { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed, detail: 'dup' },
         type   : 'error',
       });
-      return { entries: [delta2!], status: { code: 200, detail: 'OK' } };
-    });
-    try {
-      await view10.subscribe('delta', { initial: true }, (): void => {});
-      expect.unreachable('expected mid-hydration withdrawal to reject subscribe()');
-    } catch (error) {
-      expect(error).toBeInstanceOf(PublicAudienceAccessLostError);
-      expect((error as PublicAudienceAccessLostError).code).toBe(DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed);
-    }
-    // Pre-cursor reconnect race: live cursor write arriving before or on the same tick as 'reconnected'
-    // after resubscribeFactory(undefined) must still run drainQueryPages and recover missed outage writes!
-    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
-      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: page1! },
-      status : { code: 200, detail: 'OK' },
-    });
-    const view11 = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
-    let view11Handler!: (m: DwnSubscriptionMessage) => Promise<void>;
-    let view11Factory!: (cursor?: ProgressToken) => Promise<any>;
-    (fakeAnon.recordsSubscribe as sinon.SinonStub).callsFake(async (_t, params, h): Promise<RecordsSubscribeReply> => {
-      view11Handler = h;
-      view11Factory = params.resubscribeFactory;
-      return {
-        entries      : [delta1!],
-        status       : { code: 200, detail: 'OK' },
-        subscription : { close: sinon.stub().resolves(), id: 'init-sub-11' },
-      };
-    });
-    (fakeAnon.recordsQuery as sinon.SinonStub).resolves({
-      entries : [delta1!, delta2!, delta3!],
-      status  : { code: 200, detail: 'OK' },
-    });
-    const view11Events: PublicAudienceSubscriptionEvent[] = [];
-    await view11.subscribe('delta', { initial: true }, (e): void => { view11Events.push(e); });
-    // Case A: pre-cursor resubscribeFactory(undefined), then live write delta3 beats 'reconnected' on the new socket!
-    await view11Factory(undefined);
-    const queryBeforeRace = (fakeAnon.recordsQuery as sinon.SinonStub).callCount;
-    const pWriteFirst = view11Handler({ cursor: makeCursor('20'), event: { message: delta3! }, type: 'event' });
-    const pReconnAfter = view11Handler({ type: 'reconnected' });
-    await Promise.all([pWriteFirst, pReconnAfter]);
-    expect((fakeAnon.recordsQuery as sinon.SinonStub).callCount).toBe(queryBeforeRace + 1);
-    const view11WriteIds = view11Events
-      .filter((e): boolean => e.type === 'write')
-      .map((e): string => (e as { record: { id: string } }).record.id);
-    expect(view11WriteIds).toEqual([delta1!.recordId, delta3!.recordId, delta2!.recordId]);
-    expect(view11Events.at(-1)?.type).toBe('reconnected');
+      expect(events.filter((e): boolean => e.type === 'error' && e.error.code === DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed))
+        .toHaveLength(1);
 
-    // Case B: pre-cursor resubscribeFactory(undefined), then 'reconnected' and live write are enqueued synchronously back-to-back!
-    const view12 = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
-    let view12Handler!: (m: DwnSubscriptionMessage) => Promise<void>;
-    let view12Factory!: (cursor?: ProgressToken) => Promise<any>;
-    (fakeAnon.recordsSubscribe as sinon.SinonStub).callsFake(async (_t, params, h): Promise<RecordsSubscribeReply> => {
-      view12Handler = h;
-      view12Factory = params.resubscribeFactory;
-      return {
-        entries      : [delta1!],
-        status       : { code: 200, detail: 'OK' },
-        subscription : { close: sinon.stub().resolves(), id: 'init-sub-12' },
-      };
+      // Reconnect with mismatched root page rejects and closes view.
+      const view2 = await openStubView();
+      const sub2 = stubSubscribe();
+      await view2.subscribe('delta', (): void => {});
+      readStub.resolves(pageReadReply(pageOther));
+      await expect(sub2.getFactory()()).rejects.toThrow();
+      expect(sub2.close.calledOnce).toBe(true);
     });
-    const view12Events: PublicAudienceSubscriptionEvent[] = [];
-    await view12.subscribe('delta', { initial: true }, (e): void => { view12Events.push(e); });
-    await view12Factory(undefined);
-    const queryBeforeSyncRace = (fakeAnon.recordsQuery as sinon.SinonStub).callCount;
-    const pReconnFirst = view12Handler({ type: 'reconnected' });
-    const pWriteSync = view12Handler({ cursor: makeCursor('21'), event: { message: delta3! }, type: 'event' });
-    await Promise.all([pReconnFirst, pWriteSync]);
-    expect((fakeAnon.recordsQuery as sinon.SinonStub).callCount).toBe(queryBeforeSyncRace + 1);
-    const view12WriteIds = view12Events
-      .filter((e): boolean => e.type === 'write')
-      .map((e): string => (e as { record: { id: string } }).record.id);
-    expect(view12WriteIds).toEqual([delta1!.recordId, delta2!.recordId, delta3!.recordId]);
 
-    // Subsequent cursor-present reconnect (resubscribeFactory(cursor)) skips redundant query!
-    await view12Factory(makeCursor('21'));
-    const queryBeforeCursorReconn = (fakeAnon.recordsQuery as sinon.SinonStub).callCount;
-    await view12Handler({ type: 'reconnected' });
-    expect((fakeAnon.recordsQuery as sinon.SinonStub).callCount).toBe(queryBeforeCursorReconn);
-    await view11.close();
-    await view12.close();
+    it('fences view.close() races against in-flight subscribe, reverifyPublishedPage, and read', async () => {
+      // View closed while recordsSubscribe is in-flight closes the returned remote subscription immediately.
+      const viewSubRace = await openStubView();
+      const closeMidFlight = sinon.stub().resolves();
+      subscribeStub.callsFake(async (): Promise<RecordsSubscribeReply> => {
+        await viewSubRace.close();
+        return { entries: [], status: { code: 200, detail: 'OK' }, subscription: { close: closeMidFlight, id: 'sub-4' } };
+      });
+      const midRes = await viewSubRace.subscribe('delta', (): void => {});
+      expect(midRes.subscription).toBeUndefined();
+      expect(closeMidFlight.calledOnce).toBe(true);
+
+      // view.close() racing with reverifyPublishedPage (returning newer page2) cancels fetched.data and keeps view closed.
+      const viewReverifyRace = await openStubView();
+      const subReverify = stubSubscribe();
+      const raceEvents: PublicAudienceSubscriptionEvent[] = [];
+      await viewReverifyRace.subscribe('delta', (event): void => { raceEvents.push(event); });
+
+      let resolveReverifyRead!: (value: RecordsReadReply) => void;
+      let reverifyStreamCancelled = false;
+      readStub.returns(new Promise<RecordsReadReply>((resolve) => { resolveReverifyRead = resolve; }));
+      const reverifyAttempt = subReverify.getFactory()(makeCursor('8'));
+      await viewReverifyRace.close();
+      resolveReverifyRead({
+        entry: {
+          data         : new ReadableStream({ cancel(): void { reverifyStreamCancelled = true; } }),
+          initialWrite : page1,
+          recordsWrite : page2,
+        },
+        status: { code: 200, detail: 'OK' },
+      });
+      await expect(reverifyAttempt).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+      expect(reverifyStreamCancelled).toBe(true);
+      expect(raceEvents).toHaveLength(0);
+      await expect(viewReverifyRace.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+
+      // view.close() racing with view.read() cancels reply.entry.data and rejects with PublicAudienceAccessLostError.
+      const viewReadRace = await openStubView();
+      let resolveInFlightRead!: (value: RecordsReadReply) => void;
+      let inFlightReadStreamCancelled = false;
+      readStub.returns(new Promise<RecordsReadReply>((resolve) => { resolveInFlightRead = resolve; }));
+      const readAttempt = viewReadRace.read('delta', delta1.recordId);
+      await viewReadRace.close();
+      resolveInFlightRead({
+        entry  : { data: new ReadableStream({ cancel(): void { inFlightReadStreamCancelled = true; } }), recordsWrite: delta1 },
+        status : { code: 200, detail: 'OK' },
+      });
+      await expect(readAttempt).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+      expect(inFlightReadStreamCancelled).toBe(true);
+    });
+
+    it('handles { initial: true } pagination, overlap dedup, eose, cursor-present reconnect, progress-gap recovery, and withdrawal', async () => {
+      const view = await openStubView();
+      const subHandlers: ((m: DwnSubscriptionMessage) => Promise<void>)[] = [];
+      const subCloses: sinon.SinonStub[] = [];
+      subscribeStub.callsFake(async (_t, _p, h): Promise<RecordsSubscribeReply> => {
+        subHandlers.push(h);
+        const closeStub = sinon.stub().resolves();
+        subCloses.push(closeStub);
+        if (subHandlers.length === 1) {
+          return {
+            cursor       : { messageCid: 'c1', value: 'v1' },
+            entries      : [delta1],
+            status       : { code: 200, detail: 'OK' },
+            subscription : { close: closeStub, id: 'init-sub-1' },
+          };
+        }
+        return {
+          entries      : [delta1, delta2, delta3],
+          status       : { code: 200, detail: 'OK' },
+          subscription : { close: closeStub, id: 'init-sub-2' },
+        };
+      });
+      // Inject a buffered live overlap write (delta2) while draining cursor page 2 to verify buffering + deduplication.
+      queryStub.callsFake(async () => {
+        await subHandlers[0]({ cursor: makeCursor('10'), event: { message: delta2 }, type: 'event' });
+        return { entries: [delta2], status: { code: 200, detail: 'OK' } };
+      });
+
+      const initEvents: PublicAudienceSubscriptionEvent[] = [];
+      const initSub = await view.subscribe('delta', { initial: true, pagination: { limit: 1 } }, (event): void => {
+        initEvents.push(event);
+      });
+      expect(initEvents.filter((e): boolean => e.type === 'write').map((e): string => (e as { record: { id: string } }).record.id))
+        .toEqual([delta1.recordId, delta2.recordId]);
+
+      // Forward eose and disconnected events cleanly; cursor-present reconnect skips redundant query.
+      await subHandlers[0]({ cursor: makeCursor('10b'), type: 'eose' });
+      await subHandlers[0]({ type: 'disconnected' });
+      const queryCallsBeforeReconnected = queryStub.callCount;
+      await subHandlers[0]({ type: 'reconnected' });
+      expect(queryStub.callCount).toBe(queryCallsBeforeReconnected);
+      expect(initEvents.slice(-3).map((e): string => e.type)).toEqual(['eose', 'disconnected', 'reconnected']);
+
+      // Delete clears seenWrites; terminal 410 progress gap opens fresh sub 2, delivers delta3 (deduping delta2), emits reconnected.
+      await subHandlers[0]({ cursor: makeCursor('11'), event: { initialWrite: delta1, message: delDelta1.message }, type: 'event' });
+      await subHandlers[0]({
+        cursor : makeCursor('11'),
+        error  : { code: 'SubscriptionRecoveryFailed', detail: 'resubscription failed: 410 Progress token gap' },
+        type   : 'error',
+      });
+      await pollUntil(() => {
+        expect(subHandlers).toHaveLength(2);
+        expect(subCloses[0].calledOnce).toBe(true);
+        expect(initEvents.some((e): boolean => e.type === 'write' && e.record.id === delta3.recordId)).toBe(true);
+        expect(initEvents.at(-1)?.type).toBe('reconnected');
+      });
+
+      // Withdrawal on active { initial: true } subscription closes view, surfaces error once, and does NOT retry.
+      await subHandlers[1]({
+        cursor : makeCursor('12'),
+        error  : { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed, detail: 'withdrawn' },
+        type   : 'error',
+      });
+      await pollUntil(() => {
+        expect(initEvents.at(-1)).toMatchObject({
+          type  : 'error',
+          error : { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed },
+        });
+      });
+      expect(subHandlers).toHaveLength(2);
+      await expect(view.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+      await initSub.close();
+    });
+
+    it('handles { initial: true } initial 404/500, mid-hydration withdrawal, reconnect drain failures, and pre-cursor reconnect races', async () => {
+      // 500 on initial open keeps view open; non-gap live error stops sub without retry; progress gap on withdrawn page closes view.
+      const view = await openStubView();
+      subscribeStub.resolves({ status: { code: 500, detail: 'Server Error' } });
+      await expect(view.subscribe('delta', { initial: true }, (): void => {})).rejects.toThrow('subscribe failed (500');
+
+      const sub1 = stubSubscribe();
+      const events1: PublicAudienceSubscriptionEvent[] = [];
+      await view.subscribe('delta', { initial: true }, (e): void => { events1.push(e); });
+      await sub1.getHandler()({ cursor: makeCursor('1'), error: { code: 'PublicAudienceVerificationFailed', detail: 'bad sig' }, type: 'error' });
+      expect(sub1.close.called).toBe(true);
+      expect(events1.at(-1)).toMatchObject({ type: 'error', error: { code: 'PublicAudienceVerificationFailed' } });
+
+      const sub2 = stubSubscribe();
+      const events2: PublicAudienceSubscriptionEvent[] = [];
+      await view.subscribe('delta', { initial: true }, (e): void => { events2.push(e); });
+      readStub.resolves({ status: { code: 404, detail: 'Not Found' } });
+      await sub2.getHandler()({ cursor: makeCursor('2'), error: { code: 'ProgressGap', detail: 'gap' }, type: 'error' });
+      await pollUntil(() => {
+        expect(events2.at(-1)).toMatchObject({
+          type  : 'error',
+          error : { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed },
+        });
+      });
+      await expect(view.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+
+      // 404 on initial open closes the view itself.
+      const viewOpen404 = await openStubView();
+      subscribeStub.resolves({ status: { code: 404, detail: 'Not Found' } });
+      await expect(viewOpen404.subscribe('delta', { initial: true }, (): void => {})).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+      await expect(viewOpen404.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+
+      // 404 during initial pagination drain closes both the view and the opened subscription.
+      const viewDrain404 = await openStubView();
+      const subDrain404 = stubSubscribe({ cursor: { messageCid: 'c8d', value: 'v8d' }, entries: [delta1] });
+      queryStub.resolves({ status: { code: 404, detail: 'Not Found' } });
+      await expect(viewDrain404.subscribe('delta', { initial: true }, (): void => {})).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+      expect(subDrain404.close.calledOnce).toBe(true);
+      await expect(viewDrain404.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+
+      // Pre-cursor reconnect re-drain: 500 surfaces SubscriptionRecoveryFailed without closing view; 404 closes view.
+      const viewDrainErr = await openStubView();
+      const subDrainErr = stubSubscribe();
+      const drainErrEventsA: PublicAudienceSubscriptionEvent[] = [];
+      await viewDrainErr.subscribe('delta', { initial: true }, (e): void => { drainErrEventsA.push(e); });
+      queryStub.resolves({ status: { code: 500, detail: 'Temporary Error' } });
+      await subDrainErr.getHandler()({ type: 'reconnected' });
+      await pollUntil(() => {
+        expect(drainErrEventsA.at(-1)).toMatchObject({ type: 'error', error: { code: 'SubscriptionRecoveryFailed' } });
+      });
+      const drainErrEventsB: PublicAudienceSubscriptionEvent[] = [];
+      await viewDrainErr.subscribe('delta', { initial: true }, (e): void => { drainErrEventsB.push(e); });
+      queryStub.resolves({ status: { code: 404, detail: 'Not Found' } });
+      await subDrainErr.getHandler()({ type: 'reconnected' });
+      await pollUntil(() => {
+        expect(drainErrEventsB.at(-1)).toMatchObject({
+          type  : 'error',
+          error : { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed },
+        });
+      });
+      await expect(viewDrainErr.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+
+      // Withdrawal arriving mid-hydration rejects initial subscribe() with RecordsSubscribeDeliveryAuthorizationFailed.
+      const viewMidWithdraw = await openStubView();
+      const subMidWithdraw = stubSubscribe({ cursor: { messageCid: 'c10', value: 'v10' }, entries: [delta1] });
+      queryStub.callsFake(async () => {
+        await subMidWithdraw.getHandler()({
+          cursor : makeCursor('99'),
+          error  : { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed, detail: 'withdrawn mid-hydration' },
+          type   : 'error',
+        });
+        return { entries: [delta2], status: { code: 200, detail: 'OK' } };
+      });
+      try {
+        await viewMidWithdraw.subscribe('delta', { initial: true }, (): void => {});
+        expect.unreachable('expected mid-hydration withdrawal to reject subscribe()');
+      } catch (error) {
+        expect(error).toBeInstanceOf(PublicAudienceAccessLostError);
+        expect((error as PublicAudienceAccessLostError).code).toBe(DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed);
+      }
+
+      // Pre-cursor reconnect race: live cursor write before or adjacent to 'reconnected' after resubscribeFactory(undefined)
+      // must still run drainQueryPages and recover missed outage writes (delta2), while cursor-present reconnect skips query.
+      queryStub.resolves({ entries: [delta1, delta2, delta3], status: { code: 200, detail: 'OK' } });
+
+      const viewRaceA = await openStubView();
+      const subRaceA = stubSubscribe({ entries: [delta1] });
+      const raceAEvents: PublicAudienceSubscriptionEvent[] = [];
+      await viewRaceA.subscribe('delta', { initial: true }, (e): void => { raceAEvents.push(e); });
+      await subRaceA.getFactory()(undefined);
+      const queryBeforeRaceA = queryStub.callCount;
+      await Promise.all([
+        subRaceA.getHandler()({ cursor: makeCursor('20'), event: { message: delta3 }, type: 'event' }),
+        subRaceA.getHandler()({ type: 'reconnected' }),
+      ]);
+      expect(queryStub.callCount).toBe(queryBeforeRaceA + 1);
+      expect(raceAEvents.filter((e): boolean => e.type === 'write').map((e): string => (e as { record: { id: string } }).record.id))
+        .toEqual([delta1.recordId, delta3.recordId, delta2.recordId]);
+      expect(raceAEvents.at(-1)?.type).toBe('reconnected');
+
+      const viewRaceB = await openStubView();
+      const subRaceB = stubSubscribe({ entries: [delta1] });
+      const raceBEvents: PublicAudienceSubscriptionEvent[] = [];
+      await viewRaceB.subscribe('delta', { initial: true }, (e): void => { raceBEvents.push(e); });
+      await subRaceB.getFactory()(undefined);
+      const queryBeforeRaceB = queryStub.callCount;
+      await Promise.all([
+        subRaceB.getHandler()({ type: 'reconnected' }),
+        subRaceB.getHandler()({ cursor: makeCursor('21'), event: { message: delta3 }, type: 'event' }),
+      ]);
+      expect(queryStub.callCount).toBe(queryBeforeRaceB + 1);
+      expect(raceBEvents.filter((e): boolean => e.type === 'write').map((e): string => (e as { record: { id: string } }).record.id))
+        .toEqual([delta1.recordId, delta2.recordId, delta3.recordId]);
+
+      await subRaceB.getFactory()(makeCursor('21'));
+      const queryBeforeCursorReconn = queryStub.callCount;
+      await subRaceB.getHandler()({ type: 'reconnected' });
+      expect(queryStub.callCount).toBe(queryBeforeCursorReconn);
+      await viewRaceA.close();
+      await viewRaceB.close();
+    });
   });
 });

@@ -324,7 +324,7 @@ async function verifyRecordsCollectionReply({
       filter        : message.descriptor.filter,
       dateSort      : message.descriptor.dateSort,
       publicAudienceScope,
-      publishedOnly : message.authorization === undefined && publicAudienceScope === undefined,
+      publishedOnly : message.authorization === undefined,
     });
   }
 }
