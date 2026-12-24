@@ -10,32 +10,33 @@ import type {
   PublicAudienceSubscription,
   PublicAudienceSubscriptionEvent,
   PublicAudienceSubscriptionHandler,
+  PublicAudienceView,
 } from './public-audience-view.js';
 
 import { SubscriptionHandlerTerminalError } from '@enbox/dwn-clients';
 import { DateSort, DwnErrorCode } from '@enbox/dwn-sdk-js';
 
-type InitialSubscriptionDeps = {
-  closeView: () => Promise<void>;
-  createAccessLostError: (detail: string, code?: string) => Error;
-  isViewClosed: () => boolean;
-  query: (options: PublicAudienceQueryOptions) => Promise<ReaderRecordsQueryResponse>;
-  refreshPage: () => Promise<ReadOnlyRecord>;
-  registerHandle: (handle: PublicAudienceSubscription) => void;
+import { PublicAudienceAccessLostError } from './public-audience-view.js';
+
+export type ManagedRawSubscribeHooks = {
+  onAccessLost: (detail: string, cursor?: ProgressToken) => Promise<void> | void;
+  onResubscribe: (cursor: ProgressToken | undefined) => void;
+};
+
+export type InitialSubscriptionHost<ChildName extends string> = {
+  childName: ChildName;
+  isClosed: () => boolean;
   subscribeRaw: (
     handler: PublicAudienceSubscriptionHandler,
     options: PublicAudienceSubscribeOptions,
-    onResubscribe: (cursor: ProgressToken | undefined) => void,
+    hooks: ManagedRawSubscribeHooks,
   ) => Promise<PublicAudienceSubscribeResponse>;
-  unregisterHandle: (handle: PublicAudienceSubscription) => void;
+  track: (handle: PublicAudienceSubscription) => () => void;
+  view: PublicAudienceView<ChildName>;
 };
 
 type ErrorEvent = Extract<PublicAudienceSubscriptionEvent, { type: 'error' }>;
 type HydrationState = { buffered: PublicAudienceSubscriptionEvent[]; error?: ErrorEvent };
-
-function errorCodeOf(error: unknown): string | undefined {
-  return (error as { code?: string })?.code;
-}
 
 function isAccessLostCode(code: string | undefined): boolean {
   return code === DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed;
@@ -47,21 +48,18 @@ function isProgressGapError(error: { code: string; detail: string }): boolean {
     || (error.code === 'SubscriptionRecoveryFailed' && /\b410\b|ProgressGap|Progress token gap/i.test(error.detail));
 }
 
-function writeVersionKey(record: ReadOnlyRecord): string {
-  return `${record.timestamp}|${record.dataCid}`;
-}
-
 /**
  * Coordinates `{ initial: true }` delivery, pagination draining, overlap buffering,
  * pre-cursor reconnect re-drain, and progress-gap recovery for {@link PublicAudienceView.subscribe}.
  */
-export class PublicAudienceInitialSubscription {
-  private readonly _deps: InitialSubscriptionDeps;
+export class PublicAudienceInitialSubscription<ChildName extends string = string> {
+  private readonly _host: InitialSubscriptionHost<ChildName>;
   private readonly _handler: PublicAudienceSubscriptionHandler;
   private readonly _queryOptions: PublicAudienceQueryOptions;
   private readonly _seenWrites = new Map<string, string>();
   private readonly _handle: PublicAudienceSubscription;
 
+  private _untrack?: () => void;
   private _activeSub?: PublicAudienceSubscription;
   private _generation = 0;
   private _closed = false;
@@ -72,11 +70,11 @@ export class PublicAudienceInitialSubscription {
   private _queue: Promise<void> = Promise.resolve();
 
   private constructor(
-    deps: InitialSubscriptionDeps,
+    host: InitialSubscriptionHost<ChildName>,
     options: PublicAudienceInitialSubscribeOptions,
     handler: PublicAudienceSubscriptionHandler,
   ) {
-    this._deps = deps;
+    this._host = host;
     this._handler = handler;
     this._queryOptions = {
       dateSort   : options.dateSort ?? DateSort.CreatedAscending,
@@ -86,12 +84,12 @@ export class PublicAudienceInitialSubscription {
     this._handle = { close: (): Promise<void> => this.close() };
   }
 
-  public static async open(
-    deps: InitialSubscriptionDeps,
+  public static async open<ChildName extends string>(
+    host: InitialSubscriptionHost<ChildName>,
     options: PublicAudienceInitialSubscribeOptions,
     handler: PublicAudienceSubscriptionHandler,
   ): Promise<PublicAudienceSubscription> {
-    const controller = new PublicAudienceInitialSubscription(deps, options, handler);
+    const controller = new PublicAudienceInitialSubscription(host, options, handler);
     await controller.establishInitial();
     return controller._handle;
   }
@@ -99,12 +97,9 @@ export class PublicAudienceInitialSubscription {
   public async close(): Promise<void> {
     this._closed = true;
     this._generation += 1;
-    // Keep `_hydration` defined (only draining `buffered`) so mid-hydration withdrawal
-    // closing the view before `onRawEvent` still records `_hydration.error` instead of forwarding.
-    if (this._hydration !== undefined) {
-      this._hydration.buffered = [];
-    }
-    this._deps.unregisterHandle(this._handle);
+    this._hydration = undefined;
+    this._untrack?.();
+    this._untrack = undefined;
     const sub = this._activeSub;
     this._activeSub = undefined;
     if (sub !== undefined) {
@@ -113,12 +108,12 @@ export class PublicAudienceInitialSubscription {
   }
 
   private async establishInitial(): Promise<void> {
-    this._deps.registerHandle(this._handle);
+    this._untrack = this._host.track(this._handle);
     try {
       await this.openAndHydrateGeneration();
     } catch (error) {
-      if (isAccessLostCode(errorCodeOf(error))) {
-        await this._deps.closeView();
+      if (isAccessLostCode((error as { code?: string })?.code)) {
+        await this._host.view.close();
       } else {
         await this.close();
       }
@@ -133,13 +128,16 @@ export class PublicAudienceInitialSubscription {
     const hydration: HydrationState = { buffered: [] };
     this._hydration = hydration;
 
-    const reply = await this._deps.subscribeRaw(
+    const reply = await this._host.subscribeRaw(
       (event): Promise<void> | void => this.onRawEvent(gen, event),
       this._queryOptions,
-      (cursor): void => {
-        if (gen === this._generation) {
-          this._lastResubscribeHadCursor = cursor !== undefined;
-        }
+      {
+        onAccessLost  : (detail, cursor): Promise<void> | void => this.onAccessLost(gen, detail, cursor),
+        onResubscribe : (cursor): void => {
+          if (gen === this._generation) {
+            this._lastResubscribeHadCursor = cursor !== undefined;
+          }
+        },
       },
     );
 
@@ -153,11 +151,18 @@ export class PublicAudienceInitialSubscription {
 
     this._activeSub = reply.subscription;
 
-    await this.deliverRecords(reply.records, gen);
+    await this.deliverSnapshotRecords(reply.records, gen);
     if (reply.cursor !== undefined) {
       await this.drainQueryPages(reply.cursor, gen);
     }
-    await this.flushBufferedEvents(hydration, gen);
+    while (hydration.buffered.length > 0) {
+      const batch = hydration.buffered;
+      hydration.buffered = [];
+      for (const event of batch) {
+        this.assertHydrationActive(gen);
+        await this.processLiveEvent(gen, event, false);
+      }
+    }
 
     this.assertHydrationActive(gen);
     this._hydration = undefined;
@@ -168,7 +173,7 @@ export class PublicAudienceInitialSubscription {
       return;
     }
     if (status.code === 404) {
-      throw this._deps.createAccessLostError(
+      throw new PublicAudienceAccessLostError(
         `PublicAudienceView: ${operation} unavailable (${status.code}: ${status.detail}).`,
         DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
       );
@@ -179,22 +184,38 @@ export class PublicAudienceInitialSubscription {
   private assertHydrationActive(gen: number): void {
     if (this._hydration?.error !== undefined) {
       const { code, detail } = this._hydration.error.error;
-      throw this._deps.createAccessLostError(detail, code);
+      throw new PublicAudienceAccessLostError(detail, code);
     }
-    if (this._closed || gen !== this._generation || this._deps.isViewClosed()) {
-      throw this._deps.createAccessLostError('PublicAudienceView: view has been closed or lost access.');
+    if (this._closed || gen !== this._generation || this._host.isClosed()) {
+      throw new PublicAudienceAccessLostError('PublicAudienceView: view has been closed or lost access.');
     }
   }
 
-  private onRawEvent(gen: number, event: PublicAudienceSubscriptionEvent): Promise<void> | void {
-    if (event.type === 'error' && isAccessLostCode(event.error.code)) {
-      return this.handleAccessLostRawEvent(event);
+  private onAccessLost(gen: number, detail: string, cursor?: ProgressToken): Promise<void> | void {
+    if (gen !== this._generation) {
+      return;
     }
+    const errorEvent: ErrorEvent = {
+      type  : 'error',
+      ...(cursor === undefined ? {} : { cursor }),
+      error : { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed, detail },
+    };
+    if (this._hydration !== undefined) {
+      this._hydration.error ??= errorEvent;
+      return;
+    }
+    if (this._accessLostForwarded) {
+      return;
+    }
+    this._accessLostForwarded = true;
+    return this._host.view.close().then((): Promise<void> =>
+      this.enqueue((): Promise<void> => this.notifyErrorSafely(errorEvent)));
+  }
 
+  private onRawEvent(gen: number, event: PublicAudienceSubscriptionEvent): Promise<void> | void {
     if (this._closed || gen !== this._generation) {
       return;
     }
-
     if (this._hydration !== undefined) {
       if (event.type === 'error') {
         this._hydration.error ??= event;
@@ -203,24 +224,7 @@ export class PublicAudienceInitialSubscription {
       }
       return;
     }
-
     return this.enqueue((): Promise<void> => this.processLiveEvent(gen, event));
-  }
-
-  private handleAccessLostRawEvent(event: ErrorEvent): Promise<void> | void {
-    this._closed = true;
-    this._generation += 1;
-    if (this._hydration !== undefined) {
-      this._hydration.error = event;
-      return;
-    }
-    if (this._accessLostForwarded) {
-      return;
-    }
-    this._accessLostForwarded = true;
-    return this.enqueue(async (): Promise<void> => {
-      await this._handler(event);
-    });
   }
 
   private enqueue(task: () => Promise<void>): Promise<void> {
@@ -233,17 +237,14 @@ export class PublicAudienceInitialSubscription {
     if (this._closed || gen !== this._generation) {
       return;
     }
-
     if (event.type === 'error') {
       await this.handleLiveError(gen, event);
       return;
     }
-
     if (event.type === 'reconnected') {
       await this.handleReconnected(gen);
       return;
     }
-
     try {
       await this.dispatchEvent(event);
     } catch (error) {
@@ -254,55 +255,34 @@ export class PublicAudienceInitialSubscription {
     }
   }
 
-  private async dispatchEvent(
-    event: Exclude<PublicAudienceSubscriptionEvent, { type: 'error' | 'reconnected' }>,
-  ): Promise<void> {
-    switch (event.type) {
-      case 'write':
-        await this.deliverWrite(event);
-        if (event.cursor !== undefined) {
-          this._hasProgressToken = true;
-        }
-        return;
-      case 'delete':
-        await this._handler(event);
-        this._seenWrites.delete(event.recordId);
-        this._hasProgressToken = true;
-        return;
-      case 'eose':
-        await this._handler(event);
-        this._hasProgressToken = true;
-        return;
-      default:
-        await this._handler(event);
-    }
-  }
-
-  private async notifyErrorSafely(event: ErrorEvent): Promise<void> {
-    try {
-      await this._handler(event);
-    } catch {
-      // Never let a throwing error listener prevent cleanup or terminal error propagation.
-    }
-  }
-
   private async failLiveDelivery(
     gen: number,
     event: PublicAudienceSubscriptionEvent,
     error: unknown,
   ): Promise<never> {
     const detail = error instanceof Error ? error.message : String(error);
-    if (this._closed || gen !== this._generation) {
-      throw new SubscriptionHandlerTerminalError(detail);
+    if (!this._closed && gen === this._generation) {
+      const code = (error as { code?: string })?.code ?? 'SubscriptionDeliveryFailed';
+      const cursor = 'cursor' in event ? event.cursor : undefined;
+      await this.terminateWithError(code, detail, cursor);
     }
-    await this.close();
-    const cursor = 'cursor' in event ? event.cursor : undefined;
-    await this.notifyErrorSafely({
-      type  : 'error',
-      ...(cursor === undefined ? {} : { cursor }),
-      error : { code: errorCodeOf(error) ?? 'SubscriptionDeliveryFailed', detail },
-    });
     throw new SubscriptionHandlerTerminalError(detail);
+  }
+
+  private async dispatchEvent(
+    event: Exclude<PublicAudienceSubscriptionEvent, { type: 'error' | 'reconnected' }>,
+  ): Promise<void> {
+    if (event.type === 'write') {
+      await this.deliverWrite(event);
+    } else {
+      await this._handler(event);
+      if (event.type === 'delete') {
+        this._seenWrites.delete(event.recordId);
+      }
+    }
+    if ('cursor' in event && event.cursor !== undefined) {
+      this._hasProgressToken = true;
+    }
   }
 
   private async handleReconnected(gen: number): Promise<void> {
@@ -316,23 +296,20 @@ export class PublicAudienceInitialSubscription {
         await this._handler({ type: 'reconnected' });
       }
     } catch (error) {
-      await this.handleRecoveryFailure(error);
+      await this.terminateFromThrown(error, 'SubscriptionRecoveryFailed');
     }
   }
 
   private async handleLiveError(gen: number, event: ErrorEvent): Promise<void> {
     if (!isProgressGapError(event.error)) {
-      await this.close();
-      await this.notifyErrorSafely(event);
+      await this.terminateWithError(event.error.code, event.error.detail, event.cursor);
       return;
     }
-
     const oldSub = this._activeSub;
     this._activeSub = undefined;
     await oldSub?.close().catch((): void => {});
-
     try {
-      await this._deps.refreshPage();
+      await this._host.view.refreshPage();
       if (this._closed || gen !== this._generation) {
         return;
       }
@@ -341,19 +318,23 @@ export class PublicAudienceInitialSubscription {
         await this._handler({ type: 'reconnected' });
       }
     } catch (error) {
-      await this.handleRecoveryFailure(error);
+      await this.terminateFromThrown(error, 'SubscriptionRecoveryFailed');
     }
   }
 
-  private async handleRecoveryFailure(error: unknown): Promise<void> {
-    const code = errorCodeOf(error);
+  private terminateFromThrown(error: unknown, fallbackCode: string): Promise<void> {
+    const code = (error as { code?: string })?.code ?? fallbackCode;
     const detail = error instanceof Error ? error.message : String(error);
+    return this.terminateWithError(code, detail);
+  }
+
+  private async terminateWithError(code: string, detail: string, cursor?: ProgressToken): Promise<void> {
     if (isAccessLostCode(code)) {
       if (this._accessLostForwarded) {
         return;
       }
       this._accessLostForwarded = true;
-      await this._deps.closeView();
+      await this._host.view.close();
     } else if (this._closed) {
       return;
     } else {
@@ -361,8 +342,17 @@ export class PublicAudienceInitialSubscription {
     }
     await this.notifyErrorSafely({
       type  : 'error',
-      error : { code: code ?? 'SubscriptionRecoveryFailed', detail },
+      ...(cursor === undefined ? {} : { cursor }),
+      error : { code, detail },
     });
+  }
+
+  private async notifyErrorSafely(event: ErrorEvent): Promise<void> {
+    try {
+      await this._handler(event);
+    } catch {
+      // Never let a throwing error listener prevent cleanup or terminal error propagation.
+    }
   }
 
   private async drainQueryPages(initialCursor: DwnPaginationCursor | undefined, gen: number): Promise<void> {
@@ -374,37 +364,26 @@ export class PublicAudienceInitialSubscription {
         : { ...this._queryOptions.pagination, cursor };
       let reply: ReaderRecordsQueryResponse;
       try {
-        reply = await this._deps.query({ ...this._queryOptions, pagination });
+        reply = await this._host.view.query(this._host.childName, { ...this._queryOptions, pagination });
       } catch (error) {
         this.assertHydrationActive(gen);
         throw error;
       }
       this.assertOkStatus(reply.status, 'query');
-      await this.deliverRecords(reply.records, gen);
+      await this.deliverSnapshotRecords(reply.records, gen);
       cursor = reply.cursor;
     } while (cursor !== undefined);
   }
 
-  private async deliverRecords(records: ReadOnlyRecord[], gen: number): Promise<void> {
+  private async deliverSnapshotRecords(records: ReadOnlyRecord[], gen: number): Promise<void> {
     for (const record of records) {
       this.assertHydrationActive(gen);
       await this.deliverWrite({ type: 'write', record });
     }
   }
 
-  private async flushBufferedEvents(hydration: HydrationState, gen: number): Promise<void> {
-    while (hydration.buffered.length > 0) {
-      const batch = hydration.buffered;
-      hydration.buffered = [];
-      for (const event of batch) {
-        this.assertHydrationActive(gen);
-        await this.processLiveEvent(gen, event, false);
-      }
-    }
-  }
-
   private async deliverWrite(event: Extract<PublicAudienceSubscriptionEvent, { type: 'write' }>): Promise<void> {
-    const version = writeVersionKey(event.record);
+    const version = `${event.record.timestamp}|${event.record.dataCid}`;
     if (this._seenWrites.get(event.record.id) === version) {
       return;
     }

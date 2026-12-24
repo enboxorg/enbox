@@ -1,8 +1,8 @@
 /// <reference types="@enbox/dwn-sdk-js" />
 
-import type { AnonymousDwnApi } from '@enbox/agent';
 import type { RecordData } from './record-data.js';
-import type { RecordsReadReply, RecordsWriteMessage, RecordsWriteTags } from '@enbox/dwn-sdk-js';
+import type { AnonymousDwnApi, VerifiedPublicAudienceContext } from '@enbox/agent';
+import type { RecordsWriteMessage, RecordsWriteTags } from '@enbox/dwn-sdk-js';
 
 import { getRecordAuthor } from '@enbox/agent';
 import { isNewerRecordsWrite } from './utils.js';
@@ -10,15 +10,20 @@ import { Records } from '@enbox/dwn-sdk-js';
 import { Convert, Stream } from '@enbox/common';
 import { createRecordData, extractVerifiedReadData } from './record-data.js';
 
+const publicAudienceContexts = new WeakMap<ReadOnlyRecord, () => VerifiedPublicAudienceContext>();
+
 /**
- * Optional scoped accessor for records bound to an open {@link PublicAudienceView}.
- *
- * @internal
+ * Creates a {@link ReadOnlyRecord} bound to an open {@link PublicAudienceView}'s active context getter.
+ * Package-internal — intentionally not re-exported from `@enbox/api`.
  */
-export type PublicAudienceRecordAccessor = {
-  getPrivateKeyBytes: () => Uint8Array;
-  readScopedRecord: (recordId: string, dataCid: string) => Promise<RecordsReadReply>;
-};
+export function createPublicAudienceRecord(
+  options: ReadOnlyRecordOptions,
+  getActiveContext: () => VerifiedPublicAudienceContext,
+): ReadOnlyRecord {
+  const record = new ReadOnlyRecord(options);
+  publicAudienceContexts.set(record, getActiveContext);
+  return record;
+}
 
 /**
  * Construction options for a {@link ReadOnlyRecord}.
@@ -38,8 +43,6 @@ export type ReadOnlyRecordOptions = {
   remoteOrigin: string;
   /** The {@link AnonymousDwnApi} instance used to re-fetch data when needed. */
   anonymousDwn: AnonymousDwnApi;
-  /** @internal Scoped read/decrypt hooks for `$publicAudience` member records. */
-  publicAudienceAccessor?: PublicAudienceRecordAccessor;
 };
 
 /**
@@ -60,7 +63,6 @@ export type ReadOnlyRecordOptions = {
 export class ReadOnlyRecord {
   // Private backing fields.
   private readonly _anonymousDwn: AnonymousDwnApi;
-  private readonly _publicAudienceAccessor?: PublicAudienceRecordAccessor;
   private readonly _remoteOrigin: string;
   private _rawMessage: RecordsWriteMessage;
   private _author: string;
@@ -70,10 +72,9 @@ export class ReadOnlyRecord {
   private _readableStream?: ReadableStream;
 
   constructor(options: ReadOnlyRecordOptions) {
-    const { rawMessage, initialWrite, encodedData, data, remoteOrigin, anonymousDwn, publicAudienceAccessor } = options;
+    const { rawMessage, initialWrite, encodedData, data, remoteOrigin, anonymousDwn } = options;
 
     this._anonymousDwn = anonymousDwn;
-    this._publicAudienceAccessor = publicAudienceAccessor;
     this._remoteOrigin = remoteOrigin;
     const { encodedData: _encodedData, initialWrite: _initialWrite, ...cleanRawMessage } = rawMessage as RecordsWriteMessage & {
       encodedData?: unknown;
@@ -283,10 +284,11 @@ export class ReadOnlyRecord {
     if (this._rawMessage.encryption === undefined) {
       return stream;
     }
-    if (this._publicAudienceAccessor !== undefined) {
+    const getContext = publicAudienceContexts.get(this);
+    if (getContext !== undefined) {
       let audiencePrivateKeyBytes: Uint8Array;
       try {
-        audiencePrivateKeyBytes = this._publicAudienceAccessor.getPrivateKeyBytes();
+        audiencePrivateKeyBytes = getContext().audiencePrivateKeyBytes;
       } catch (error) {
         void stream.cancel().catch((): void => {});
         throw error;
@@ -300,12 +302,21 @@ export class ReadOnlyRecord {
    * Fetches the record's data from the remote DWN using an anonymous `RecordsRead`.
    */
   private async readRecordData(): Promise<ReadableStream<Uint8Array>> {
+    const publicAudienceContext = publicAudienceContexts.get(this)?.();
     try {
-      const reply = this._publicAudienceAccessor === undefined
-        ? await this._anonymousDwn.recordsRead(this._remoteOrigin, {
-          filter: { recordId: this.id, dataCid: this.dataCid },
-        })
-        : await this._publicAudienceAccessor.readScopedRecord(this.id, this.dataCid);
+      const filter = publicAudienceContext === undefined
+        ? { recordId: this.id, dataCid: this.dataCid }
+        : {
+          dataCid    : this.dataCid,
+          module     : publicAudienceContext.module,
+          modulePath : this.modulePath,
+          parentId   : publicAudienceContext.rootRecordId,
+          recordId   : this.id,
+        };
+      const reply = await this._anonymousDwn.recordsRead(
+        publicAudienceContext?.tenantDid ?? this._remoteOrigin,
+        { filter, ...(publicAudienceContext === undefined ? {} : { publicAudienceContext }) },
+      );
       const { recordsWrite, data } = extractVerifiedReadData(reply, this.id, this.dataCid);
 
       if (await isNewerRecordsWrite(recordsWrite, this._rawMessage)) {

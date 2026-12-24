@@ -246,16 +246,38 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
     return message!;
   }
 
-  it('executes the full Section 7 acceptance scenario over real HTTP JSON-RPC + WebSocket against a live DWN server', async () => {
-    const NotebookModule = buildNotebookModule(`https://example.com/e2e-notebook/${crypto.randomUUID()}`);
+  async function setupLiveNotebook(prefix: string, name: string): Promise<{
+    NotebookModule: ReturnType<typeof buildNotebookModule>;
+    def: ReturnType<typeof buildNotebookModule>['definition'];
+    notebook: RecordsWriteMessage;
+    setPagePublished: (
+      page: RecordsWriteMessage,
+      published: boolean,
+      extra?: { delegatedGrant?: any; granteeDid?: string },
+    ) => Promise<RecordsWriteMessage>;
+    writeAttachment: (
+      page: RecordsWriteMessage,
+      data: string | Uint8Array,
+      opts?: { author?: string; moduleRole?: string },
+    ) => Promise<RecordsWriteMessage>;
+    writeChild: (
+      page: RecordsWriteMessage,
+      type: 'livePresence' | 'privateNote',
+      data: string,
+      dataFormat: string,
+    ) => Promise<RecordsWriteMessage>;
+    writeDelta: (
+      page: RecordsWriteMessage,
+      data: string | Uint8Array,
+      opts?: { author?: string; moduleRole?: string; squash?: boolean },
+    ) => Promise<RecordsWriteMessage>;
+    writePage: (title: string, opts?: { published?: boolean }) => Promise<RecordsWriteMessage>;
+  }> {
+    const NotebookModule = buildNotebookModule(`https://example.com/${prefix}/${crypto.randomUUID()}`);
     const def = NotebookModule.definition;
 
-    // Configure module locally & on remote DWN server.
     const { message: modMsg, reply: modReply } = await harness.agent.dwn.processRequest({
-      author        : aliceDid.uri,
-      messageParams : { definition: def },
-      messageType   : DwnInterface.ModulesConfigure,
-      target        : aliceDid.uri,
+      author: aliceDid.uri, messageParams: { definition: def }, messageType: DwnInterface.ModulesConfigure, target: aliceDid.uri,
     });
     expect(modReply.status.code).toBe(202);
     const { reply: sendModReply } = await harness.agent.dwn.sendRequest({
@@ -266,9 +288,8 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
     });
     expect([202, 409]).toContain(sendModReply.status.code);
 
-    // Step 1: Create notebook, roles, two private pages A & B, deltas, >30KB attachment (lazy!), private sibling, realtime presence.
     const notebook = await writeAndPush({
-      author     : aliceDid.uri, target     : aliceDid.uri, data       : textEncoder.encode(JSON.stringify({ name: 'Notesd' })),
+      author     : aliceDid.uri, target     : aliceDid.uri, data       : textEncoder.encode(JSON.stringify({ name })),
       dataFormat : 'application/json', module     : def.module, modulePath : 'notebook', schema     : def.types.notebook.schema,
     });
     await writeAndPush({
@@ -282,43 +303,74 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       parentContextId : notebook.contextId, recipient       : editorDid.uri, schema          : def.types.editor.schema,
     });
 
-    const pageA = await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(JSON.stringify({ title: 'Public Spec' })),
+    const toBytes = (data: string | Uint8Array): Uint8Array => typeof data === 'string' ? textEncoder.encode(data) : data;
+    const writePage = (title: string, opts?: { published?: boolean }): Promise<RecordsWriteMessage> => writeAndPush({
+      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(JSON.stringify({ title })),
       dataFormat      : 'application/json', module          : def.module, modulePath      : 'notebook/page',
-      parentContextId : notebook.contextId, schema          : def.types.page.schema,
+      parentContextId : notebook.contextId, published       : opts?.published, schema          : def.types.page.schema,
     });
-    const pageB = await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(JSON.stringify({ title: 'Private Draft' })),
-      dataFormat      : 'application/json', module          : def.module, modulePath      : 'notebook/page',
-      parentContextId : notebook.contextId, schema          : def.types.page.schema,
+    const setPagePublished = async (
+      page: RecordsWriteMessage,
+      published: boolean,
+      extra?: { delegatedGrant?: any; granteeDid?: string },
+    ): Promise<RecordsWriteMessage> => {
+      await Time.minimalSleep();
+      return writeAndPush({
+        author          : aliceDid.uri, target          : aliceDid.uri,
+        dataCid         : page.descriptor.dataCid, dataFormat      : page.descriptor.dataFormat,
+        dataSize        : page.descriptor.dataSize, dateCreated     : page.descriptor.dateCreated,
+        datePublished   : published ? undefined : page.descriptor.datePublished,
+        delegatedGrant  : extra?.delegatedGrant, encryption      : page.encryption, granteeDid      : extra?.granteeDid,
+        module          : def.module, modulePath      : 'notebook/page', parentContextId : notebook.contextId,
+        published, recordId        : page.recordId, schema          : def.types.page.schema,
+      });
+    };
+    const writeDelta = (
+      page: RecordsWriteMessage,
+      data: string | Uint8Array,
+      opts?: { author?: string; moduleRole?: string; squash?: boolean },
+    ): Promise<RecordsWriteMessage> => writeAndPush({
+      author          : opts?.author ?? aliceDid.uri, target          : aliceDid.uri, data            : toBytes(data),
+      dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
+      moduleRole      : opts?.moduleRole, parentContextId : page.contextId, schema          : def.types.delta.schema, squash          : opts?.squash,
+    });
+    const writeAttachment = (
+      page: RecordsWriteMessage,
+      data: string | Uint8Array,
+      opts?: { author?: string; moduleRole?: string },
+    ): Promise<RecordsWriteMessage> => writeAndPush({
+      author          : opts?.author ?? aliceDid.uri, target          : aliceDid.uri, data            : toBytes(data),
+      dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/attachment',
+      moduleRole      : opts?.moduleRole, parentContextId : page.contextId, schema          : def.types.attachment.schema,
+    });
+    const writeChild = (
+      page: RecordsWriteMessage,
+      type: 'livePresence' | 'privateNote',
+      data: string,
+      dataFormat: string,
+    ): Promise<RecordsWriteMessage> => writeAndPush({
+      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(data),
+      dataFormat, module          : def.module, modulePath      : `notebook/page/${type}`,
+      parentContextId : page.contextId, schema          : def.types[type].schema,
     });
 
-    const deltaA1 = await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode('line-1:hello'),
-      dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
-      parentContextId : pageA.contextId, schema          : def.types.delta.schema,
-    });
+    return { NotebookModule, def, notebook, setPagePublished, writeAttachment, writeChild, writeDelta, writePage };
+  }
+
+  it('executes the full Section 7 acceptance scenario over real HTTP JSON-RPC + WebSocket against a live DWN server', async () => {
+    const {
+      NotebookModule, def, notebook, setPagePublished, writeAttachment, writeChild, writeDelta, writePage,
+    } = await setupLiveNotebook('e2e-notebook', 'Notesd');
+
+    // Step 1: Create two private pages A & B, deltas, >30KB attachment (lazy!), private sibling, realtime presence.
+    const pageA = await writePage('Public Spec');
+    const pageB = await writePage('Private Draft');
+    const deltaA1 = await writeDelta(pageA, 'line-1:hello');
     const largeAttachmentBytes = new Uint8Array(36_000).map((_, idx): number => idx % 251);
-    const attachmentA1 = await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri, data            : largeAttachmentBytes,
-      dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/attachment',
-      parentContextId : pageA.contextId, schema          : def.types.attachment.schema,
-    });
-    const privateSiblingA = await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode('unlisted-secret'),
-      dataFormat      : 'text/plain', module          : def.module, modulePath      : 'notebook/page/privateNote',
-      parentContextId : pageA.contextId, schema          : def.types.privateNote.schema,
-    });
-    await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(JSON.stringify({ cursor: 4 })),
-      dataFormat      : 'application/json', module          : def.module, modulePath      : 'notebook/page/livePresence',
-      parentContextId : pageA.contextId, schema          : def.types.livePresence.schema,
-    });
-    await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode('page-b-delta'),
-      dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
-      parentContextId : pageB.contextId, schema          : def.types.delta.schema,
-    });
+    const attachmentA1 = await writeAttachment(pageA, largeAttachmentBytes);
+    const privateSiblingA = await writeChild(pageA, 'privateNote', 'unlisted-secret', 'text/plain');
+    await writeChild(pageA, 'livePresence', JSON.stringify({ cursor: 4 }), 'application/json');
+    await writeDelta(pageB, 'page-b-delta');
 
     // Fresh anonymous reader over real HTTP JSON-RPC + WebSocket fails before publishing.
     const { dwn: anonDwn } = Enbox.anonymous();
@@ -328,14 +380,7 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
     expect((await anonDwn.records.read({ from: aliceDid.uri, filter: { recordId: deltaA1.recordId } })).status.code).toBe(401);
 
     // Step 2: Publish page A (1 metadata write; children & page B untouched).
-    await Time.minimalSleep();
-    const publishedPageA = await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri,
-      dataCid         : pageA.descriptor.dataCid, dataFormat      : pageA.descriptor.dataFormat, dataSize        : pageA.descriptor.dataSize,
-      dateCreated     : pageA.descriptor.dateCreated, encryption      : pageA.encryption,
-      module          : def.module, modulePath      : 'notebook/page', parentContextId : notebook.contextId,
-      published       : true, recordId        : pageA.recordId, schema          : def.types.page.schema,
-    });
+    const publishedPageA = await setPagePublished(pageA, true);
 
     // Open A via openPublicAudience (TypedModule) over real HTTP + WS.
     const view = await anonDwn.records.openPublicAudience({
@@ -355,7 +400,7 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
     expect(readAttachment.status.code).toBe(200);
     expect(await readAttachment.record!.data.bytes()).toEqual(largeAttachmentBytes);
 
-    // Lazy >30KB attachment fetch through query (not inlined!) exercises ReadOnlyRecord publicAudienceAccessor.readScopedRecord.
+    // Lazy >30KB attachment fetch through query (not inlined!) exercises scoped lazy ReadOnlyRecord re-fetch.
     const queriedAttachments = await view.query('attachment');
     expect(queriedAttachments.records).toHaveLength(1);
     expect(await queriedAttachments.records[0].data.bytes()).toEqual(largeAttachmentBytes);
@@ -382,24 +427,12 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
     expect(subRes.subscription).toBeDefined();
 
     await Time.minimalSleep();
-    await writeAndPush({
-      author          : editorDid.uri, target          : aliceDid.uri, data            : textEncoder.encode('line-2:editor'),
-      dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
-      moduleRole      : 'notebook/editor', parentContextId : pageA.contextId, schema          : def.types.delta.schema,
-    });
+    await writeDelta(pageA, 'line-2:editor', { author: editorDid.uri, moduleRole: 'notebook/editor' });
     await Time.minimalSleep();
     const attachmentA2Bytes = textEncoder.encode('editor-attachment-2');
-    const attachmentA2 = await writeAndPush({
-      author          : editorDid.uri, target          : aliceDid.uri, data            : attachmentA2Bytes,
-      dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/attachment',
-      moduleRole      : 'notebook/editor', parentContextId : pageA.contextId, schema          : def.types.attachment.schema,
-    });
+    const attachmentA2 = await writeAttachment(pageA, attachmentA2Bytes, { author: editorDid.uri, moduleRole: 'notebook/editor' });
     await Time.minimalSleep();
-    await writeAndPush({
-      author          : adminDid.uri, target          : aliceDid.uri, data            : textEncoder.encode('squash:line-1+line-2'),
-      dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
-      moduleRole      : 'notebook/admin', parentContextId : pageA.contextId, schema          : def.types.delta.schema, squash          : true,
-    });
+    await writeDelta(pageA, 'squash:line-1+line-2', { author: adminDid.uri, moduleRole: 'notebook/admin', squash: true });
 
     await pollUntil(() => {
       expect(liveTexts).toContain('line-2:editor');
@@ -415,17 +448,12 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
     expect(await postSquash.records[0].data.text()).toBe('squash:line-1+line-2');
     expect(postSquash.records[0].squash).toBe(true);
     expect(await (await freshView.read('attachment', attachmentA2.recordId)).record!.data.bytes()).toEqual(attachmentA2Bytes);
+    // Capture an unread non-inline (>30KB) attachment to confirm closed-view lazy read throws PublicAudienceAccessLostError directly.
+    const unreadLargeAttachment = (await freshView.query('attachment')).records.find((r): boolean => r.id === attachmentA1.recordId)!;
+    expect(unreadLargeAttachment).toBeDefined();
 
     // Step 4: Withdraw page A (1 write, 0 child writes) -> live WS view closes & zeroes key; private readers still work; republish & reopen!
-    await Time.minimalSleep();
-    const withdrawnPageA = await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri,
-      dataCid         : publishedPageA.descriptor.dataCid, dataFormat      : publishedPageA.descriptor.dataFormat,
-      dataSize        : publishedPageA.descriptor.dataSize, dateCreated     : publishedPageA.descriptor.dateCreated,
-      datePublished   : publishedPageA.descriptor.datePublished, encryption      : publishedPageA.encryption,
-      module          : def.module, modulePath      : 'notebook/page', parentContextId : notebook.contextId,
-      published       : false, recordId        : pageA.recordId, schema          : def.types.page.schema,
-    });
+    const withdrawnPageA = await setPagePublished(publishedPageA, false);
 
     await pollUntil(() => {
       expect(liveEvents.some((e): boolean =>
@@ -437,9 +465,10 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
     await expect(anonDwn.records.openPublicAudience({
       from: aliceDid.uri, module: NotebookModule, recordId: pageA.recordId,
     })).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
-    // Unread member record from closed freshView also rejects cleanly once closed.
+    // Both inline and lazy (>30KB) member records from closed freshView reject directly with PublicAudienceAccessLostError.
     await freshView.close();
     await expect(postSquash.records[0].data.text()).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+    await expect(unreadLargeAttachment.data.bytes()).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
 
     // Private authorized owner & editor still read & decrypt page A after withdrawal.
     const { reply: ownerPrivateRead } = await harness.agent.dwn.processRequest({
@@ -450,14 +479,7 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
     await ownerPrivateRead.entry!.data!.cancel();
 
     // Republish page A -> reopen same link works cleanly!
-    await Time.minimalSleep();
-    await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri,
-      dataCid         : withdrawnPageA.descriptor.dataCid, dataFormat      : withdrawnPageA.descriptor.dataFormat,
-      dataSize        : withdrawnPageA.descriptor.dataSize, dateCreated     : withdrawnPageA.descriptor.dateCreated,
-      encryption      : withdrawnPageA.encryption, module          : def.module, modulePath      : 'notebook/page',
-      parentContextId : notebook.contextId, published       : true, recordId        : pageA.recordId, schema          : def.types.page.schema,
-    });
+    await setPagePublished(withdrawnPageA, true);
     const reopened = await anonDwn.records.openPublicAudience({
       from: aliceDid.uri, module: NotebookModule, recordId: pageA.recordId,
     });
@@ -492,13 +514,7 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
     expect((await renameView.query('delta')).records.length).toBeGreaterThanOrEqual(1);
 
     await Time.minimalSleep();
-    await writeAndPush({
-      author          : editorDid.uri, target          : aliceDid.uri,
-      data            : textEncoder.encode('delta-after-rename'),
-      dataFormat      : 'application/octet-stream', module          : def.module,
-      modulePath      : 'notebook/page/delta', moduleRole      : 'notebook/editor',
-      parentContextId : pageA.contextId, schema          : def.types.delta.schema,
-    });
+    await writeDelta(pageA, 'delta-after-rename', { author: editorDid.uri, moduleRole: 'notebook/editor' });
     await pollUntil(() => {
       expect(renameLiveTexts).toContain('delta-after-rename');
     });
@@ -538,14 +554,7 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
     })).rejects.toThrow('prohibits publishing');
 
     // Authorized delegate publishes page B -> anonymous reader opens page B!
-    await Time.minimalSleep();
-    await writeAndPush({
-      author          : aliceDid.uri, granteeDid      : delegateDid.uri, target          : aliceDid.uri,
-      dataCid         : pageB.descriptor.dataCid, dataFormat      : pageB.descriptor.dataFormat, dataSize        : pageB.descriptor.dataSize,
-      dateCreated     : pageB.descriptor.dateCreated, delegatedGrant  : allowWriteGrant, encryption      : pageB.encryption,
-      module          : def.module, modulePath      : 'notebook/page', parentContextId : notebook.contextId,
-      published       : true, recordId        : pageB.recordId, schema          : def.types.page.schema,
-    });
+    await setPagePublished(pageB, true, { delegatedGrant: allowWriteGrant, granteeDid: delegateDid.uri });
     const viewB = await anonDwn.records.openPublicAudience({
       from: aliceDid.uri, module: NotebookModule, recordId: pageB.recordId,
     });
@@ -575,55 +584,12 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
 
   it('handles { initial: true } pagination, squash, and pre-live-event WebSocket drop recovery with zero app-level queries', async () => {
     await WebSocketDwnRpcClient.closeAllConnections();
-    const NotebookModule = buildNotebookModule(`https://example.com/ws-reconnect-hydrate/${crypto.randomUUID()}`);
-    const def = NotebookModule.definition;
-
-    const { message: modMsg, reply: modReply } = await harness.agent.dwn.processRequest({
-      author        : aliceDid.uri,
-      messageParams : { definition: def },
-      messageType   : DwnInterface.ModulesConfigure,
-      target        : aliceDid.uri,
-    });
-    expect(modReply.status.code).toBe(202);
-    const { reply: sendModReply } = await harness.agent.dwn.sendRequest({
-      author        : aliceDid.uri,
-      messageParams : { definition: modMsg!.descriptor.definition },
-      messageType   : DwnInterface.ModulesConfigure,
-      target        : aliceDid.uri,
-    });
-    expect([202, 409]).toContain(sendModReply.status.code);
-
-    const notebook = await writeAndPush({
-      author     : aliceDid.uri, target     : aliceDid.uri, data       : textEncoder.encode(JSON.stringify({ name: 'Reconnect Notebook' })),
-      dataFormat : 'application/json', module     : def.module, modulePath : 'notebook', schema     : def.types.notebook.schema,
-    });
-    await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(JSON.stringify({ name: 'Admin' })),
-      dataFormat      : 'application/json', module          : def.module, modulePath      : 'notebook/admin',
-      parentContextId : notebook.contextId, recipient       : adminDid.uri, schema          : def.types.admin.schema,
-    });
-    await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(JSON.stringify({ name: 'Editor' })),
-      dataFormat      : 'application/json', module          : def.module, modulePath      : 'notebook/editor',
-      parentContextId : notebook.contextId, recipient       : editorDid.uri, schema          : def.types.editor.schema,
-    });
-    const page = await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(JSON.stringify({ title: 'Reconnect Page' })),
-      dataFormat      : 'application/json', module          : def.module, modulePath      : 'notebook/page',
-      parentContextId : notebook.contextId, published       : true, schema          : def.types.page.schema,
-    });
+    const { NotebookModule, writeDelta, writePage } = await setupLiveNotebook('ws-reconnect-hydrate', 'Reconnect Notebook');
+    const page = await writePage('Reconnect Page', { published: true });
     // Two initial deltas so pagination ({ limit: 1 }) drains multiple pages during initial subscribe.
-    await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode('hello'),
-      dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
-      parentContextId : page.contextId, schema          : def.types.delta.schema,
-    });
+    await writeDelta(page, 'hello');
     await Time.minimalSleep();
-    await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(' initial'),
-      dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
-      parentContextId : page.contextId, schema          : def.types.delta.schema,
-    });
+    await writeDelta(page, ' initial');
 
     const { dwn: anonDwn } = Enbox.anonymous();
     const view = await anonDwn.records.openPublicAudience({
@@ -679,23 +645,11 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
 
       // While disconnected: editor writes " world", admin squashes, and editor writes a sibling after squash.
       await Time.minimalSleep();
-      await writeAndPush({
-        author          : editorDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(' world'),
-        dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
-        moduleRole      : 'notebook/editor', parentContextId : page.contextId, schema          : def.types.delta.schema,
-      });
+      await writeDelta(page, ' world', { author: editorDid.uri, moduleRole: 'notebook/editor' });
       await Time.minimalSleep();
-      await writeAndPush({
-        author          : adminDid.uri, target          : aliceDid.uri, data            : textEncoder.encode('squash:hello initial world'),
-        dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
-        moduleRole      : 'notebook/admin', parentContextId : page.contextId, schema          : def.types.delta.schema, squash          : true,
-      });
+      await writeDelta(page, 'squash:hello initial world', { author: adminDid.uri, moduleRole: 'notebook/admin', squash: true });
       await Time.minimalSleep();
-      await writeAndPush({
-        author          : editorDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(' sibling'),
-        dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
-        moduleRole      : 'notebook/editor', parentContextId : page.contextId, schema          : def.types.delta.schema,
-      });
+      await writeDelta(page, ' sibling', { author: editorDid.uri, moduleRole: 'notebook/editor' });
 
       // Trigger reconnect -> SDK automatically re-verifies page and re-drains retained paginated frames.
       WebSocketDwnRpcClient.checkAllConnections();
@@ -706,11 +660,7 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
 
       // Editor appends "!" live after reconnection.
       await Time.minimalSleep();
-      await writeAndPush({
-        author          : editorDid.uri, target          : aliceDid.uri, data            : textEncoder.encode('!'),
-        dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
-        moduleRole      : 'notebook/editor', parentContextId : page.contextId, schema          : def.types.delta.schema,
-      });
+      await writeDelta(page, '!', { author: editorDid.uri, moduleRole: 'notebook/editor' });
       await pollUntil(() => {
         expect(delivered.some((entry): boolean => entry.text === '!')).toBe(true);
       });
@@ -748,39 +698,9 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
 
   it('stops a { initial: true } subscription before acknowledging when a live lazy read fails with 503, leaving view and sibling subscriptions open', async () => {
     await WebSocketDwnRpcClient.closeAllConnections();
-    const NotebookModule = buildNotebookModule(`https://example.com/ws-lazy-503/${crypto.randomUUID()}`);
-    const def = NotebookModule.definition;
-
-    const { message: modMsg, reply: modReply } = await harness.agent.dwn.processRequest({
-      author: aliceDid.uri, messageParams: { definition: def }, messageType: DwnInterface.ModulesConfigure, target: aliceDid.uri,
-    });
-    expect(modReply.status.code).toBe(202);
-    await harness.agent.dwn.sendRequest({
-      author        : aliceDid.uri,
-      messageParams : { definition: modMsg!.descriptor.definition },
-      messageType   : DwnInterface.ModulesConfigure,
-      target        : aliceDid.uri,
-    });
-
-    const notebook = await writeAndPush({
-      author     : aliceDid.uri, target     : aliceDid.uri, data       : textEncoder.encode(JSON.stringify({ name: 'Lazy 503 Notebook' })),
-      dataFormat : 'application/json', module     : def.module, modulePath : 'notebook', schema     : def.types.notebook.schema,
-    });
-    await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(JSON.stringify({ name: 'Editor' })),
-      dataFormat      : 'application/json', module          : def.module, modulePath      : 'notebook/editor',
-      parentContextId : notebook.contextId, recipient       : editorDid.uri, schema          : def.types.editor.schema,
-    });
-    const page = await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(JSON.stringify({ title: 'Lazy 503 Page' })),
-      dataFormat      : 'application/json', module          : def.module, modulePath      : 'notebook/page',
-      parentContextId : notebook.contextId, published       : true, schema          : def.types.page.schema,
-    });
-    await writeAndPush({
-      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode('hello'),
-      dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
-      parentContextId : page.contextId, schema          : def.types.delta.schema,
-    });
+    const { NotebookModule, writeAttachment, writeDelta, writePage } = await setupLiveNotebook('ws-lazy-503', 'Lazy 503 Notebook');
+    const page = await writePage('Lazy 503 Page', { published: true });
+    await writeDelta(page, 'hello');
 
     const { dwn: anonDwn } = Enbox.anonymous();
     const view = await anonDwn.records.openPublicAudience({
@@ -844,11 +764,7 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       // Editor saves a non-inline >30KB delta followed by a dependent small edit.
       const largeDeltaText = 'x'.repeat(36_000);
       await Time.minimalSleep();
-      await writeAndPush({
-        author          : editorDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(largeDeltaText),
-        dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
-        moduleRole      : 'notebook/editor', parentContextId : page.contextId, schema          : def.types.delta.schema,
-      });
+      await writeDelta(page, largeDeltaText, { author: editorDid.uri, moduleRole: 'notebook/editor' });
 
       await pollUntil(() => {
         expect(injected503).toBe(true);
@@ -865,18 +781,10 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
 
       // Dependent follow-up delta must NOT be delivered to the failed subscription.
       await Time.minimalSleep();
-      await writeAndPush({
-        author          : editorDid.uri, target          : aliceDid.uri, data            : textEncoder.encode('!'),
-        dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
-        moduleRole      : 'notebook/editor', parentContextId : page.contextId, schema          : def.types.delta.schema,
-      });
+      await writeDelta(page, '!', { author: editorDid.uri, moduleRole: 'notebook/editor' });
       // Unrelated attachment subscription on the same view remains live and delivers new attachments.
       await Time.minimalSleep();
-      await writeAndPush({
-        author          : editorDid.uri, target          : aliceDid.uri, data            : textEncoder.encode('sibling-ok'),
-        dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/attachment',
-        moduleRole      : 'notebook/editor', parentContextId : page.contextId, schema          : def.types.attachment.schema,
-      });
+      await writeAttachment(page, 'sibling-ok', { author: editorDid.uri, moduleRole: 'notebook/editor' });
       await pollUntil(() => {
         expect(attachmentTexts).toEqual(['sibling-ok']);
       });

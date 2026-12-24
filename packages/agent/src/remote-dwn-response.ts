@@ -44,7 +44,7 @@ export function assertPublicAudienceRequestMatchesContext(
   targetDid: string,
   message: GenericMessage,
   ctx: VerifiedPublicAudienceContext,
-): void {
+): PublicAudienceMemberScope {
   const { descriptor } = message;
   const isRecordsMethod = descriptor.interface === DwnInterfaceName.Records && (
     descriptor.method === DwnMethodName.Read || descriptor.method === DwnMethodName.Query ||
@@ -80,6 +80,15 @@ export function assertPublicAudienceRequestMatchesContext(
   ) {
     throw verificationError(`publicAudience request filter.contextId '${filter.contextId}' does not match verified context '${ctx.rootContextId}'`);
   }
+
+  return {
+    audienceKeyId : ctx.keyId,
+    memberPath    : filter.modulePath,
+    module        : ctx.module,
+    pageContextId : ctx.rootContextId,
+    pageId        : ctx.rootRecordId,
+    rootPath      : ctx.rootPath,
+  };
 }
 
 /**
@@ -151,8 +160,7 @@ function resolvePublicAudienceScope(
   if (publicAudienceContext === undefined) {
     return undefined;
   }
-  assertPublicAudienceRequestMatchesContext(targetDid, message, publicAudienceContext);
-  return toPublicAudienceScope((message.descriptor as RecordsReadMessage['descriptor']).filter, publicAudienceContext);
+  return assertPublicAudienceRequestMatchesContext(targetDid, message, publicAudienceContext);
 }
 
 function verifyRecordsCountReply(countReply: RecordsCountReply): void {
@@ -181,8 +189,7 @@ export function createVerifiedPublicAudienceSubscriptionHandler({
   publicAudienceContext: VerifiedPublicAudienceContext;
   targetDid: string;
 }): DwnSubscriptionHandler {
-  assertPublicAudienceRequestMatchesContext(targetDid, message, publicAudienceContext);
-  const scope = toPublicAudienceScope(message.descriptor.filter, publicAudienceContext);
+  const scope = assertPublicAudienceRequestMatchesContext(targetDid, message, publicAudienceContext);
   let terminated = false;
   let queue: Promise<void> = Promise.resolve();
 
@@ -222,17 +229,6 @@ export function createVerifiedPublicAudienceSubscriptionHandler({
     });
     queue = run.catch((): void => {});
     return run;
-  };
-}
-
-function toPublicAudienceScope(filter: RecordsFilter, ctx: VerifiedPublicAudienceContext): PublicAudienceMemberScope {
-  return {
-    audienceKeyId : ctx.keyId,
-    memberPath    : filter.modulePath!,
-    module        : ctx.module,
-    pageContextId : ctx.rootContextId,
-    pageId        : ctx.rootRecordId,
-    rootPath      : ctx.rootPath,
   };
 }
 

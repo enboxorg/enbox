@@ -214,6 +214,21 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
     return message;
   }
 
+  async function writeRecord(
+    messageParams: Record<string, unknown>,
+    opts?: { author?: string; granteeDid?: string; target?: string },
+  ): Promise<RecordsWriteMessage> {
+    const { message, reply } = await harness.agent.dwn.processRequest({
+      author        : opts?.author ?? aliceDid.uri,
+      granteeDid    : opts?.granteeDid,
+      messageParams : messageParams as any,
+      messageType   : DwnInterface.RecordsWrite,
+      target        : opts?.target ?? aliceDid.uri,
+    });
+    expect([202, 204]).toContain(reply.status.code);
+    return message!;
+  }
+
   async function createPublishedFixture(moduleDef: ModuleDefinition): Promise<{
     attachmentBytes: Uint8Array;
     attachmentWrite: RecordsWriteMessage;
@@ -226,76 +241,49 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
   }> {
     await installModule(aliceDid.uri, moduleDef);
 
-    const { message: notebookWrite } = await harness.agent.dwn.processRequest({
-      author        : aliceDid.uri,
-      target        : aliceDid.uri,
-      messageType   : DwnInterface.RecordsWrite,
-      messageParams : {
-        data       : textEncoder.encode(JSON.stringify({ name: 'Team Notebook' })),
-        dataFormat : 'application/json',
-        module     : moduleDef.module,
-        modulePath : 'notebook',
-        schema     : moduleDef.types.notebook.schema,
-      },
+    const notebookWrite = await writeRecord({
+      data       : textEncoder.encode(JSON.stringify({ name: 'Team Notebook' })),
+      dataFormat : 'application/json',
+      module     : moduleDef.module,
+      modulePath : 'notebook',
+      schema     : moduleDef.types.notebook.schema,
     });
-    await harness.agent.dwn.processRequest({
-      author        : aliceDid.uri,
-      target        : aliceDid.uri,
-      messageType   : DwnInterface.RecordsWrite,
-      messageParams : {
-        data            : textEncoder.encode(JSON.stringify({ name: 'Editor' })),
-        dataFormat      : 'application/json',
-        module          : moduleDef.module,
-        modulePath      : 'notebook/editor',
-        parentContextId : notebookWrite!.contextId,
-        recipient       : editorDid.uri,
-        schema          : moduleDef.types.editor.schema,
-      },
+    await writeRecord({
+      data            : textEncoder.encode(JSON.stringify({ name: 'Editor' })),
+      dataFormat      : 'application/json',
+      module          : moduleDef.module,
+      modulePath      : 'notebook/editor',
+      parentContextId : notebookWrite.contextId,
+      recipient       : editorDid.uri,
+      schema          : moduleDef.types.editor.schema,
     });
 
-    const createPage = async (title: string): Promise<RecordsWriteMessage> => {
-      const { message } = await harness.agent.dwn.processRequest({
-        author        : aliceDid.uri,
-        target        : aliceDid.uri,
-        messageType   : DwnInterface.RecordsWrite,
-        messageParams : {
-          data            : textEncoder.encode(JSON.stringify({ title })),
-          dataFormat      : 'application/json',
-          module          : moduleDef.module,
-          modulePath      : 'notebook/page',
-          parentContextId : notebookWrite!.contextId,
-          schema          : moduleDef.types.page.schema,
-        },
-      });
-      return message!;
-    };
+    const createPage = (title: string): Promise<RecordsWriteMessage> => writeRecord({
+      data            : textEncoder.encode(JSON.stringify({ title })),
+      dataFormat      : 'application/json',
+      module          : moduleDef.module,
+      modulePath      : 'notebook/page',
+      parentContextId : notebookWrite.contextId,
+      schema          : moduleDef.types.page.schema,
+    });
     const initialPageWrite = await createPage('Page A');
     const pageBWrite = await createPage('Page B');
 
-    const writeChild = async (
+    const writeChild = (
       author: string,
       parentContextId: string,
       child: 'delta' | 'attachment',
       bytes: Uint8Array,
       moduleRole?: string,
-    ): Promise<RecordsWriteMessage> => {
-      const { message, reply } = await harness.agent.dwn.processRequest({
-        author,
-        target        : aliceDid.uri,
-        messageType   : DwnInterface.RecordsWrite,
-        messageParams : {
-          data       : bytes,
-          dataFormat : 'application/octet-stream',
-          module     : moduleDef.module,
-          modulePath : `notebook/page/${child}`,
-          moduleRole,
-          parentContextId,
-          schema     : moduleDef.types[child].schema,
-        },
-      });
-      expect(reply.status.code).toBe(202);
-      return message!;
-    };
+    ): Promise<RecordsWriteMessage> => writeRecord({
+      data       : bytes,
+      dataFormat : 'application/octet-stream',
+      module     : moduleDef.module,
+      modulePath : `notebook/page/${child}`,
+      moduleRole,
+      parentContextId,
+      schema     : moduleDef.types[child].schema,
+    }, { author });
 
     const delta1Write = await writeChild(aliceDid.uri, initialPageWrite.contextId, 'delta', textEncoder.encode('owner-delta-1'));
     const delta2Write = await writeChild(editorDid.uri, initialPageWrite.contextId, 'delta', textEncoder.encode('editor-delta-2'), 'notebook/editor');
@@ -304,25 +292,19 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
     const otherPageDeltaWrite = await writeChild(aliceDid.uri, pageBWrite.contextId, 'delta', textEncoder.encode('page-b-secret'));
 
     await Time.minimalSleep();
-    const { message: publishedPageWrite, reply: publishReply } = await harness.agent.dwn.processRequest({
-      author        : aliceDid.uri,
-      target        : aliceDid.uri,
-      messageType   : DwnInterface.RecordsWrite,
-      messageParams : {
-        dataCid         : initialPageWrite.descriptor.dataCid,
-        dataFormat      : initialPageWrite.descriptor.dataFormat,
-        dataSize        : initialPageWrite.descriptor.dataSize,
-        dateCreated     : initialPageWrite.descriptor.dateCreated,
-        encryption      : initialPageWrite.encryption,
-        module          : moduleDef.module,
-        modulePath      : 'notebook/page',
-        parentContextId : notebookWrite!.contextId,
-        published       : true,
-        recordId        : initialPageWrite.recordId,
-        schema          : moduleDef.types.page.schema,
-      },
+    const publishedPageWrite = await writeRecord({
+      dataCid         : initialPageWrite.descriptor.dataCid,
+      dataFormat      : initialPageWrite.descriptor.dataFormat,
+      dataSize        : initialPageWrite.descriptor.dataSize,
+      dateCreated     : initialPageWrite.descriptor.dateCreated,
+      encryption      : initialPageWrite.encryption,
+      module          : moduleDef.module,
+      modulePath      : 'notebook/page',
+      parentContextId : notebookWrite.contextId,
+      published       : true,
+      recordId        : initialPageWrite.recordId,
+      schema          : moduleDef.types.page.schema,
     });
-    expect(publishReply.status.code).toBe(202);
 
     return {
       attachmentBytes,
@@ -330,9 +312,9 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
       delta1Write,
       delta2Write,
       initialPageWrite,
-      notebookWrite      : notebookWrite!,
+      notebookWrite,
       otherPageDeltaWrite,
-      publishedPageWrite : publishedPageWrite!,
+      publishedPageWrite,
     };
   }
 
@@ -371,33 +353,26 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
       // Delegate with read + write grants creates an immediately published standalonePage (initial write).
       await grantAndDeliverKey(delegateDid.uri, { interface: 'Records', method: 'Read', module: moduleDef.module }, moduleDef);
       const writeGrant = await grantAndDeliverKey(delegateDid.uri, { interface: 'Records', method: 'Write', module: moduleDef.module }, moduleDef);
-      const { message: delegatePublished, reply: delegateReply } = await harness.agent.dwn.processRequest({
-        author        : aliceDid.uri,
-        target        : aliceDid.uri,
-        messageType   : DwnInterface.RecordsWrite,
-        messageParams : {
-          data              : textEncoder.encode(JSON.stringify({ title: 'Delegate Page' })),
-          dataFormat        : 'application/json',
-          module            : moduleDef.module,
-          modulePath        : 'standalonePage',
-          permissionGrantId : writeGrant.recordId,
-          published         : true,
-          schema            : moduleDef.types.standalonePage.schema,
-        },
-        granteeDid: delegateDid.uri,
-      });
-      expect(delegateReply.status.code).toBe(202);
+      const delegatePublished = await writeRecord({
+        data              : textEncoder.encode(JSON.stringify({ title: 'Delegate Page' })),
+        dataFormat        : 'application/json',
+        module            : moduleDef.module,
+        modulePath        : 'standalonePage',
+        permissionGrantId : writeGrant.recordId,
+        published         : true,
+        schema            : moduleDef.types.standalonePage.schema,
+      }, { granteeDid: delegateDid.uri });
 
       const delegateCtx = await verifyPublishedPublicAudienceRoot({
         allowedMemberPaths : ['standalonePage/standaloneBlock'],
         didResolver        : harness.agent.did,
         expectedModule     : moduleDef.module,
-        expectedRecordId   : delegatePublished!.recordId,
+        expectedRecordId   : delegatePublished.recordId,
         expectedRootPath   : 'standalonePage',
-        recordsWrite       : delegatePublished!,
+        recordsWrite       : delegatePublished,
         tenantDid          : aliceDid.uri,
       });
-      expect(delegateCtx.rootRecordId).toBe(delegatePublished!.recordId);
+      expect(delegateCtx.rootRecordId).toBe(delegatePublished.recordId);
     });
 
     it('rejects unpublished, invalid-context, missing/redundant/mutated initialWrite, and prohibited-delegate roots', async () => {
@@ -440,25 +415,20 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
       })).rejects.toThrow('not an initial write');
 
       // Initial published root with redundant initialWrite.
-      const { message: initPublished } = await harness.agent.dwn.processRequest({
-        author        : aliceDid.uri,
-        target        : aliceDid.uri,
-        messageType   : DwnInterface.RecordsWrite,
-        messageParams : {
-          data       : textEncoder.encode(JSON.stringify({ title: 'Init Pub' })),
-          dataFormat : 'application/json',
-          module     : moduleDef.module,
-          modulePath : 'standalonePage',
-          published  : true,
-          schema     : moduleDef.types.standalonePage.schema,
-        },
+      const initPublished = await writeRecord({
+        data       : textEncoder.encode(JSON.stringify({ title: 'Init Pub' })),
+        dataFormat : 'application/json',
+        module     : moduleDef.module,
+        modulePath : 'standalonePage',
+        published  : true,
+        schema     : moduleDef.types.standalonePage.schema,
       });
       await expect(verifyPublishedPublicAudienceRoot({
         ...base,
-        expectedRecordId : initPublished!.recordId,
+        expectedRecordId : initPublished.recordId,
         expectedRootPath : 'standalonePage',
-        initialWrite     : initPublished!,
-        recordsWrite     : initPublished!,
+        initialWrite     : initPublished,
+        recordsWrite     : initPublished,
       })).rejects.toThrow('must not attach an initialWrite');
 
       // Mutated encryption.publicAudience between initialWrite and updated published root.
@@ -811,47 +781,35 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
       expect(subSpy.lastCall.args[0].subscription?.resubscribeFactory).toBe(customFactory);
       subSpy.restore();
 
-      const { reply: delta3Reply } = await harness.agent.dwn.processRequest({
-        author        : editorDid.uri,
-        target        : aliceDid.uri,
-        messageType   : DwnInterface.RecordsWrite,
-        messageParams : {
-          data            : textEncoder.encode('editor-delta-3-live'),
-          dataFormat      : 'application/octet-stream',
-          module          : moduleDef.module,
-          modulePath      : 'notebook/page/delta',
-          moduleRole      : 'notebook/editor',
-          parentContextId : ctx.rootContextId,
-          schema          : moduleDef.types.delta.schema,
-        },
-      });
-      expect(delta3Reply.status.code).toBe(202);
+      await writeRecord({
+        data            : textEncoder.encode('editor-delta-3-live'),
+        dataFormat      : 'application/octet-stream',
+        module          : moduleDef.module,
+        modulePath      : 'notebook/page/delta',
+        moduleRole      : 'notebook/editor',
+        parentContextId : ctx.rootContextId,
+        schema          : moduleDef.types.delta.schema,
+      }, { author: editorDid.uri });
       await pollUntil(async () => {
         expect(liveEvents.some((msg): boolean => msg.type === 'event')).toBe(true);
       });
 
       // Withdraw page -> subscription emits RecordsSubscribeDeliveryAuthorizationFailed & subsequent query returns 404.
       await Time.minimalSleep();
-      const { reply: withdrawReply } = await harness.agent.dwn.processRequest({
-        author        : aliceDid.uri,
-        target        : aliceDid.uri,
-        messageType   : DwnInterface.RecordsWrite,
-        messageParams : {
-          dataCid         : setup.publishedPageWrite.descriptor.dataCid,
-          dataFormat      : setup.publishedPageWrite.descriptor.dataFormat,
-          dataSize        : setup.publishedPageWrite.descriptor.dataSize,
-          dateCreated     : setup.publishedPageWrite.descriptor.dateCreated,
-          datePublished   : setup.publishedPageWrite.descriptor.datePublished,
-          encryption      : setup.publishedPageWrite.encryption,
-          module          : moduleDef.module,
-          modulePath      : 'notebook/page',
-          parentContextId : setup.notebookWrite.contextId,
-          published       : false,
-          recordId        : setup.publishedPageWrite.recordId,
-          schema          : moduleDef.types.page.schema,
-        },
+      await writeRecord({
+        dataCid         : setup.publishedPageWrite.descriptor.dataCid,
+        dataFormat      : setup.publishedPageWrite.descriptor.dataFormat,
+        dataSize        : setup.publishedPageWrite.descriptor.dataSize,
+        dateCreated     : setup.publishedPageWrite.descriptor.dateCreated,
+        datePublished   : setup.publishedPageWrite.descriptor.datePublished,
+        encryption      : setup.publishedPageWrite.encryption,
+        module          : moduleDef.module,
+        modulePath      : 'notebook/page',
+        parentContextId : setup.notebookWrite.contextId,
+        published       : false,
+        recordId        : setup.publishedPageWrite.recordId,
+        schema          : moduleDef.types.page.schema,
       });
-      expect(withdrawReply.status.code).toBe(202);
       await pollUntil(async () => {
         expect(liveEvents.some((msg): boolean =>
           msg.type === 'error' && msg.error.code === DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
@@ -869,48 +827,33 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
       const moduleDef = createNotebookModule(`https://example.com/replica-ancestry/${crypto.randomUUID()}`);
       await installModule(aliceDid.uri, moduleDef);
 
-      const { message: initialPage } = await harness.agent.dwn.processRequest({
-        author        : aliceDid.uri,
-        target        : aliceDid.uri,
-        messageType   : DwnInterface.RecordsWrite,
-        messageParams : {
-          data       : textEncoder.encode(JSON.stringify({ title: 'Replica Page' })),
-          dataFormat : 'application/json',
-          module     : moduleDef.module,
-          modulePath : 'standalonePage',
-          schema     : moduleDef.types.standalonePage.schema,
-        },
+      const initialPage = await writeRecord({
+        data       : textEncoder.encode(JSON.stringify({ title: 'Replica Page' })),
+        dataFormat : 'application/json',
+        module     : moduleDef.module,
+        modulePath : 'standalonePage',
+        schema     : moduleDef.types.standalonePage.schema,
       });
-      const { message: blockWrite } = await harness.agent.dwn.processRequest({
-        author        : aliceDid.uri,
-        target        : aliceDid.uri,
-        messageType   : DwnInterface.RecordsWrite,
-        messageParams : {
-          data            : textEncoder.encode('replica-block'),
-          dataFormat      : 'text/plain',
-          module          : moduleDef.module,
-          modulePath      : 'standalonePage/standaloneBlock',
-          parentContextId : initialPage!.contextId,
-          schema          : moduleDef.types.standaloneBlock.schema,
-        },
+      const blockWrite = await writeRecord({
+        data            : textEncoder.encode('replica-block'),
+        dataFormat      : 'text/plain',
+        module          : moduleDef.module,
+        modulePath      : 'standalonePage/standaloneBlock',
+        parentContextId : initialPage.contextId,
+        schema          : moduleDef.types.standaloneBlock.schema,
       });
       await Time.minimalSleep();
-      const { message: publishedPage } = await harness.agent.dwn.processRequest({
-        author        : aliceDid.uri,
-        target        : aliceDid.uri,
-        messageType   : DwnInterface.RecordsWrite,
-        messageParams : {
-          dataCid     : initialPage!.descriptor.dataCid,
-          dataFormat  : initialPage!.descriptor.dataFormat,
-          dataSize    : initialPage!.descriptor.dataSize,
-          dateCreated : initialPage!.descriptor.dateCreated,
-          encryption  : initialPage!.encryption,
-          module      : moduleDef.module,
-          modulePath  : 'standalonePage',
-          published   : true,
-          recordId    : initialPage!.recordId,
-          schema      : moduleDef.types.standalonePage.schema,
-        },
+      const publishedPage = await writeRecord({
+        dataCid     : initialPage.descriptor.dataCid,
+        dataFormat  : initialPage.descriptor.dataFormat,
+        dataSize    : initialPage.descriptor.dataSize,
+        dateCreated : initialPage.descriptor.dateCreated,
+        encryption  : initialPage.encryption,
+        module      : moduleDef.module,
+        modulePath  : 'standalonePage',
+        published   : true,
+        recordId    : initialPage.recordId,
+        schema      : moduleDef.types.standalonePage.schema,
       });
 
       const { reply: modQuery } = await harness.agent.dwn.processRequest({
@@ -919,29 +862,26 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
         messageType   : DwnInterface.ModulesQuery,
         target        : aliceDid.uri,
       });
-      const { reply: pageRead } = await harness.agent.dwn.processRequest({
-        author        : aliceDid.uri,
-        messageParams : { filter: { recordId: publishedPage!.recordId } },
-        messageType   : DwnInterface.RecordsRead,
-        target        : aliceDid.uri,
-      });
-      const { reply: blockRead } = await harness.agent.dwn.processRequest({
-        author        : aliceDid.uri,
-        messageParams : { filter: { recordId: blockWrite!.recordId } },
-        messageType   : DwnInterface.RecordsRead,
-        target        : aliceDid.uri,
-      });
-      const pageCiphertext = await DataStream.toBytes(pageRead.entry!.data!);
-      const blockCiphertext = await DataStream.toBytes(blockRead.entry!.data!);
+      const readBytes = async (recordId: string): Promise<Uint8Array> => {
+        const { reply } = await harness.agent.dwn.processRequest({
+          author        : aliceDid.uri,
+          messageParams : { filter: { recordId } },
+          messageType   : DwnInterface.RecordsRead,
+          target        : aliceDid.uri,
+        });
+        return DataStream.toBytes(reply.entry!.data!);
+      };
+      const pageCiphertext = await readBytes(publishedPage.recordId);
+      const blockCiphertext = await readBytes(blockWrite.recordId);
 
       const verifiedCtx = await verifyPublishedPublicAudienceRoot({
         allowedMemberPaths : ['standalonePage/standaloneBlock'],
         didResolver        : harness.agent.did,
         expectedModule     : moduleDef.module,
-        expectedRecordId   : publishedPage!.recordId,
+        expectedRecordId   : publishedPage.recordId,
         expectedRootPath   : 'standalonePage',
-        initialWrite       : initialPage!,
-        recordsWrite       : publishedPage!,
+        initialWrite       : initialPage,
+        recordsWrite       : publishedPage,
         tenantDid          : aliceDid.uri,
       });
 
@@ -951,15 +891,15 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
       await harness.dwnResumableTaskStore.clear();
 
       expect((await harness.agent.dwn.node.applyReplicatedMessage(aliceDid.uri, modQuery.entries![0])).kind).toBe('Applied');
-      const ancestryRes = await harness.agent.dwn.node.applyReplicatedMessage(aliceDid.uri, initialPage!);
+      const ancestryRes = await harness.agent.dwn.node.applyReplicatedMessage(aliceDid.uri, initialPage);
       expect(ancestryRes).toMatchObject({ ancestryOnly: true, kind: 'Applied' });
       expect((await harness.agent.dwn.node.applyReplicatedMessage(
-        aliceDid.uri, blockWrite!, { dataStream: DataStream.fromBytes(blockCiphertext) },
+        aliceDid.uri, blockWrite, { dataStream: DataStream.fromBytes(blockCiphertext) },
       )).kind).toBe('Applied');
 
       // Pre-publish: both page read and scoped child query MUST return 404.
-      expect((await anonymousDwn.recordsRead(aliceDid.uri, { filter: { recordId: publishedPage!.recordId } })).status.code).toBe(404);
-      const blockFilter = { module: moduleDef.module, modulePath: 'standalonePage/standaloneBlock', parentId: publishedPage!.recordId };
+      expect((await anonymousDwn.recordsRead(aliceDid.uri, { filter: { recordId: publishedPage.recordId } })).status.code).toBe(404);
+      const blockFilter = { module: moduleDef.module, modulePath: 'standalonePage/standaloneBlock', parentId: publishedPage.recordId };
       const preQuery = await anonymousDwn.recordsQuery(aliceDid.uri, {
         filter: blockFilter, publicAudienceContext: verifiedCtx,
       });
@@ -967,10 +907,10 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
 
       // Replicate live published page + ciphertext -> immediately public!
       expect((await harness.agent.dwn.node.applyReplicatedMessage(
-        aliceDid.uri, publishedPage!, { dataStream: DataStream.fromBytes(pageCiphertext) },
+        aliceDid.uri, publishedPage, { dataStream: DataStream.fromBytes(pageCiphertext) },
       )).kind).toBe('Applied');
 
-      const postPage = await anonymousDwn.recordsRead(aliceDid.uri, { filter: { recordId: publishedPage!.recordId } });
+      const postPage = await anonymousDwn.recordsRead(aliceDid.uri, { filter: { recordId: publishedPage.recordId } });
       expect(postPage.status.code).toBe(200);
       await postPage.entry!.data!.cancel();
       const postQuery = await anonymousDwn.recordsQuery(aliceDid.uri, {
