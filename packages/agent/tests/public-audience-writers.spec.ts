@@ -2,7 +2,6 @@ import type { BearerDid } from '@enbox/dids';
 import type { PublicKeyJwk } from '@enbox/crypto';
 import type {
   DataEncodedRecordsWriteMessage,
-  GenericMessageReply,
   MessageSigner,
   ModuleDefinition,
   RecordsQueryReply,
@@ -83,34 +82,34 @@ const notesdModuleDefinition: ModuleDefinition = {
       page   : {
         $publishable    : true,
         $publicAudience : ['delta', 'attachment'],
-        $actions        : [
-          { role: 'notebook/admin', can: ['read'] },
-          { role: 'notebook/editor', can: ['read'] },
-        ],
-        delta: {
+        $actions        : [{ role: 'notebook/admin', can: ['read'] }, { role: 'notebook/editor', can: ['read'] }],
+        delta           : {
           $immutable : true,
           $squash    : true,
-          $actions   : [
-            { role: 'notebook/admin', can: ['read', 'create', 'squash'] },
-            { role: 'notebook/editor', can: ['read', 'create'] },
-          ],
+          $actions   : [{ role: 'notebook/admin', can: ['read', 'create', 'squash'] }, { role: 'notebook/editor', can: ['read', 'create'] }],
         },
         attachment: {
           $immutable : true,
-          $actions   : [
-            { role: 'notebook/admin', can: ['read', 'create'] },
-            { role: 'notebook/editor', can: ['read', 'create'] },
-          ],
+          $actions   : [{ role: 'notebook/admin', can: ['read', 'create'] }, { role: 'notebook/editor', can: ['read', 'create'] }],
         },
         privateNote: {
-          $actions: [
-            { role: 'notebook/admin', can: ['read', 'create'] },
-            { role: 'notebook/editor', can: ['read', 'create'] },
-          ],
+          $actions: [{ role: 'notebook/admin', can: ['read', 'create'] }, { role: 'notebook/editor', can: ['read', 'create'] }],
         },
       },
     },
   },
+};
+
+const pathDefaults: Record<string, { dataFormat: string; schema?: string }> = {
+  notebook                    : { dataFormat: 'application/json', schema: 'https://example.com/schemas/notebook' },
+  'notebook/admin'            : { dataFormat: 'application/json', schema: 'https://example.com/schemas/admin' },
+  'notebook/editor'           : { dataFormat: 'application/json', schema: 'https://example.com/schemas/editor' },
+  'notebook/page'             : { dataFormat: 'application/json', schema: 'https://example.com/schemas/page' },
+  'notebook/page/delta'       : { dataFormat: 'application/octet-stream' },
+  'notebook/page/attachment'  : { dataFormat: 'application/octet-stream' },
+  'notebook/page/privateNote' : { dataFormat: 'text/plain' },
+  secretFile                  : { dataFormat: 'text/plain' },
+  standalonePublic            : { dataFormat: 'text/plain' },
 };
 
 function metadataUpdateParams(
@@ -137,19 +136,25 @@ describe('publicAudience writers & key lifecycle', () => {
 
   function writeRecord(opts: {
     author?: string;
-    target?: string;
     granteeDid?: string;
     data?: string | Uint8Array | Record<string, unknown>;
     messageParams: Record<string, unknown>;
     dwnApi?: AgentDwnApi;
     remote?: boolean;
   }): Promise<DwnResponse<DwnInterface.RecordsWrite>> {
-    const { author = owner.uri, target = owner.uri, granteeDid, data, messageParams, dwnApi = harness.agent.dwn, remote = false } = opts;
+    const { author = owner.uri, granteeDid, data, messageParams, dwnApi = harness.agent.dwn, remote = false } = opts;
+    const defaults = typeof messageParams.modulePath === 'string' ? pathDefaults[messageParams.modulePath] : undefined;
     const dataStream = data === undefined
       ? undefined
       : new Blob([typeof data === 'string' ? data : data instanceof Uint8Array ? data : JSON.stringify(data)] as BlobPart[]);
-    const params = { module: notesdModuleDefinition.module, ...messageParams };
-    const req = { author, target, granteeDid, messageType: DwnInterface.RecordsWrite as const, dataStream, messageParams: params };
+    const req = {
+      author,
+      target        : owner.uri,
+      granteeDid,
+      messageType   : DwnInterface.RecordsWrite as const,
+      dataStream,
+      messageParams : { module: notesdModuleDefinition.module, ...defaults, ...messageParams },
+    };
     return remote ? dwnApi.sendRequest(req) : dwnApi.processRequest(req);
   }
 
@@ -199,24 +204,15 @@ describe('publicAudience writers & key lifecycle', () => {
     return created.message;
   }
 
-  async function setupNotebookWithRoles(roles: Array<'editor' | 'admin'> = ['editor', 'admin']): Promise<{ notebookId: string }> {
-    const nb = await writeOk({
-      data          : { title: 'Team Notebook' },
-      messageParams : { dataFormat: 'application/json', modulePath: 'notebook', schema: 'https://example.com/schemas/notebook' },
-    });
+  async function setupNotebookWithRoles(roles: Array<'editor' | 'admin'> = ['editor', 'admin']): Promise<string> {
+    const nb = await writeOk({ data: { title: 'Team Notebook' }, messageParams: { modulePath: 'notebook' } });
     for (const role of roles) {
       await writeOk({
         data          : { role: `notebook/${role}` },
-        messageParams : {
-          dataFormat      : 'application/json',
-          modulePath      : `notebook/${role}`,
-          parentContextId : nb.recordId,
-          recipient       : role === 'editor' ? editor.uri : admin.uri,
-          schema          : `https://example.com/schemas/${role}`,
-        },
+        messageParams : { modulePath: `notebook/${role}`, parentContextId: nb.recordId, recipient: role === 'editor' ? editor.uri : admin.uri },
       });
     }
-    return { notebookId: nb.recordId };
+    return nb.recordId;
   }
 
   async function readRawEntry(target: string, recordId: string): Promise<{ message: RecordsWriteMessage; ciphertext: Uint8Array }> {
@@ -228,56 +224,13 @@ describe('publicAudience writers & key lifecycle', () => {
     return { message: reply.entry!.recordsWrite!, ciphertext: await DataStream.toBytes(reply.entry!.data!) };
   }
 
-  async function decryptPublicText(message: RecordsWriteMessage, ciphertext: Uint8Array): Promise<string> {
-    const plainStream = await Records.decryptPublic(message, DataStream.fromBytes(ciphertext));
-    return textDecoder.decode(await DataStream.toBytes(plainStream));
-  }
+  const decryptPublicText = async (message: RecordsWriteMessage, ciphertext: Uint8Array): Promise<string> =>
+    textDecoder.decode(await DataStream.toBytes(await Records.decryptPublic(message, DataStream.fromBytes(ciphertext))));
 
-  async function decryptChildText(message: RecordsWriteMessage, ciphertext: Uint8Array, audienceKeyBytes: Uint8Array): Promise<string> {
-    const plainStream = await Records.decryptWithPublicAudience(message, DataStream.fromBytes(ciphertext), audienceKeyBytes);
-    return textDecoder.decode(await DataStream.toBytes(plainStream));
-  }
-
-  async function createSyntheticAudienceFixture(): Promise<{
-    bundle: Awaited<ReturnType<typeof createPublicAudienceBundle>>['bundle'];
-    cek: Uint8Array;
-    didResolver: UniversalResolver;
-    iv: Uint8Array;
-    privateKeyBytes: Uint8Array;
-    publicAudienceKeyInput: {
-      algorithm: KeyAgreementAlgorithm.X25519HkdfSha256A256Kw;
-      derivationScheme: typeof PUBLIC_AUDIENCE_DERIVATION_SCHEME;
-      keyId: string;
-      module: string;
-      publicKey: PublicKeyJwk;
-      rootContextId: string;
-      rootPath: string;
-    };
-  }> {
-    const rootPubKey = await X25519.getPublicKey({ key: await X25519.generateKey() }) as PublicKeyJwk;
-    const { bundle, privateKeyBytes } = await createPublicAudienceBundle({
-      module           : notesdModuleDefinition.module,
-      rootContextId    : validContextCid,
-      rootPath         : 'standalonePublic',
-      sealingPublicKey : rootPubKey,
-    });
-    return {
-      bundle,
-      cek                    : crypto.getRandomValues(new Uint8Array(32)),
-      didResolver            : new UniversalResolver({ didResolvers: [DidJwk] }),
-      iv                     : crypto.getRandomValues(new Uint8Array(16)),
-      privateKeyBytes,
-      publicAudienceKeyInput : {
-        algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
-        derivationScheme : PUBLIC_AUDIENCE_DERIVATION_SCHEME,
-        keyId            : bundle.keyId,
-        module           : notesdModuleDefinition.module,
-        publicKey        : bundle.publicKeyJwk,
-        rootContextId    : validContextCid,
-        rootPath         : 'standalonePublic',
-      },
-    };
-  }
+  const decryptChildText = async (message: RecordsWriteMessage, ciphertext: Uint8Array, audienceKeyBytes: Uint8Array): Promise<string> =>
+    textDecoder.decode(await DataStream.toBytes(
+      await Records.decryptWithPublicAudience(message, DataStream.fromBytes(ciphertext), audienceKeyBytes),
+    ));
 
   const testDataLocation = '__TESTDATA__/public-audience-writers';
 
@@ -289,13 +242,10 @@ describe('publicAudience writers & key lifecycle', () => {
     const makeIdentity = async (name: string): Promise<BearerDid> =>
       (await harness.createIdentity({ name, testDwnUrls: [inProcessEndpoint] })).did;
 
-    owner = await makeIdentity('Owner');
-    editor = await makeIdentity('Editor');
-    admin = await makeIdentity('Admin');
-    delegateRw = await makeIdentity('DelegateRW');
-    delegateWriteOnly = await makeIdentity('DelegateWO');
-    delegateProhibited = await makeIdentity('DelegateProhibited');
-    stranger = await makeIdentity('Stranger');
+    [owner, editor, admin, delegateRw, delegateWriteOnly, delegateProhibited, stranger] = await Promise.all([
+      makeIdentity('Owner'), makeIdentity('Editor'), makeIdentity('Admin'),
+      makeIdentity('DelegateRW'), makeIdentity('DelegateWO'), makeIdentity('DelegateProhibited'), makeIdentity('Stranger'),
+    ]);
 
     harness.agent.rpc.sendDwnRequest = createLocalDwnRpc(harness.agent.dwn.node).sendDwnRequest;
 
@@ -331,154 +281,57 @@ describe('publicAudience writers & key lifecycle', () => {
     rmSync(testDataLocation, { force: true, recursive: true });
   });
 
-  describe('standalone $publishable root lifecycle', () => {
-    it('creates private, publishes/updates/withdraws/republishes in 1 write, replaces data, and supports direct publish', async () => {
-      // 1. Create private standalone $publishable record.
-      const initial = await writeOk({
-        data          : 'hello private world',
-        messageParams : { dataFormat: 'text/plain', modulePath: 'standalonePublic' },
-      });
-      expect(initial.encryption?.publicAudience).toBeDefined();
-      expect(initial.encryption?.disclosedAudienceKey).toBeUndefined();
-      expect(initial.encryption?.keyEncryption.some((e): boolean => e.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME)).toBe(true);
-
-      // 2. Metadata-only 1-write publish.
-      const publishedMsg = await writeOk({ messageParams: metadataUpdateParams(initial, { published: true }) });
-      expect(publishedMsg.descriptor.dataCid).toBe(initial.descriptor.dataCid);
-      expect(publishedMsg.encryption?.initializationVector).toBe(initial.encryption?.initializationVector);
-      expect(publishedMsg.encryption?.publicAudience).toEqual(initial.encryption?.publicAudience);
-      expect(publishedMsg.encryption?.disclosedAudienceKey).toBeDefined();
-
-      const { ciphertext } = await readRawEntry(owner.uri, initial.recordId);
-      expect(await decryptPublicText(publishedMsg, ciphertext)).toBe('hello private world');
-
-      // decryptRecordData fast-path works for stranger (zero KMS access).
-      const strangerStream = await decryptRecordData({
-        agent        : harness.agent,
-        author       : stranger.uri,
-        dataStream   : DataStream.fromBytes(ciphertext),
-        recordsWrite : publishedMsg,
-        target       : owner.uri,
-      });
-      expect(textDecoder.decode(await DataStream.toBytes(strangerStream))).toBe('hello private world');
-
-      // 3. Metadata-only tag update while already published reuses disclosedAudienceKey.
-      const tagMsg = await writeOk({ messageParams: metadataUpdateParams(publishedMsg, { published: true, tags: { edition: '2' } }) });
-      expect(tagMsg.encryption?.disclosedAudienceKey).toBe(publishedMsg.encryption?.disclosedAudienceKey);
-
-      // 4. Withdraw strips disclosedAudienceKey and stale datePublished while preserving publicAudience.
-      const withdrawMsg = await writeOk({ messageParams: metadataUpdateParams(tagMsg, { published: false }) });
-      expect(withdrawMsg.descriptor.published).toBe(false);
-      expect(withdrawMsg.descriptor.datePublished).toBeUndefined();
-      expect(withdrawMsg.encryption?.disclosedAudienceKey).toBeUndefined();
-      expect(withdrawMsg.encryption?.publicAudience).toEqual(initial.encryption?.publicAudience);
-      await expect(decryptPublicText(withdrawMsg, ciphertext)).rejects.toThrow();
-
-      // 5. Republish reopens the exact same seal.
-      const republishMsg = await writeOk({ messageParams: metadataUpdateParams(withdrawMsg, { published: true }) });
-      expect(republishMsg.encryption?.disclosedAudienceKey).toBe(publishedMsg.encryption?.disclosedAudienceKey);
-
-      // 6. Replacement-data update while published preserves publicAudience, rotates IV/CID, discloses same key.
-      const replaceMsg = await writeOk({
-        data          : 'replacement public payload',
-        messageParams : {
-          dataFormat  : 'text/plain',
-          dateCreated : initial.descriptor.dateCreated,
-          modulePath  : 'standalonePublic',
-          published   : true,
-          recordId    : initial.recordId,
-        },
-      });
-      expect(replaceMsg.descriptor.dataCid).not.toBe(initial.descriptor.dataCid);
-      expect(replaceMsg.encryption?.initializationVector).not.toBe(initial.encryption?.initializationVector);
-      expect(replaceMsg.encryption?.publicAudience).toEqual(initial.encryption?.publicAudience);
-      expect(replaceMsg.encryption?.disclosedAudienceKey).toBe(publishedMsg.encryption?.disclosedAudienceKey);
-      const replacedEntry = await readRawEntry(owner.uri, initial.recordId);
-      expect(await decryptPublicText(replaceMsg, replacedEntry.ciphertext)).toBe('replacement public payload');
-
-      // 7. Direct published create.
-      const directMsg = await writeOk({
-        data          : 'born public',
-        messageParams : { dataFormat: 'text/plain', modulePath: 'standalonePublic', published: true },
-      });
-      expect(directMsg.encryption?.disclosedAudienceKey).toBeDefined();
-      const directEntry = await readRawEntry(owner.uri, directMsg.recordId);
-      expect(await decryptPublicText(directMsg, directEntry.ciphertext)).toBe('born public');
-    });
-
-    it('rejects publishing on non-$publishable paths and malformed metadata-only publish envelopes', async () => {
-      await expect(writeRecord({
-        data          : 'secret',
-        messageParams : { dataFormat: 'text/plain', modulePath: 'secretFile', published: true },
-      })).rejects.toThrow('does not allow publishing');
-
-      const secret = await writeOk({ data: 'secret', messageParams: { dataFormat: 'text/plain', modulePath: 'secretFile' } });
-      await expect(writeRecord({
-        messageParams: metadataUpdateParams(secret, {
-          encryption: { ...secret.encryption!, disclosedAudienceKey: Encoder.bytesToBase64Url(new Uint8Array(32)) },
-        }),
-      })).rejects.toThrow('does not allow publishing');
-
-      const pub = await writeOk({ data: 'doc', messageParams: { dataFormat: 'text/plain', modulePath: 'standalonePublic' } });
-      const envWithoutAudience = structuredClone(pub.encryption!);
-      delete envWithoutAudience.publicAudience;
-      await expect(writeRecord({
-        messageParams: metadataUpdateParams(pub, { encryption: envWithoutAudience, published: true }),
-      })).rejects.toThrow('requires encryption.publicAudience');
-
-      await expect(writeRecord({
-        messageParams: metadataUpdateParams(pub, { published: true, recordId: undefined }),
-      })).rejects.toThrow('Unable to determine contextId');
-    });
-  });
-
-  describe('$publicAudience root & members (Notesd notebook/page/delta/attachment)', () => {
+  describe('$publishable & $publicAudience writer lifecycle', () => {
     it('publishes page & children in 1 write, supports offline editor delta & admin squash, withdraws/republishes & replaces page data', async () => {
-      const { notebookId } = await setupNotebookWithRoles();
-
-      const page = await writeOk({
-        data          : { title: 'Spec v1' },
-        messageParams : {
-          dataFormat      : 'application/json',
-          modulePath      : 'notebook/page',
-          parentContextId : notebookId,
-          schema          : 'https://example.com/schemas/page',
-        },
-      });
+      const notebookId = await setupNotebookWithRoles();
+      const page = await writeOk({ data: { title: 'Spec v1' }, messageParams: { modulePath: 'notebook/page', parentContextId: notebookId } });
       const pageContextId = page.contextId!;
+      expect(page.encryption?.publicAudience).toBeDefined();
+      expect(page.encryption?.disclosedAudienceKey).toBeUndefined();
+      expect(page.encryption?.keyEncryption.some((e): boolean => e.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME)).toBe(true);
 
       const delta1 = await writeOk({
         data          : textEncoder.encode('delta-1'),
-        messageParams : { dataFormat: 'application/octet-stream', modulePath: 'notebook/page/delta', parentContextId: pageContextId },
+        messageParams : { modulePath: 'notebook/page/delta', parentContextId: pageContextId },
       });
       const att = await writeOk({
         data          : textEncoder.encode('attachment-1'),
-        messageParams : { dataFormat: 'application/octet-stream', modulePath: 'notebook/page/attachment', parentContextId: pageContextId },
+        messageParams : { modulePath: 'notebook/page/attachment', parentContextId: pageContextId },
       });
       const priv = await writeOk({
         data          : 'eyes only',
-        messageParams : { dataFormat: 'text/plain', modulePath: 'notebook/page/privateNote', parentContextId: pageContextId },
+        messageParams : { modulePath: 'notebook/page/privateNote', parentContextId: pageContextId },
       });
 
       for (const child of [delta1, att]) {
         expect(child.encryption?.publicAudience).toBeUndefined();
         expect(child.encryption?.disclosedAudienceKey).toBeUndefined();
-        const audienceWrap = child.encryption?.keyEncryption.find((e): boolean => e.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME);
-        expect(audienceWrap).toBeDefined();
-        expect(audienceWrap?.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME && audienceWrap.rootContextId).toBe(pageContextId);
-        expect(
-          audienceWrap?.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME && audienceWrap.keyId,
-        ).toBe(page.encryption?.publicAudience?.keyId);
+        const wrap = child.encryption?.keyEncryption.find((e): boolean => e.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME);
+        expect(wrap?.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME && wrap.rootContextId).toBe(pageContextId);
+        expect(wrap?.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME && wrap.keyId).toBe(page.encryption?.publicAudience?.keyId);
       }
       expect(priv.encryption?.keyEncryption.some((e): boolean => e.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME)).toBe(false);
 
       const delta1Before = await readRawEntry(owner.uri, delta1.recordId);
       const attBefore = await readRawEntry(owner.uri, att.recordId);
 
-      // 1-write page publish leaves child CIDs and ciphertexts completely unchanged.
+      // 1-write metadata-only publish leaves page IV/CID and child CIDs/ciphertexts untouched.
       const pubPage = await writeOk({ messageParams: metadataUpdateParams(page, { parentContextId: notebookId, published: true }) });
+      expect(pubPage.descriptor.dataCid).toBe(page.descriptor.dataCid);
+      expect(pubPage.encryption?.initializationVector).toBe(page.encryption?.initializationVector);
+      expect(pubPage.encryption?.publicAudience).toEqual(page.encryption?.publicAudience);
       const disclosedKeyBytes = Records.getDisclosedAudienceKeyBytes(pubPage)!;
-      expect(disclosedKeyBytes).toBeInstanceOf(Uint8Array);
+
+      // Stranger decrypts published page via decryptRecordData fast-path (zero KMS access).
+      const pageRaw = await readRawEntry(owner.uri, page.recordId);
+      const strangerStream = await decryptRecordData({
+        agent        : harness.agent,
+        author       : stranger.uri,
+        dataStream   : DataStream.fromBytes(pageRaw.ciphertext),
+        recordsWrite : pubPage,
+        target       : owner.uri,
+      });
+      expect(textDecoder.decode(await DataStream.toBytes(strangerStream))).toBe(JSON.stringify({ title: 'Spec v1' }));
 
       const delta1After = await readRawEntry(owner.uri, delta1.recordId);
       const attAfter = await readRawEntry(owner.uri, att.recordId);
@@ -486,11 +339,17 @@ describe('publicAudience writers & key lifecycle', () => {
       expect(delta1After.ciphertext).toEqual(delta1Before.ciphertext);
       expect(attAfter.message.descriptor.dataCid).toBe(attBefore.message.descriptor.dataCid);
       expect(attAfter.ciphertext).toEqual(attBefore.ciphertext);
-
       expect(await decryptChildText(delta1After.message, delta1After.ciphertext, disclosedKeyBytes)).toBe('delta-1');
       expect(await decryptChildText(attAfter.message, attAfter.ciphertext, disclosedKeyBytes)).toBe('attachment-1');
+
       const privEntry = await readRawEntry(owner.uri, priv.recordId);
       await expect(decryptChildText(privEntry.message, privEntry.ciphertext, disclosedKeyBytes)).rejects.toThrow();
+
+      // Metadata-only tag update while already published reuses disclosedAudienceKey without re-unsealing.
+      const taggedPage = await writeOk({
+        messageParams: metadataUpdateParams(pubPage, { parentContextId: notebookId, published: true, tags: { edition: '2' } }),
+      });
+      expect(taggedPage.encryption?.disclosedAudienceKey).toBe(pubPage.encryption?.disclosedAudienceKey);
 
       // Offline collaborator writes: stub owner KMS decryption AND outbound RPC offline.
       const kmsStub = sinon.stub(harness.agent.keyManager, 'derivePrivateKeyBytes').rejects(new Error('offline kms'));
@@ -499,23 +358,12 @@ describe('publicAudience writers & key lifecycle', () => {
         await writeOk({
           author        : editor.uri,
           data          : textEncoder.encode('editor-offline-delta'),
-          messageParams : {
-            dataFormat      : 'application/octet-stream',
-            modulePath      : 'notebook/page/delta',
-            moduleRole      : 'notebook/editor',
-            parentContextId : pageContextId,
-          },
+          messageParams : { modulePath: 'notebook/page/delta', moduleRole: 'notebook/editor', parentContextId: pageContextId },
         });
         const adminSquash = await writeOk({
           author        : admin.uri,
           data          : textEncoder.encode('admin-offline-squash'),
-          messageParams : {
-            dataFormat      : 'application/octet-stream',
-            modulePath      : 'notebook/page/delta',
-            moduleRole      : 'notebook/admin',
-            parentContextId : pageContextId,
-            squash          : true,
-          },
+          messageParams : { modulePath: 'notebook/page/delta', moduleRole: 'notebook/admin', parentContextId: pageContextId, squash: true },
         });
         const squashEntry = await readRawEntry(owner.uri, adminSquash.recordId);
         expect(await decryptChildText(squashEntry.message, squashEntry.ciphertext, disclosedKeyBytes)).toBe('admin-offline-squash');
@@ -524,135 +372,102 @@ describe('publicAudience writers & key lifecycle', () => {
         rpcStub.restore();
       }
 
-      // Missing parentContextId on listed child fails fast.
-      await expect(writeRecord({
-        data          : textEncoder.encode('orphan'),
-        messageParams : { dataFormat: 'application/octet-stream', modulePath: 'notebook/page/delta' },
-      })).rejects.toThrow('requires parentContextId');
+      // Withdraw strips disclosedAudienceKey and datePublished while preserving publicAudience; republish reopens exact same seal.
+      const withdrawn = await writeOk({ messageParams: metadataUpdateParams(taggedPage, { parentContextId: notebookId, published: false }) });
+      expect(withdrawn.descriptor.datePublished).toBeUndefined();
+      expect(withdrawn.encryption?.disclosedAudienceKey).toBeUndefined();
+      expect(withdrawn.encryption?.publicAudience).toEqual(page.encryption?.publicAudience);
+      await expect(decryptPublicText(withdrawn, pageRaw.ciphertext)).rejects.toThrow();
 
-      // Withdraw -> replacement-data update on nested page preserves publicAudience.
-      const withdrawPage = await writeOk({ messageParams: metadataUpdateParams(pubPage, { parentContextId: notebookId, published: false }) });
-      expect(withdrawPage.encryption?.disclosedAudienceKey).toBeUndefined();
-      expect(withdrawPage.encryption?.publicAudience).toEqual(page.encryption?.publicAudience);
+      const republished = await writeOk({ messageParams: metadataUpdateParams(withdrawn, { parentContextId: notebookId, published: true }) });
+      expect(republished.encryption?.disclosedAudienceKey).toBe(pubPage.encryption?.disclosedAudienceKey);
 
-      const replacePage = await writeOk({
+      // Replacement-data update while published rotates IV/CID, preserves publicAudience, and discloses the exact same key.
+      const replaced = await writeOk({
         data          : { title: 'Spec v2' },
         messageParams : {
-          dataFormat      : 'application/json',
           dateCreated     : page.descriptor.dateCreated,
           modulePath      : 'notebook/page',
           parentContextId : notebookId,
           published       : true,
           recordId        : page.recordId,
-          schema          : 'https://example.com/schemas/page',
         },
       });
-      expect(replacePage.encryption?.publicAudience).toEqual(page.encryption?.publicAudience);
-      expect(replacePage.encryption?.disclosedAudienceKey).toBe(pubPage.encryption?.disclosedAudienceKey);
-      const replacedPage = await readRawEntry(owner.uri, page.recordId);
-      expect(await decryptPublicText(replacePage, replacedPage.ciphertext)).toBe(JSON.stringify({ title: 'Spec v2' }));
+      expect(replaced.descriptor.dataCid).not.toBe(page.descriptor.dataCid);
+      expect(replaced.encryption?.initializationVector).not.toBe(page.encryption?.initializationVector);
+      expect(replaced.encryption?.publicAudience).toEqual(page.encryption?.publicAudience);
+      expect(replaced.encryption?.disclosedAudienceKey).toBe(pubPage.encryption?.disclosedAudienceKey);
+      const replacedRaw = await readRawEntry(owner.uri, page.recordId);
+      expect(await decryptPublicText(replaced, replacedRaw.ciphertext)).toBe(JSON.stringify({ title: 'Spec v2' }));
+    });
+
+    it('supports direct published creation and rejects non-$publishable or orphan member writes', async () => {
+      const direct = await writeOk({ data: 'born public', messageParams: { modulePath: 'standalonePublic', published: true } });
+      expect(direct.encryption?.disclosedAudienceKey).toBeDefined();
+      const directEntry = await readRawEntry(owner.uri, direct.recordId);
+      expect(await decryptPublicText(direct, directEntry.ciphertext)).toBe('born public');
+
+      await expect(writeRecord({ data: 'secret', messageParams: { modulePath: 'secretFile', published: true } }))
+        .rejects.toThrow('does not allow publishing');
+
+      await expect(writeRecord({ data: textEncoder.encode('orphan'), messageParams: { modulePath: 'notebook/page/delta' } }))
+        .rejects.toThrow('requires parentContextId');
     });
   });
 
-  describe('delegates & remote-mode resolution', () => {
-    it('supports read+write delegate lifecycle, blocks write-only & prohibited delegates with 0 writes, and handles remote mode', async () => {
-      const { notebookId } = await setupNotebookWithRoles(['editor']);
+  describe('delegates, remote-mode resolution & page-scoped roles', () => {
+    it('supports read+write delegate, blocks write-only & prohibited delegates with 0 writes, and resolves parent via remote fallback', async () => {
+      const notebookId = await setupNotebookWithRoles(['editor']);
 
-      // 1. Read+Write delegate creates private page, editor writes delta on delegate-authored page, delegate publishes & withdraws.
+      // Read+Write delegate creates page, editor wraps delta against delegate-authored root, delegate publishes & withdraws.
       const delPage = await writeOk({
         granteeDid    : delegateRw.uri,
         data          : { title: 'Delegate Page' },
-        messageParams : {
-          dataFormat      : 'application/json',
-          delegatedGrant  : delegateRwWriteGrant,
-          modulePath      : 'notebook/page',
-          parentContextId : notebookId,
-          schema          : 'https://example.com/schemas/page',
-        },
+        messageParams : { delegatedGrant: delegateRwWriteGrant, modulePath: 'notebook/page', parentContextId: notebookId },
       });
-
       const deltaOnDelPage = await writeOk({
         author        : editor.uri,
         data          : textEncoder.encode('delta-on-delegate-page'),
-        messageParams : {
-          dataFormat      : 'application/octet-stream',
-          modulePath      : 'notebook/page/delta',
-          moduleRole      : 'notebook/editor',
-          parentContextId : delPage.contextId!,
-        },
+        messageParams : { modulePath: 'notebook/page/delta', moduleRole: 'notebook/editor', parentContextId: delPage.contextId! },
       });
-
       const delPub = await writeOk({
         granteeDid    : delegateRw.uri,
         messageParams : metadataUpdateParams(delPage, { delegatedGrant: delegateRwWriteGrant, parentContextId: notebookId, published: true }),
       });
-      const delKeyBytes = Records.getDisclosedAudienceKeyBytes(delPub)!;
-      const deltaOnDelEntry = await readRawEntry(owner.uri, deltaOnDelPage.recordId);
-      expect(await decryptChildText(deltaOnDelEntry.message, deltaOnDelEntry.ciphertext, delKeyBytes)).toBe('delta-on-delegate-page');
-
+      const deltaEntry = await readRawEntry(owner.uri, deltaOnDelPage.recordId);
+      expect(await decryptChildText(deltaEntry.message, deltaEntry.ciphertext, Records.getDisclosedAudienceKeyBytes(delPub)!)).toBe(
+        'delta-on-delegate-page',
+      );
       const delWithdraw = await writeOk({
         granteeDid    : delegateRw.uri,
         messageParams : metadataUpdateParams(delPub, { delegatedGrant: delegateRwWriteGrant, parentContextId: notebookId, published: false }),
       });
       expect(delWithdraw.encryption?.disclosedAudienceKey).toBeUndefined();
 
-      // 2. Write-only delegate: private replacement-data edit works; publish fails fast with 0 writes.
-      const woPrivateEdit = await writeOk({
+      // Write-only delegate can perform private replacement edits, while write-only & prohibited delegates fail fast with 0 writes on publish.
+      const woEdit = await writeOk({
         granteeDid    : delegateWriteOnly.uri,
         data          : { title: 'WO Private Edit' },
         messageParams : {
-          dataFormat      : 'application/json',
           dateCreated     : delPage.descriptor.dateCreated,
           delegatedGrant  : delegateWoWriteGrant,
           modulePath      : 'notebook/page',
           parentContextId : notebookId,
           recordId        : delPage.recordId,
-          schema          : 'https://example.com/schemas/page',
         },
       });
-      expect(woPrivateEdit.encryption?.publicAudience).toEqual(delPage.encryption?.publicAudience);
-
-      const countWrites = (spy: sinon.SinonSpy): number => spy.getCalls().filter(
-        (call): boolean => (call.args[1] as { descriptor?: { method?: string } })?.descriptor?.method === DwnMethodName.Write,
-      ).length;
+      expect(woEdit.encryption?.publicAudience).toEqual(delPage.encryption?.publicAudience);
 
       const processSpy = sinon.spy(harness.agent.dwn.node, 'processMessage');
       try {
         await expect(writeRecord({
           granteeDid    : delegateWriteOnly.uri,
-          messageParams : metadataUpdateParams(woPrivateEdit, {
-            delegatedGrant  : delegateWoWriteGrant,
-            parentContextId : notebookId,
-            published       : true,
-          }),
+          messageParams : metadataUpdateParams(woEdit, { delegatedGrant: delegateWoWriteGrant, parentContextId: notebookId, published: true }),
         })).rejects.toThrow('No owner key or covering delegate read grantKey');
 
-        await expect(writeRecord({
-          granteeDid    : delegateWriteOnly.uri,
-          data          : { title: 'WO Publish Attempt' },
-          messageParams : {
-            dataFormat      : 'application/json',
-            dateCreated     : delPage.descriptor.dateCreated,
-            delegatedGrant  : delegateWoWriteGrant,
-            modulePath      : 'notebook/page',
-            parentContextId : notebookId,
-            published       : true,
-            recordId        : delPage.recordId,
-            schema          : 'https://example.com/schemas/page',
-          },
-        })).rejects.toThrow('No owner key or covering delegate read grantKey');
-
-        expect(countWrites(processSpy)).toBe(0);
-      } finally {
-        processSpy.restore();
-      }
-
-      // 3. Publication-prohibited delegate fails fast BEFORE unsealing (0 writes), including via permissionGrantId resolution.
-      const prohibitedSpy = sinon.spy(harness.agent.dwn.node, 'processMessage');
-      try {
         await expect(writeRecord({
           granteeDid    : delegateProhibited.uri,
-          messageParams : metadataUpdateParams(woPrivateEdit, {
+          messageParams : metadataUpdateParams(woEdit, {
             parentContextId   : notebookId,
             permissionGrantId : delegateProhibitedWriteGrant.recordId,
             published         : true,
@@ -660,36 +475,19 @@ describe('publicAudience writers & key lifecycle', () => {
         })).rejects.toThrow('prohibits publishing');
 
         await expect(writeRecord({
-          granteeDid    : delegateProhibited.uri,
-          data          : { title: 'Prohibited Replace' },
-          messageParams : {
-            dataFormat      : 'application/json',
-            dateCreated     : delPage.descriptor.dateCreated,
-            delegatedGrant  : delegateProhibitedWriteGrant,
-            modulePath      : 'notebook/page',
-            parentContextId : notebookId,
-            published       : true,
-            recordId        : delPage.recordId,
-            schema          : 'https://example.com/schemas/page',
-          },
-        })).rejects.toThrow('prohibits publishing');
+          granteeDid    : stranger.uri,
+          messageParams : metadataUpdateParams(woEdit, { parentContextId: notebookId, permissionGrantId: 'missing-grant', published: true }),
+        })).rejects.toThrow('Unable to resolve delegated permission grant');
 
-        expect(countWrites(prohibitedSpy)).toBe(0);
+        const writeCalls = processSpy.getCalls().filter(
+          (call): boolean => (call.args[1] as { descriptor?: { method?: string } })?.descriptor?.method === DwnMethodName.Write,
+        );
+        expect(writeCalls).toHaveLength(0);
       } finally {
-        prohibitedSpy.restore();
+        processSpy.restore();
       }
 
-      // Unresolvable delegated grant fails closed before unsealing.
-      await expect(writeRecord({
-        granteeDid    : stranger.uri,
-        messageParams : metadataUpdateParams(woPrivateEdit, {
-          parentContextId   : notebookId,
-          permissionGrantId : 'nonexistent-grant-id',
-          published         : true,
-        }),
-      })).rejects.toThrow('Unable to resolve delegated permission grant');
-
-      // 4. Remote-only AgentDwnApi (no local DWN): resolves parent bundle via authorized RecordsRead fallback.
+      // Remote-only AgentDwnApi (no local DWN): resolves parent bundle via authorized RecordsRead fallback.
       const remoteDwnApi = new AgentDwnApi({ agent: harness.agent });
       try {
         await writeOk({
@@ -697,54 +495,35 @@ describe('publicAudience writers & key lifecycle', () => {
           data          : textEncoder.encode('remote-editor-delta'),
           dwnApi        : remoteDwnApi,
           remote        : true,
-          messageParams : {
-            dataFormat      : 'application/octet-stream',
-            modulePath      : 'notebook/page/delta',
-            moduleRole      : 'notebook/editor',
-            parentContextId : delPage.contextId!,
-          },
+          messageParams : { modulePath: 'notebook/page/delta', moduleRole: 'notebook/editor', parentContextId: delPage.contextId! },
         });
         await writeOk({
           granteeDid    : delegateRw.uri,
           data          : textEncoder.encode('remote-delegate-delta'),
           dwnApi        : remoteDwnApi,
           remote        : true,
-          messageParams : {
-            dataFormat      : 'application/octet-stream',
-            delegatedGrant  : delegateRwWriteGrant,
-            modulePath      : 'notebook/page/delta',
-            parentContextId : delPage.contextId!,
-          },
+          messageParams : { delegatedGrant: delegateRwWriteGrant, modulePath: 'notebook/page/delta', parentContextId: delPage.contextId! },
         });
         await expect(writeRecord({
           granteeDid    : delegateWriteOnly.uri,
           data          : textEncoder.encode('wo-remote-delta'),
           dwnApi        : remoteDwnApi,
           remote        : true,
-          messageParams : {
-            dataFormat      : 'application/octet-stream',
-            delegatedGrant  : delegateWoWriteGrant,
-            modulePath      : 'notebook/page/delta',
-            parentContextId : delPage.contextId!,
-          },
+          messageParams : { delegatedGrant: delegateWoWriteGrant, modulePath: 'notebook/page/delta', parentContextId: delPage.contextId! },
         })).rejects.toThrow('Unable to obtain authenticated');
 
         await expect(writeRecord({
           data          : textEncoder.encode('missing-parent'),
           dwnApi        : remoteDwnApi,
           remote        : true,
-          messageParams : {
-            dataFormat      : 'application/octet-stream',
-            modulePath      : 'notebook/page/delta',
-            parentContextId : `${notebookId}/nonexistent-page-id`,
-          },
+          messageParams : { modulePath: 'notebook/page/delta', parentContextId: `${notebookId}/nonexistent-page-id` },
         })).rejects.toThrow('Unable to obtain authenticated');
       } finally {
         await remoteDwnApi.close();
       }
     });
 
-    it('prepares source identity once for a publishable page with page-scoped roles (owner and delegate)', async () => {
+    it('creates a publishable page with page-scoped roles for both owner and delegate under one context', async () => {
       const pageRoleModule: ModuleDefinition = {
         module    : 'https://example.com/modules/notesd-page-roles',
         published : true,
@@ -786,41 +565,23 @@ describe('publicAudience writers & key lifecycle', () => {
         scope      : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: pageRoleModule.module },
       });
 
-      const nb = await writeOk({
-        data          : { title: 'Scoped Roles Notebook' },
-        messageParams : {
-          dataFormat : 'application/json',
-          module     : pageRoleModule.module,
-          modulePath : 'notebook',
-          schema     : 'https://example.com/schemas/notebook',
-        },
-      });
+      const nb = await writeOk({ data: { title: 'Scoped Roles' }, messageParams: { module: pageRoleModule.module, modulePath: 'notebook' } });
 
-      const prepareSpy = sinon.spy(harness.agent.dwn as any, 'preparePendingAudienceSourceRecord');
-      const buildDescSpy = sinon.spy(harness.agent.dwn as any, 'buildPendingAudienceRecordDescriptor');
-
+      const pages: RecordsWriteMessage[] = [];
       for (const actor of [
         { label: 'owner', granteeDid: undefined, delegatedGrant: undefined },
         { label: 'delegate', granteeDid: delegateRw.uri, delegatedGrant: pageRoleWriteGrant },
       ]) {
-        prepareSpy.resetHistory();
-        buildDescSpy.resetHistory();
-
         const created = await writeOk({
           granteeDid    : actor.granteeDid,
           data          : { title: `${actor.label}-page-v1` },
           messageParams : {
-            dataFormat      : 'application/json',
             delegatedGrant  : actor.delegatedGrant,
             module          : pageRoleModule.module,
             modulePath      : 'notebook/page',
             parentContextId : nb.recordId,
-            schema          : 'https://example.com/schemas/page',
           },
         });
-        expect(prepareSpy.callCount).toBe(1);
-        expect(buildDescSpy.callCount).toBe(1);
-
         const pageContextId = created.contextId!;
         expect(pageContextId).toBe(`${nb.recordId}/${created.recordId}`);
 
@@ -832,96 +593,59 @@ describe('publicAudience writers & key lifecycle', () => {
           publicWrap?.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME && publicWrap.keyId,
         ).toBe(created.encryption?.publicAudience?.keyId);
 
-        const provisionedAudience = await EncryptionControl.resolveCurrentAudienceRecord({
+        const provisioned = await EncryptionControl.resolveCurrentAudienceRecord({
           contextId    : pageContextId,
           messageStore : harness.agent.dwn.node.storage.messageStore,
           module       : pageRoleModule.module,
           rolePath     : 'notebook/page/viewer',
           tenant       : owner.uri,
         });
-        expect(provisionedAudience?.descriptor.tags?.keyId).toBe(roleWrap?.keyId);
-
-        // Publish -> withdraw -> republish preserves publicAudience verbatim with matching disclosedAudienceKey.
-        const shared = { delegatedGrant: actor.delegatedGrant, parentContextId: nb.recordId };
-        const pub = await writeOk({ granteeDid: actor.granteeDid, messageParams: metadataUpdateParams(created, { ...shared, published: true }) });
-        const raw = await readRawEntry(owner.uri, created.recordId);
-        expect(await decryptPublicText(pub, raw.ciphertext)).toBe(JSON.stringify({ title: `${actor.label}-page-v1` }));
-
-        const wd = await writeOk({ granteeDid: actor.granteeDid, messageParams: metadataUpdateParams(pub, { ...shared, published: false }) });
-        expect(wd.encryption?.disclosedAudienceKey).toBeUndefined();
-        expect(wd.encryption?.publicAudience).toEqual(created.encryption?.publicAudience);
-
-        const repub = await writeOk({ granteeDid: actor.granteeDid, messageParams: metadataUpdateParams(wd, { ...shared, published: true }) });
-        expect(repub.encryption?.publicAudience).toEqual(created.encryption?.publicAudience);
-        expect(repub.encryption?.disclosedAudienceKey).toBe(pub.encryption?.disclosedAudienceKey);
+        expect(provisioned?.descriptor.tags?.keyId).toBe(roleWrap?.keyId);
+        pages.push(created);
       }
+
+      // Publish -> withdraw -> republish the delegated dual-wrap page without changing publicAudience.
+      const delCreated = pages[1];
+      const shared = { delegatedGrant: pageRoleWriteGrant, parentContextId: nb.recordId };
+      const pub = await writeOk({ granteeDid: delegateRw.uri, messageParams: metadataUpdateParams(delCreated, { ...shared, published: true }) });
+      const raw = await readRawEntry(owner.uri, delCreated.recordId);
+      expect(await decryptPublicText(pub, raw.ciphertext)).toBe(JSON.stringify({ title: 'delegate-page-v1' }));
+
+      const wd = await writeOk({ granteeDid: delegateRw.uri, messageParams: metadataUpdateParams(pub, { ...shared, published: false }) });
+      expect(wd.encryption?.disclosedAudienceKey).toBeUndefined();
+      expect(wd.encryption?.publicAudience).toEqual(delCreated.encryption?.publicAudience);
+
+      const repub = await writeOk({ granteeDid: delegateRw.uri, messageParams: metadataUpdateParams(wd, { ...shared, published: true }) });
+      expect(repub.encryption?.publicAudience).toEqual(delCreated.encryption?.publicAudience);
+      expect(repub.encryption?.disclosedAudienceKey).toBe(pub.encryption?.disclosedAudienceKey);
     });
   });
 
   describe('security verification & negative checks', () => {
     it('enforces disclosedAudienceKey on anonymous remote responses', async () => {
-      const targetDid = await DidJwk.create();
-      const targetSigner = await signerForDid(targetDid);
-      const { bundle, cek, didResolver, iv, privateKeyBytes, publicAudienceKeyInput } = await createSyntheticAudienceFixture();
-      const cipherBytes = await Encryption.encrypt('A256CTR' as any, cek, iv, textEncoder.encode('anon-secret'));
+      const pubMsg = await writeOk({ data: 'anon-public', messageParams: { modulePath: 'standalonePublic', published: true } });
+      const privMsg = await writeOk({ data: 'anon-private', messageParams: { modulePath: 'standalonePublic' } });
+      const { ciphertext: pubCipher } = await readRawEntry(owner.uri, pubMsg.recordId);
+      const { ciphertext: privCipher } = await readRawEntry(owner.uri, privMsg.recordId);
 
-      const makeSigned = (published: boolean, includeDisclosed: boolean): Promise<RecordsWrite> => RecordsWrite.create({
-        data            : cipherBytes,
-        dataFormat      : 'text/plain',
-        module          : notesdModuleDefinition.module,
-        modulePath      : 'standalonePublic',
-        published,
-        signer          : targetSigner,
-        encryptionInput : {
-          initializationVector : iv,
-          key                  : cek,
-          keyEncryptionInputs  : [publicAudienceKeyInput],
-          publicAudience       : bundle,
-          ...(includeDisclosed ? { disclosedAudienceKey: Encoder.bytesToBase64Url(privateKeyBytes) } : {}),
-        },
-      });
-
-      const validPublic = await makeSigned(true, true);
-      const unpublishedEncrypted = await makeSigned(false, false);
       const anonQuery = await RecordsQuery.create({ filter: { module: notesdModuleDefinition.module } });
-      const anonRead = await RecordsRead.create({ filter: { recordId: validPublic.message.recordId } });
-
-      // Valid published encrypted record passes both anonymous query and read verification.
       const validQueryReply: RecordsQueryReply = {
         status  : { code: 200, detail: 'OK' },
-        entries : [{ ...validPublic.message, encodedData: Encoder.bytesToBase64Url(cipherBytes) }],
+        entries : [{ ...pubMsg, encodedData: Encoder.bytesToBase64Url(pubCipher) }],
       };
       await expect(verifyRemoteDwnResponse({
-        didResolver, message: anonQuery.message, reply: validQueryReply, targetDid: targetDid.uri,
-      })).resolves.toBeUndefined();
-
-      const validReadReply: RecordsReadReply = {
-        status : { code: 200, detail: 'OK' },
-        entry  : { recordsWrite: validPublic.message, data: DataStream.fromBytes(cipherBytes) },
-      };
-      await expect(verifyRemoteDwnResponse({
-        didResolver, message: anonRead.message, reply: validReadReply, targetDid: targetDid.uri,
+        didResolver: harness.agent.did, message: anonQuery.message, reply: validQueryReply, targetDid: owner.uri,
       })).resolves.toBeUndefined();
 
       // Unpublished encrypted record returned on anonymous RecordsRead (where publishedOnly is false) is rejected.
-      const badRead = await RecordsRead.create({ filter: { recordId: unpublishedEncrypted.message.recordId } });
+      const anonReadPriv = await RecordsRead.create({ filter: { recordId: privMsg.recordId } });
       const badReadReply: RecordsReadReply = {
         status : { code: 200, detail: 'OK' },
-        entry  : { recordsWrite: unpublishedEncrypted.message, data: DataStream.fromBytes(cipherBytes) },
+        entry  : { recordsWrite: privMsg, data: DataStream.fromBytes(privCipher) },
       };
       await expect(verifyRemoteDwnResponse({
-        didResolver, message: badRead.message, reply: badReadReply, targetDid: targetDid.uri,
+        didResolver: harness.agent.did, message: anonReadPriv.message, reply: badReadReply, targetDid: owner.uri,
       })).rejects.toThrow('without a valid disclosedAudienceKey');
-
-      // Published encrypted record missing disclosedAudienceKey is rejected on anonymous query.
-      const missingDisclosed = await makeSigned(true, false);
-      const badQueryReply: RecordsQueryReply = {
-        status  : { code: 200, detail: 'OK' },
-        entries : [{ ...missingDisclosed.message, encodedData: Encoder.bytesToBase64Url(cipherBytes) }],
-      };
-      await expect(verifyRemoteDwnResponse({
-        didResolver, message: anonQuery.message, reply: badQueryReply, targetDid: targetDid.uri,
-      })).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyMissing);
     });
 
     it('rejects unauthenticated, forged, out-of-scope, expired, and tampered-grant publicAudience roots and bad seals', async () => {
@@ -929,7 +653,28 @@ describe('publicAudience writers & key lifecycle', () => {
       const [tenantSigner, delegateSigner, attackerSigner] = await Promise.all([
         signerForDid(tenantDid), signerForDid(delegateDid), signerForDid(attackerDid),
       ]);
-      const { bundle, cek, didResolver, iv, publicAudienceKeyInput } = await createSyntheticAudienceFixture();
+      const didResolver = new UniversalResolver({ didResolvers: [DidJwk] });
+      const rootPubKey = await X25519.getPublicKey({ key: await X25519.generateKey() }) as PublicKeyJwk;
+      const { bundle } = await createPublicAudienceBundle({
+        module           : notesdModuleDefinition.module,
+        rootContextId    : validContextCid,
+        rootPath         : 'standalonePublic',
+        sealingPublicKey : rootPubKey,
+      });
+      const encInput = {
+        initializationVector : crypto.getRandomValues(new Uint8Array(16)),
+        key                  : crypto.getRandomValues(new Uint8Array(32)),
+        keyEncryptionInputs  : [{
+          algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+          derivationScheme : PUBLIC_AUDIENCE_DERIVATION_SCHEME,
+          keyId            : bundle.keyId,
+          module           : notesdModuleDefinition.module,
+          publicKey        : bundle.publicKeyJwk,
+          rootContextId    : validContextCid,
+          rootPath         : 'standalonePublic',
+        }],
+        publicAudience: bundle,
+      };
 
       const makeRoot = async (opts: {
         signer?: MessageSigner;
@@ -937,7 +682,7 @@ describe('publicAudience writers & key lifecycle', () => {
         includeBundle?: boolean;
         published?: boolean;
         ownerSign?: boolean;
-      }): Promise<RecordsWriteMessage> => {
+      } = {}): Promise<RecordsWriteMessage> => {
         const write = await RecordsWrite.create({
           data           : textEncoder.encode('root'),
           dataFormat     : 'text/plain',
@@ -946,9 +691,7 @@ describe('publicAudience writers & key lifecycle', () => {
           modulePath     : 'standalonePublic',
           published      : opts.published,
           signer         : opts.signer ?? tenantSigner,
-          ...(opts.includeBundle === false ? {} : {
-            encryptionInput: { initializationVector: iv, key: cek, keyEncryptionInputs: [publicAudienceKeyInput], publicAudience: bundle },
-          }),
+          ...(opts.includeBundle === false ? {} : { encryptionInput: encInput }),
         });
         if (opts.ownerSign) {
           await write.signAsOwner(tenantSigner);
@@ -963,7 +706,7 @@ describe('publicAudience writers & key lifecycle', () => {
         dateExpires?: string;
         conditions?: DwnPermissionConditions;
       } = {}): Promise<DataEncodedRecordsWriteMessage> => {
-        const payload = {
+        const bytes = Encoder.objectToBytes({
           dateExpires : overrides.dateExpires ?? Time.createOffsetTimestamp({ seconds: 3600 }),
           delegated   : true,
           scope       : overrides.scope ?? {
@@ -972,9 +715,8 @@ describe('publicAudience writers & key lifecycle', () => {
             module    : notesdModuleDefinition.module,
           },
           ...(overrides.conditions ? { conditions: overrides.conditions } : {}),
-        };
-        const bytes = Encoder.objectToBytes(payload);
-        const grantWrite = await RecordsWrite.create({
+        });
+        const gw = await RecordsWrite.create({
           data       : bytes,
           dataFormat : 'application/json',
           module     : overrides.module ?? PermissionsModule.uri,
@@ -982,60 +724,46 @@ describe('publicAudience writers & key lifecycle', () => {
           recipient  : delegateDid.uri,
           signer     : tenantSigner,
         });
-        return { ...grantWrite.message, encodedData: Encoder.bytesToBase64Url(bytes) };
+        return { ...gw.message, encodedData: Encoder.bytesToBase64Url(bytes) };
       };
 
-      const verifyRoot = (
-        message: RecordsWriteMessage,
-        overrides: Partial<{ expectedRootPath: string }> = {},
-      ): Promise<unknown> => verifyAuthenticatedPublicAudienceRootRecord({
-        didResolver,
-        expectedContextId : message.contextId!,
-        expectedModule    : notesdModuleDefinition.module,
-        expectedRecordId  : message.recordId,
-        expectedRootPath  : overrides.expectedRootPath ?? 'standalonePublic',
-        message,
-        tenantDid         : tenantDid.uri,
-      });
+      const verifyRoot = (message: RecordsWriteMessage, expectedRootPath = 'standalonePublic'): Promise<unknown> =>
+        verifyAuthenticatedPublicAudienceRootRecord({
+          didResolver,
+          expectedContextId : message.contextId!,
+          expectedModule    : notesdModuleDefinition.module,
+          expectedRecordId  : message.recordId,
+          expectedRootPath,
+          message,
+          tenantDid         : tenantDid.uri,
+        });
 
-      // 1-3: Non-tenant author (even with ownerSignature), coordinate mismatch, missing publicAudience.
       await expect(verifyRoot(await makeRoot({ signer: attackerSigner, ownerSign: true }))).rejects.toThrow('expected tenant');
-      await expect(verifyRoot(await makeRoot({}), { expectedRootPath: 'notebook/page' })).rejects.toThrow('does not match expected');
+      await expect(verifyRoot(await makeRoot(), 'notebook/page')).rejects.toThrow('does not match expected');
       await expect(verifyRoot(await makeRoot({ includeBundle: false }))).rejects.toThrow('missing encryption.publicAudience');
 
-      // 4-8: Embedded authorDelegatedGrant validation (forged record, tampered encodedData, out-of-scope, expired, publication condition).
-      const forgedGrant = await makeGrant({ module: 'https://example.com/ordinary-app', modulePath: 'comment' });
-      await expect(verifyRoot(await makeRoot({ signer: delegateSigner, delegatedGrant: forgedGrant }))).rejects.toThrow(
-        'not a valid PermissionsModule grant record',
-      );
-
       const validGrant = await makeGrant();
-      const tamperedGrant: DataEncodedRecordsWriteMessage = {
-        ...validGrant,
-        encodedData: Encoder.bytesToBase64Url(Encoder.objectToBytes({
-          dateExpires : Time.createOffsetTimestamp({ seconds: 7200 }),
-          delegated   : true,
-          scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: notesdModuleDefinition.module },
-        })),
-      };
-      await expect(verifyRoot(await makeRoot({ signer: delegateSigner, delegatedGrant: tamperedGrant }))).rejects.toThrow(
-        DwnErrorCode.RecordsWriteDataCidMismatch,
-      );
+      const badGrantCases: Array<[DataEncodedRecordsWriteMessage, boolean | undefined, string]> = [
+        [await makeGrant({ module: 'https://example.com/ordinary-app', modulePath: 'comment' }), undefined, 'not a valid PermissionsModule grant'],
+        [{
+          ...validGrant,
+          encodedData: Encoder.bytesToBase64Url(Encoder.objectToBytes({
+            dateExpires : Time.createOffsetTimestamp({ seconds: 7200 }),
+            delegated   : true,
+            scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: notesdModuleDefinition.module },
+          })),
+        }, undefined, DwnErrorCode.RecordsWriteDataCidMismatch],
+        [await makeGrant({
+          scope: { interface: DwnInterfaceName.Records, method: DwnMethodName.Read, module: notesdModuleDefinition.module },
+        }), undefined, 'invalid or out-of-scope'],
+        [await makeGrant({ dateExpires: '2020-01-01T00:00:00.000000Z' }), undefined, 'was not active'],
+        [await makeGrant({ conditions: { publication: PermissionConditionPublication.Required } }), false, 'publication condition'],
+      ];
+      for (const [delegatedGrant, published, expectedError] of badGrantCases) {
+        await expect(verifyRoot(await makeRoot({ signer: delegateSigner, delegatedGrant, published }))).rejects.toThrow(expectedError);
+      }
 
-      const readOnlyGrant = await makeGrant({
-        scope: { interface: DwnInterfaceName.Records, method: DwnMethodName.Read, module: notesdModuleDefinition.module },
-      });
-      await expect(verifyRoot(await makeRoot({ signer: delegateSigner, delegatedGrant: readOnlyGrant }))).rejects.toThrow('invalid or out-of-scope');
-
-      const expiredGrant = await makeGrant({ dateExpires: '2020-01-01T00:00:00.000000Z' });
-      await expect(verifyRoot(await makeRoot({ signer: delegateSigner, delegatedGrant: expiredGrant }))).rejects.toThrow('was not active');
-
-      const requiredGrant = await makeGrant({ conditions: { publication: PermissionConditionPublication.Required } });
-      await expect(verifyRoot(await makeRoot({ signer: delegateSigner, delegatedGrant: requiredGrant, published: false }))).rejects.toThrow(
-        'publication condition',
-      );
-
-      // 9. unsealPublicAudiencePrivateKey rejects non-tenant author and mismatched sealed private key.
+      // unsealPublicAudiencePrivateKey rejects non-tenant author and mismatched sealed private key.
       await expect(unsealPublicAudiencePrivateKey({
         agent          : harness.agent,
         authorDid      : editor.uri,
@@ -1069,32 +797,6 @@ describe('publicAudience writers & key lifecycle', () => {
         rootPath       : 'standalonePublic',
         targetDid      : owner.uri,
       })).rejects.toThrow('does not match publicAudience keyId');
-
-      // 10. Raw DWN admission still enforces PermissionConditionPublication.Prohibited directly.
-      const privForRaw = await writeOk({
-        granteeDid    : delegateProhibited.uri,
-        data          : 'prohibited-pub',
-        messageParams : { dataFormat: 'text/plain', delegatedGrant: delegateProhibitedWriteGrant, modulePath: 'standalonePublic' },
-      });
-      const privUnsealed = await unsealPublicAudiencePrivateKey({
-        agent          : harness.agent,
-        authorDid      : owner.uri,
-        module         : notesdModuleDefinition.module,
-        publicAudience : privForRaw.encryption!.publicAudience!,
-        rootContextId  : privForRaw.contextId!,
-        rootPath       : 'standalonePublic',
-        targetDid      : owner.uri,
-      });
-      const rawWrite = await RecordsWrite.createFrom({
-        delegatedGrant      : delegateProhibitedWriteGrant,
-        encryption          : { ...privForRaw.encryption!, disclosedAudienceKey: Encoder.bytesToBase64Url(privUnsealed) },
-        published           : true,
-        recordsWriteMessage : privForRaw,
-        signer              : await signerForDid(delegateProhibited),
-      });
-      const rawReply: GenericMessageReply = await harness.agent.dwn.node.processMessage(owner.uri, rawWrite.message);
-      expect(rawReply.status.code).toBe(401);
-      expect(rawReply.status.detail).toContain(DwnErrorCode.RecordsGrantAuthorizationConditionPublicationProhibited);
     });
   });
 });

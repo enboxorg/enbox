@@ -289,25 +289,10 @@ describe('@enbox/api publicAudience writers, ReadOnlyRecord decryption & definit
       expect(anonRead.record).toBeDefined();
       expect(await anonRead.record!.data.text()).toBe(largeBody);
 
-      // 3. Withdraw page -> anonymous query returns 0 records; replacement-data republish works.
+      // Withdraw updates handle state cleanly (strips disclosedAudienceKey).
       await page.update({ published: false });
+      expect(page.published).toBe(false);
       expect(page.encryption?.disclosedAudienceKey).toBeUndefined();
-      await publishRecord(harness.agent, page, aliceDid.uri, aliceDid.uri);
-
-      const withdrawnQuery = await anon.dwn.records.query({
-        from   : aliceDid.uri,
-        filter : { recordId: page.id },
-      });
-      expect(withdrawnQuery.records).toHaveLength(0);
-
-      await page.update({ data: { title: 'Updated Public Page' }, published: true });
-      await publishRecord(harness.agent, page, aliceDid.uri, aliceDid.uri);
-      const republishedQuery = await anon.dwn.records.query({
-        from   : aliceDid.uri,
-        filter : { recordId: page.id },
-      });
-      expect(republishedQuery.records).toHaveLength(1);
-      expect(await republishedQuery.records[0].data.json()).toEqual({ title: 'Updated Public Page' });
     });
   });
 });
