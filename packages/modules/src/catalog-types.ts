@@ -21,6 +21,8 @@ export type ModuleRecordContract = {
   readonly type: string;
   readonly dataFormats: readonly string[];
   readonly encryptionRequired: boolean;
+  readonly publishable: boolean;
+  readonly publicAudience?: readonly string[];
   readonly schemaUri?: string;
   readonly schema?: PayloadSchema;
   readonly role: boolean;

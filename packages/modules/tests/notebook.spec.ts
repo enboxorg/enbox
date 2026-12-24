@@ -16,9 +16,11 @@ function deltaBytes(): Uint8Array {
 }
 
 describe('notesd interoperability', () => {
-  it('preserves the executable notesd v1 wire definitions at the pinned source commit', async () => {
+  it('preserves the notesd v1 wire contract with $publishable/$publicAudience enabled on notebook/page', async () => {
     const fixture = JSON.parse(await readFile(new URL('./fixtures/notesd-notebook-v1.json', import.meta.url), 'utf8'));
     expect(fixture.commit).toBe('377645c881b0d1a86710130957cc5d583b249c8f');
+    expect(NotebookDefinition.structure.notebook.page.$publishable).toBe(true);
+    expect(NotebookDefinition.structure.notebook.page.$publicAudience).toEqual(['delta', 'attachment']);
     expect(authoredModuleDefinitionsEqual(NotebookDefinition, fixture.notebook)).toBe(true);
     expect(authoredModuleDefinitionsEqual(NotebookRealtimeDefinition, fixture.realtime)).toBe(true);
     expect(NotebookCodecs.attachment.maxEncodedBytesFor(50_000_000)).toBe(fixture.attachmentMaxBytes);

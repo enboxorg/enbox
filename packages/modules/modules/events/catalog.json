@@ -12,7 +12,7 @@
     "workflow": "Record planned occurrences; store exceptions and authored RSVP separately, with personal alerts in owner-local state."
   },
   "notes": [
-    "Editors jointly maintain event details and recurrence exceptions. Attendees submit and manage their own RSVP response records; viewers only read. The signed author identifies the responding principal.",
+    "The owner manages the event record and selective publication (with recurrence exceptions in its public audience). Editors jointly maintain recurrence exceptions and manage their own RSVP response records; attendees submit and manage their own RSVP response records; viewers only read. The signed author identifies the responding principal.",
     "The owner issues editor, attendee, and viewer assignments. Private state and reminder preferences are owner-local links rather than shared event children."
   ]
 }

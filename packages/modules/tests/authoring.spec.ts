@@ -199,6 +199,73 @@ describe('attached feature authoring', () => {
     expect(() => addModuleAttachment({ ...options, attachment: 'list' })).toThrow('conflicts with an existing root');
   });
 
+  it('strips $publishable and $publicAudience when re-attaching under a shared space with collaborator writes', () => {
+    const publishableSource: ModuleDefinition = {
+      module    : uri('publishable-recipes'),
+      published : true,
+      types     : {
+        recipe    : { dataFormats: ['application/json'], encryptionRequired: true },
+        variation : { dataFormats: ['application/json'], encryptionRequired: true },
+        editor    : { dataFormats: ['application/json'] },
+        viewer    : { dataFormats: ['application/json'] },
+      },
+      structure: {
+        recipe: {
+          $publishable    : true,
+          $publicAudience : ['variation'],
+          $actions        : [
+            { role: 'recipe/editor', can: ['read'] },
+            { role: 'recipe/viewer', can: ['read'] },
+          ],
+          variation: {
+            $actions: [
+              { role: 'recipe/editor', can: ['create', 'read', 'update', 'delete'] },
+              { role: 'recipe/viewer', can: ['read'] },
+            ],
+          },
+          editor : roleDefinition('recipe/editor'),
+          viewer : roleDefinition('recipe/viewer'),
+        },
+      },
+    };
+    const rootActions = [
+      { role: 'shared-space:space/admin', can: ['create', 'read', 'co-update', 'co-delete'] },
+      { role: 'shared-space:space/editor', can: ['create', 'read', 'co-update', 'delete'] },
+      { role: 'shared-space:space/viewer', can: ['read'] },
+    ];
+    const attached = addModuleAttachment({
+      source       : publishableSource,
+      root         : 'recipe',
+      provider,
+      parentPath   : 'space',
+      alias        : 'shared-space',
+      attachment   : 'space',
+      roleBindings : { 'recipe/editor': ['space/admin', 'space/editor'], 'recipe/viewer': ['space/viewer'] },
+      rootActions,
+    });
+    // Standalone root preserves selective publication while the attached space subtree strips it.
+    expect(attached.structure.recipe.$publishable).toBe(true);
+    expect(attached.structure.recipe.$publicAudience).toEqual(['variation']);
+    const spaceRecipe = attached.structure.space.recipe as Record<string, unknown>;
+    expect(spaceRecipe.$publishable).toBeUndefined();
+    expect(spaceRecipe.$publicAudience).toBeUndefined();
+
+    const extracted = attachModuleDefinition({
+      module       : uri('space-recipes'),
+      source       : publishableSource,
+      root         : 'recipe',
+      provider,
+      parentPath   : 'space',
+      alias        : 'shared-space',
+      attachment   : 'space',
+      roleBindings : { 'recipe/editor': ['space/admin', 'space/editor'], 'recipe/viewer': ['space/viewer'] },
+      rootActions,
+    });
+    const extractedRecipe = extracted.structure.space.recipe as Record<string, unknown>;
+    expect(extractedRecipe.$publishable).toBeUndefined();
+    expect(extractedRecipe.$publicAudience).toBeUndefined();
+  });
+
   it('rebinds roles and actors, excludes memberships and private sibling state, and preserves explicit root authority', () => {
     const original = structuredClone(source);
     const definition = attachment();

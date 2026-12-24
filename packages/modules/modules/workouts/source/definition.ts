@@ -27,7 +27,8 @@ export const definition = {
   },
   structure: {
     routine: {
-      $size: {
+      $publishable : true,
+      $size        : {
         max: 1048576,
       },
     },

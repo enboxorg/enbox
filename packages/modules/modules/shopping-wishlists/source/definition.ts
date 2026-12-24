@@ -34,13 +34,15 @@ export const definition = {
   },
   structure: {
     list: {
-      $size: {
+      $publishable    : true,
+      $publicAudience : ['item'],
+      $size           : {
         max: 1048576,
       },
       $actions: [
         {
           role : 'list/editor',
-          can  : ['read', 'co-update'],
+          can  : ['read'],
         },
         {
           role : 'list/viewer',

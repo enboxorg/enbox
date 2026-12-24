@@ -34,13 +34,15 @@ export const definition = {
   },
   structure: {
     trip: {
-      $size: {
+      $publishable    : true,
+      $publicAudience : ['item'],
+      $size           : {
         max: 1048576,
       },
       $actions: [
         {
           role : 'trip/editor',
-          can  : ['read', 'co-update'],
+          can  : ['read'],
         },
         {
           role : 'trip/viewer',

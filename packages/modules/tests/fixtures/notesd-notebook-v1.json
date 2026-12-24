@@ -55,6 +55,11 @@
           "max": 65536
         },
         "page": {
+          "$publishable": true,
+          "$publicAudience": [
+            "delta",
+            "attachment"
+          ],
           "$size": {
             "max": 32768
           },

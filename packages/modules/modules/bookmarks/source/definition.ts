@@ -39,13 +39,14 @@ export const definition = {
   },
   structure: {
     bookmark: {
-      $size: {
+      $publishable : true,
+      $size        : {
         max: 1048576,
       },
       $actions: [
         {
           role : 'bookmark/editor',
-          can  : ['read', 'co-update'],
+          can  : ['read'],
         },
         {
           role : 'bookmark/viewer',
@@ -56,13 +57,15 @@ export const definition = {
       viewer : roleDefinition('bookmark/viewer'),
     },
     folder: {
-      $size: {
+      $publishable    : true,
+      $publicAudience : ['entry'],
+      $size           : {
         max: 1048576,
       },
       $actions: [
         {
           role : 'folder/editor',
-          can  : ['read', 'co-update'],
+          can  : ['read'],
         },
         {
           role : 'folder/viewer',

@@ -68,6 +68,8 @@ function deriveCatalog(id, definition, rawCatalog) {
       type               : typeName,
       dataFormats        : type.dataFormats,
       encryptionRequired : type.encryptionRequired ?? false,
+      publishable        : rule.$publishable ?? false,
+      ...(rule.$publicAudience === undefined ? {} : { publicAudience: [...rule.$publicAudience] }),
       ...(type.schema === undefined ? {} : { schema: type.schema }),
       ...(hasJsonSchema ? { schemaFile: `schemas/${schemaName}.json` } : {}),
       role               : rule.$role ?? false,
@@ -195,6 +197,19 @@ function codecOverrides(source, catalog, name) {
   return `import type { FileEnvelopeData } from '@enbox/api';\n${source}`;
 }
 
+function dataPolicyDescription(record) {
+  if (!record.encryptionRequired) {
+    return 'Plaintext';
+  }
+  if (!record.publishable) {
+    return 'Encrypted';
+  }
+  if (record.publicAudience !== undefined && record.publicAudience.length > 0) {
+    return `Encrypted (publishable; public audience: ${record.publicAudience.map(name => `\`${name}\``).join(', ')})`;
+  }
+  return 'Encrypted (publishable)';
+}
+
 function actionDescription(action) {
   const actor = action.role === undefined
     ? action.who === 'anyone' ? 'anyone' : `${action.who}${action.of === undefined ? ' of this record' : ` of ${action.of}`}`
@@ -302,7 +317,8 @@ export const ProfileModule = defineModule({ definition: ProfileDefinition, codec
     definition: `${id}/definition.json`, catalog: `${id}/catalog.json`, examples: `${id}/examples.json`,
   });
 
-  const rows = catalog.records.map(record => `| \`${record.path}\` | ${record.schemaFile ? `[JSON Schema](${record.schemaFile})` : record.codec?.kind ?? record.dataFormats.join(', ')} | ${record.encryptionRequired ? 'Encrypted' : 'Plaintext'} | ${record.role ? 'Membership' : record.immutable ? 'Immutable' : 'Mutable'} |`);
+  const rows = catalog.records.map(record => `| \`${record.path}\` | ${record.schemaFile ? `[JSON Schema](${record.schemaFile})` : record.codec?.kind ?? record.dataFormats.join(', ')} | ${dataPolicyDescription(record)} | ${record.role ? 'Membership' : record.immutable ? 'Immutable' : 'Mutable'} |`);
+  const hasPublishable = catalog.records.some(record => record.publishable);
   const actionRows = records.map(record => `| \`${record.path}\` | ${record.actions.length === 0 ? 'Owner only' : record.actions.map(actionDescription).join('<br>')} |`);
   const providerLines = Object.entries(definition.uses ?? {}).map(([alias, uri]) => {
     const provider = inputs.get(uri);
@@ -321,6 +337,9 @@ export const ProfileModule = defineModule({ definition: ProfileDefinition, codec
     `| Path | Representation | Data policy | Record policy |\n| --- | --- | --- | --- |\n${rows.join('\n')}\n\n` +
     `## Dependencies and ownership\n\n${providerLines.length ? providerLines.join('\n') + '\n\nOnly concrete local child paths are writable through this module; attachment aliases remain owned by their providers.\n' : 'This module has no structural module dependencies. Payload links retain their targets\' ownership and permissions.\n'}\n` +
     `The definition's \`published\` flag describes definition discovery. Record access is governed by the definition's explicit actions. ` +
+    (hasPublishable
+      ? `Paths marked publishable remain encrypted and private by default; the owner (or an authorized delegate) may selectively publish and withdraw individual records via \`published: true\` / \`false\` (listed \`$publicAudience\` direct children follow their parent's publication toggle). `
+      : '') +
     `Roles are assigned by the owner; a role's recipient is in the signed DWN descriptor, and its data is \`{}\`. ` +
     `Without assigned roles or grants, private paths remain owner-only. Record-specific action lists remain authoritative.\n\n` +
     `## Actions\n\nThe owner retains tenant authority. These rules describe additional authority. ` +

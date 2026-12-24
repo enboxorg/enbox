@@ -124,9 +124,12 @@ import schema from '@enbox/modules/artifacts/groceries/schemas/item.json' with {
 ```
 
 Personal content paths require encryption and remain private until their access
-rules or grants authorize another principal. Selected modules support
-owner-issued contextual editor/viewer roles. Definition publication and record
-publication are separate policies.
+rules, grants, or selective publication authorize another principal. Selected
+modules support owner-issued contextual editor/viewer roles, and selected
+content modules declare `$publishable: true` (with optional `$publicAudience`
+direct encrypted children) so owners can selectively publish and withdraw
+individual encrypted records without re-encrypting child payloads. Definition
+publication and record publication are separate policies.
 
 Viewers have read access and may leave their own membership; they cannot remove
 other viewers. Owner-issued membership is immutable. Events uses a separate

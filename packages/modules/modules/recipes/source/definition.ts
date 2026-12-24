@@ -34,13 +34,15 @@ export const definition = {
   },
   structure: {
     recipe: {
-      $size: {
+      $publishable    : true,
+      $publicAudience : ['variation'],
+      $size           : {
         max: 1048576,
       },
       $actions: [
         {
           role : 'recipe/editor',
-          can  : ['read', 'co-update'],
+          can  : ['read'],
         },
         {
           role : 'recipe/viewer',

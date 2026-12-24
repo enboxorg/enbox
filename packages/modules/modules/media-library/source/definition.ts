@@ -42,7 +42,9 @@ export const definition = {
   },
   structure: {
     work: {
-      $size: {
+      $publishable    : true,
+      $publicAudience : ['annotation'],
+      $size           : {
         max: 131072,
       },
       activity: {
@@ -58,11 +60,15 @@ export const definition = {
       },
     },
     series: {
-      $size: {
+      $publishable    : true,
+      $publicAudience : ['annotation'],
+      $size           : {
         max: 131072,
       },
       episode: {
-        $size: {
+        $publishable    : true,
+        $publicAudience : ['annotation'],
+        $size           : {
           max: 131072,
         },
         activity: {

@@ -90,11 +90,16 @@ function visitAttachmentChild(
   result[key] = visitAttachmentNode(child, childPath, ctx);
 }
 
+const STRIPPED_ATTACHMENT_DIRECTIVES = new Set(['$publishable', '$publicAudience']);
+
 function visitAttachmentNode(node: ModuleRuleSet, path: string, ctx: AttachmentVisitContext): ModuleRuleSet {
   const result: ModuleRuleSet = {};
   for (const [key, value] of Object.entries(node)) {
     if (key === '$ref') {
       throw new TypeError('attachModuleDefinition: source subtree must contain concrete records only.');
+    }
+    if (STRIPPED_ATTACHMENT_DIRECTIVES.has(key)) {
+      continue;
     }
     if (key === '$actions') {
       result.$actions = ((value as ModuleActionRule[]) ?? []).flatMap((action): ModuleActionRule[] => rebindAction(action, ctx));

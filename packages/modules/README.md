@@ -222,7 +222,7 @@ and examples. No aggregate file is the sole source of module definitions.
 
 Warranties, Maintenance, Vehicles, and Devices attach local children to a
 Belongings `item`. Transactions and Investment Holdings attach independently to a Financial Accounts
-`account`. Learning Plans owns plans and activities attached to the selected Goals record. Notebook Realtime
+`account`. Notebook Realtime
 attaches live collaboration records to a Notebook `notebook/page`.
 
 ```ts
@@ -292,6 +292,11 @@ A structural dependency does not implicitly grant provider-data access, and a
 payload link never transfers its target's permissions.
 
 `published` controls discovery of the definition, not publication of records.
+Selected encrypted modules declare `$publishable: true` (and optional
+`$publicAudience` direct encrypted children) so the owner — or an authorized
+delegate — can selectively publish and withdraw individual encrypted records
+with a single `published: true` / `false` toggle without re-encrypting child
+payloads; unpublished records remain private and encrypted by default.
 Private information belongs in encrypted payloads, not unencrypted tags. The
 Preferences notification path retains its required `channel` tag, supplied in
 its example.
@@ -335,9 +340,12 @@ independent. Root sharing contexts remain under owner lifecycle control.
 
 ## Notebook interoperability
 
-Notebook and Notebook Realtime preserve the executable definitions in
-[notesd](https://github.com/enboxorg/notesd/blob/377645c881b0d1a86710130957cc5d583b249c8f/src/features/notebooks/module.ts)
-and its [realtime extension](https://github.com/enboxorg/notesd/blob/377645c881b0d1a86710130957cc5d583b249c8f/src/features/notebooks/realtime-module.ts).
+Notebook and Notebook Realtime preserve the [notesd](https://github.com/enboxorg/notesd/blob/377645c881b0d1a86710130957cc5d583b249c8f/src/features/notebooks/module.ts)
+schema identities, paths, size limits, actions, and binary representations
+alongside its [realtime extension](https://github.com/enboxorg/notesd/blob/377645c881b0d1a86710130957cc5d583b249c8f/src/features/notebooks/realtime-module.ts),
+and enable `$publishable: true` with `$publicAudience: ['delta', 'attachment']`
+on `notebook/page` so owners can selectively publish individual pages and their
+CRDT deltas and attachments.
 The owner manages notebook and page metadata. Editors append immutable
 `@enbox/crdt` yjs1 frames; administrators can also squash the log. Page members
 can inspect writer assignments, while the viewer roster remains private.

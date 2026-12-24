@@ -39,13 +39,15 @@ export const definition = {
   },
   structure: {
     watchlist: {
-      $size: {
+      $publishable    : true,
+      $publicAudience : ['stock'],
+      $size           : {
         max: 1048576,
       },
       $actions: [
         {
           role : 'watchlist/editor',
-          can  : ['read', 'co-update'],
+          can  : ['read'],
         },
         {
           role : 'watchlist/viewer',

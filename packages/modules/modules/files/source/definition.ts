@@ -33,13 +33,15 @@ export const definition = {
   },
   structure: {
     file: {
-      $size: {
+      $publishable    : true,
+      $publicAudience : ['content'],
+      $size           : {
         max: 1048576,
       },
       $actions: [
         {
           role : 'file/editor',
-          can  : ['read', 'co-update'],
+          can  : ['read'],
         },
         {
           role : 'file/viewer',

@@ -33,7 +33,7 @@ async function validateSection<T>(
       validated.push(parsed as T);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      throw new TypeError(`JSON Resume ${name}[${index}] cannot be represented in Career History. ${detail}`);
+      throw new TypeError(`JSON Resume ${name}[${index}] cannot be represented in Career History. ${detail}`, { cause: error });
     }
   }
   return validated;

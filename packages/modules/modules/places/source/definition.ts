@@ -29,13 +29,14 @@ export const definition = {
   },
   structure: {
     place: {
-      $size: {
+      $publishable : true,
+      $size        : {
         max: 1048576,
       },
       $actions: [
         {
           role : 'place/editor',
-          can  : ['read', 'co-update'],
+          can  : ['read'],
         },
         {
           role : 'place/viewer',

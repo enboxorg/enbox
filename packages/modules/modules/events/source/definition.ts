@@ -49,13 +49,15 @@ export const definition = {
   },
   structure: {
     event: {
-      $size: {
+      $publishable    : true,
+      $publicAudience : ['exception'],
+      $size           : {
         max: 1048576,
       },
       $actions: [
         {
           role : 'event/editor',
-          can  : ['read', 'co-update'],
+          can  : ['read'],
         },
         {
           role : 'event/attendee',

@@ -21,7 +21,7 @@ export const definition = {
     },
   },
   structure: {
-    work      : { $size: { max: 131072 } },
-    education : { $size: { max: 131072 } },
+    work      : { $publishable: true, $size: { max: 131072 } },
+    education : { $publishable: true, $size: { max: 131072 } },
   },
 } as const satisfies ModuleDefinition;

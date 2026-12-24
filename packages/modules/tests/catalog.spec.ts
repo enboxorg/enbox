@@ -100,6 +100,13 @@ describe('standard module catalog', () => {
         expect(Object.keys(module.codecs).sort()).toEqual([...new Set(entry.records.map((record): string => record.type))].sort());
         for (const record of entry.records) {
           expect(definition.types[record.type].encryptionRequired ?? false).toBe(record.encryptionRequired);
+          const rule = record.path.split('/').reduce(
+            (node: globalThis.Record<string, unknown>, segment: string): globalThis.Record<string, unknown> =>
+              node[segment] as globalThis.Record<string, unknown>,
+            definition.structure as globalThis.Record<string, unknown>,
+          );
+          expect(rule.$publishable ?? false).toBe(record.publishable);
+          expect(rule.$publicAudience).toEqual(record.publicAudience);
           if (record.schema !== undefined) {
             const schemaName = record.type.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
             const schema = JSON.parse(await readFile(new URL(`schemas/${schemaName}.json`, artifactBase), 'utf8'));

@@ -49,7 +49,9 @@ export const definition = {
         max: 65536,
       },
       page: {
-        $size: {
+        $publishable    : true,
+        $publicAudience : ['delta', 'attachment'],
+        $size           : {
           max: 32768,
         },
         $actions: [
