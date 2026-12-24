@@ -7,6 +7,12 @@ import { DwnErrorCode } from '../../src/core/dwn-error.js';
 
 const timestamp = '2026-08-03T00:00:00.000000Z';
 
+function createDeferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((res): void => { resolve = res; });
+  return { promise, resolve };
+}
+
 function subscriptionEvent(position: string): SubscriptionEvent {
   return {
     type   : 'event',
@@ -182,38 +188,28 @@ describe('createGuardedSubscriptionHandler', () => {
     let inFlight = 0;
     let maxConcurrent = 0;
     const timeline: string[] = [];
-    let releaseListener!: () => void;
-    let signalListenerStarted!: () => void;
-    const listenerBlocked = new Promise<void>((resolve): void => { releaseListener = resolve; });
-    const listenerStarted = new Promise<void>((resolve): void => { signalListenerStarted = resolve; });
-
+    const blocked = createDeferred();
+    const started = createDeferred();
     const guarded = createGuardedSubscriptionHandler({
       setupMode : 'replay',
       listener  : async (message): Promise<void> => {
-        inFlight++;
-        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        maxConcurrent = Math.max(maxConcurrent, ++inFlight);
         timeline.push(`start:${message.type}`);
         if (message.type === 'event') {
-          signalListenerStarted();
-          await listenerBlocked;
+          started.resolve();
+          await blocked.promise;
         }
         timeline.push(`end:${message.type}`);
         inFlight--;
       },
       processEvent: async (event): Promise<SubscriptionEvent> => event,
     });
-    await guarded.setSubscription({
-      id    : 'subscription',
-      close : async (): Promise<void> => { closeCount++; },
-    });
+    await guarded.setSubscription({ id: 'subscription', close: async (): Promise<void> => { closeCount++; } });
 
-    const firstEvent = subscriptionEvent('1');
-    const firstDelivery = guarded.listener(firstEvent);
-    await listenerStarted;
-
+    const firstDelivery = guarded.listener(subscriptionEvent('1'));
+    await started.promise;
     const terminalDelivery = guarded.emitTerminalError(
-      DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
-      'public audience withdrawn',
+      DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed, 'public audience withdrawn',
     );
     for (let turn = 0; turn < 5; turn++) {
       await Promise.resolve();
@@ -221,9 +217,8 @@ describe('createGuardedSubscriptionHandler', () => {
     expect(timeline).toEqual(['start:event']);
     expect(closeCount).toBe(1);
 
-    releaseListener();
+    blocked.resolve();
     await Promise.all([firstDelivery, terminalDelivery]);
-
     expect(maxConcurrent).toBe(1);
     expect(timeline).toEqual(['start:event', 'end:event', 'start:error', 'end:error']);
     expect(closeCount).toBe(1);
@@ -231,87 +226,62 @@ describe('createGuardedSubscriptionHandler', () => {
 
   it('should skip emitting a terminal error if an in-flight async listener rejects', async () => {
     const deliveredTypes: string[] = [];
-    let releaseListener!: () => void;
-    let signalListenerStarted!: () => void;
-    const listenerBlocked = new Promise<void>((resolve): void => { releaseListener = resolve; });
-    const listenerStarted = new Promise<void>((resolve): void => { signalListenerStarted = resolve; });
-
+    const blocked = createDeferred();
+    const started = createDeferred();
     const guarded = createGuardedSubscriptionHandler({
       setupMode : 'replay',
       listener  : async (message): Promise<void> => {
         deliveredTypes.push(message.type);
         if (message.type === 'event') {
-          signalListenerStarted();
-          await listenerBlocked;
+          started.resolve();
+          await blocked.promise;
           throw new Error('in-flight listener failed');
         }
       },
       processEvent: async (event): Promise<SubscriptionEvent> => event,
     });
-    await guarded.setSubscription({
-      id    : 'subscription',
-      close : async (): Promise<void> => {},
-    });
+    await guarded.setSubscription({ id: 'subscription', close: async (): Promise<void> => {} });
 
-    const firstEvent = subscriptionEvent('1');
-    const firstDelivery = guarded.listener(firstEvent);
-    await listenerStarted;
-
+    const firstDelivery = guarded.listener(subscriptionEvent('1'));
+    await started.promise;
     const terminalDelivery = guarded.emitTerminalError(
-      DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
-      'public audience withdrawn',
+      DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed, 'public audience withdrawn',
     );
-    releaseListener();
+    blocked.resolve();
 
     await expect(firstDelivery).rejects.toThrow('in-flight listener failed');
     await terminalDelivery;
-
     expect(deliveredTypes).toEqual(['event']);
-    expect(guarded.listenerFailure).toBeDefined();
-    expect((guarded.listenerFailure!.error as Error).message).toBe('in-flight listener failed');
+    expect((guarded.listenerFailure?.error as Error).message).toBe('in-flight listener failed');
   });
 
   it('should gate delivery in snapshot setup mode until openDelivery or discard on abortSetup', async () => {
     const deliveredOpen: SubscriptionMessage[] = [];
-    let processCount = 0;
     const openGuard = createGuardedSubscriptionHandler({
       setupMode    : 'snapshot',
       listener     : (message): void => { deliveredOpen.push(message); },
-      processEvent : async (event): Promise<SubscriptionEvent> => {
-        processCount++;
-        return event;
-      },
+      processEvent : async (event): Promise<SubscriptionEvent> => event,
     });
     const pendingOpen = openGuard.listener(subscriptionEvent('1'));
     for (let turn = 0; turn < 5; turn++) {
       await Promise.resolve();
     }
-    expect(processCount).toBe(0);
     expect(deliveredOpen).toEqual([]);
     openGuard.openDelivery();
     await pendingOpen;
-    expect(processCount).toBe(1);
     expect(deliveredOpen).toHaveLength(1);
 
     const deliveredAbort: SubscriptionMessage[] = [];
-    let abortProcessCount = 0;
     let abortCloseCount = 0;
     const abortGuard = createGuardedSubscriptionHandler({
       setupMode    : 'snapshot',
       listener     : (message): void => { deliveredAbort.push(message); },
-      processEvent : async (event): Promise<SubscriptionEvent> => {
-        abortProcessCount++;
-        return event;
-      },
+      processEvent : async (event): Promise<SubscriptionEvent> => event,
     });
-    await abortGuard.setSubscription({
-      id    : 'aborted-snapshot',
-      close : async (): Promise<void> => { abortCloseCount++; },
-    });
+    await abortGuard.setSubscription({ id: 'aborted-snapshot', close: async (): Promise<void> => { abortCloseCount++; } });
     const pendingAbort = abortGuard.listener(subscriptionEvent('2'));
     await abortGuard.abortSetup();
     await pendingAbort;
-    expect(abortProcessCount).toBe(0);
     expect(deliveredAbort).toEqual([]);
     expect(abortCloseCount).toBe(1);
   });

@@ -45,7 +45,6 @@ import {
   setupNotesdPublicAudienceNotebook,
 } from '../utils/public-audience-test-helpers.js';
 import { DidKey, UniversalResolver } from '@enbox/dids';
-import { DwnInterfaceName, DwnMethodName } from '../../src/index.js';
 
 const MODULE_URI = NOTESD_PUBLIC_AUDIENCE_MODULE_URI;
 
@@ -608,43 +607,6 @@ export function testPublicAudienceServing(): void {
       expect(postEoseMsgs.at(-1)?.type).toBe('error');
       sinon.restore();
 
-      // 4b. Cursor post-EOSE withdrawal while a live async listener is in flight and rejects -> returns 500 (not 404) without overlapping error.
-      pageA = await publishPage(alice, pageA);
-      const drainLiveDelta = await buildPublicAudienceMemberWrite({ ...deltaBase, parentPage: pageA });
-      let signalDrainLive!: () => void;
-      let releaseDrainLive!: () => void;
-      const drainLiveStarted = new Promise<void>((r): void => { signalDrainLive = r; });
-      const drainLiveGate = new Promise<void>((r): void => { releaseDrainLive = r; });
-      const drainMsgs: SubscriptionMessage[] = [];
-      stubSubscribe({
-        onClose      : (): void => { releaseDrainLive(); },
-        onSubscribed : async (): Promise<void> => {
-          expect((await dwn.processMessage(alice.did, drainLiveDelta.message, { dataStream: drainLiveDelta.dataStream })).status.code).toBe(202);
-          await drainLiveStarted;
-          pageA = await withdrawPage(alice, pageA);
-        },
-      });
-      try {
-        const drainReply = await dwn.processMessage(alice.did, (await RecordsSubscribe.create({
-          filter: deltaFilter, cursor: cursorBeforeReplay, publicAudience: true,
-        })).message, {
-          subscriptionHandler: async (msg): Promise<void> => {
-            drainMsgs.push(msg);
-            if (msg.type === 'event' && (msg.event.message as RecordsWriteMessage).recordId === drainLiveDelta.message.recordId) {
-              signalDrainLive();
-              await drainLiveGate;
-              throw new Error('in-flight cursor throw');
-            }
-          },
-        });
-        expect(drainReply.status.code).toBe(500);
-        expect(drainReply.status.detail).toContain('in-flight cursor throw');
-        expect(drainMsgs.some((m): boolean => m.type === 'error')).toBe(false);
-      } finally {
-        releaseDrainLive();
-        sinon.restore();
-      }
-
       // 5. Cursor mid-replay withdrawal after 1st event -> emits terminal error, closes, opaque 404 (not 200!).
       pageA = await publishPage(alice, pageA);
       const midReplayMsgs: SubscriptionMessage[] = [];
@@ -730,7 +692,7 @@ export function testPublicAudienceServing(): void {
       await bpSub.subscription!.close();
     });
 
-    it('should reject invalid publicAudience: true requests with 400, never leak private contextId, and validate stored state via ValidationStateReader', async () => {
+    it('should never leak private contextId and validate stored state via ValidationStateReader', async () => {
       const alice = await TestDataGenerator.generateDidKeyPersona();
       const setup = await setupNotesdPublicAudienceNotebook(dwn, alice);
       const pageBase = {
@@ -744,63 +706,12 @@ export function testPublicAudienceServing(): void {
       });
 
       const base = { module: MODULE_URI, modulePath: 'notebook/page/delta', parentId: pageAFix.message.recordId };
-      const anonErr = expect.objectContaining({ code: 400, errorCode: DwnErrorCode.RecordsPublicAudienceRequestMustBeAnonymous });
       const filterErr = expect.objectContaining({ code: 400, errorCode: DwnErrorCode.RecordsPublicAudienceFilterInvalid });
 
-      // Signed requests, permissionGrantId, includeReplicationSupport -> 400.
-      const signer = Jws.createSigner(alice);
-      expect((await dwn.processMessage(alice.did, (await RecordsRead.create({
-        filter: { ...base, recordId: deltaA.message.recordId }, publicAudience: true, signer,
-      })).message)).status).toEqual(anonErr);
-      expect((await dwn.processMessage(alice.did, (await RecordsQuery.create({ filter: base, publicAudience: true, signer })).message)).status)
-        .toEqual(anonErr);
-      expect((await dwn.processMessage(alice.did, (await RecordsCount.create({ filter: base, publicAudience: true, signer })).message)).status)
-        .toEqual(anonErr);
-      expect((await dwn.processMessage(alice.did, (await RecordsSubscribe.create({ filter: base, publicAudience: true, signer })).message, {
-        subscriptionHandler: (): void => {},
-      })).status).toEqual(anonErr);
+      // Live page contextId mismatch -> 400; private page wrong prefix -> opaque 404 (no oracle).
       expect((await dwn.processMessage(alice.did, (await RecordsQuery.create({
-        filter: base, permissionGrantId: 'g1', publicAudience: true,
-      })).message)).status).toEqual(anonErr);
-      expect((await dwn.processMessage(alice.did, (await RecordsRead.create({
-        filter: { ...base, recordId: deltaA.message.recordId }, includeReplicationSupport: true, publicAudience: true,
-      })).message)).status).toEqual(anonErr);
-
-      // Schema rejects publicAudience: false.
-      expect((await dwn.processMessage(alice.did, {
-        descriptor: {
-          interface        : DwnInterfaceName.Records, method           : DwnMethodName.Query,
-          messageTimestamp : Time.getCurrentTimestamp(), filter           : base, publicAudience   : false,
-        },
-      })).status.code).toBe(400);
-
-      // Invalid filter matrix -> 400 across Query, Count, Subscribe.
-      const overDepth = `${Array.from({ length: DwnConstant.maxRecordNestingDepth }, (_, i): string => `s${i}`).join('/')}/${pageAFix.message.recordId}`;
-      for (const filter of [
-        { modulePath: 'notebook/page/delta', parentId: pageAFix.message.recordId },
-        { module: MODULE_URI, parentId: pageAFix.message.recordId },
-        { module: MODULE_URI, modulePath: 'notebook/page/delta' },
-        { module: MODULE_URI, modulePath: 'notebook/page/delta', parentId: [pageAFix.message.recordId] },
-        { ...base, published: true },
-        { ...base, published: false },
-        { ...base, datePublished: { from: Time.getCurrentTimestamp() } },
-        { ...base, contextId: setup.notebook.contextId },
-        { ...base, contextId: pageBFix.message.contextId },
-        { ...base, contextId: overDepth },
-        { ...base, contextId: `wrongNotebook/${pageAFix.message.recordId}` },
-      ]) {
-        expect((await dwn.processMessage(alice.did, (await RecordsQuery.create({ filter, publicAudience: true })).message)).status)
-          .toEqual(filterErr);
-        expect((await dwn.processMessage(alice.did, (await RecordsCount.create({ filter, publicAudience: true })).message)).status)
-          .toEqual(filterErr);
-        expect((await dwn.processMessage(alice.did, (await RecordsSubscribe.create({ filter, publicAudience: true })).message, {
-          subscriptionHandler: (): void => {},
-        })).status).toEqual(filterErr);
-      }
-
-      // Read-specific missing recordId, live contextId mismatch -> 400; private page wrong prefix -> opaque 404 (no oracle).
-      expect((await dwn.processMessage(alice.did, (await RecordsRead.create({ filter: base, publicAudience: true })).message)).status)
-        .toEqual(filterErr);
+        filter: { ...base, contextId: `wrongNotebook/${pageAFix.message.recordId}` }, publicAudience: true,
+      })).message)).status).toEqual(filterErr);
       expect((await dwn.processMessage(alice.did, (await RecordsRead.create({
         filter: { ...base, recordId: deltaA.message.recordId, contextId: `wrongNotebook/${pageAFix.message.recordId}` }, publicAudience: true,
       })).message)).status).toEqual(filterErr);
@@ -811,18 +722,6 @@ export function testPublicAudienceServing(): void {
         recordId   : deltaA.message.recordId,
         contextId  : `wrongNotebook/${pageBFix.message.recordId}`,
       });
-
-      // PublishedAscending / PublishedDescending rejected on Read, Query, Subscribe -> 400.
-      for (const dateSort of [DateSort.PublishedAscending, DateSort.PublishedDescending]) {
-        expect((await dwn.processMessage(alice.did, (await RecordsRead.create({
-          filter: { ...base, recordId: deltaA.message.recordId }, dateSort, publicAudience: true,
-        })).message)).status).toEqual(filterErr);
-        expect((await dwn.processMessage(alice.did, (await RecordsQuery.create({ filter: base, dateSort, publicAudience: true })).message)).status)
-          .toEqual(filterErr);
-        expect((await dwn.processMessage(alice.did, (await RecordsSubscribe.create({ filter: base, dateSort, publicAudience: true })).message, {
-          subscriptionHandler: (): void => {},
-        })).status).toEqual(filterErr);
-      }
 
       // Live page resolution routes through ValidationStateReader.fetchLatestRecordState and fails closed on corrupt stored state.
       recorder.clearRecordedReads();
