@@ -186,13 +186,24 @@ export function createVerifiedPublicAudienceSubscriptionHandler({
   let terminated = false;
   let queue: Promise<void> = Promise.resolve();
 
+  const invokeConsumer = async (msg: DwnSubscriptionMessage): Promise<void> => {
+    try {
+      await handler(msg);
+    } catch (error) {
+      if (error instanceof SubscriptionHandlerTerminalError) {
+        terminated = true;
+      }
+      throw error;
+    }
+  };
+
   return (subscriptionMessage: DwnSubscriptionMessage): Promise<void> => {
     const run = queue.then(async (): Promise<void> => {
       if (terminated) {
         return;
       }
       if (subscriptionMessage.type !== 'event') {
-        await handler(subscriptionMessage);
+        await invokeConsumer(subscriptionMessage);
         return;
       }
       try {
@@ -207,7 +218,7 @@ export function createVerifiedPublicAudienceSubscriptionHandler({
         })).catch((): void => {});
         throw new SubscriptionHandlerTerminalError(detail);
       }
-      await handler(subscriptionMessage);
+      await invokeConsumer(subscriptionMessage);
     });
     queue = run.catch((): void => {});
     return run;

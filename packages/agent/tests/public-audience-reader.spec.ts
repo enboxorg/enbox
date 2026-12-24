@@ -696,6 +696,35 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
         event  : { message: modQuery.message },
         type   : 'event',
       })).rejects.toBeInstanceOf(SubscriptionHandlerTerminalError);
+
+      // Consumer-thrown ordinary error propagates without terminating; consumer-thrown SubscriptionHandlerTerminalError
+      // terminates and fences subsequent frames without emitting a synthetic PublicAudienceVerificationFailed event.
+      const consumerReceived: DwnSubscriptionMessage[] = [];
+      let callIndex = 0;
+      const wrapped4 = createVerifiedPublicAudienceSubscriptionHandler({
+        didResolver : harness.agent.did,
+        handler     : (msg): void => {
+          consumerReceived.push(msg);
+          callIndex += 1;
+          if (callIndex === 1) {
+            throw new Error('non-terminal consumer hiccup');
+          }
+          if (callIndex === 2) {
+            throw new SubscriptionHandlerTerminalError('terminal consumer failure');
+          }
+        },
+        message               : scopedSub.message,
+        publicAudienceContext : ctx,
+        targetDid             : aliceDid.uri,
+      });
+      await expect(wrapped4({ cursor: makeCursor('8'), event: { message: setup.delta1Write }, type: 'event' }))
+        .rejects.toThrow('non-terminal consumer hiccup');
+      const terminalPromise = wrapped4({ cursor: makeCursor('9'), event: { message: setup.delta2Write }, type: 'event' });
+      const fencedAfterTerminal = wrapped4({ cursor: makeCursor('10'), event: { message: setup.delta1Write }, type: 'event' });
+      await expect(terminalPromise).rejects.toBeInstanceOf(SubscriptionHandlerTerminalError);
+      await fencedAfterTerminal;
+      expect(consumerReceived).toHaveLength(2);
+      expect(consumerReceived.every((m): boolean => m.type === 'event')).toBe(true);
     });
   });
 

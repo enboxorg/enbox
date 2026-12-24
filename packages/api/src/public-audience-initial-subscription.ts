@@ -12,6 +12,7 @@ import type {
   PublicAudienceSubscriptionHandler,
 } from './public-audience-view.js';
 
+import { SubscriptionHandlerTerminalError } from '@enbox/dwn-clients';
 import { DateSort, DwnErrorCode } from '@enbox/dwn-sdk-js';
 
 type InitialSubscriptionDeps = {
@@ -228,58 +229,101 @@ export class PublicAudienceInitialSubscription {
     return run;
   }
 
-  private async processLiveEvent(gen: number, event: PublicAudienceSubscriptionEvent): Promise<void> {
+  private async processLiveEvent(gen: number, event: PublicAudienceSubscriptionEvent, live = true): Promise<void> {
     if (this._closed || gen !== this._generation) {
       return;
     }
 
+    if (event.type === 'error') {
+      await this.handleLiveError(gen, event);
+      return;
+    }
+
+    if (event.type === 'reconnected') {
+      await this.handleReconnected(gen);
+      return;
+    }
+
+    try {
+      await this.dispatchEvent(event);
+    } catch (error) {
+      if (!live) {
+        throw error;
+      }
+      await this.failLiveDelivery(gen, event, error);
+    }
+  }
+
+  private async dispatchEvent(
+    event: Exclude<PublicAudienceSubscriptionEvent, { type: 'error' | 'reconnected' }>,
+  ): Promise<void> {
     switch (event.type) {
-      case 'reconnected':
-        await this.handleReconnected(gen);
-        return;
       case 'write':
+        await this.deliverWrite(event);
         if (event.cursor !== undefined) {
           this._hasProgressToken = true;
         }
-        await this.deliverWrite(event);
         return;
       case 'delete':
-        this._hasProgressToken = true;
-        this._seenWrites.delete(event.recordId);
         await this._handler(event);
+        this._seenWrites.delete(event.recordId);
+        this._hasProgressToken = true;
         return;
       case 'eose':
-        this._hasProgressToken = true;
         await this._handler(event);
-        return;
-      case 'error':
-        await this.handleLiveError(gen, event);
+        this._hasProgressToken = true;
         return;
       default:
         await this._handler(event);
     }
   }
 
+  private async notifyErrorSafely(event: ErrorEvent): Promise<void> {
+    try {
+      await this._handler(event);
+    } catch {
+      // Never let a throwing error listener prevent cleanup or terminal error propagation.
+    }
+  }
+
+  private async failLiveDelivery(
+    gen: number,
+    event: PublicAudienceSubscriptionEvent,
+    error: unknown,
+  ): Promise<never> {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (this._closed || gen !== this._generation) {
+      throw new SubscriptionHandlerTerminalError(detail);
+    }
+    await this.close();
+    const cursor = 'cursor' in event ? event.cursor : undefined;
+    await this.notifyErrorSafely({
+      type  : 'error',
+      ...(cursor === undefined ? {} : { cursor }),
+      error : { code: errorCodeOf(error) ?? 'SubscriptionDeliveryFailed', detail },
+    });
+    throw new SubscriptionHandlerTerminalError(detail);
+  }
+
   private async handleReconnected(gen: number): Promise<void> {
     const hadCursor = this._lastResubscribeHadCursor ?? this._hasProgressToken;
     this._lastResubscribeHadCursor = undefined;
-    if (!hadCursor) {
-      try {
+    try {
+      if (!hadCursor) {
         await this.drainQueryPages(undefined, gen);
-      } catch (error) {
-        await this.handleRecoveryFailure(error);
-        return;
       }
-    }
-    if (!this._closed && gen === this._generation) {
-      await this._handler({ type: 'reconnected' });
+      if (!this._closed && gen === this._generation) {
+        await this._handler({ type: 'reconnected' });
+      }
+    } catch (error) {
+      await this.handleRecoveryFailure(error);
     }
   }
 
   private async handleLiveError(gen: number, event: ErrorEvent): Promise<void> {
     if (!isProgressGapError(event.error)) {
       await this.close();
-      await this._handler(event);
+      await this.notifyErrorSafely(event);
       return;
     }
 
@@ -315,10 +359,10 @@ export class PublicAudienceInitialSubscription {
     } else {
       await this.close();
     }
-    await Promise.resolve(this._handler({
+    await this.notifyErrorSafely({
       type  : 'error',
       error : { code: code ?? 'SubscriptionRecoveryFailed', detail },
-    })).catch((): void => {});
+    });
   }
 
   private async drainQueryPages(initialCursor: DwnPaginationCursor | undefined, gen: number): Promise<void> {
@@ -354,7 +398,7 @@ export class PublicAudienceInitialSubscription {
       hydration.buffered = [];
       for (const event of batch) {
         this.assertHydrationActive(gen);
-        await this.processLiveEvent(gen, event);
+        await this.processLiveEvent(gen, event, false);
       }
     }
   }
@@ -364,7 +408,7 @@ export class PublicAudienceInitialSubscription {
     if (this._seenWrites.get(event.record.id) === version) {
       return;
     }
-    this._seenWrites.set(event.record.id, version);
     await this._handler(event);
+    this._seenWrites.set(event.record.id, version);
   }
 }

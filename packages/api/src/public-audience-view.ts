@@ -228,11 +228,15 @@ export class PublicAudienceView<ChildName extends string = string> {
       }
       accessLostNotified = true;
       await this.close();
-      await Promise.resolve(handler({
-        type  : 'error',
-        ...(cursor === undefined ? {} : { cursor }),
-        error : { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed, detail },
-      })).catch((): void => {});
+      try {
+        await handler({
+          type  : 'error',
+          ...(cursor === undefined ? {} : { cursor }),
+          error : { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed, detail },
+        });
+      } catch {
+        // Ignore consumer error-handler failures after closing the view.
+      }
     };
 
     const resubscribeFactory: ResubscribeFactory = async (cursor?: ProgressToken): Promise<GenericMessage> => {

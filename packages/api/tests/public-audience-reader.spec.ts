@@ -9,7 +9,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { PlatformAgentTestHarness } from '@enbox/agent/test';
 import { rmSync } from 'node:fs';
 import { AnonymousDwnApi, createGrantKeyRecordsForGrants, DwnInterface, EnboxUserAgent, getEncryptionKeyInfo } from '@enbox/agent';
-import { createJsonRpcSuccessResponse, EnboxRpcClient, parseHttpDwnRpcRequestBody, WebSocketDwnRpcClient } from '@enbox/dwn-clients';
+import {
+  createJsonRpcSuccessResponse,
+  EnboxRpcClient,
+  parseHttpDwnRpcRequestBody,
+  SubscriptionHandlerTerminalError,
+  WebSocketDwnRpcClient,
+} from '@enbox/dwn-clients';
 import {
   DataStream,
   DateSort,
@@ -740,6 +746,170 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
     }
   }, 20_000);
 
+  it('stops a { initial: true } subscription before acknowledging when a live lazy read fails with 503, leaving view and sibling subscriptions open', async () => {
+    await WebSocketDwnRpcClient.closeAllConnections();
+    const NotebookModule = buildNotebookModule(`https://example.com/ws-lazy-503/${crypto.randomUUID()}`);
+    const def = NotebookModule.definition;
+
+    const { message: modMsg, reply: modReply } = await harness.agent.dwn.processRequest({
+      author: aliceDid.uri, messageParams: { definition: def }, messageType: DwnInterface.ModulesConfigure, target: aliceDid.uri,
+    });
+    expect(modReply.status.code).toBe(202);
+    await harness.agent.dwn.sendRequest({
+      author        : aliceDid.uri,
+      messageParams : { definition: modMsg!.descriptor.definition },
+      messageType   : DwnInterface.ModulesConfigure,
+      target        : aliceDid.uri,
+    });
+
+    const notebook = await writeAndPush({
+      author     : aliceDid.uri, target     : aliceDid.uri, data       : textEncoder.encode(JSON.stringify({ name: 'Lazy 503 Notebook' })),
+      dataFormat : 'application/json', module     : def.module, modulePath : 'notebook', schema     : def.types.notebook.schema,
+    });
+    await writeAndPush({
+      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(JSON.stringify({ name: 'Editor' })),
+      dataFormat      : 'application/json', module          : def.module, modulePath      : 'notebook/editor',
+      parentContextId : notebook.contextId, recipient       : editorDid.uri, schema          : def.types.editor.schema,
+    });
+    const page = await writeAndPush({
+      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(JSON.stringify({ title: 'Lazy 503 Page' })),
+      dataFormat      : 'application/json', module          : def.module, modulePath      : 'notebook/page',
+      parentContextId : notebook.contextId, published       : true, schema          : def.types.page.schema,
+    });
+    await writeAndPush({
+      author          : aliceDid.uri, target          : aliceDid.uri, data            : textEncoder.encode('hello'),
+      dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
+      parentContextId : page.contextId, schema          : def.types.delta.schema,
+    });
+
+    const { dwn: anonDwn } = Enbox.anonymous();
+    const view = await anonDwn.records.openPublicAudience({
+      from: aliceDid.uri, module: NotebookModule, recordId: page.recordId,
+    });
+    try {
+      // Open an unrelated sibling subscription on the same view to prove it stays alive when delta fails.
+      const attachmentTexts: string[] = [];
+      const attachmentSub = await view.subscribe('attachment', { initial: true }, async (event): Promise<void> => {
+        if (event.type === 'write') {
+          attachmentTexts.push(await event.record.data.text());
+        }
+      });
+
+      const delivered: string[] = [];
+      const terminalErrors: { code: string; cursor?: ProgressToken; detail: string }[] = [];
+      await view.subscribe('delta', { initial: true, pagination: { limit: 1 } }, async (event): Promise<void> => {
+        if (event.type === 'write') {
+          delivered.push(await event.record.data.text());
+        } else if (event.type === 'error') {
+          terminalErrors.push({ code: event.error.code, cursor: event.cursor, detail: event.error.detail });
+        }
+      });
+      expect(delivered).toEqual(['hello']);
+
+      // Inspect the pooled WS connection and record every rpc.ack sent on the wire for this delta subscription.
+      const pool = WebSocketDwnRpcClient as unknown as {
+        connections: Map<string, {
+          socket: { send: (data: unknown) => void };
+          subscriptions: Map<string, { closed: boolean; currentId: string; lastCursor?: ProgressToken }>;
+        }>;
+      };
+      const [conn] = [...pool.connections.values()];
+      expect(conn).toBeDefined();
+      const trackedDelta = [...conn.subscriptions.values()].at(-1)!;
+      expect(trackedDelta).toBeDefined();
+      expect(trackedDelta.lastCursor).toBeUndefined();
+      const deltaSubId = trackedDelta.currentId;
+      const sentAcksForDelta: unknown[] = [];
+      const origSend = conn.socket.send.bind(conn.socket);
+      sinon.stub(conn.socket, 'send').callsFake((payload: unknown): void => {
+        const msg = payload as { method?: string; subscription?: { id?: string } };
+        if (msg?.method === 'rpc.ack' && msg?.subscription?.id === deltaSubId) {
+          sentAcksForDelta.push(payload);
+        }
+        origSend(payload);
+      });
+
+      // Inject ONE 503 on the first lazy data read (dataCid filter) for the large >30KB delta.
+      const anonApi = (view as unknown as { _anonymousDwn: AnonymousDwnApi })._anonymousDwn;
+      const origRead = anonApi.recordsRead.bind(anonApi);
+      let injected503 = false;
+      sinon.stub(anonApi, 'recordsRead').callsFake(async (target, params) => {
+        if (!injected503 && params.filter.dataCid !== undefined) {
+          injected503 = true;
+          return { status: { code: 503, detail: 'temporary service interruption' } };
+        }
+        return origRead(target, params);
+      });
+
+      // Editor saves a non-inline >30KB delta followed by a dependent small edit.
+      const largeDeltaText = 'x'.repeat(36_000);
+      await Time.minimalSleep();
+      await writeAndPush({
+        author          : editorDid.uri, target          : aliceDid.uri, data            : textEncoder.encode(largeDeltaText),
+        dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
+        moduleRole      : 'notebook/editor', parentContextId : page.contextId, schema          : def.types.delta.schema,
+      });
+
+      await pollUntil(() => {
+        expect(injected503).toBe(true);
+        expect(terminalErrors).toHaveLength(1);
+      });
+      expect(terminalErrors[0].code).toBe('SubscriptionDeliveryFailed');
+      expect(terminalErrors[0].cursor).toBeDefined();
+      expect(terminalErrors[0].detail).toContain('503');
+      // Subscription closed before acknowledging or advancing cursor!
+      expect(trackedDelta.closed).toBe(true);
+      expect(trackedDelta.lastCursor).toBeUndefined();
+      expect(sentAcksForDelta).toHaveLength(0);
+      expect(conn.subscriptions.has(deltaSubId)).toBe(false);
+
+      // Dependent follow-up delta must NOT be delivered to the failed subscription.
+      await Time.minimalSleep();
+      await writeAndPush({
+        author          : editorDid.uri, target          : aliceDid.uri, data            : textEncoder.encode('!'),
+        dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/delta',
+        moduleRole      : 'notebook/editor', parentContextId : page.contextId, schema          : def.types.delta.schema,
+      });
+      // Unrelated attachment subscription on the same view remains live and delivers new attachments.
+      await Time.minimalSleep();
+      await writeAndPush({
+        author          : editorDid.uri, target          : aliceDid.uri, data            : textEncoder.encode('sibling-ok'),
+        dataFormat      : 'application/octet-stream', module          : def.module, modulePath      : 'notebook/page/attachment',
+        moduleRole      : 'notebook/editor', parentContextId : page.contextId, schema          : def.types.attachment.schema,
+      });
+      await pollUntil(() => {
+        expect(attachmentTexts).toEqual(['sibling-ok']);
+      });
+      expect(delivered).toEqual(['hello']);
+      expect(terminalErrors).toHaveLength(1);
+
+      // Reopening a fresh { initial: true } subscription on the SAME view reconstructs the full document matching a fresh reader.
+      const recovered: string[] = [];
+      const reopenedSub = await view.subscribe('delta', { initial: true, pagination: { limit: 1 } }, async (event): Promise<void> => {
+        if (event.type === 'write') {
+          recovered.push(await event.record.data.text());
+        }
+      });
+      const freshView = await anonDwn.records.openPublicAudience({
+        from: aliceDid.uri, module: NotebookModule, recordId: page.recordId,
+      });
+      try {
+        const freshTexts = await Promise.all(
+          (await freshView.query('delta', { dateSort: DateSort.CreatedAscending })).records.map((r): Promise<string> => r.data.text()),
+        );
+        expect(recovered).toEqual(['hello', largeDeltaText, '!']);
+        expect(recovered).toEqual(freshTexts);
+      } finally {
+        await freshView.close();
+      }
+      await reopenedSub.close();
+      await attachmentSub.close();
+    } finally {
+      await view.close();
+      await WebSocketDwnRpcClient.closeAllConnections();
+    }
+  }, 20_000);
+
   it('closes a real WebSocket without sending rpc.ack when a malicious server emits a forged publicAudience frame', async () => {
     const NotebookModule = buildNotebookModule(`https://example.com/ws-forge/${crypto.randomUUID()}`);
     const def = NotebookModule.definition;
@@ -1274,6 +1444,113 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       expect(queryStub.callCount).toBe(queryBeforeCursorReconn);
       await viewRaceA.close();
       await viewRaceB.close();
+    });
+
+    it('handles live, hydration, and recovery callback rejections without marking failed writes seen or closing the view', async () => {
+      // 1. Live write callback rejection closes ONLY that managed sub, emits one terminal error (even if error callback throws),
+      // propagates SubscriptionHandlerTerminalError, leaves view open, and does not mark the failed write seen.
+      const viewLive = await openStubView();
+      const subLive = stubSubscribe({ entries: [delta1] });
+      const liveEvents: PublicAudienceSubscriptionEvent[] = [];
+      await viewLive.subscribe('delta', { initial: true }, (event): void => {
+        liveEvents.push(event);
+        if (event.type === 'write' && event.record.id === delta2.recordId) {
+          throw new Error('503 lazy read failed');
+        }
+        if (event.type === 'error') {
+          throw new Error('error callback throw is swallowed');
+        }
+      });
+      await expect(subLive.getHandler()({ cursor: makeCursor('30'), event: { message: delta2 }, type: 'event' }))
+        .rejects.toBeInstanceOf(SubscriptionHandlerTerminalError);
+      expect(subLive.close.calledOnce).toBe(true);
+      expect(liveEvents.at(-1)).toMatchObject({
+        cursor : makeCursor('30'),
+        error  : { code: 'SubscriptionDeliveryFailed', detail: '503 lazy read failed' },
+        type   : 'error',
+      });
+      // Subsequent queued frame is ignored and the view itself remains open.
+      await subLive.getHandler()({ cursor: makeCursor('31'), event: { message: delta3 }, type: 'event' });
+      expect(liveEvents.filter((e): boolean => e.type === 'error')).toHaveLength(1);
+
+      // 2. Live delete callback rejection also closes sub, emits terminal error, and throws SubscriptionHandlerTerminalError.
+      const subDelFail = stubSubscribe({ entries: [delta1] });
+      const delEvents: PublicAudienceSubscriptionEvent[] = [];
+      await viewLive.subscribe('delta', { initial: true }, (event): void => {
+        delEvents.push(event);
+        if (event.type === 'delete') {
+          throw new Error('delete handler failed');
+        }
+      });
+      await expect(subDelFail.getHandler()({
+        cursor : makeCursor('32'),
+        event  : { initialWrite: delta1, message: delDelta1.message },
+        type   : 'event',
+      })).rejects.toBeInstanceOf(SubscriptionHandlerTerminalError);
+      expect(subDelFail.close.calledOnce).toBe(true);
+      expect(delEvents.at(-1)).toMatchObject({
+        cursor : makeCursor('32'),
+        error  : { code: 'SubscriptionDeliveryFailed', detail: 'delete handler failed' },
+        type   : 'error',
+      });
+
+      // 3. Callback rejection after sub.close() raced mid-callback emits NO spurious error but still throws SubscriptionHandlerTerminalError.
+      const subCloseRace = stubSubscribe();
+      const closeRaceEvents: PublicAudienceSubscriptionEvent[] = [];
+      let rejectCallback!: (err: Error) => void;
+      const managedCloseRace = await viewLive.subscribe('delta', { initial: true }, (event): Promise<void> | void => {
+        closeRaceEvents.push(event);
+        if (event.type === 'write') {
+          return new Promise<void>((_resolve, reject) => { rejectCallback = reject; });
+        }
+      });
+      const inflightWrite = subCloseRace.getHandler()({ cursor: makeCursor('33'), event: { message: delta2 }, type: 'event' });
+      await pollUntil(() => expect(rejectCallback).toBeDefined());
+      await managedCloseRace.close();
+      rejectCallback(new Error('aborted after close'));
+      await expect(inflightWrite).rejects.toBeInstanceOf(SubscriptionHandlerTerminalError);
+      expect(closeRaceEvents.filter((e): boolean => e.type === 'error')).toHaveLength(0);
+
+      // 4. Initial hydration callback rejection (snapshot write & buffered overlap write) closes raw sub and leaves view open.
+      const subSnapFail = stubSubscribe({ entries: [delta1] });
+      await expect(viewLive.subscribe('delta', { initial: true }, (): void => {
+        throw new Error('snapshot callback failed');
+      })).rejects.toThrow('snapshot callback failed');
+      expect(subSnapFail.close.calledOnce).toBe(true);
+
+      const subBufFail = stubSubscribe({ cursor: { messageCid: 'cb1', value: 'vb1' }, entries: [delta1] });
+      queryStub.callsFake(async () => {
+        await subBufFail.getHandler()({ cursor: makeCursor('34'), event: { message: delta3 }, type: 'event' });
+        return { entries: [delta2], status: { code: 200, detail: 'OK' } };
+      });
+      await expect(viewLive.subscribe('delta', { initial: true }, (event): void => {
+        if (event.type === 'write' && event.record.id === delta3.recordId) {
+          throw new Error('buffered overlap callback failed');
+        }
+      })).rejects.toThrow('buffered overlap callback failed');
+      expect(subBufFail.close.calledOnce).toBe(true);
+
+      // 5. Reconnect recovery callback rejection (pre-cursor drain & progress-gap re-hydration) closes sub, emits one error, leaves view open.
+      const subReconnFail = stubSubscribe({ entries: [delta1] });
+      queryStub.resolves({ entries: [delta1, delta2], status: { code: 200, detail: 'OK' } });
+      const reconnFailEvents: PublicAudienceSubscriptionEvent[] = [];
+      await viewLive.subscribe('delta', { initial: true }, (event): void => {
+        reconnFailEvents.push(event);
+        if (event.type === 'write' && event.record.id === delta2.recordId) {
+          throw new Error('reconnect drain callback failed');
+        }
+      });
+      await subReconnFail.getHandler()({ type: 'reconnected' });
+      expect(subReconnFail.close.calledOnce).toBe(true);
+      expect(reconnFailEvents.at(-1)).toMatchObject({
+        error : { code: 'SubscriptionRecoveryFailed', detail: 'reconnect drain callback failed' },
+        type  : 'error',
+      });
+
+      // View is still open after all managed subscription callback failures.
+      queryStub.resolves({ entries: [delta1, delta2], status: { code: 200, detail: 'OK' } });
+      expect((await viewLive.query('delta')).records).toHaveLength(2);
+      await viewLive.close();
     });
   });
 });
