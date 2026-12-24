@@ -10,6 +10,8 @@ import type {
 
 import { executeUnlessAborted } from '../utils/abort.js';
 
+export type GuardedSubscriptionSetupMode = 'standard' | 'snapshot' | 'replay';
+
 export type GuardedSubscriptionHandler = {
   listener: SubscriptionListener;
   setSubscription(subscription: EventSubscription): Promise<void>;
@@ -30,24 +32,24 @@ export type ControlledGuardedSubscriptionHandler = GuardedSubscriptionHandler & 
 export function createGuardedSubscriptionHandler(input: {
   listener: SubscriptionListener;
   signal?: AbortSignal;
-  gateDelivery?: boolean;
-  rethrowSetupErrors?: boolean;
-  suppressUndeliveredSetupError?: boolean;
+  setupMode?: GuardedSubscriptionSetupMode;
   onEose?: (eose: SubscriptionEose, fail: (code: DwnErrorCode, detail: string) => void) => Promise<boolean>;
   processEvent(event: SubscriptionEvent, fail: (code: DwnErrorCode, detail: string) => void): Promise<SubscriptionEvent | undefined>;
 }): ControlledGuardedSubscriptionHandler {
+  const setupMode = input.setupMode ?? 'standard';
+  const rethrowSetupErrors = setupMode === 'replay';
   let subscription: EventSubscription | undefined;
   let closeRequested = false;
   let closePromise: Promise<void> | undefined;
   let deliveryQueue: Promise<void> = Promise.resolve();
-  let setupComplete = !input.gateDelivery && !input.rethrowSetupErrors && !input.suppressUndeliveredSetupError;
+  let setupComplete = setupMode === 'standard';
   let deliveredToCaller = false;
   let terminalErrorEmitted = false;
   let hasListenerError = false;
   let listenerError: unknown;
   let lastCursor: ProgressToken | undefined;
   let resolveGate: ((authorized: boolean) => void) | undefined;
-  let gatePromise: Promise<boolean> | undefined = input.gateDelivery
+  let gatePromise: Promise<boolean> | undefined = setupMode === 'snapshot'
     ? new Promise<boolean>((resolve): void => { resolveGate = resolve; })
     : undefined;
 
@@ -68,7 +70,7 @@ export function createGuardedSubscriptionHandler(input: {
   };
 
   const callListener = (message: SubscriptionMessage): void | Promise<void> => {
-    if (!input.rethrowSetupErrors || setupComplete) {
+    if (!rethrowSetupErrors || setupComplete) {
       return input.listener(message);
     }
     return Promise.resolve().then((): void | Promise<void> => input.listener(message)).catch(async (error): Promise<never> => {
@@ -99,7 +101,7 @@ export function createGuardedSubscriptionHandler(input: {
         return;
       }
       void closeSubscription();
-      if (input.suppressUndeliveredSetupError && !setupComplete && !deliveredToCaller) {
+      if (!setupComplete && !deliveredToCaller) {
         return;
       }
       terminalErrorEmitted = true;
@@ -142,7 +144,7 @@ export function createGuardedSubscriptionHandler(input: {
         }
         return closeSubscription();
       });
-      return input.rethrowSetupErrors && !setupComplete ? next : deliveryQueue;
+      return rethrowSetupErrors && !setupComplete ? next : deliveryQueue;
     },
     setSubscription: async (eventSubscription): Promise<void> => {
       subscription = eventSubscription;

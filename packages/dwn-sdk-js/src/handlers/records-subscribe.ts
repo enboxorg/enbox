@@ -1,8 +1,8 @@
-import type { ControlledGuardedSubscriptionHandler } from './guarded-subscription.js';
 import type { Filter } from '../types/query-types.js';
 import type { RecordsCollectionVisibility } from './records-collection.js';
 import type { ResolvedModuleRole } from '../core/module-authorization-action.js';
 import type { ResolvedPublicAudiencePage } from '../core/public-audience.js';
+import type { ControlledGuardedSubscriptionHandler, GuardedSubscriptionSetupMode } from './guarded-subscription.js';
 import type { EventSubscription, ProgressGapInfo, ProgressToken, SubscriptionEvent, SubscriptionListener } from '../types/subscriptions.js';
 import type { HandlerDependencies, MethodHandler } from '../types/method-handler.js';
 import type {
@@ -59,6 +59,17 @@ type RecordsSubscribeDeliveryAuthorization = {
   targetGrant?: RecordsSubscribeStoredGrantAuthorization;
 };
 
+type SubscriptionPlan =
+  | { errorReply: RecordsSubscribeReply }
+  | { emptyVisibility: true; messageCid: string }
+  | {
+    eventFilters: Filter[];
+    guardedSubscriptionHandler: ControlledGuardedSubscriptionHandler;
+    messageCid: string;
+    publicAudiencePage?: ResolvedPublicAudiencePage;
+    visibility: RecordsCollectionVisibility;
+  };
+
 export class RecordsSubscribeHandler implements MethodHandler {
 
   constructor(private readonly deps: HandlerDependencies) { }
@@ -89,10 +100,55 @@ export class RecordsSubscribeHandler implements MethodHandler {
     }
 
     const { cursor: eventLogCursor } = recordsSubscribe.message.descriptor;
+    const plan = await this.resolveSubscriptionPlan({
+      eventLogCursor,
+      message,
+      recordsSubscribe,
+      subscriptionHandler,
+      subscriptionSignal,
+      tenant,
+    });
+    if ('errorReply' in plan) {
+      return plan.errorReply;
+    }
+    if ('emptyVisibility' in plan) {
+      return this.handleEmptyVisibilitySubscription(tenant, plan.messageCid, eventLogCursor, subscriptionHandler, subscriptionSignal);
+    }
+
+    const { eventFilters, guardedSubscriptionHandler, messageCid, publicAudiencePage, visibility } = plan;
+    if (eventLogCursor !== undefined) {
+      // ---- Cursor mode: catch-up from EventLog + EOSE + live ----
+      // All catch-up, buffering, dedup, and EOSE delivery are handled by the
+      // EventLog implementation. The handler just passes the cursor and filters.
+      // The subscriptionHandler receives SubscriptionMessage (event + EOSE) directly.
+      return this.handleCursorSubscription(
+        tenant, messageCid, eventFilters, eventLogCursor, guardedSubscriptionHandler, subscriptionSignal, publicAudiencePage,
+      );
+    }
+
+    // ---- No cursor: existing behavior (initial snapshot from MessageStore) ----
+    return this.handleSnapshotSubscription(
+      tenant, messageCid, recordsSubscribe, eventFilters, visibility, guardedSubscriptionHandler, subscriptionSignal, publicAudiencePage,
+    );
+  }
+
+  /**
+   * Resolves authorization, event filters, visibility, and delivery guard for either a scoped
+   * `publicAudience: true` subscription or a standard Records subscription.
+   */
+  private async resolveSubscriptionPlan(input: {
+    eventLogCursor?: ProgressToken;
+    message: RecordsSubscribeMessage;
+    recordsSubscribe: RecordsSubscribe;
+    subscriptionHandler: SubscriptionListener;
+    subscriptionSignal?: AbortSignal;
+    tenant: string;
+  }): Promise<SubscriptionPlan> {
+    const { eventLogCursor, message, recordsSubscribe, subscriptionHandler, subscriptionSignal, tenant } = input;
     if (message.descriptor.publicAudience === true) {
       const resolution = await resolvePublicAudienceRequest(tenant, message, this.deps.validationStateReader);
       if ('errorReply' in resolution) {
-        return resolution.errorReply;
+        return resolution;
       }
       const { resolvedPage } = resolution;
       delete message.authorization;
@@ -101,63 +157,18 @@ export class RecordsSubscribeHandler implements MethodHandler {
         buildPublicAudienceChildFilter(message.descriptor.filter, resolvedPage, 'event'),
         { interface: DwnInterfaceName.Records, recordId: resolvedPage.pageId },
       ];
-      const guardedHandler = RecordsSubscribeHandler.createPublicAudienceDeliveryGuard(
-        this.deps, tenant, recordsSubscribe, resolvedPage, subscriptionHandler, eventLogCursor === undefined, subscriptionSignal,
-      );
-      return eventLogCursor !== undefined
-        ? this.handleCursorSubscription(tenant, messageCid, eventFilters, eventLogCursor, guardedHandler, subscriptionSignal, resolvedPage)
-        : this.handleSnapshotSubscription(tenant, messageCid, recordsSubscribe, eventFilters, 'published', guardedHandler, subscriptionSignal, resolvedPage);
+      const guardedSubscriptionHandler = RecordsSubscribeHandler.createPublicAudienceDeliveryGuard({
+        deps      : this.deps,
+        recordsSubscribe,
+        resolvedPage,
+        setupMode : eventLogCursor === undefined ? 'snapshot' : 'replay',
+        subscriptionHandler,
+        subscriptionSignal,
+        tenant,
+      });
+      return { eventFilters, guardedSubscriptionHandler, messageCid, publicAudiencePage: resolvedPage, visibility: 'published' };
     }
 
-    const filterResolution = await this.resolveSubscriptionFilters(tenant, message, recordsSubscribe);
-    if ('errorReply' in filterResolution) {
-      return filterResolution.errorReply;
-    }
-    const { deliveryAuthorization, eventFilters, visibility } = filterResolution;
-
-    const messageCid = await Message.getCid(message);
-    if (eventFilters.length === 0) {
-      return this.handleEmptyVisibilitySubscription(tenant, messageCid, eventLogCursor, subscriptionHandler, subscriptionSignal);
-    }
-
-    const guardedSubscriptionHandler = RecordsSubscribeHandler.createDeliveryGuard({
-      deliveryAuthorization,
-      deps: this.deps,
-      eventFilters,
-      recordsSubscribe,
-      subscriptionHandler,
-      subscriptionSignal,
-      tenant,
-    });
-
-    if (eventLogCursor !== undefined) {
-      // ---- Cursor mode: catch-up from EventLog + EOSE + live ----
-      // All catch-up, buffering, dedup, and EOSE delivery are handled by the
-      // EventLog implementation. The handler just passes the cursor and filters.
-      // The subscriptionHandler receives SubscriptionMessage (event + EOSE) directly.
-      return this.handleCursorSubscription(tenant, messageCid, eventFilters, eventLogCursor, guardedSubscriptionHandler, subscriptionSignal);
-    }
-
-    // ---- No cursor: existing behavior (initial snapshot from MessageStore) ----
-    return this.handleSnapshotSubscription(
-      tenant, messageCid, recordsSubscribe, eventFilters, visibility, guardedSubscriptionHandler, subscriptionSignal
-    );
-  }
-
-  /**
-   * Resolves the event filters and visibility for the subscription, performing authentication and
-   * authorization when the request is not an anonymous published-records-only subscribe.
-   * Returns the resolved filters, or an `errorReply` if authentication/authorization failed.
-   */
-  private async resolveSubscriptionFilters(
-    tenant: string,
-    message: RecordsSubscribeMessage,
-    recordsSubscribe: RecordsSubscribe,
-  ): Promise<{
-    deliveryAuthorization?: RecordsSubscribeDeliveryAuthorization;
-    eventFilters: Filter[];
-    visibility: RecordsCollectionVisibility;
-  } | { errorReply: RecordsSubscribeReply }> {
     let deliveryAuthorization: RecordsSubscribeDeliveryAuthorization | undefined;
     let visibility: RecordsCollectionVisibility;
     try {
@@ -177,11 +188,22 @@ export class RecordsSubscribeHandler implements MethodHandler {
       // Remove the undefined property before computing the subscription CID because IPLD cannot encode it.
       delete message.authorization;
     }
-    return {
+    const eventFilters = buildRecordsEventFilters(recordsSubscribe, visibility);
+    const messageCid = await Message.getCid(message);
+    if (eventFilters.length === 0) {
+      return { emptyVisibility: true, messageCid };
+    }
+
+    const guardedSubscriptionHandler = RecordsSubscribeHandler.createDeliveryGuard({
       deliveryAuthorization,
-      eventFilters: buildRecordsEventFilters(recordsSubscribe, visibility),
-      visibility,
-    };
+      deps: this.deps,
+      eventFilters,
+      recordsSubscribe,
+      subscriptionHandler,
+      subscriptionSignal,
+      tenant,
+    });
+    return { eventFilters, guardedSubscriptionHandler, messageCid, visibility };
   }
 
   /**
@@ -478,15 +500,16 @@ export class RecordsSubscribeHandler implements MethodHandler {
     }
   }
 
-  private static createPublicAudienceDeliveryGuard(
-    deps: HandlerDependencies,
-    tenant: string,
-    recordsSubscribe: RecordsSubscribe,
-    resolvedPage: ResolvedPublicAudiencePage,
-    subscriptionHandler: SubscriptionListener,
-    gateDelivery: boolean,
-    subscriptionSignal?: AbortSignal,
-  ): ControlledGuardedSubscriptionHandler {
+  private static createPublicAudienceDeliveryGuard(input: {
+    deps: HandlerDependencies;
+    recordsSubscribe: RecordsSubscribe;
+    resolvedPage: ResolvedPublicAudiencePage;
+    setupMode: Extract<GuardedSubscriptionSetupMode, 'snapshot' | 'replay'>;
+    subscriptionHandler: SubscriptionListener;
+    subscriptionSignal?: AbortSignal;
+    tenant: string;
+  }): ControlledGuardedSubscriptionHandler {
+    const { deps, recordsSubscribe, resolvedPage, setupMode, subscriptionHandler, subscriptionSignal, tenant } = input;
     const ensureEligible = async (fail: (code: DwnErrorCode, detail: string) => void): Promise<boolean> => {
       if (await fetchEligiblePublicAudiencePage(tenant, resolvedPage, deps.validationStateReader) !== undefined) {
         return true;
@@ -496,13 +519,11 @@ export class RecordsSubscribeHandler implements MethodHandler {
     };
 
     return createGuardedSubscriptionHandler({
-      gateDelivery,
-      listener                      : subscriptionHandler,
-      onEose                        : (_eose, fail): Promise<boolean> => ensureEligible(fail),
-      rethrowSetupErrors            : !gateDelivery,
-      signal                        : subscriptionSignal,
-      suppressUndeliveredSetupError : true,
-      processEvent                  : async (subscriptionEvent, fail): Promise<SubscriptionEvent | undefined> => {
+      listener     : subscriptionHandler,
+      onEose       : (_eose, fail): Promise<boolean> => ensureEligible(fail),
+      setupMode,
+      signal       : subscriptionSignal,
+      processEvent : async (subscriptionEvent, fail): Promise<SubscriptionEvent | undefined> => {
         if (!await ensureEligible(fail)) {
           return undefined;
         }

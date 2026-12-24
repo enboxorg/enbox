@@ -188,8 +188,8 @@ describe('createGuardedSubscriptionHandler', () => {
     const listenerStarted = new Promise<void>((resolve): void => { signalListenerStarted = resolve; });
 
     const guarded = createGuardedSubscriptionHandler({
-      rethrowSetupErrors : true,
-      listener           : async (message): Promise<void> => {
+      setupMode : 'replay',
+      listener  : async (message): Promise<void> => {
         inFlight++;
         maxConcurrent = Math.max(maxConcurrent, inFlight);
         timeline.push(`start:${message.type}`);
@@ -238,8 +238,8 @@ describe('createGuardedSubscriptionHandler', () => {
     const listenerStarted = new Promise<void>((resolve): void => { signalListenerStarted = resolve; });
 
     const guarded = createGuardedSubscriptionHandler({
-      rethrowSetupErrors : true,
-      listener           : async (message): Promise<void> => {
+      setupMode : 'replay',
+      listener  : async (message): Promise<void> => {
         deliveredTypes.push(message.type);
         if (message.type === 'event') {
           signalListenerStarted();
@@ -271,5 +271,50 @@ describe('createGuardedSubscriptionHandler', () => {
     expect(deliveredTypes).toEqual(['event']);
     expect(guarded.hasListenerError).toBe(true);
     expect((guarded.listenerError as Error).message).toBe('in-flight listener failed');
+  });
+
+  it('should gate delivery in snapshot setup mode until openDelivery or discard on abortSetup', async () => {
+    const deliveredOpen: SubscriptionMessage[] = [];
+    let processCount = 0;
+    const openGuard = createGuardedSubscriptionHandler({
+      setupMode    : 'snapshot',
+      listener     : (message): void => { deliveredOpen.push(message); },
+      processEvent : async (event): Promise<SubscriptionEvent> => {
+        processCount++;
+        return event;
+      },
+    });
+    const pendingOpen = openGuard.listener(subscriptionEvent('1'));
+    for (let turn = 0; turn < 5; turn++) {
+      await Promise.resolve();
+    }
+    expect(processCount).toBe(0);
+    expect(deliveredOpen).toEqual([]);
+    openGuard.openDelivery();
+    await pendingOpen;
+    expect(processCount).toBe(1);
+    expect(deliveredOpen).toHaveLength(1);
+
+    const deliveredAbort: SubscriptionMessage[] = [];
+    let abortProcessCount = 0;
+    let abortCloseCount = 0;
+    const abortGuard = createGuardedSubscriptionHandler({
+      setupMode    : 'snapshot',
+      listener     : (message): void => { deliveredAbort.push(message); },
+      processEvent : async (event): Promise<SubscriptionEvent> => {
+        abortProcessCount++;
+        return event;
+      },
+    });
+    await abortGuard.setSubscription({
+      id    : 'aborted-snapshot',
+      close : async (): Promise<void> => { abortCloseCount++; },
+    });
+    const pendingAbort = abortGuard.listener(subscriptionEvent('2'));
+    await abortGuard.abortSetup();
+    await pendingAbort;
+    expect(abortProcessCount).toBe(0);
+    expect(deliveredAbort).toEqual([]);
+    expect(abortCloseCount).toBe(1);
   });
 });
