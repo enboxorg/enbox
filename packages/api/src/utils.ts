@@ -1,4 +1,7 @@
-import { Convert, universalTypeOf } from '@enbox/common';
+import type { RecordsWriteMessage } from '@enbox/dwn-sdk-js';
+
+import { Message } from '@enbox/dwn-sdk-js';
+import { Convert, removeUndefinedProperties, universalTypeOf } from '@enbox/common';
 
 /**
  * Converts various data types to a `Blob` object, automatically detecting the data type or using
@@ -77,4 +80,27 @@ export function dataToBlob(data: any, dataFormat?: string): {
 /** @internal Narrow an unknown value to a non-null, non-array object record. */
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** @internal Returns `true` when `incoming` is strictly newer than `current` per DWN ordering. */
+export async function isNewerRecordsWrite(
+  incoming: RecordsWriteMessage,
+  current: RecordsWriteMessage,
+): Promise<boolean> {
+  if (incoming.descriptor.messageTimestamp !== current.descriptor.messageTimestamp) {
+    return incoming.descriptor.messageTimestamp > current.descriptor.messageTimestamp;
+  }
+  if (incoming === current) {
+    return false;
+  }
+  const normalize = (message: RecordsWriteMessage): RecordsWriteMessage => {
+    const { encodedData: _encodedData, initialWrite: _initialWrite, ...rest } = message as RecordsWriteMessage & {
+      encodedData?: unknown;
+      initialWrite?: unknown;
+    };
+    const copy = structuredClone(rest);
+    removeUndefinedProperties(copy);
+    return copy;
+  };
+  return await Message.compareCid(normalize(incoming), normalize(current)) > 0;
 }

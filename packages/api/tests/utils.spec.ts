@@ -1,6 +1,8 @@
+import type { RecordsWriteMessage } from '@enbox/dwn-sdk-js';
+
 import { describe, expect, it } from 'bun:test';
 
-import { dataToBlob } from '../src/utils.js';
+import { dataToBlob, isNewerRecordsWrite } from '../src/utils.js';
 
 describe('Enbox API Utils', () => {
   describe('dataToBlob()', () => {
@@ -95,6 +97,41 @@ describe('Enbox API Utils', () => {
 
     it('should throw an error for unsupported data types', () => {
       expect(() => dataToBlob(42)).toThrow('data type not supported.');
+    });
+  });
+
+  describe('isNewerRecordsWrite()', () => {
+    const makeMessage = (messageTimestamp: string, dataCid: string): RecordsWriteMessage => ({
+      recordId      : 'record-1',
+      authorization : { signature: { payload: 'p', signatures: [{ protected: 'h', signature: 's' }] } },
+      descriptor    : {
+        dataCid,
+        dataFormat  : 'text/plain',
+        dataSize    : 4,
+        dateCreated : '2026-01-01T00:00:00.000000Z',
+        interface   : 'Records',
+        messageTimestamp,
+        method      : 'Write',
+      },
+    } as unknown as RecordsWriteMessage);
+
+    it('compares messageTimestamp first and returns false for identical references', async () => {
+      const older = makeMessage('2026-01-01T00:00:01.000000Z', 'cid-a');
+      const newer = makeMessage('2026-01-01T00:00:02.000000Z', 'cid-a');
+      expect(await isNewerRecordsWrite(newer, older)).toBe(true);
+      expect(await isNewerRecordsWrite(older, newer)).toBe(false);
+      expect(await isNewerRecordsWrite(older, older)).toBe(false);
+    });
+
+    it('breaks equal-timestamp ties by canonical message CID ignoring encodedData/initialWrite', async () => {
+      const a = makeMessage('2026-01-01T00:00:01.000000Z', 'bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+      const b = makeMessage('2026-01-01T00:00:01.000000Z', 'bafkreibbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+      const aWithExtra = { ...a, encodedData: 'Zm9v', initialWrite: a } as unknown as RecordsWriteMessage;
+
+      expect(await isNewerRecordsWrite(aWithExtra, a)).toBe(false);
+      const aWins = await isNewerRecordsWrite(a, b);
+      const bWins = await isNewerRecordsWrite(b, a);
+      expect(aWins !== bWins).toBe(true);
     });
   });
 });
