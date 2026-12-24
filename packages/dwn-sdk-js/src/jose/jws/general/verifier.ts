@@ -1,12 +1,10 @@
-import type { Cache } from '../../../types/cache.js';
 import type { DwnErrorInfo } from '../../../core/dwn-error.js';
 import type { GeneralJws } from '../../../types/jws-types.js';
 import type { PublicKeyJwk } from '../../../types/jose-types.js';
 import type { DidResolutionResult, DidResolver, DidVerificationMethod } from '@enbox/dids';
 
-import { Encoder } from '../../../utils/encoder.js';
 import { Jws } from '../../../utils/jws.js';
-import { MemoryCache } from '../../../utils/memory-cache.js';
+import { supportedSignatureAlgorithms } from '../../algorithms/signing/signature-algorithms.js';
 import { validateJsonSchema } from '../../../schema-validator.js';
 import { DwnError, DwnErrorCode, GeneralJwsVerifierPublicKeyFailure } from '../../../core/dwn-error.js';
 
@@ -19,62 +17,30 @@ type VerificationResult = {
  * Verifies the signature(s) of a General JWS.
  */
 export class GeneralJwsVerifier {
-
-  private static _singleton: GeneralJwsVerifier;
-
-  cache: Cache;
-
-  private constructor(cache?: Cache) {
-    this.cache = cache ?? new MemoryCache(600);
-  }
-
-  private static get singleton(): GeneralJwsVerifier {
-    if (GeneralJwsVerifier._singleton === undefined) {
-      GeneralJwsVerifier._singleton = new GeneralJwsVerifier();
-    }
-
-    return GeneralJwsVerifier._singleton;
-  }
-
   /**
    * Verifies the signatures of the given General JWS.
    * @returns the list of signers that have valid signatures.
    */
   public static async verifySignatures(jws: GeneralJws, didResolver: DidResolver): Promise<VerificationResult> {
-    return await GeneralJwsVerifier.singleton.verifySignatures(jws, didResolver);
-  }
-
-  /**
-   * Verifies the signatures of the given General JWS.
-   * @returns the list of signers that have valid signatures.
-   */
-  public async verifySignatures(jws: GeneralJws, didResolver: DidResolver): Promise<VerificationResult> {
     const signers: string[] = [];
 
     for (const signatureEntry of jws.signatures) {
-      let isVerified: boolean;
-      const protectedHeader = Encoder.base64UrlToObject(signatureEntry.protected);
+      const protectedHeader = Jws.decodeProtectedHeader(signatureEntry);
       const { kid, alg } = protectedHeader;
 
-      if (kid === undefined || typeof kid !== 'string') {
-        throw new DwnError(DwnErrorCode.GeneralJwsVerifierMissingKid, `JWS protected header is missing required 'kid' property`);
-      }
-
-      if (alg === undefined || typeof alg !== 'string') {
+      if (typeof alg !== 'string' || alg.length === 0) {
         throw new DwnError(DwnErrorCode.GeneralJwsVerifierMissingAlg, `JWS protected header is missing required 'alg' property`);
       }
 
-      const cacheKey = `${signatureEntry.protected}.${jws.payload}.${signatureEntry.signature}`;
-      const cachedValue = await this.cache.get<boolean>(cacheKey);
-
-      // explicit `undefined` check to differentiate `false`
-      if (cachedValue === undefined) {
-        const publicJwk = await GeneralJwsVerifier.getPublicKey(kid, didResolver);
-        isVerified = await Jws.verifySignature(jws.payload, signatureEntry, publicJwk);
-        await this.cache.set(cacheKey, isVerified);
-      } else {
-        isVerified = cachedValue;
+      if (!supportedSignatureAlgorithms.has(alg)) {
+        throw new DwnError(
+          DwnErrorCode.GeneralJwsVerifierUnsupportedAlg,
+          `JWS protected header 'alg' '${alg}' is not supported`,
+        );
       }
+
+      const publicJwk = await GeneralJwsVerifier.getPublicKey(kid, didResolver);
+      const isVerified = await Jws.verifySignature(jws.payload, signatureEntry, publicJwk);
 
       const did = Jws.extractDid(kid);
 
@@ -109,9 +75,9 @@ export class GeneralJwsVerifier {
 
     for (const method of verificationMethods) {
       // consider optimizing using a set for O(1) lookups if needed
-      // key ID in DID Document may or may not be fully qualified. e.g.
-      // `did:example:alice#key1` or `#key1`
-      if (kid.endsWith(method.id)) {
+      // key ID in DID Document may be fully qualified (`did:example:alice#key1`)
+      // or a relative fragment (`#key1`)
+      if (method.id === kid || (method.id.startsWith('#') && kid === `${did}${method.id}`)) {
         verificationMethod = method;
         break;
       }

@@ -77,7 +77,12 @@ export class Message {
       return undefined;
     }
 
-    const signer = Jws.getSignerDid(message.authorization.signature.signatures[0]);
+    const signatureEntry = message.authorization.signature?.signatures?.[0];
+    if (signatureEntry === undefined) {
+      throw new DwnError(DwnErrorCode.JwsDecodeProtectedHeaderInvalid, 'authorization signature entry is missing');
+    }
+
+    const signer = Jws.getSignerDid(signatureEntry);
     return signer;
   }
 
@@ -316,7 +321,8 @@ export class Message {
       throw new DwnError(DwnErrorCode.AuthenticationMoreThanOneSignatureNotSupported, 'expected no more than 1 signature for authorization purpose');
     }
 
-    // validate payload integrity
+    // validate protected header and payload integrity
+    Jws.decodeProtectedHeader(messageSignature.signatures[0]);
     const payloadJson = Jws.decodePlainObjectPayload(messageSignature);
 
     validateJsonSchema(payloadJsonSchemaKey, payloadJson);

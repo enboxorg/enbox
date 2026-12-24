@@ -19,9 +19,11 @@ import {
   DwnConstant,
   DwnErrorCode,
   DwnMethodName,
+  Encoder,
   Jws,
   Message,
   RecordsDelete,
+  RecordsQuery,
   RecordsRead,
   RecordsWrite,
   Time
@@ -109,6 +111,101 @@ export function testDwnClass(): void {
       it('should return a 400 if message is invalid', async () => {
         const reply = await dwn.processMessage('did:example:alice', { } as any);
         expect(reply.status.code).toBe(400);
+      });
+
+      it('should return typed 400 errors for incomplete authorization and JWS structures', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const bob = await TestDataGenerator.generateDidKeyPersona();
+        const { message: baseQuery } = await TestDataGenerator.generateRecordsQuery({ author: alice });
+
+        const invalidQueries = [
+          { ...baseQuery, authorization: {} },
+          { ...baseQuery, authorization: { signature: {} } },
+          { ...baseQuery, authorization: { signature: { payload: 'abc', signatures: [{}] } } },
+        ];
+
+        for (const invalidQuery of invalidQueries) {
+          const reply = await dwn.processMessage(alice.did, invalidQuery as any);
+          expect(reply.status.code).toBe(400);
+          expect(reply.status.errorCode).toBe(DwnErrorCode.SchemaValidatorFailure);
+        }
+
+        const { message: baseWrite } = await TestDataGenerator.generateRecordsWrite({ author: bob });
+        const { dataEncodedMessage: ownerGrant } = await TestDataGenerator.generateGrantCreate({
+          author    : alice,
+          grantedTo : bob,
+          delegated : true,
+        });
+        const writeWithOrphanOwnerGrant = {
+          ...baseWrite,
+          authorization: {
+            ...baseWrite.authorization,
+            ownerDelegatedGrant: ownerGrant,
+          },
+        };
+        const writeReply = await dwn.processMessage(alice.did, writeWithOrphanOwnerGrant as any);
+        expect(writeReply.status.code).toBe(400);
+        expect(writeReply.status.errorCode).toBe(DwnErrorCode.SchemaValidatorFailure);
+      });
+
+      it('should return typed 400 errors for malformed protected headers on signed queries', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const { message: baseQuery } = await TestDataGenerator.generateRecordsQuery({ author: alice });
+
+        const malformedCases = [
+          { protectedHeader: Encoder.stringToBase64Url('{not-json'), errorCode: DwnErrorCode.JwsDecodeProtectedHeaderInvalid },
+          { protectedHeader: Encoder.stringToBase64Url('null'), errorCode: DwnErrorCode.JwsDecodeProtectedHeaderInvalid },
+          { protectedHeader: Encoder.stringToBase64Url('[1, 2]'), errorCode: DwnErrorCode.JwsDecodeProtectedHeaderInvalid },
+          { protectedHeader: Encoder.stringToBase64Url(JSON.stringify({ kid: 123, alg: 'EdDSA' })), errorCode: DwnErrorCode.GeneralJwsVerifierMissingKid },
+        ];
+
+        for (const { protectedHeader, errorCode } of malformedCases) {
+          const malformedQuery = structuredClone(baseQuery);
+          malformedQuery.authorization!.signature.signatures[0].protected = protectedHeader;
+
+          const reply = await dwn.processMessage(alice.did, malformedQuery);
+          expect(reply.status.code).toBe(400);
+          expect(reply.status.errorCode).toBe(errorCode);
+        }
+      });
+
+      it('should accept anonymous queries, valid ownerSignature, and single attestation', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const bob = await TestDataGenerator.generateDidKeyPersona();
+        await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+        // Single attestation + valid ownerSignature without ownerDelegatedGrant
+        const { recordsWrite, dataStream } = await TestDataGenerator.generateRecordsWrite({
+          author    : bob,
+          attesters : [alice],
+          published : true,
+        });
+        await recordsWrite.signAsOwner(Jws.createSigner(alice));
+
+        const writeReply = await dwn.processMessage(alice.did, recordsWrite.message, { dataStream });
+        expect(writeReply.status.code).toBe(202);
+
+        // Anonymous RecordsQuery & RecordsRead (no authorization)
+        const anonymousQuery = await RecordsQuery.create({
+          filter: { recordId: recordsWrite.message.recordId },
+        });
+        const queryReply = await dwn.processMessage(alice.did, anonymousQuery.message);
+        expect(queryReply.status.code).toBe(200);
+        expect(queryReply.entries).toHaveLength(1);
+
+        const anonymousRead = await RecordsRead.create({
+          filter: { recordId: recordsWrite.message.recordId },
+        });
+        const anonymousReadReply = await dwn.processMessage(alice.did, anonymousRead.message);
+        expect(anonymousReadReply.status.code).toBe(200);
+
+        // Signed RecordsQuery & RecordsRead
+        const signedRead = await RecordsRead.create({
+          filter : { recordId: recordsWrite.message.recordId },
+          signer : Jws.createSigner(alice),
+        });
+        const signedReadReply = await dwn.processMessage(alice.did, signedRead.message);
+        expect(signedReadReply.status.code).toBe(200);
       });
 
       it('should return a 401 if tenant gate blocks the message', async () => {
