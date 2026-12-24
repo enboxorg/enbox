@@ -24,6 +24,7 @@ import {
   DwnMethodName,
   Encoder,
   Encryption,
+  EncryptionControl,
   KeyAgreementAlgorithm,
   PermissionConditionPublication,
   PermissionsModule,
@@ -33,6 +34,7 @@ import {
   RecordsQuery,
   RecordsRead,
   RecordsWrite,
+  ROLE_AUDIENCE_DERIVATION_SCHEME,
   Time,
 } from '@enbox/dwn-sdk-js';
 import { DidJwk, UniversalResolver } from '@enbox/dids';
@@ -207,6 +209,7 @@ describe('publicAudience writers & key lifecycle', () => {
     scope: DwnPermissionScope;
     conditions?: DwnPermissionConditions;
     deliverGrantKey?: boolean;
+    moduleDefinition?: ModuleDefinition;
   }): Promise<DataEncodedRecordsWriteMessage> {
     const created = await harness.agent.permissions.createGrant({
       author      : owner.uri,
@@ -236,7 +239,7 @@ describe('publicAudience writers & key lifecycle', () => {
         granteeDid           : params.granteeDid,
         granteeRootPublicKey : granteeKeyInfo.publicKeyJwk,
         grantMessages        : [created.message],
-        moduleDefinitions    : [configuredDefinition],
+        moduleDefinitions    : [params.moduleDefinition ?? configuredDefinition],
       });
     }
     return created.message;
@@ -1052,6 +1055,194 @@ describe('publicAudience writers & key lifecycle', () => {
         })).rejects.toThrow('Unable to obtain authenticated');
       } finally {
         await remoteDwnApi.close();
+      }
+    });
+
+    it('prepares source identity once for a publishable page with page-scoped roles (owner and delegate)', async () => {
+      const pageRoleModule: ModuleDefinition = {
+        module    : 'https://example.com/modules/notesd-page-roles',
+        published : true,
+        types     : {
+          notebook : { dataFormats: ['application/json'], encryptionRequired: true, schema: 'https://example.com/schemas/notebook' },
+          page     : { dataFormats: ['application/json'], encryptionRequired: true, schema: 'https://example.com/schemas/page' },
+          viewer   : { dataFormats: ['application/json'], schema: 'https://example.com/schemas/viewer' },
+          delta    : { dataFormats: ['application/octet-stream'], encryptionRequired: true },
+        },
+        structure: {
+          notebook: {
+            page: {
+              $publishable    : true,
+              $publicAudience : ['delta'],
+              $actions        : [{ role: 'notebook/page/viewer', can: ['read'] }],
+              viewer          : { $role: true },
+              delta           : { $immutable: true },
+            },
+          },
+        },
+      };
+
+      const cfgRes = await harness.agent.dwn.processRequest({
+        author        : owner.uri,
+        target        : owner.uri,
+        messageType   : DwnInterface.ModulesConfigure,
+        messageParams : { definition: pageRoleModule },
+      });
+      expect(cfgRes.reply.status.code).toBe(202);
+      const installedPageRoleDef = cfgRes.message.descriptor.definition;
+
+      await createDelegateGrant({
+        granteeDid       : delegateRw.uri,
+        scope            : { interface: DwnInterfaceName.Records, method: DwnMethodName.Read, module: pageRoleModule.module },
+        deliverGrantKey  : true,
+        moduleDefinition : installedPageRoleDef,
+      });
+      const pageRoleWriteGrant = await createDelegateGrant({
+        granteeDid : delegateRw.uri,
+        scope      : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: pageRoleModule.module },
+      });
+
+      const nbRes = await harness.agent.dwn.processRequest({
+        author        : owner.uri,
+        target        : owner.uri,
+        messageType   : DwnInterface.RecordsWrite,
+        dataStream    : new Blob([JSON.stringify({ title: 'Scoped Roles Notebook' })]),
+        messageParams : {
+          dataFormat : 'application/json',
+          module     : pageRoleModule.module,
+          modulePath : 'notebook',
+          schema     : 'https://example.com/schemas/notebook',
+        },
+      });
+      expect(nbRes.reply.status.code).toBe(202);
+      const notebookId = nbRes.message.recordId;
+
+      const prepareSpy = sinon.spy(harness.agent.dwn as any, 'preparePendingAudienceSourceRecord');
+      const buildDescSpy = sinon.spy(harness.agent.dwn as any, 'buildPendingAudienceRecordDescriptor');
+
+      for (const actor of [
+        { label: 'owner', granteeDid: undefined, delegatedGrant: undefined },
+        { label: 'delegate', granteeDid: delegateRw.uri, delegatedGrant: pageRoleWriteGrant },
+      ]) {
+        prepareSpy.resetHistory();
+        buildDescSpy.resetHistory();
+
+        const createRes = await harness.agent.dwn.processRequest({
+          author        : owner.uri,
+          granteeDid    : actor.granteeDid,
+          target        : owner.uri,
+          messageType   : DwnInterface.RecordsWrite,
+          dataStream    : new Blob([JSON.stringify({ title: `${actor.label}-page-v1` })]),
+          messageParams : {
+            dataFormat      : 'application/json',
+            delegatedGrant  : actor.delegatedGrant,
+            module          : pageRoleModule.module,
+            modulePath      : 'notebook/page',
+            parentContextId : notebookId,
+            schema          : 'https://example.com/schemas/page',
+          },
+        });
+        expect(createRes.reply.status.code).toBe(202);
+        // Identity preparation runs exactly once even when BOTH pending role audience and publicAudience apply.
+        expect(prepareSpy.callCount).toBe(1);
+        expect(buildDescSpy.callCount).toBe(1);
+
+        const created = createRes.message;
+        const pageContextId = created.contextId!;
+        expect(pageContextId).toBe(`${notebookId}/${created.recordId}`);
+
+        const roleWrap = created.encryption?.keyEncryption.find((e): boolean => e.derivationScheme === ROLE_AUDIENCE_DERIVATION_SCHEME);
+        const publicWrap = created.encryption?.keyEncryption.find((e): boolean => e.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME);
+        expect(roleWrap).toBeDefined();
+        expect(roleWrap?.derivationScheme === ROLE_AUDIENCE_DERIVATION_SCHEME && roleWrap.rolePath).toBe('notebook/page/viewer');
+        expect(publicWrap).toBeDefined();
+        expect(publicWrap?.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME && publicWrap.rootContextId).toBe(pageContextId);
+        expect(publicWrap?.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME && publicWrap.keyId).toBe(
+          created.encryption?.publicAudience?.keyId,
+        );
+
+        // Role audience record was provisioned under the exact same contextId.
+        const provisionedAudience = await EncryptionControl.resolveCurrentAudienceRecord({
+          contextId    : pageContextId,
+          messageStore : harness.agent.dwn.node.storage.messageStore,
+          module       : pageRoleModule.module,
+          rolePath     : 'notebook/page/viewer',
+          tenant       : owner.uri,
+        });
+        expect(provisionedAudience).toBeDefined();
+        expect(provisionedAudience?.descriptor.tags?.keyId).toBe(roleWrap?.keyId);
+
+        // Publish -> withdraw -> republish -> replacement-data update preserve the exact same publicAudience bundle.
+        const pubRes = await harness.agent.dwn.processRequest({
+          author        : owner.uri,
+          granteeDid    : actor.granteeDid,
+          target        : owner.uri,
+          messageType   : DwnInterface.RecordsWrite,
+          messageParams : metadataUpdateParams(created, {
+            delegatedGrant  : actor.delegatedGrant,
+            parentContextId : notebookId,
+            published       : true,
+          }),
+        });
+        expect(pubRes.reply.status.code).toBe(202);
+        expect(pubRes.message.encryption?.publicAudience).toEqual(created.encryption?.publicAudience);
+        const disclosedKey = pubRes.message.encryption?.disclosedAudienceKey;
+        expect(disclosedKey).toBeDefined();
+
+        const withdrawRes = await harness.agent.dwn.processRequest({
+          author        : owner.uri,
+          granteeDid    : actor.granteeDid,
+          target        : owner.uri,
+          messageType   : DwnInterface.RecordsWrite,
+          messageParams : metadataUpdateParams(pubRes.message, {
+            delegatedGrant  : actor.delegatedGrant,
+            parentContextId : notebookId,
+            published       : false,
+          }),
+        });
+        expect(withdrawRes.reply.status.code).toBe(202);
+        expect(withdrawRes.message.encryption?.disclosedAudienceKey).toBeUndefined();
+        expect(withdrawRes.message.encryption?.publicAudience).toEqual(created.encryption?.publicAudience);
+
+        const repubRes = await harness.agent.dwn.processRequest({
+          author        : owner.uri,
+          granteeDid    : actor.granteeDid,
+          target        : owner.uri,
+          messageType   : DwnInterface.RecordsWrite,
+          messageParams : metadataUpdateParams(withdrawRes.message, {
+            delegatedGrant  : actor.delegatedGrant,
+            parentContextId : notebookId,
+            published       : true,
+          }),
+        });
+        expect(repubRes.reply.status.code).toBe(202);
+        expect(repubRes.message.encryption?.publicAudience).toEqual(created.encryption?.publicAudience);
+        expect(repubRes.message.encryption?.disclosedAudienceKey).toBe(disclosedKey);
+
+        const replaceRes = await harness.agent.dwn.processRequest({
+          author        : owner.uri,
+          granteeDid    : actor.granteeDid,
+          target        : owner.uri,
+          messageType   : DwnInterface.RecordsWrite,
+          dataStream    : new Blob([JSON.stringify({ title: `${actor.label}-page-v2` })]),
+          messageParams : {
+            dataFormat      : 'application/json',
+            dateCreated     : created.descriptor.dateCreated,
+            delegatedGrant  : actor.delegatedGrant,
+            module          : pageRoleModule.module,
+            modulePath      : 'notebook/page',
+            parentContextId : notebookId,
+            published       : true,
+            recordId        : created.recordId,
+            schema          : 'https://example.com/schemas/page',
+          },
+        });
+        expect(replaceRes.reply.status.code).toBe(202);
+        expect(replaceRes.message.encryption?.publicAudience).toEqual(created.encryption?.publicAudience);
+        expect(replaceRes.message.encryption?.disclosedAudienceKey).toBe(disclosedKey);
+        const replacedRaw = await readRawEntry(owner.uri, created.recordId);
+        expect(await decryptPublicText(replaceRes.message, replacedRaw.ciphertext)).toBe(
+          JSON.stringify({ title: `${actor.label}-page-v2` }),
+        );
       }
     });
   });
