@@ -1222,7 +1222,7 @@ export async function createPublicAudienceBundle(params: {
   const privateKeyBytes = await X25519.privateKeyToBytes({ privateKey: privateKeyJwk });
   const keyId = await Encryption.getKeyId(publicKeyJwk);
   const sealingKeyId = params.sealingKeyId ?? await Encryption.getKeyId(params.sealingPublicKey);
-  const sealedPrivateKey = await Encryption.wrapPublicAudienceSeal({
+  const sealedPrivateKey = await Encryption.wrapSeal({
     privateKeyBytes,
     keyInput: {
       algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
@@ -1269,7 +1269,7 @@ export async function unsealPublicAudiencePrivateKey(params: {
       `AgentDwnApi: No owner key or covering delegate read grantKey can unseal '$publicAudience' for '${params.module}/${params.rootPath}'.`
     );
   }
-  const privateKeyBytes = await Encryption.unwrapPublicAudienceSeal({
+  const privateKeyBytes = await Encryption.unwrapSeal({
     audienceKeyId       : params.publicAudience.keyId,
     module              : params.module,
     recipientPrivateKey : sealingPrivateKey,
