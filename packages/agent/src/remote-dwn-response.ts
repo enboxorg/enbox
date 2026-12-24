@@ -3,6 +3,7 @@ import type { DwnSubscriptionHandler, DwnSubscriptionMessage } from '@enbox/dwn-
 import type {
   GenericMessage,
   GenericMessageReply,
+  ModuleDefinition,
   ModulesQueryMessage,
   ModulesQueryReply,
   PublicAudienceMemberScope,
@@ -31,6 +32,7 @@ import {
   DwnMethodName,
   Encoder,
   FilterUtility,
+  getRuleSetAtPath,
   matchesPublicAudienceMember,
   Message,
   ModulesConfigure,
@@ -38,6 +40,13 @@ import {
   RecordsDelete,
   RecordsWrite,
 } from '@enbox/dwn-sdk-js';
+
+import { verifyAuthenticatedPublishedPublicAudienceRoot } from './dwn-encryption.js';
+
+type VerifiedRecordsWriteEntry = {
+  initialWrite?: RecordsWrite;
+  recordsWrite: RecordsWrite;
+};
 
 /** Verifies an unsigned `publicAudience: true` request targets the verified page and an allowed child path. */
 export function assertPublicAudienceRequestMatchesContext(
@@ -357,6 +366,57 @@ async function verifyRecordsSubscribeReply({
   }
 }
 
+/**
+ * Verifies an anonymous `RecordsRead` reply and, on `200 OK`, authenticates the returned
+ * record as a published `$publicAudience` root in a single pass — reusing the parsed and
+ * authenticated `RecordsWrite` (and optional `initialWrite`). Cancels `reply.entry.data` on
+ * any verification failure.
+ */
+export async function verifyPublishedPublicAudienceRootReadReply({
+  didResolver,
+  message,
+  moduleDefinition,
+  reply,
+  targetDid,
+}: {
+  didResolver: DidResolver;
+  message: RecordsReadMessage;
+  moduleDefinition: ModuleDefinition;
+  reply: RecordsReadReply;
+  targetDid: string;
+}): Promise<VerifiedPublicAudienceContext | undefined> {
+  try {
+    const verified = await verifyRecordsReadReply({ didResolver, message, reply });
+    if (verified === undefined) {
+      return undefined;
+    }
+
+    const rootPath = verified.recordsWrite.message.descriptor.modulePath;
+    const ruleSet = getRuleSetAtPath(rootPath, moduleDefinition.structure);
+    const members = ruleSet?.$publishable === true && Array.isArray(ruleSet.$publicAudience) && ruleSet.$publicAudience.length > 0
+      ? ruleSet.$publicAudience
+      : undefined;
+    if (members === undefined) {
+      throw verificationError(
+        `module '${moduleDefinition.module}' path '${rootPath}' does not declare $publishable and $publicAudience`
+      );
+    }
+
+    return await verifyAuthenticatedPublishedPublicAudienceRoot({
+      allowedMemberPaths : members.map((name): string => `${rootPath}/${name}`),
+      expectedModule     : moduleDefinition.module,
+      expectedRecordId   : message.descriptor.filter.recordId!,
+      expectedRootPath   : rootPath,
+      parsedInitialWrite : verified.initialWrite,
+      parsedRecordsWrite : verified.recordsWrite,
+      tenantDid          : targetDid,
+    });
+  } catch (error) {
+    void reply.entry?.data?.cancel().catch((): void => {});
+    throw error;
+  }
+}
+
 async function verifyRecordsReadReply({
   didResolver,
   message,
@@ -367,17 +427,17 @@ async function verifyRecordsReadReply({
   message: RecordsReadMessage;
   publicAudienceScope?: PublicAudienceMemberScope;
   reply: RecordsReadReply;
-}): Promise<void> {
+}): Promise<VerifiedRecordsWriteEntry | undefined> {
   const entry = reply.entry;
   if (entry === undefined) {
     if (reply.status.code === 200) {
       throw verificationError('successful RecordsRead response did not contain an entry');
     }
-    return;
+    return undefined;
   }
 
   if (entry.recordsWrite !== undefined && entry.recordsDelete === undefined) {
-    await verifyRecordsWriteReadEntry({
+    return await verifyRecordsWriteReadEntry({
       didResolver,
       entry,
       message,
@@ -385,7 +445,6 @@ async function verifyRecordsReadReply({
       recordsWriteMessage: entry.recordsWrite,
       reply,
     });
-    return;
   }
 
   if (entry.recordsDelete !== undefined && entry.recordsWrite === undefined) {
@@ -397,7 +456,7 @@ async function verifyRecordsReadReply({
       recordsDeleteMessage: entry.recordsDelete,
       reply,
     });
-    return;
+    return undefined;
   }
 
   throw verificationError('RecordsRead entry must contain exactly one RecordsWrite or RecordsDelete');
@@ -417,12 +476,12 @@ async function verifyRecordsWriteReadEntry({
   publicAudienceScope?: PublicAudienceMemberScope;
   recordsWriteMessage: RecordsWriteMessage;
   reply: RecordsReadReply;
-}): Promise<void> {
+}): Promise<VerifiedRecordsWriteEntry | undefined> {
   const recordsWriteEntry: RecordsQueryReplyEntry = {
     ...recordsWriteMessage,
     ...(entry.initialWrite === undefined ? {} : { initialWrite: entry.initialWrite }),
   };
-  const recordsWrite = await verifyRecordsWriteEntry({
+  const verified = await verifyRecordsWriteEntry({
     allowMissingInitialWrite : reply.status.code === 410,
     anonymous                : message.authorization === undefined,
     dateSort                 : message.descriptor.dateSort,
@@ -434,20 +493,21 @@ async function verifyRecordsWriteReadEntry({
 
   if (reply.status.code === 410) {
     if (entry.data !== undefined) {
-      throw verificationError(`unavailable RecordsRead response for '${recordsWrite.message.recordId}' contained record data`);
+      throw verificationError(`unavailable RecordsRead response for '${verified.recordsWrite.message.recordId}' contained record data`);
     }
-    return;
+    return undefined;
   }
   if (reply.status.code !== 200) {
     throw verificationError(
-      `RecordsRead response for '${recordsWrite.message.recordId}' used status ${reply.status.code} with a RecordsWrite entry`
+      `RecordsRead response for '${verified.recordsWrite.message.recordId}' used status ${reply.status.code} with a RecordsWrite entry`
     );
   }
   if (entry.data === undefined) {
-    throw verificationError(`RecordsRead response for '${recordsWrite.message.recordId}' did not contain record data`);
+    throw verificationError(`RecordsRead response for '${verified.recordsWrite.message.recordId}' did not contain record data`);
   }
 
-  entry.data = verifiedDataStream(entry.data, recordsWrite.message);
+  entry.data = verifiedDataStream(entry.data, verified.recordsWrite.message);
+  return verified;
 }
 
 /** Preserve cancellation before consumption and while a source read is pending. */
@@ -572,9 +632,9 @@ async function verifyRecordsWriteEntry({
   publicAudienceScope?: PublicAudienceMemberScope;
   publishedOnly?: boolean;
   allowMissingInitialWrite?: boolean;
-}): Promise<RecordsWrite> {
+}): Promise<VerifiedRecordsWriteEntry> {
   const recordsWrite = await verifyRecordsWrite(entry, didResolver);
-  await verifyInitialWriteAttachment({ allowMissingInitialWrite, didResolver, entry, recordsWrite });
+  const initialWrite = await verifyInitialWriteAttachment({ allowMissingInitialWrite, didResolver, entry, recordsWrite });
 
   const indexes = await recordsWrite.constructIndexes(true);
   if (!FilterUtility.matchFilter(indexes, Records.convertFilter(filter, dateSort))) {
@@ -588,7 +648,7 @@ async function verifyRecordsWriteEntry({
     if (publishedOnly && recordsWrite.message.descriptor.published !== true) {
       throw verificationError(`anonymous query returned unpublished RecordsWrite '${entry.recordId}'`);
     }
-    if (anonymous && recordsWrite.message.encryption !== undefined && Records.getDisclosedAudienceKeyBytes(recordsWrite.message) === undefined) {
+    if (anonymous && recordsWrite.message.encryption !== undefined && !Records.hasDisclosedAudienceKey(recordsWrite.message)) {
       throw verificationError(`anonymous response returned encrypted RecordsWrite '${entry.recordId}' without a valid disclosedAudienceKey`);
     }
   }
@@ -597,7 +657,7 @@ async function verifyRecordsWriteEntry({
     await verifyDataBytes(Encoder.base64UrlToBytes(entry.encodedData), recordsWrite.message);
   }
 
-  return recordsWrite;
+  return { initialWrite, recordsWrite };
 }
 
 async function verifyInitialWriteAttachment({
@@ -610,17 +670,17 @@ async function verifyInitialWriteAttachment({
   didResolver: DidResolver;
   entry: RecordsQueryReplyEntry;
   recordsWrite: RecordsWrite;
-}): Promise<void> {
+}): Promise<RecordsWrite | undefined> {
   if (await recordsWrite.isInitialWrite()) {
     if (entry.initialWrite !== undefined) {
       throw verificationError(`initial RecordsWrite '${entry.recordId}' contained a redundant initialWrite attachment`);
     }
-    return;
+    return undefined;
   }
 
   if (entry.initialWrite === undefined) {
     if (allowMissingInitialWrite) {
-      return;
+      return undefined;
     }
     throw verificationError(`updated RecordsWrite '${entry.recordId}' did not include its initial write`);
   }
@@ -631,6 +691,7 @@ async function verifyInitialWriteAttachment({
     throw verificationError(`updated RecordsWrite '${entry.recordId}' does not match its attached initial write`);
   }
   RecordsWrite.verifyEqualityOfImmutableProperties(initialWrite.message, recordsWrite.message);
+  return initialWrite;
 }
 
 async function verifyRecordsWrite(message: RecordsWriteMessage, didResolver: DidResolver): Promise<RecordsWrite> {

@@ -1,7 +1,8 @@
+import type { AnonymousReadPublishedPublicAudienceRootReply } from '@enbox/agent';
 import type { DwnSubscriptionMessage } from '@enbox/dwn-clients';
 import type { PublicAudienceSubscriptionEvent } from '../src/public-audience-view.js';
 import type { BearerDid, DidResolver } from '@enbox/dids';
-import type { MessageSigner, ModuleDefinition, ProgressToken, RecordsReadReply, RecordsSubscribeReply, RecordsWriteMessage } from '@enbox/dwn-sdk-js';
+import type { ModuleDefinition, ProgressToken, RecordsDeleteMessage, RecordsReadReply, RecordsSubscribeReply, RecordsWriteMessage } from '@enbox/dwn-sdk-js';
 
 import sinon from 'sinon';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
@@ -23,7 +24,7 @@ import {
   ENCRYPTION_CONTROL_AUDIENCE_PATH,
   Message,
   PermissionConditionPublication,
-  RecordsDelete,
+  Records,
   Time,
 } from '@enbox/dwn-sdk-js';
 
@@ -37,16 +38,6 @@ import { PublicAudienceAccessLostError, PublicAudienceView } from '../src/public
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 const makeCursor = (position: string): ProgressToken => ({ epoch: 'e1', position, streamId: 's1' });
-
-async function signerForDid(did: BearerDid): Promise<MessageSigner> {
-  const vm = did.document.verificationMethod![0];
-  const signer = await did.getSigner({ methodId: vm.id });
-  return {
-    algorithm : signer.algorithm,
-    keyId     : vm.id.startsWith('#') ? `${did.uri}${vm.id}` : vm.id,
-    sign      : async (data: Uint8Array): Promise<Uint8Array> => signer.sign({ data }),
-  };
-}
 
 async function pollUntil(check: () => void | Promise<void>, timeoutMs = 4_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -937,36 +928,54 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
     let delta1: RecordsWriteMessage;
     let delta2: RecordsWriteMessage;
     let delta3: RecordsWriteMessage;
-    let delDelta1: RecordsDelete;
+    let delDelta1: RecordsDeleteMessage;
 
     let fakeAnon: AnonymousDwnApi;
+    let readRootStub: sinon.SinonStub;
     let readStub: sinon.SinonStub;
     let queryStub: sinon.SinonStub;
     let subscribeStub: sinon.SinonStub;
 
     type StubSubscription = {
       close: sinon.SinonStub;
-      getFactory: () => (cursor?: ProgressToken) => Promise<any>;
+      getBeforeResubscribe: () => (cursor?: ProgressToken) => Promise<void> | void;
       getHandler: () => (message: DwnSubscriptionMessage) => Promise<void>;
     };
 
-    const pageReadReply = (recordsWrite: RecordsWriteMessage, initialWrite?: RecordsWriteMessage): RecordsReadReply => ({
-      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), initialWrite, recordsWrite },
-      status : { code: 200, detail: 'OK' },
+    const pageRootReply = (
+      recordsWrite: RecordsWriteMessage,
+      initialWrite?: RecordsWriteMessage,
+      data: ReadableStream = DataStream.fromBytes(new Uint8Array(0)),
+    ): AnonymousReadPublishedPublicAudienceRootReply => ({
+      context: {
+        allowedMemberPaths      : ['notebook/page/delta', 'notebook/page/attachment'],
+        audiencePrivateKeyBytes : new Uint8Array(Records.getDisclosedAudienceKeyBytes(recordsWrite)!),
+        keyId                   : recordsWrite.encryption!.publicAudience!.keyId,
+        module                  : recordsWrite.descriptor.module,
+        recordsWrite,
+        rootContextId           : recordsWrite.contextId,
+        rootPath                : recordsWrite.descriptor.modulePath,
+        rootRecordId            : recordsWrite.recordId,
+        tenantDid               : aliceDid.uri,
+      },
+      data,
+      initialWrite,
+      recordsWrite,
+      status: { code: 200, detail: 'OK' },
     });
 
     const openStubView = async (): Promise<PublicAudienceView<'delta' | 'attachment'>> => {
-      readStub.resolves(pageReadReply(page1));
+      readRootStub.callsFake(async (): Promise<AnonymousReadPublishedPublicAudienceRootReply> => pageRootReply(page1));
       return PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1.recordId });
     };
 
     const stubSubscribe = (overrides?: Partial<RecordsSubscribeReply>): StubSubscription => {
       const close = sinon.stub().resolves();
       let capturedHandler: ((message: DwnSubscriptionMessage) => Promise<void>) | undefined;
-      let capturedFactory: ((cursor?: ProgressToken) => Promise<any>) | undefined;
+      let capturedBeforeResubscribe: ((cursor?: ProgressToken) => Promise<void> | void) | undefined;
       subscribeStub.callsFake(async (_target, params, handler): Promise<RecordsSubscribeReply> => {
         capturedHandler = handler;
-        capturedFactory = params.resubscribeFactory;
+        capturedBeforeResubscribe = params.beforeResubscribe;
         return {
           entries      : [],
           status       : { code: 200, detail: 'OK' },
@@ -976,8 +985,8 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       });
       return {
         close,
-        getFactory : (): (cursor?: ProgressToken) => Promise<any> => capturedFactory!,
-        getHandler : (): (message: DwnSubscriptionMessage) => Promise<void> => capturedHandler!,
+        getBeforeResubscribe : (): (cursor?: ProgressToken) => Promise<void> | void => capturedBeforeResubscribe!,
+        getHandler           : (): (message: DwnSubscriptionMessage) => Promise<void> => capturedHandler!,
       };
     };
 
@@ -1016,30 +1025,35 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       delta1 = await writeDelta('d1');
       delta2 = await writeDelta('d2');
       delta3 = await writeDelta('d3');
-      delDelta1 = await RecordsDelete.create({ recordId: delta1.recordId, signer: await signerForDid(aliceDid) });
+      delDelta1 = (await harness.agent.dwn.processRequest({
+        author        : aliceDid.uri, target        : aliceDid.uri, messageType   : DwnInterface.RecordsDelete,
+        messageParams : { recordId: delta1.recordId },
+      })).message!;
     });
 
     beforeEach(() => {
+      readRootStub = sinon.stub();
       readStub = sinon.stub();
       queryStub = sinon.stub();
       subscribeStub = sinon.stub();
       fakeAnon = {
-        didResolver      : harness.agent.did,
-        recordsCount     : sinon.stub(),
-        recordsQuery     : queryStub,
-        recordsRead      : readStub,
-        recordsSubscribe : subscribeStub,
+        didResolver                     : harness.agent.did,
+        readPublishedPublicAudienceRoot : readRootStub,
+        recordsCount                    : sinon.stub(),
+        recordsQuery                    : queryStub,
+        recordsRead                     : readStub,
+        recordsSubscribe                : subscribeStub,
       } as unknown as AnonymousDwnApi;
     });
 
-    it('rejects non-$publicAudience root paths and cancels unread member streams on close', async () => {
+    it('rejects incomplete root replies and cancels unread member streams on close', async () => {
       let cancelledOnReject = false;
-      readStub.resolves({
-        entry  : { data: new ReadableStream({ cancel(): void { cancelledOnReject = true; } }), recordsWrite: nb },
+      readRootStub.resolves({
+        data   : new ReadableStream({ cancel(): void { cancelledOnReject = true; } }),
         status : { code: 200, detail: 'OK' },
-      } as RecordsReadReply);
+      });
       await expect(PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: nb.recordId }))
-        .rejects.toThrow('does not declare $publishable and $publicAudience');
+        .rejects.toBeInstanceOf(PublicAudienceAccessLostError);
       expect(cancelledOnReject).toBe(true);
 
       const view = await openStubView();
@@ -1064,29 +1078,28 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       await sub.getHandler()({ cursor: makeCursor('1'), type: 'eose' });
       await sub.getHandler()({ type: 'disconnected' });
       await sub.getHandler()({ attempt: 1, type: 'reconnecting' });
-      await sub.getHandler()({ cursor: makeCursor('2'), event: { initialWrite: delta1, message: delDelta1.message }, type: 'event' });
+      await sub.getHandler()({ cursor: makeCursor('2'), event: { initialWrite: delta1, message: delDelta1 }, type: 'event' });
       await sub.getHandler()({ type: 'reconnected' });
       await sub.getHandler()({ cursor: makeCursor('3'), error: { code: 'TransientError', detail: 'boom' }, type: 'error' });
       expect(events.map((e): string => e.type)).toEqual(['eose', 'disconnected', 'reconnecting', 'delete', 'reconnected', 'error']);
 
-      // Reconnect re-verification with same page (not newer) cancels unused stream; newer page2 refreshes view.page.
+      // Reconnect re-verification with same page (not newer) deduplicates in-flight reads and cancels unused stream; newer page2 refreshes view.page.
       let staleCancelled = false;
-      readStub.resolves({
-        entry  : { data: new ReadableStream({ cancel(): void { staleCancelled = true; } }), recordsWrite: page1 },
-        status : { code: 200, detail: 'OK' },
-      });
-      const [r1, r2] = await Promise.all([sub.getFactory()(makeCursor('2')), sub.getFactory()(makeCursor('2'))]);
-      expect((r1.descriptor as any).publicAudience).toBe(true);
-      expect((r2.descriptor as any).publicAudience).toBe(true);
+      readRootStub.resetBehavior();
+      readRootStub.callsFake(async (): Promise<AnonymousReadPublishedPublicAudienceRootReply> =>
+        pageRootReply(page1, undefined, new ReadableStream({ cancel(): void { staleCancelled = true; } })));
+      const beforeCount = readRootStub.callCount;
+      await Promise.all([sub.getBeforeResubscribe()(makeCursor('2')), sub.getBeforeResubscribe()(makeCursor('2'))]);
+      expect(readRootStub.callCount).toBe(beforeCount + 1);
       expect(staleCancelled).toBe(true);
 
-      readStub.resolves(pageReadReply(page2, page1));
-      await sub.getFactory()(makeCursor('3'));
+      readRootStub.callsFake(async (): Promise<AnonymousReadPublishedPublicAudienceRootReply> => pageRootReply(page2, page1));
+      await sub.getBeforeResubscribe()(makeCursor('3'));
       expect(view.page.timestamp).toBe(page2.descriptor.messageTimestamp);
 
       // Reconnect re-verification when withdrawn closes view, emits access-lost once, and ignores post-close events.
-      readStub.resolves({ status: { code: 404, detail: 'Not Found' } });
-      await expect(sub.getFactory()(makeCursor('4'))).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+      readRootStub.resolves({ status: { code: 404, detail: 'Not Found' } });
+      await expect(sub.getBeforeResubscribe()(makeCursor('4'))).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
       expect(sub.close.calledOnce).toBe(true);
       expect(events.at(-1)).toMatchObject({ type: 'error', error: { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed } });
       await sub.getHandler()({ type: 'reconnected' });
@@ -1102,8 +1115,8 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       const view2 = await openStubView();
       const sub2 = stubSubscribe();
       await view2.subscribe('delta', (): void => {});
-      readStub.resolves(pageReadReply(pageOther));
-      await expect(sub2.getFactory()()).rejects.toThrow();
+      readRootStub.callsFake(async (): Promise<AnonymousReadPublishedPublicAudienceRootReply> => pageRootReply(pageOther));
+      await expect(sub2.getBeforeResubscribe()()).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
       expect(sub2.close.calledOnce).toBe(true);
     });
 
@@ -1125,19 +1138,16 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       const raceEvents: PublicAudienceSubscriptionEvent[] = [];
       await viewReverifyRace.subscribe('delta', (event): void => { raceEvents.push(event); });
 
-      let resolveReverifyRead!: (value: RecordsReadReply) => void;
+      let resolveReverifyRead!: (value: AnonymousReadPublishedPublicAudienceRootReply) => void;
       let reverifyStreamCancelled = false;
-      readStub.returns(new Promise<RecordsReadReply>((resolve) => { resolveReverifyRead = resolve; }));
-      const reverifyAttempt = subReverify.getFactory()(makeCursor('8'));
+      readRootStub.returns(new Promise<AnonymousReadPublishedPublicAudienceRootReply>((resolve) => { resolveReverifyRead = resolve; }));
+      const reverifyAttempt = subReverify.getBeforeResubscribe()(makeCursor('8'));
       await viewReverifyRace.close();
-      resolveReverifyRead({
-        entry: {
-          data         : new ReadableStream({ cancel(): void { reverifyStreamCancelled = true; } }),
-          initialWrite : page1,
-          recordsWrite : page2,
-        },
-        status: { code: 200, detail: 'OK' },
-      });
+      resolveReverifyRead(pageRootReply(
+        page2,
+        page1,
+        new ReadableStream({ cancel(): void { reverifyStreamCancelled = true; } }),
+      ));
       await expect(reverifyAttempt).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
       expect(reverifyStreamCancelled).toBe(true);
       expect(raceEvents).toHaveLength(0);
@@ -1202,7 +1212,7 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       expect(initEvents.slice(-3).map((e): string => e.type)).toEqual(['eose', 'disconnected', 'reconnected']);
 
       // Delete clears seenWrites; terminal 410 progress gap opens fresh sub 2, delivers delta3 (deduping delta2), emits reconnected.
-      await subHandlers[0]({ cursor: makeCursor('11'), event: { initialWrite: delta1, message: delDelta1.message }, type: 'event' });
+      await subHandlers[0]({ cursor: makeCursor('11'), event: { initialWrite: delta1, message: delDelta1 }, type: 'event' });
       await subHandlers[0]({
         cursor : makeCursor('11'),
         error  : { code: 'SubscriptionRecoveryFailed', detail: 'resubscription failed: 410 Progress token gap' },
@@ -1248,7 +1258,7 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       const sub2 = stubSubscribe();
       const events2: PublicAudienceSubscriptionEvent[] = [];
       await view.subscribe('delta', { initial: true }, (e): void => { events2.push(e); });
-      readStub.resolves({ status: { code: 404, detail: 'Not Found' } });
+      readRootStub.resolves({ status: { code: 404, detail: 'Not Found' } });
       await sub2.getHandler()({ cursor: makeCursor('2'), error: { code: 'ProgressGap', detail: 'gap' }, type: 'error' });
       await pollUntil(() => {
         expect(events2.at(-1)).toMatchObject({
@@ -1313,7 +1323,7 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
         expect((error as PublicAudienceAccessLostError).code).toBe(DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed);
       }
 
-      // Pre-cursor reconnect race: live cursor write before or adjacent to 'reconnected' after resubscribeFactory(undefined)
+      // Pre-cursor reconnect race: live cursor write before or adjacent to 'reconnected' after beforeResubscribe(undefined)
       // must still run drainQueryPages and recover missed outage writes (delta2), while cursor-present reconnect skips query.
       queryStub.resolves({ entries: [delta1, delta2, delta3], status: { code: 200, detail: 'OK' } });
 
@@ -1321,7 +1331,7 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       const subRaceA = stubSubscribe({ entries: [delta1] });
       const raceAEvents: PublicAudienceSubscriptionEvent[] = [];
       await viewRaceA.subscribe('delta', { initial: true }, (e): void => { raceAEvents.push(e); });
-      await subRaceA.getFactory()(undefined);
+      await subRaceA.getBeforeResubscribe()(undefined);
       const queryBeforeRaceA = queryStub.callCount;
       await Promise.all([
         subRaceA.getHandler()({ cursor: makeCursor('20'), event: { message: delta3 }, type: 'event' }),
@@ -1336,7 +1346,7 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       const subRaceB = stubSubscribe({ entries: [delta1] });
       const raceBEvents: PublicAudienceSubscriptionEvent[] = [];
       await viewRaceB.subscribe('delta', { initial: true }, (e): void => { raceBEvents.push(e); });
-      await subRaceB.getFactory()(undefined);
+      await subRaceB.getBeforeResubscribe()(undefined);
       const queryBeforeRaceB = queryStub.callCount;
       await Promise.all([
         subRaceB.getHandler()({ type: 'reconnected' }),
@@ -1346,7 +1356,7 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       expect(raceBEvents.filter((e): boolean => e.type === 'write').map((e): string => (e as { record: { id: string } }).record.id))
         .toEqual([delta1.recordId, delta2.recordId, delta3.recordId]);
 
-      await subRaceB.getFactory()(makeCursor('21'));
+      await subRaceB.getBeforeResubscribe()(makeCursor('21'));
       const queryBeforeCursorReconn = queryStub.callCount;
       await subRaceB.getHandler()({ type: 'reconnected' });
       expect(queryStub.callCount).toBe(queryBeforeCursorReconn);
@@ -1392,7 +1402,7 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       });
       await expect(subDelFail.getHandler()({
         cursor : makeCursor('32'),
-        event  : { initialWrite: delta1, message: delDelta1.message },
+        event  : { initialWrite: delta1, message: delDelta1 },
         type   : 'event',
       })).rejects.toBeInstanceOf(SubscriptionHandlerTerminalError);
       expect(subDelFail.close.calledOnce).toBe(true);

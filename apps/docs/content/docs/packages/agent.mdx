@@ -40,7 +40,7 @@ Most applications should use `@enbox/api` (which wraps the agent internally) rat
 | Export | Description |
 |---|---|
 | `EnboxAgent` | The agent interface — DID and DWN operations |
-| `AnonymousDwnApi` | Read-only DWN API for unsigned queries and verified scoped `publicAudience: true` requests |
+| `AnonymousDwnApi` | Read-only DWN API for unsigned queries, single-pass `readPublishedPublicAudienceRoot()` root verification, and verified scoped `publicAudience: true` requests |
 | `verifyPublishedPublicAudienceRoot` | Authenticates a published `$publicAudience` root page (including embedded `authorDelegatedGrant` checks) and returns a `VerifiedPublicAudienceContext` |
 | `VerifiedPublicAudienceContext` | Verified root-page scope and disclosed audience key required by `AnonymousDwnApi` for `publicAudience: true` operations |
 | `DwnInterface` | Enum of DWN message types (RecordsWrite, RecordsQuery, etc.) |

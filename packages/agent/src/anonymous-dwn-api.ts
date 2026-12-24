@@ -4,6 +4,7 @@ import type { DwnRpcRequest, DwnSubscriptionHandler, EnboxRpc, ResubscribeFactor
 import type {
   DateSort,
   GenericMessage,
+  ModuleDefinition,
   ModulesQueryFilter,
   ModulesQueryReply,
   Pagination,
@@ -12,9 +13,11 @@ import type {
   RecordsCountReply,
   RecordsFilter,
   RecordsQueryReply,
+  RecordsReadMessage,
   RecordsReadReply,
   RecordsSubscribeMessage,
   RecordsSubscribeReply,
+  RecordsWriteMessage,
   SubscriptionListener,
 } from '@enbox/dwn-sdk-js';
 
@@ -25,6 +28,7 @@ import { ModulesQuery, RecordsCount, RecordsQuery, RecordsRead, RecordsSubscribe
 import {
   assertPublicAudienceRequestMatchesContext,
   createVerifiedPublicAudienceSubscriptionHandler,
+  verifyPublishedPublicAudienceRootReadReply,
   verifyRemoteDwnResponse,
 } from './remote-dwn-response.js';
 import { getDwnServiceEndpointUrls, resolveDwnSubscriptionUrl } from './utils.js';
@@ -46,6 +50,7 @@ type AnonymousPublicAudienceOptions = {
 
 type AnonymousSendOptions = {
   publicAudienceContext?: VerifiedPublicAudienceContext;
+  publishedPublicAudienceRootModule?: ModuleDefinition;
   resubscribeFactory?: ResubscribeFactory;
   subscriptionHandler?: DwnSubscriptionHandler;
 };
@@ -74,6 +79,31 @@ export type AnonymousRecordsReadParams = AnonymousPublicAudienceOptions & {
 };
 
 /**
+ * Parameters for reading and authenticating a published `$publicAudience` root record in a single pass.
+ */
+export type AnonymousReadPublishedPublicAudienceRootParams = {
+  moduleDefinition: ModuleDefinition;
+  recordId: string;
+  messageTimestamp?: string;
+};
+
+/**
+ * Result of reading and authenticating a published `$publicAudience` root record.
+ */
+export type AnonymousReadPublishedPublicAudienceRootReply = {
+  /** Verified `$publicAudience` context when `status.code === 200`. */
+  context?: VerifiedPublicAudienceContext;
+  /** Verified response data stream when `status.code === 200`. */
+  data?: ReadableStream;
+  /** Verified initial write message when the published root has been updated. */
+  initialWrite?: RecordsWriteMessage;
+  /** Verified published root `RecordsWriteMessage` when `status.code === 200`. */
+  recordsWrite?: RecordsWriteMessage;
+  /** Status returned by the remote DWN (e.g. 200, 401, 404, 410). */
+  status: RecordsReadReply['status'];
+};
+
+/**
  * Parameters for an anonymous records subscribe.
  */
 export type AnonymousRecordsSubscribeParams = AnonymousPublicAudienceOptions & {
@@ -82,7 +112,11 @@ export type AnonymousRecordsSubscribeParams = AnonymousPublicAudienceOptions & {
   pagination?: Pagination;
   cursor?: ProgressToken;
   messageTimestamp?: string;
-  resubscribeFactory?: ResubscribeFactory;
+  /**
+   * Optional hook invoked before building a fresh unsigned `RecordsSubscribe` message on
+   * WebSocket reconnect. Throwing aborts the resubscription attempt.
+   */
+  beforeResubscribe?: (cursor?: ProgressToken) => Promise<void> | void;
 };
 
 /**
@@ -176,6 +210,27 @@ export class AnonymousDwnApi {
   }
 
   /**
+   * Read and authenticate a published `$publicAudience` root record in a single pass.
+   *
+   * Reuses the parsed and authenticated `RecordsWrite` (and optional `initialWrite`) from remote
+   * response verification so callers do not parse or authenticate the root twice. On non-200
+   * replies (such as `401`, `404`, or `410`), returns `{ status }` without throwing.
+   */
+  public async readPublishedPublicAudienceRoot(
+    target: string,
+    params: AnonymousReadPublishedPublicAudienceRootParams,
+  ): Promise<AnonymousReadPublishedPublicAudienceRootReply> {
+    const recordsRead = await RecordsRead.create({
+      filter           : { recordId: params.recordId },
+      messageTimestamp : params.messageTimestamp,
+    });
+
+    return await this.sendRequest<AnonymousReadPublishedPublicAudienceRootReply>(target, recordsRead.message, {
+      publishedPublicAudienceRootModule: params.moduleDefinition,
+    });
+  }
+
+  /**
    * Send an anonymous (unsigned) `RecordsSubscribe` to a remote DWN.
    *
    * Only published record events are received unless scoped with a verified `publicAudienceContext`.
@@ -185,18 +240,32 @@ export class AnonymousDwnApi {
     params: AnonymousRecordsSubscribeParams,
     handler: DwnSubscriptionHandler | SubscriptionListener,
   ): Promise<RecordsSubscribeReply> {
+    const publicAudience = publicAudienceFlag(params.publicAudienceContext);
     const recordsSubscribe = await RecordsSubscribe.create({
       filter           : params.filter,
       dateSort         : params.dateSort,
       pagination       : params.pagination,
       cursor           : params.cursor,
       messageTimestamp : params.messageTimestamp,
-      publicAudience   : publicAudienceFlag(params.publicAudienceContext),
+      publicAudience,
     });
+
+    const resubscribeFactory: ResubscribeFactory | undefined =
+      params.publicAudienceContext === undefined && params.beforeResubscribe === undefined
+        ? undefined
+        : async (cursor?: ProgressToken): Promise<GenericMessage> => {
+          await params.beforeResubscribe?.(cursor);
+          return (await RecordsSubscribe.create({
+            cursor,
+            ...(cursor === undefined ? { dateSort: params.dateSort, pagination: params.pagination } : {}),
+            filter: params.filter,
+            publicAudience,
+          })).message;
+        };
 
     return await this.sendRequest<RecordsSubscribeReply>(target, recordsSubscribe.message, {
       publicAudienceContext : params.publicAudienceContext,
-      resubscribeFactory    : params.resubscribeFactory,
+      resubscribeFactory,
       subscriptionHandler   : handler as DwnSubscriptionHandler,
     });
   }
@@ -306,6 +375,27 @@ export class AnonymousDwnApi {
       message,
       subscription,
     } as DwnRpcRequest);
+
+    if (options?.publishedPublicAudienceRootModule !== undefined) {
+      const readReply = reply as RecordsReadReply;
+      const context = await verifyPublishedPublicAudienceRootReadReply({
+        didResolver      : this._didResolver,
+        message          : message as RecordsReadMessage,
+        moduleDefinition : options.publishedPublicAudienceRootModule,
+        reply            : readReply,
+        targetDid        : target,
+      });
+      if (context === undefined) {
+        return { status: readReply.status } as TReply;
+      }
+      return {
+        context,
+        data         : readReply.entry!.data,
+        initialWrite : readReply.entry!.initialWrite,
+        recordsWrite : context.recordsWrite,
+        status       : readReply.status,
+      } as TReply;
+    }
 
     await verifyRemoteDwnResponse({
       didResolver : this._didResolver,

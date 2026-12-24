@@ -1,18 +1,17 @@
 /// <reference types="@enbox/dwn-sdk-js" />
 
+import type { DwnSubscriptionMessage } from '@enbox/dwn-clients';
 import type { AnonymousDwnApi, DwnPaginationCursor, DwnResponseStatus, VerifiedPublicAudienceContext } from '@enbox/agent';
 import type {
-  DateSort, GenericMessage, ModuleDefinition, ModuleRuleSet, Pagination, ProgressToken,
+  DateSort, ModuleDefinition, ModuleRuleSet, Pagination, ProgressToken,
   RecordsDeleteMessage, RecordsFilter, RecordsQueryReplyEntry, RecordsWriteMessage,
 } from '@enbox/dwn-sdk-js';
-import type { DwnSubscriptionMessage, ResubscribeFactory } from '@enbox/dwn-clients';
 
 import type { ManagedRawSubscribeHooks } from './public-audience-initial-subscription.js';
 import type { TypedModule } from './module-types.js';
 import type { ReaderRecordsCountResponse, ReaderRecordsQueryResponse, ReaderRecordsReadResponse } from './dwn-reader-api.js';
 
-import { verifyPublishedPublicAudienceRoot } from '@enbox/agent';
-import { DwnErrorCode, getRuleSetAtPath, Records, RecordsSubscribe } from '@enbox/dwn-sdk-js';
+import { DwnErrorCode, Records } from '@enbox/dwn-sdk-js';
 
 import { isNewerRecordsWrite } from './utils.js';
 import { PublicAudienceInitialSubscription } from './public-audience-initial-subscription.js';
@@ -224,7 +223,7 @@ export class PublicAudienceView<ChildName extends string = string> {
     let handle: PublicAudienceSubscription | undefined;
     const onAccessLost = managedHooks?.onAccessLost ?? this.createRawAccessLostNotifier(handler);
 
-    const resubscribeFactory: ResubscribeFactory = async (cursor?: ProgressToken): Promise<GenericMessage> => {
+    const beforeResubscribe = async (cursor?: ProgressToken): Promise<void> => {
       try {
         await this.reverifyPublishedPage();
       } catch (error) {
@@ -234,23 +233,17 @@ export class PublicAudienceView<ChildName extends string = string> {
         throw error;
       }
       managedHooks?.onResubscribe(cursor);
-      return (await RecordsSubscribe.create({
-        cursor,
-        ...(cursor === undefined ? { dateSort: options?.dateSort, pagination: options?.pagination } : {}),
-        filter,
-        publicAudience: true,
-      })).message;
     };
 
     const reply = await this._anonymousDwn.recordsSubscribe(
       ctx.tenantDid,
       {
+        beforeResubscribe,
         cursor                : options?.cursor,
         dateSort              : options?.dateSort,
         filter,
         pagination            : options?.pagination,
         publicAudienceContext : ctx,
-        resubscribeFactory,
       },
       async (message: DwnSubscriptionMessage): Promise<void> => {
         if (message.type === 'error') {
@@ -359,43 +352,24 @@ export class PublicAudienceView<ChildName extends string = string> {
     definition: ModuleDefinition,
     recordId: string,
   ): Promise<FetchedPage> {
-    const reply = await anonymousDwn.recordsRead(from, { filter: { recordId } });
-    if (reply.status.code !== 200 || reply.entry?.recordsWrite === undefined) {
-      void reply.entry?.data?.cancel().catch((): void => {});
+    const reply = await anonymousDwn.readPublishedPublicAudienceRoot(from, {
+      moduleDefinition: definition,
+      recordId,
+    });
+    if (reply.status.code !== 200 || reply.context === undefined || reply.recordsWrite === undefined) {
+      void reply.data?.cancel().catch((): void => {});
       throw new PublicAudienceAccessLostError(
         `PublicAudienceView: failed to open published page '${recordId}' from '${from}' (${reply.status.code}: ${reply.status.detail}).`,
         DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
       );
     }
 
-    const { data, initialWrite, recordsWrite } = reply.entry;
-    try {
-      const rootPath = recordsWrite.descriptor.modulePath;
-      const ruleSet = getRuleSetAtPath(rootPath, definition.structure);
-      const members = ruleSet?.$publishable === true && Array.isArray(ruleSet.$publicAudience) && ruleSet.$publicAudience.length > 0
-        ? ruleSet.$publicAudience
-        : undefined;
-      if (members === undefined) {
-        throw new PublicAudienceAccessLostError(
-          `PublicAudienceView: module '${definition.module}' path '${rootPath}' does not declare $publishable and $publicAudience.`,
-        );
-      }
-
-      const context = await verifyPublishedPublicAudienceRoot({
-        allowedMemberPaths : members.map((name): string => `${rootPath}/${name}`),
-        didResolver        : anonymousDwn.didResolver,
-        expectedModule     : definition.module,
-        expectedRecordId   : recordId,
-        expectedRootPath   : rootPath,
-        initialWrite,
-        recordsWrite,
-        tenantDid          : from,
-      });
-      return { context, data, initialWrite, recordsWrite };
-    } catch (error) {
-      void data?.cancel().catch((): void => {});
-      throw error;
-    }
+    return {
+      context      : reply.context,
+      data         : reply.data,
+      initialWrite : reply.initialWrite,
+      recordsWrite : reply.recordsWrite,
+    };
   }
 
   private static createPageRecord(anonymousDwn: AnonymousDwnApi, remoteOrigin: string, fetched: FetchedPage): ReadOnlyRecord {

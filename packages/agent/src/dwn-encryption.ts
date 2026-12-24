@@ -1292,20 +1292,16 @@ export async function unsealPublicAudiencePrivateKey(params: {
   return privateKeyBytes;
 }
 
-/** Authenticates a retained or fetched publishable root `RecordsWrite` and returns a cloned `publicAudience` bundle. */
-export async function verifyAuthenticatedPublicAudienceRootRecord(params: {
-  didResolver: DidResolver;
-  tenantDid: string;
-  expectedModule: string;
-  expectedRootPath: string;
-  expectedRecordId: string;
+/** Asserts tenant authorship, embedded grant validity, coordinates, and `publicAudience` presence on an authenticated `RecordsWrite`. */
+async function assertAuthenticatedPublicAudienceRootRecord(params: {
   expectedContextId: string;
-  message: RecordsWriteMessage;
+  expectedModule: string;
+  expectedRecordId: string;
+  expectedRootPath: string;
+  parsed: RecordsWrite;
+  tenantDid: string;
 }): Promise<PublicAudienceBundle> {
-  const { didResolver, expectedContextId, expectedModule, expectedRecordId, expectedRootPath, message, tenantDid } = params;
-  const parsed = await RecordsWrite.parse(message);
-  await authenticate(parsed.message.authorization, didResolver, parsed.message.attestation);
-
+  const { expectedContextId, expectedModule, expectedRecordId, expectedRootPath, parsed, tenantDid } = params;
   if (parsed.author !== tenantDid) {
     throw new Error(
       `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' is authored by '${parsed.author}', expected tenant '${tenantDid}'.`
@@ -1337,6 +1333,24 @@ export async function verifyAuthenticatedPublicAudienceRootRecord(params: {
   return structuredClone(parsed.message.encryption.publicAudience);
 }
 
+/** Authenticates a retained or fetched publishable root `RecordsWrite` and returns a cloned `publicAudience` bundle. */
+export async function verifyAuthenticatedPublicAudienceRootRecord(params: {
+  didResolver: DidResolver;
+  tenantDid: string;
+  expectedModule: string;
+  expectedRootPath: string;
+  expectedRecordId: string;
+  expectedContextId: string;
+  message: RecordsWriteMessage;
+}): Promise<PublicAudienceBundle> {
+  const { didResolver, expectedContextId, expectedModule, expectedRecordId, expectedRootPath, message, tenantDid } = params;
+  const parsed = await RecordsWrite.parse(message);
+  await authenticate(parsed.message.authorization, didResolver, parsed.message.attestation);
+  return assertAuthenticatedPublicAudienceRootRecord({
+    expectedContextId, expectedModule, expectedRecordId, expectedRootPath, parsed, tenantDid,
+  });
+}
+
 /** Verified published `$publicAudience` root context used to authenticate and decrypt listed children. */
 export type VerifiedPublicAudienceContext = {
   allowedMemberPaths: readonly string[];
@@ -1350,18 +1364,25 @@ export type VerifiedPublicAudienceContext = {
   tenantDid: string;
 };
 
-/** Authenticates a published `$publicAudience` root page and returns the verified child-verification context. */
-export async function verifyPublishedPublicAudienceRoot(params: {
+/**
+ * Verifies an already parsed and authenticated published `$publicAudience` root `RecordsWrite`
+ * (plus its already-verified `initialWrite`, when updated) without re-parsing or re-verifying
+ * signatures or immutable-property equality.
+ */
+export async function verifyAuthenticatedPublishedPublicAudienceRoot(params: {
   allowedMemberPaths: readonly string[];
-  didResolver: DidResolver;
   expectedModule: string;
   expectedRecordId: string;
   expectedRootPath: string;
-  initialWrite?: RecordsWriteMessage;
-  recordsWrite: RecordsWriteMessage;
+  parsedInitialWrite?: RecordsWrite;
+  parsedRecordsWrite: RecordsWrite;
   tenantDid: string;
 }): Promise<VerifiedPublicAudienceContext> {
-  const { allowedMemberPaths, didResolver, expectedModule, expectedRecordId, expectedRootPath, initialWrite, recordsWrite, tenantDid } = params;
+  const {
+    allowedMemberPaths, expectedModule, expectedRecordId, expectedRootPath,
+    parsedInitialWrite, parsedRecordsWrite, tenantDid,
+  } = params;
+  const recordsWrite = parsedRecordsWrite.message;
   const contextSegments = recordsWrite.contextId.split('/');
   if (contextSegments.length !== expectedRootPath.split('/').length || contextSegments.at(-1) !== expectedRecordId) {
     throw new Error(
@@ -1369,25 +1390,17 @@ export async function verifyPublishedPublicAudienceRoot(params: {
     );
   }
 
-  const rootCheck = { didResolver, expectedContextId: recordsWrite.contextId, expectedModule, expectedRecordId, expectedRootPath, tenantDid };
-  const bundle = await verifyAuthenticatedPublicAudienceRootRecord({ ...rootCheck, message: recordsWrite });
+  const rootCheck = {
+    expectedContextId: recordsWrite.contextId, expectedModule, expectedRecordId, expectedRootPath, tenantDid,
+  };
+  const bundle = await assertAuthenticatedPublicAudienceRootRecord({ ...rootCheck, parsed: parsedRecordsWrite });
   const audiencePrivateKeyBytes = Records.getDisclosedAudienceKeyBytes(recordsWrite);
   if (audiencePrivateKeyBytes === undefined) {
     throw new Error(`AgentDwnApi: '$publicAudience' root '${expectedRecordId}' is not published with a disclosedAudienceKey.`);
   }
 
-  const isInitial = await RecordsWrite.isInitialWrite(recordsWrite);
-  if (initialWrite !== undefined) {
-    if (isInitial) {
-      throw new Error(`AgentDwnApi: initial '$publicAudience' root '${expectedRecordId}' must not attach an initialWrite.`);
-    }
-    await verifyAuthenticatedPublicAudienceRootRecord({ ...rootCheck, message: initialWrite });
-    if (!await RecordsWrite.isInitialWrite(initialWrite)) {
-      throw new Error(`AgentDwnApi: attached initialWrite for '${expectedRecordId}' is not an initial write.`);
-    }
-    RecordsWrite.verifyEqualityOfImmutableProperties(initialWrite, recordsWrite);
-  } else if (!isInitial) {
-    throw new Error(`AgentDwnApi: updated '$publicAudience' root '${expectedRecordId}' requires its initialWrite for verification.`);
+  if (parsedInitialWrite !== undefined) {
+    await assertAuthenticatedPublicAudienceRootRecord({ ...rootCheck, parsed: parsedInitialWrite });
   }
 
   return {
@@ -1401,6 +1414,48 @@ export async function verifyPublishedPublicAudienceRoot(params: {
     rootRecordId       : expectedRecordId,
     tenantDid,
   };
+}
+
+/** Authenticates a published `$publicAudience` root page and returns the verified child-verification context. */
+export async function verifyPublishedPublicAudienceRoot(params: {
+  allowedMemberPaths: readonly string[];
+  didResolver: DidResolver;
+  expectedModule: string;
+  expectedRecordId: string;
+  expectedRootPath: string;
+  initialWrite?: RecordsWriteMessage;
+  recordsWrite: RecordsWriteMessage;
+  tenantDid: string;
+}): Promise<VerifiedPublicAudienceContext> {
+  const { allowedMemberPaths, didResolver, expectedModule, expectedRecordId, expectedRootPath, initialWrite, recordsWrite, tenantDid } = params;
+  const parsedRecordsWrite = await RecordsWrite.parse(recordsWrite);
+  await authenticate(parsedRecordsWrite.message.authorization, didResolver, parsedRecordsWrite.message.attestation);
+
+  const isInitial = await parsedRecordsWrite.isInitialWrite();
+  let parsedInitialWrite: RecordsWrite | undefined;
+  if (initialWrite !== undefined) {
+    if (isInitial) {
+      throw new Error(`AgentDwnApi: initial '$publicAudience' root '${expectedRecordId}' must not attach an initialWrite.`);
+    }
+    parsedInitialWrite = await RecordsWrite.parse(initialWrite);
+    await authenticate(parsedInitialWrite.message.authorization, didResolver, parsedInitialWrite.message.attestation);
+    if (!await parsedInitialWrite.isInitialWrite()) {
+      throw new Error(`AgentDwnApi: attached initialWrite for '${expectedRecordId}' is not an initial write.`);
+    }
+    RecordsWrite.verifyEqualityOfImmutableProperties(parsedInitialWrite.message, parsedRecordsWrite.message);
+  } else if (!isInitial) {
+    throw new Error(`AgentDwnApi: updated '$publicAudience' root '${expectedRecordId}' requires its initialWrite for verification.`);
+  }
+
+  return verifyAuthenticatedPublishedPublicAudienceRoot({
+    allowedMemberPaths,
+    expectedModule,
+    expectedRecordId,
+    expectedRootPath,
+    parsedInitialWrite,
+    parsedRecordsWrite,
+    tenantDid,
+  });
 }
 
 /** Verifies an embedded `authorDelegatedGrant` is an authentic initial `PermissionsModule` grant covering the root write. */

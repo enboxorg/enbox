@@ -1,14 +1,13 @@
 import type { BearerDid } from '@enbox/dids';
 import type {
   DataEncodedRecordsWriteMessage,
-  MessageSigner,
   ModuleDefinition,
   ProgressToken,
   RecordsDeleteMessage,
   RecordsWriteMessage,
 } from '@enbox/dwn-sdk-js';
 import type { DwnPermissionConditions, DwnPermissionScope } from '../src/index.js';
-import type { DwnRpcRequest, DwnRpcResponse, DwnSubscriptionMessage, EnboxRpc } from '@enbox/dwn-clients';
+import type { DwnSubscriptionMessage, EnboxRpc } from '@enbox/dwn-clients';
 
 import sinon from 'sinon';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
@@ -17,6 +16,7 @@ import { rmSync } from 'node:fs';
 import { SubscriptionHandlerTerminalError } from '@enbox/dwn-clients';
 import {
   DataStream,
+  DateSort,
   DwnErrorCode,
   Encoder,
   ModulesQuery,
@@ -32,12 +32,15 @@ import {
 } from '@enbox/dwn-sdk-js';
 
 import { AnonymousDwnApi } from '../src/anonymous-dwn-api.js';
+import { createLocalDwnRpc } from './utils/local-dwn-rpc-shim.js';
 import { DwnInterface } from '../src/types/dwn.js';
 import { PlatformAgentTestHarness } from '../src/test-harness.js';
+import { signerForDid } from './utils/did-signer.js';
 import { TestAgent } from './utils/test-agent.js';
 import {
   assertPublicAudienceRequestMatchesContext,
   createVerifiedPublicAudienceSubscriptionHandler,
+  verifyPublishedPublicAudienceRootReadReply,
   verifyRemoteDwnResponse,
 } from '../src/remote-dwn-response.js';
 import {
@@ -51,16 +54,6 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 const inProcessEndpoint = 'http://in-process.dwn';
 const makeCursor = (position: string): ProgressToken => ({ epoch: 'e1', position, streamId: 's1' });
-
-async function signerForDid(did: BearerDid): Promise<MessageSigner> {
-  const vm = did.document.verificationMethod![0];
-  const signer = await did.getSigner({ methodId: vm.id });
-  return {
-    algorithm : signer.algorithm,
-    keyId     : vm.id.startsWith('#') ? `${did.uri}${vm.id}` : vm.id,
-    sign      : async (data: Uint8Array): Promise<Uint8Array> => signer.sign({ data }),
-  };
-}
 
 async function pollUntil(check: () => void | Promise<void>, timeoutMs = 4_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -148,17 +141,7 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
     delegateDid = await makeIdentity('Delegate');
     carolDid = await makeIdentity('Carol');
 
-    inProcessRpc = {
-      getServerInfo  : async (): Promise<any> => ({ maxFileSize: 10_000_000, registrationRequirements: [], webSocketSupport: true }),
-      sendDwnRequest : async (request: DwnRpcRequest): Promise<DwnRpcResponse> => {
-        const dataStream = request.data === undefined ? undefined : DataStream.fromBytes(new Uint8Array(await request.data.arrayBuffer()));
-        return await harness.agent.dwn.node.processMessage(
-          request.targetDid,
-          request.message as any,
-          { dataStream, subscriptionHandler: request.subscription?.handler as any },
-        ) as unknown as DwnRpcResponse;
-      },
-    };
+    inProcessRpc = createLocalDwnRpc(harness.agent.dwn.node);
     (harness.agent as unknown as { rpc: EnboxRpc }).rpc = inProcessRpc;
     anonymousDwn = new AnonymousDwnApi({ didResolver: harness.agent.did, rpcClient: inProcessRpc });
   });
@@ -766,19 +749,65 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
       );
       expect(attPlain).toEqual(setup.attachmentBytes);
 
-      // Scoped subscribe sets publicAudience: true, forwards resubscribeFactory, delivers live delta, and stops on withdrawal.
+      // Scoped subscribe sets publicAudience: true, synthesizes resubscribeFactory invoking beforeResubscribe,
+      // delivers live delta, and stops on withdrawal.
       const liveEvents: DwnSubscriptionMessage[] = [];
-      const customFactory = async (cursor?: ProgressToken): Promise<any> =>
-        (await RecordsSubscribe.create({ cursor, filter: deltaFilter, publicAudience: true })).message;
+      const seenCursors: (ProgressToken | undefined)[] = [];
+      let failBeforeResubscribe = false;
       const subSpy = sinon.spy(inProcessRpc, 'sendDwnRequest');
       const subReply = await anonymousDwn.recordsSubscribe(
         aliceDid.uri,
-        { filter: deltaFilter, publicAudienceContext: ctx, resubscribeFactory: customFactory },
+        {
+          beforeResubscribe: async (cursor?: ProgressToken): Promise<void> => {
+            seenCursors.push(cursor);
+            if (failBeforeResubscribe) {
+              throw new Error('resubscribe aborted');
+            }
+          },
+          dateSort              : DateSort.CreatedAscending,
+          filter                : deltaFilter,
+          pagination            : { limit: 5 },
+          publicAudienceContext : ctx,
+        },
         (msg): void => { liveEvents.push(msg); },
       );
       expect(subReply.status.code).toBe(200);
       expect((subSpy.lastCall.args[0].message.descriptor as { publicAudience?: true }).publicAudience).toBe(true);
-      expect(subSpy.lastCall.args[0].subscription?.resubscribeFactory).toBe(customFactory);
+      const synthFactory = subSpy.lastCall.args[0].subscription?.resubscribeFactory;
+      expect(synthFactory).toBeDefined();
+
+      const freshInitialMsg = await synthFactory!(undefined);
+      expect((freshInitialMsg.descriptor as { publicAudience?: true }).publicAudience).toBe(true);
+      expect((freshInitialMsg.descriptor as { dateSort?: DateSort }).dateSort).toBe(DateSort.CreatedAscending);
+      expect((freshInitialMsg.descriptor as { pagination?: { limit?: number } }).pagination).toEqual({ limit: 5 });
+
+      const resumedMsg = await synthFactory!(makeCursor('c1'));
+      expect((resumedMsg.descriptor as { publicAudience?: true }).publicAudience).toBe(true);
+      expect((resumedMsg.descriptor as { cursor?: ProgressToken }).cursor).toEqual(makeCursor('c1'));
+      expect((resumedMsg.descriptor as { dateSort?: DateSort }).dateSort).toBeUndefined();
+      expect((resumedMsg.descriptor as { pagination?: unknown }).pagination).toBeUndefined();
+      expect(seenCursors).toEqual([undefined, makeCursor('c1')]);
+
+      failBeforeResubscribe = true;
+      await expect(synthFactory!(makeCursor('c2'))).rejects.toThrow('resubscribe aborted');
+      failBeforeResubscribe = false;
+
+      // Plain anonymous subscribe with beforeResubscribe synthesizes an unscoped resubscribeFactory.
+      let plainHookCalled = false;
+      const plainSubReply = await anonymousDwn.recordsSubscribe(
+        aliceDid.uri,
+        {
+          beforeResubscribe : (): void => { plainHookCalled = true; },
+          filter            : { module: moduleDef.module },
+        },
+        (): void => {},
+      );
+      const plainFactory = subSpy.lastCall.args[0].subscription?.resubscribeFactory;
+      expect(plainFactory).toBeDefined();
+      const plainResumed = await plainFactory!(makeCursor('p1'));
+      expect(plainHookCalled).toBe(true);
+      expect((plainResumed.descriptor as { publicAudience?: true }).publicAudience).toBeUndefined();
+      await plainSubReply.subscription!.close();
       subSpy.restore();
 
       await writeRecord({
@@ -918,6 +947,152 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
       });
       expect(postQuery.status.code).toBe(200);
       expect(postQuery.entries).toHaveLength(1);
+    });
+
+    it('readPublishedPublicAudienceRoot() verifies initial and updated roots in a single pass and cancels streams on error', async () => {
+      const moduleDef = createNotebookModule(`https://example.com/single-pass-root/${crypto.randomUUID()}`);
+      const setup = await createPublishedFixture(moduleDef);
+
+      // 1. Updated published root via AnonymousDwnApi.readPublishedPublicAudienceRoot: verifies + decrypts page cleanly.
+      const updatedReply = await anonymousDwn.readPublishedPublicAudienceRoot(aliceDid.uri, {
+        moduleDefinition : moduleDef,
+        recordId         : setup.publishedPageWrite.recordId,
+      });
+      expect(updatedReply.status.code).toBe(200);
+      expect(updatedReply.context!.keyId).toBe(setup.publishedPageWrite.encryption!.publicAudience!.keyId);
+      expect(updatedReply.context!.allowedMemberPaths).toEqual(['notebook/page/delta', 'notebook/page/attachment']);
+      expect(updatedReply.initialWrite?.recordId).toBe(setup.initialPageWrite.recordId);
+      const pagePlain = await DataStream.toBytes(await Records.decryptPublic(updatedReply.recordsWrite!, updatedReply.data!));
+      expect(JSON.parse(textDecoder.decode(pagePlain))).toEqual({ title: 'Page A' });
+
+      // Prove single-pass client verification: RecordsWrite.parse runs ONCE per message (2 for updated root, 1 for initial root).
+      const updatedReadMsg = await RecordsRead.create({ filter: { recordId: setup.publishedPageWrite.recordId } });
+      const parseSpy = sinon.spy(RecordsWrite, 'parse');
+      try {
+        const directUpdated = await verifyPublishedPublicAudienceRootReadReply({
+          didResolver      : harness.agent.did,
+          message          : updatedReadMsg.message,
+          moduleDefinition : moduleDef,
+          reply            : {
+            entry: {
+              data         : DataStream.fromBytes(new Uint8Array(0)),
+              initialWrite : setup.initialPageWrite,
+              recordsWrite : setup.publishedPageWrite,
+            },
+            status: { code: 200, detail: 'OK' },
+          },
+          targetDid: aliceDid.uri,
+        });
+        expect(directUpdated!.rootRecordId).toBe(setup.publishedPageWrite.recordId);
+        expect(parseSpy.callCount).toBe(2);
+      } finally {
+        parseSpy.restore();
+      }
+
+      // 2. Initial published root: RecordsWrite.parse runs ONLY ONCE on client verification.
+      const initPublished = await writeRecord({
+        data       : textEncoder.encode(JSON.stringify({ title: 'Initial Single Pass' })),
+        dataFormat : 'application/json',
+        module     : moduleDef.module,
+        modulePath : 'standalonePage',
+        published  : true,
+        schema     : moduleDef.types.standalonePage.schema,
+      });
+      const initReply = await anonymousDwn.readPublishedPublicAudienceRoot(aliceDid.uri, {
+        moduleDefinition : moduleDef,
+        recordId         : initPublished.recordId,
+      });
+      expect(initReply.status.code).toBe(200);
+      expect(initReply.initialWrite).toBeUndefined();
+      expect(initReply.context!.rootRecordId).toBe(initPublished.recordId);
+      await initReply.data!.cancel();
+
+      const initReadMsg = await RecordsRead.create({ filter: { recordId: initPublished.recordId } });
+      const initParseSpy = sinon.spy(RecordsWrite, 'parse');
+      try {
+        const directInit = await verifyPublishedPublicAudienceRootReadReply({
+          didResolver      : harness.agent.did,
+          message          : initReadMsg.message,
+          moduleDefinition : moduleDef,
+          reply            : {
+            entry: {
+              data         : DataStream.fromBytes(new Uint8Array(0)),
+              recordsWrite : initPublished,
+            },
+            status: { code: 200, detail: 'OK' },
+          },
+          targetDid: aliceDid.uri,
+        });
+        expect(directInit!.rootRecordId).toBe(initPublished.recordId);
+        expect(initParseSpy.callCount).toBe(1);
+      } finally {
+        initParseSpy.restore();
+      }
+
+      // 3. Non-200 status (401 private / 404 missing) returns { status } without throwing.
+      const privateReply = await anonymousDwn.readPublishedPublicAudienceRoot(aliceDid.uri, {
+        moduleDefinition : moduleDef,
+        recordId         : setup.notebookWrite.recordId,
+      });
+      expect(privateReply.status.code).toBe(401);
+      expect(privateReply.context).toBeUndefined();
+
+      const missingReply = await anonymousDwn.readPublishedPublicAudienceRoot(aliceDid.uri, {
+        moduleDefinition : moduleDef,
+        recordId         : 'non-existent-record-id',
+      });
+      expect(missingReply.status.code).toBe(404);
+      expect(missingReply.context).toBeUndefined();
+
+      // 4. Published record whose module ruleSet lacks $publicAudience cancels entry.data and rejects.
+      const withoutPublicAudienceDef: ModuleDefinition = {
+        ...moduleDef,
+        structure: {
+          ...moduleDef.structure,
+          standalonePage: {
+            $publishable    : true,
+            standaloneBlock : { $immutable: true },
+          },
+        },
+      };
+      await expect(anonymousDwn.readPublishedPublicAudienceRoot(aliceDid.uri, {
+        moduleDefinition : withoutPublicAudienceDef,
+        recordId         : initPublished.recordId,
+      })).rejects.toThrow('does not declare $publishable and $publicAudience');
+
+      // Direct verification helper test confirming entry.data stream is cancelled on both non-$publicAudience and forged unpublished 200 replies.
+      let nonPublicAudienceCancelled = false;
+      await expect(verifyPublishedPublicAudienceRootReadReply({
+        didResolver      : harness.agent.did,
+        message          : initReadMsg.message,
+        moduleDefinition : withoutPublicAudienceDef,
+        reply            : {
+          entry: {
+            data         : new ReadableStream({ cancel(): void { nonPublicAudienceCancelled = true; } }),
+            recordsWrite : initPublished,
+          },
+          status: { code: 200, detail: 'OK' },
+        },
+        targetDid: aliceDid.uri,
+      })).rejects.toThrow('does not declare $publishable and $publicAudience');
+      expect(nonPublicAudienceCancelled).toBe(true);
+
+      let forgedUnpublishedCancelled = false;
+      const notebookReadMsg = await RecordsRead.create({ filter: { recordId: setup.notebookWrite.recordId } });
+      await expect(verifyPublishedPublicAudienceRootReadReply({
+        didResolver      : harness.agent.did,
+        message          : notebookReadMsg.message,
+        moduleDefinition : moduleDef,
+        reply            : {
+          entry: {
+            data         : new ReadableStream({ cancel(): void { forgedUnpublishedCancelled = true; } }),
+            recordsWrite : setup.notebookWrite,
+          },
+          status: { code: 200, detail: 'OK' },
+        },
+        targetDid: aliceDid.uri,
+      })).rejects.toThrow('without a valid disclosedAudienceKey');
+      expect(forgedUnpublishedCancelled).toBe(true);
     });
   });
 });
