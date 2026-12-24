@@ -205,8 +205,8 @@ export class PublicAudienceView<ChildName extends string = string> {
         query                 : (queryOptions): Promise<ReaderRecordsQueryResponse> => this.query(childName, queryOptions),
         refreshPage           : (): Promise<ReadOnlyRecord> => this.refreshPage(),
         registerHandle        : (handle): void => { this._subscriptions.add(handle); },
-        subscribeRaw          : (rawHandler, rawOptions): Promise<PublicAudienceSubscribeResponse> =>
-          this.subscribeRaw(childName, rawHandler, rawOptions),
+        subscribeRaw          : (rawHandler, rawOptions, onResubscribe): Promise<PublicAudienceSubscribeResponse> =>
+          this.subscribeRaw(childName, rawHandler, rawOptions, onResubscribe),
         unregisterHandle: (handle): void => { this._subscriptions.delete(handle); },
       }, options, handler);
     }
@@ -217,6 +217,7 @@ export class PublicAudienceView<ChildName extends string = string> {
     childName: ChildName,
     handler: PublicAudienceSubscriptionHandler,
     options?: PublicAudienceSubscribeOptions,
+    onResubscribe?: (cursor: ProgressToken | undefined) => void,
   ): Promise<PublicAudienceSubscribeResponse> {
     const { ctx, filter, modulePath } = this.buildScopedFilter(childName, options?.filter);
     let handle: PublicAudienceSubscription | undefined;
@@ -244,6 +245,7 @@ export class PublicAudienceView<ChildName extends string = string> {
         }
         throw error;
       }
+      onResubscribe?.(cursor);
       return (await RecordsSubscribe.create({
         cursor,
         ...(cursor === undefined ? { dateSort: options?.dateSort, pagination: options?.pagination } : {}),

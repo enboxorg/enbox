@@ -1157,17 +1157,17 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
     await expect(view7.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
     await initSub.close();
 
-    // { initial: true } on 404 or non-200 opening reply rejects cleanly, and non-gap live error stops without retry.
+    // { initial: true } on 500 keeps view open; 404 on initial open or pagination drain closes view & zeroes keys;
+    // non-gap live error stops without retry.
     (fakeAnon.recordsRead as sinon.SinonStub).resolves({
       entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: page1! },
       status : { code: 200, detail: 'OK' },
     });
     const view8 = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
-    (fakeAnon.recordsSubscribe as sinon.SinonStub).resolves({ status: { code: 404, detail: 'Not Found' } });
-    await expect(view8.subscribe('delta', { initial: true }, (): void => {})).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
     (fakeAnon.recordsSubscribe as sinon.SinonStub).resolves({ status: { code: 500, detail: 'Server Error' } });
     await expect(view8.subscribe('delta', { initial: true }, (): void => {})).rejects.toThrow('subscribe failed (500');
 
+    // View remains open after 500; non-gap live error stops sub without retry.
     let view8Handler!: (m: DwnSubscriptionMessage) => Promise<void>;
     const view8Close = sinon.stub().resolves();
     (fakeAnon.recordsSubscribe as sinon.SinonStub).callsFake(async (_t, _p, h): Promise<RecordsSubscribeReply> => {
@@ -1195,6 +1195,31 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
         error : { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed },
       });
     });
+    await expect(view8.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+
+    // 404 on initial open closes the view itself (not just the subscription).
+    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
+      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: page1! },
+      status : { code: 200, detail: 'OK' },
+    });
+    const view8c = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
+    (fakeAnon.recordsSubscribe as sinon.SinonStub).resolves({ status: { code: 404, detail: 'Not Found' } });
+    await expect(view8c.subscribe('delta', { initial: true }, (): void => {})).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+    await expect(view8c.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+
+    // 404 during initial pagination drain closes the view and the opened subscription.
+    const view8d = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
+    const view8dClose = sinon.stub().resolves();
+    (fakeAnon.recordsSubscribe as sinon.SinonStub).resolves({
+      cursor       : { messageCid: 'c8d', value: 'v8d' },
+      entries      : [delta1!],
+      status       : { code: 200, detail: 'OK' },
+      subscription : { close: view8dClose, id: 'init-sub-8d' },
+    });
+    (fakeAnon.recordsQuery as sinon.SinonStub).resolves({ status: { code: 404, detail: 'Not Found' } });
+    await expect(view8d.subscribe('delta', { initial: true }, (): void => {})).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+    expect(view8dClose.calledOnce).toBe(true);
+    await expect(view8d.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
 
     // Pre-cursor reconnect re-drain failing with 500 surfaces SubscriptionRecoveryFailed without closing the view;
     // failing with 404 closes the view with RecordsSubscribeDeliveryAuthorizationFailed.
@@ -1262,6 +1287,75 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       expect(error).toBeInstanceOf(PublicAudienceAccessLostError);
       expect((error as PublicAudienceAccessLostError).code).toBe(DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed);
     }
-    await expect(view8.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+    // Pre-cursor reconnect race: live cursor write arriving before or on the same tick as 'reconnected'
+    // after resubscribeFactory(undefined) must still run drainQueryPages and recover missed outage writes!
+    (fakeAnon.recordsRead as sinon.SinonStub).resolves({
+      entry  : { data: DataStream.fromBytes(new Uint8Array(0)), recordsWrite: page1! },
+      status : { code: 200, detail: 'OK' },
+    });
+    const view11 = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
+    let view11Handler!: (m: DwnSubscriptionMessage) => Promise<void>;
+    let view11Factory!: (cursor?: ProgressToken) => Promise<any>;
+    (fakeAnon.recordsSubscribe as sinon.SinonStub).callsFake(async (_t, params, h): Promise<RecordsSubscribeReply> => {
+      view11Handler = h;
+      view11Factory = params.resubscribeFactory;
+      return {
+        entries      : [delta1!],
+        status       : { code: 200, detail: 'OK' },
+        subscription : { close: sinon.stub().resolves(), id: 'init-sub-11' },
+      };
+    });
+    (fakeAnon.recordsQuery as sinon.SinonStub).resolves({
+      entries : [delta1!, delta2!, delta3!],
+      status  : { code: 200, detail: 'OK' },
+    });
+    const view11Events: PublicAudienceSubscriptionEvent[] = [];
+    await view11.subscribe('delta', { initial: true }, (e): void => { view11Events.push(e); });
+    // Case A: pre-cursor resubscribeFactory(undefined), then live write delta3 beats 'reconnected' on the new socket!
+    await view11Factory(undefined);
+    const queryBeforeRace = (fakeAnon.recordsQuery as sinon.SinonStub).callCount;
+    const pWriteFirst = view11Handler({ cursor: makeCursor('20'), event: { message: delta3! }, type: 'event' });
+    const pReconnAfter = view11Handler({ type: 'reconnected' });
+    await Promise.all([pWriteFirst, pReconnAfter]);
+    expect((fakeAnon.recordsQuery as sinon.SinonStub).callCount).toBe(queryBeforeRace + 1);
+    const view11WriteIds = view11Events
+      .filter((e): boolean => e.type === 'write')
+      .map((e): string => (e as { record: { id: string } }).record.id);
+    expect(view11WriteIds).toEqual([delta1!.recordId, delta3!.recordId, delta2!.recordId]);
+    expect(view11Events.at(-1)?.type).toBe('reconnected');
+
+    // Case B: pre-cursor resubscribeFactory(undefined), then 'reconnected' and live write are enqueued synchronously back-to-back!
+    const view12 = await PublicAudienceView.open(fakeAnon, { from: aliceDid.uri, module: NotebookModule, recordId: page1!.recordId });
+    let view12Handler!: (m: DwnSubscriptionMessage) => Promise<void>;
+    let view12Factory!: (cursor?: ProgressToken) => Promise<any>;
+    (fakeAnon.recordsSubscribe as sinon.SinonStub).callsFake(async (_t, params, h): Promise<RecordsSubscribeReply> => {
+      view12Handler = h;
+      view12Factory = params.resubscribeFactory;
+      return {
+        entries      : [delta1!],
+        status       : { code: 200, detail: 'OK' },
+        subscription : { close: sinon.stub().resolves(), id: 'init-sub-12' },
+      };
+    });
+    const view12Events: PublicAudienceSubscriptionEvent[] = [];
+    await view12.subscribe('delta', { initial: true }, (e): void => { view12Events.push(e); });
+    await view12Factory(undefined);
+    const queryBeforeSyncRace = (fakeAnon.recordsQuery as sinon.SinonStub).callCount;
+    const pReconnFirst = view12Handler({ type: 'reconnected' });
+    const pWriteSync = view12Handler({ cursor: makeCursor('21'), event: { message: delta3! }, type: 'event' });
+    await Promise.all([pReconnFirst, pWriteSync]);
+    expect((fakeAnon.recordsQuery as sinon.SinonStub).callCount).toBe(queryBeforeSyncRace + 1);
+    const view12WriteIds = view12Events
+      .filter((e): boolean => e.type === 'write')
+      .map((e): string => (e as { record: { id: string } }).record.id);
+    expect(view12WriteIds).toEqual([delta1!.recordId, delta2!.recordId, delta3!.recordId]);
+
+    // Subsequent cursor-present reconnect (resubscribeFactory(cursor)) skips redundant query!
+    await view12Factory(makeCursor('21'));
+    const queryBeforeCursorReconn = (fakeAnon.recordsQuery as sinon.SinonStub).callCount;
+    await view12Handler({ type: 'reconnected' });
+    expect((fakeAnon.recordsQuery as sinon.SinonStub).callCount).toBe(queryBeforeCursorReconn);
+    await view11.close();
+    await view12.close();
   });
 });

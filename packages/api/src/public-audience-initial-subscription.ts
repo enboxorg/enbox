@@ -1,4 +1,5 @@
 import type { DwnPaginationCursor } from '@enbox/agent';
+import type { ProgressToken } from '@enbox/dwn-sdk-js';
 import type { ReaderRecordsQueryResponse } from './dwn-reader-api.js';
 import type { ReadOnlyRecord } from './read-only-record.js';
 import type {
@@ -23,6 +24,7 @@ type InitialSubscriptionDeps = {
   subscribeRaw: (
     handler: PublicAudienceSubscriptionHandler,
     options: PublicAudienceSubscribeOptions,
+    onResubscribe: (cursor: ProgressToken | undefined) => void,
   ) => Promise<PublicAudienceSubscribeResponse>;
   unregisterHandle: (handle: PublicAudienceSubscription) => void;
 };
@@ -61,6 +63,7 @@ export class PublicAudienceInitialSubscription {
   private _closed = false;
   private _accessLostForwarded = false;
   private _hasProgressToken = false;
+  private _lastResubscribeHadCursor?: boolean;
   private _hydrating = false;
   private _buffered: PublicAudienceSubscriptionEvent[] = [];
   private _hydratingError?: ErrorEvent;
@@ -107,7 +110,11 @@ export class PublicAudienceInitialSubscription {
     try {
       await this.openAndHydrateGeneration();
     } catch (error) {
-      await this.close();
+      if ((error as { code?: string })?.code === DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed) {
+        await this._deps.closeView();
+      } else {
+        await this.close();
+      }
       throw error;
     }
   }
@@ -115,6 +122,7 @@ export class PublicAudienceInitialSubscription {
   private async openAndHydrateGeneration(): Promise<void> {
     const gen = ++this._generation;
     this._hasProgressToken = false;
+    this._lastResubscribeHadCursor = undefined;
     this._hydrating = true;
     this._buffered = [];
     this._hydratingError = undefined;
@@ -122,6 +130,11 @@ export class PublicAudienceInitialSubscription {
     const reply = await this._deps.subscribeRaw(
       (event): Promise<void> | void => this.onRawEvent(gen, event),
       this._queryOptions,
+      (cursor): void => {
+        if (gen === this._generation) {
+          this._lastResubscribeHadCursor = cursor !== undefined;
+        }
+      },
     );
 
     if (this._closed || this._deps.isViewClosed() || gen !== this._generation) {
@@ -171,10 +184,6 @@ export class PublicAudienceInitialSubscription {
       return;
     }
 
-    if (carriesProgressToken(event)) {
-      this._hasProgressToken = true;
-    }
-
     if (this._hydrating) {
       if (event.type === 'error') {
         this._hydratingError ??= event;
@@ -214,6 +223,15 @@ export class PublicAudienceInitialSubscription {
       return;
     }
 
+    if (event.type === 'reconnected') {
+      await this.handleReconnected(gen);
+      return;
+    }
+
+    if (carriesProgressToken(event)) {
+      this._hasProgressToken = true;
+    }
+
     if (event.type === 'write') {
       await this.deliverWrite(event);
       return;
@@ -222,11 +240,6 @@ export class PublicAudienceInitialSubscription {
     if (event.type === 'delete') {
       this._seenWrites.delete(event.recordId);
       await this._handler(event);
-      return;
-    }
-
-    if (event.type === 'reconnected') {
-      await this.handleReconnected(gen);
       return;
     }
 
@@ -239,7 +252,9 @@ export class PublicAudienceInitialSubscription {
   }
 
   private async handleReconnected(gen: number): Promise<void> {
-    if (!this._hasProgressToken) {
+    const hadCursor = this._lastResubscribeHadCursor ?? this._hasProgressToken;
+    this._lastResubscribeHadCursor = undefined;
+    if (!hadCursor) {
       try {
         await this.drainQueryPages(undefined, gen);
       } catch (error) {
