@@ -1217,6 +1217,64 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
         .toEqual([delta1.recordId, delta3.recordId, delta2.recordId]);
       expect(raceEvents.at(-1)?.type).toBe('reconnected');
       await viewRace.close();
+
+      // 4. Non-deadlocking in-queue withdrawal (410 gap + 404, pre-cursor reconnect + 404) & raw reconnect 404 single error.
+      const viewGap404 = await openStubView();
+      const subGap404 = stubSubscribe();
+      const gap404Events: PublicAudienceSubscriptionEvent[] = [];
+      await viewGap404.subscribe('delta', { initial: true }, (e): void => { gap404Events.push(e); });
+      readRootStub.resolves({ status: { code: 404, detail: 'Not Found' } });
+      await subGap404.getHandler()({
+        cursor : makeCursor('40'),
+        error  : { code: 'SubscriptionRecoveryFailed', detail: '410 Progress token gap' },
+        type   : 'error',
+      });
+      expect(gap404Events).toEqual([
+        expect.objectContaining({ type: 'error', error: expect.objectContaining({ code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed }) }),
+      ]);
+      await expect(viewGap404.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+
+      const viewReconn404 = await openStubView();
+      const subReconn404 = stubSubscribe();
+      const reconn404Events: PublicAudienceSubscriptionEvent[] = [];
+      await viewReconn404.subscribe('delta', { initial: true }, (e): void => { reconn404Events.push(e); });
+      queryStub.resolves({ status: { code: 404, detail: 'Not Found' } });
+      await subReconn404.getHandler()({ type: 'reconnected' });
+      expect(reconn404Events).toEqual([
+        expect.objectContaining({ type: 'error', error: expect.objectContaining({ code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed }) }),
+      ]);
+      await expect(viewReconn404.query('delta')).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+
+      const viewRaw404 = await openStubView();
+      const subRaw404 = stubSubscribe();
+      const raw404Events: PublicAudienceSubscriptionEvent[] = [];
+      await viewRaw404.subscribe('delta', (e): void => { raw404Events.push(e); });
+      readRootStub.resolves({ status: { code: 404, detail: 'Not Found' } });
+      await expect(subRaw404.getBeforeResubscribe()(makeCursor('41'))).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+      await subRaw404.getHandler()({
+        cursor : makeCursor('41'),
+        error  : { code: 'SubscriptionRecoveryFailed', detail: 'subscription could not be re-established: 404' },
+        type   : 'error',
+      });
+      expect(raw404Events).toHaveLength(1);
+      expect(raw404Events[0]).toMatchObject({ type: 'error', error: { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed } });
+
+      // Consumer calling view.refreshPage() -> 404 from inside a live callback does not deadlock or double-emit.
+      const viewCbRefresh404 = await openStubView();
+      const subCbRefresh404 = stubSubscribe();
+      const cbEvents: PublicAudienceSubscriptionEvent[] = [];
+      await viewCbRefresh404.subscribe('delta', { initial: true }, async (e): Promise<void> => {
+        cbEvents.push(e);
+        if (e.type === 'write') {
+          readRootStub.resolves({ status: { code: 404, detail: 'Not Found' } });
+          await expect(viewCbRefresh404.refreshPage()).rejects.toBeInstanceOf(PublicAudienceAccessLostError);
+        }
+      });
+      await subCbRefresh404.getHandler()({ cursor: makeCursor('42'), event: { message: delta2 }, type: 'event' });
+      await pollUntil(() => {
+        expect(cbEvents).toHaveLength(2);
+        expect(cbEvents[1]).toMatchObject({ type: 'error', error: { code: DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed } });
+      });
     });
   });
 });

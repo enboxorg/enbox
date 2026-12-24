@@ -26,6 +26,7 @@ export type InitialSubscriptionHost<ChildName extends string> = {
   childName: ChildName;
   closeWithAccessLost: (detail: string, cursor?: ProgressToken) => Promise<void>;
   isClosed: () => boolean;
+  reverifyPage: () => Promise<void>;
   subscribeRaw: (
     handler: PublicAudienceSubscriptionHandler,
     options: PublicAudienceSubscribeOptions,
@@ -76,6 +77,7 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
   private _untrack?: () => void;
   private _activeSub?: PublicAudienceSubscription;
   private _generation = 0;
+  private _inQueue = 0;
   private _closed = false;
   private _accessLostForwarded = false;
   private _lastResubscribeHadCursor?: boolean;
@@ -227,8 +229,10 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
       return;
     }
     this._accessLostForwarded = true;
-    return this.close().then((): Promise<void> =>
-      this.enqueue((): Promise<void> => this.notifyErrorSafely(errorEvent)));
+    return this.close().then((): Promise<void> | void => {
+      const delivery = this.enqueue((): Promise<void> => this.notifyErrorSafely(errorEvent));
+      return this._inQueue > 0 ? undefined : delivery;
+    });
   }
 
   private onRawEvent(gen: number, event: PublicAudienceSubscriptionEvent): Promise<void> | void {
@@ -262,7 +266,14 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
   }
 
   private enqueue(task: () => Promise<void>): Promise<void> {
-    const run = this._queue.then(task);
+    const run = this._queue.then(async (): Promise<void> => {
+      this._inQueue += 1;
+      try {
+        await task();
+      } finally {
+        this._inQueue -= 1;
+      }
+    });
     this._queue = run.catch((): void => {});
     return run;
   }
@@ -337,7 +348,7 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
     this._activeSub = undefined;
     await oldSub?.close().catch((): void => {});
     try {
-      await this._host.view.refreshPage();
+      await this._host.reverifyPage();
       if (this._closed || gen !== this._generation) {
         return;
       }
@@ -361,16 +372,14 @@ export class PublicAudienceInitialSubscription<ChildName extends string = string
       if (this._accessLostForwarded) {
         return;
       }
+      this._accessLostForwarded = true;
+      await this.close();
       await this._host.closeWithAccessLost(detail, cursor);
-      if (!this._accessLostForwarded) {
-        this._accessLostForwarded = true;
-        await this.close();
-        await this.notifyErrorSafely({
-          type  : 'error',
-          ...(cursor === undefined ? {} : { cursor }),
-          error : { code, detail },
-        });
-      }
+      await this.notifyErrorSafely({
+        type  : 'error',
+        ...(cursor === undefined ? {} : { cursor }),
+        error : { code, detail },
+      });
       return;
     }
     if (this._closed) {

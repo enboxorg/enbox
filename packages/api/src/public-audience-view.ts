@@ -209,6 +209,7 @@ export class PublicAudienceView<ChildName extends string = string> {
         childName,
         closeWithAccessLost : (detail, cursor): Promise<void> => this.closeWithAccessLost(detail, cursor),
         isClosed            : (): boolean => this.isClosed,
+        reverifyPage        : (): Promise<void> => this.reverifyPublishedPage(),
         subscribeRaw        : (rawHandler, rawOptions, onResubscribe): Promise<PublicAudienceSubscribeResponse> =>
           this.subscribeRaw(childName, rawHandler, rawOptions, onResubscribe),
         track: (handle): (() => void) => {
@@ -291,6 +292,9 @@ export class PublicAudienceView<ChildName extends string = string> {
     if (message.error.code === DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed) {
       await this.closeWithAccessLost(message.error.detail, message.cursor);
       await notifyRawAccessLost?.(message.error.detail, message.cursor);
+      return;
+    }
+    if (this.isClosed) {
       return;
     }
     if (message.error.code === 'PublicAudienceVerificationFailed' || message.error.code === 'SubscriptionRecoveryFailed') {
