@@ -41,6 +41,7 @@ export class RecordsQuery extends AbstractMessage<RecordsQueryMessage> {
   public static async parse(message: RecordsQueryMessage): Promise<RecordsQuery> {
     if (message.descriptor.publicAudience === true) {
       validatePublicAudienceRequest(message);
+      return new RecordsQuery(message);
     }
 
     Records.validatePublishedSort(

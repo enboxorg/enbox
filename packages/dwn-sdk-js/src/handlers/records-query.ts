@@ -1,6 +1,7 @@
+import type { PaginationCursor } from '../types/query-types.js';
 import type { RecordsCollectionVisibility } from './records-collection.js';
 import type { HandlerDependencies, MethodHandler } from '../types/method-handler.js';
-import type { RecordsQueryMessage, RecordsQueryReply } from '../types/records-types.js';
+import type { RecordsQueryMessage, RecordsQueryReply, RecordsQueryReplyEntry } from '../types/records-types.js';
 
 import { attachInitialWrites } from '../utils/initial-write-attachment.js';
 import { messageReplyFromError } from '../core/message-reply.js';
@@ -24,13 +25,9 @@ export class RecordsQueryHandler implements MethodHandler {
     }
 
     if (message.descriptor.publicAudience === true) {
-      return withPublicAudienceScope(tenant, recordsQuery.message, this.deps.validationStateReader, async (scope): Promise<RecordsQueryReply> => {
-        const result = await queryPublicAudienceRecordsPage(tenant, recordsQuery, scope, this.deps);
-        const entries = await attachInitialWrites({
-          messageStore: this.deps.messageStore, tenant, recordsWrites: result.messages, operationName: 'RecordsQuery',
-        });
-        return { status: { code: 200, detail: 'OK' }, entries, cursor: result.cursor };
-      });
+      return withPublicAudienceScope(tenant, recordsQuery.message, this.deps.validationStateReader, async (scope): Promise<RecordsQueryReply> =>
+        this.buildQueryReply(tenant, await queryPublicAudienceRecordsPage(tenant, recordsQuery, scope, this.deps)),
+      );
     }
 
     let visibility: RecordsCollectionVisibility;
@@ -47,6 +44,13 @@ export class RecordsQueryHandler implements MethodHandler {
       visibility,
     });
 
+    return this.buildQueryReply(tenant, result);
+  }
+
+  private async buildQueryReply(
+    tenant: string,
+    result: { messages: RecordsQueryReplyEntry[]; cursor?: PaginationCursor },
+  ): Promise<RecordsQueryReply> {
     // Attach the retained initial write to every entry that is not itself an initial write.
     const entries = await attachInitialWrites({
       messageStore  : this.deps.messageStore,

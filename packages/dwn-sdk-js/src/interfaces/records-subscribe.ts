@@ -48,6 +48,7 @@ export class RecordsSubscribe extends AbstractMessage<RecordsSubscribeMessage> {
   public static async parse(message: RecordsSubscribeMessage): Promise<RecordsSubscribe> {
     if (message.descriptor.publicAudience === true) {
       validatePublicAudienceRequest(message);
+      return new RecordsSubscribe(message);
     }
 
     Records.validatePublishedSort(

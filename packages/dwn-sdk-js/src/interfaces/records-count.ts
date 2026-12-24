@@ -38,6 +38,7 @@ export class RecordsCount extends AbstractMessage<RecordsCountMessage> {
   public static async parse(message: RecordsCountMessage): Promise<RecordsCount> {
     if (message.descriptor.publicAudience === true) {
       validatePublicAudienceRequest(message);
+      return new RecordsCount(message);
     }
 
     let signaturePayload;

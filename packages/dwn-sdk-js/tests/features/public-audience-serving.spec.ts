@@ -9,7 +9,6 @@ import type {
   ResumableTaskStore,
 } from '../../src/index.js';
 import type { EventLog, EventSubscription, SubscriptionEvent, SubscriptionMessage } from '../../src/types/subscriptions.js';
-import type { PublicAudienceMemberWriteFixture, PublicAudienceRootWriteFixture } from '../utils/public-audience-test-helpers.js';
 
 import sinon from 'sinon';
 
@@ -41,7 +40,7 @@ import {
   buildPublicAudienceMemberWrite,
   buildPublicAudienceRootWrite,
   buildPublishRootUpdate,
-  buildWithdrawRootUpdate,
+  createPublicAudienceDwnHelpers,
   NOTESD_PUBLIC_AUDIENCE_MODULE_URI,
   setupNotesdPublicAudienceNotebook,
 } from '../utils/public-audience-test-helpers.js';
@@ -59,6 +58,10 @@ export function testPublicAudienceServing(): void {
     let eventLog: EventLog;
     let dwn: Dwn;
     let recorder: RecordingValidationStateReader;
+    let admitPage: ReturnType<typeof createPublicAudienceDwnHelpers>['admitPage'];
+    let admitMember: ReturnType<typeof createPublicAudienceDwnHelpers>['admitMember'];
+    let publishPage: ReturnType<typeof createPublicAudienceDwnHelpers>['publishPage'];
+    let withdrawPage: ReturnType<typeof createPublicAudienceDwnHelpers>['withdrawPage'];
 
     beforeAll(async () => {
       didResolver = new UniversalResolver({ didResolvers: [DidKey] });
@@ -74,6 +77,7 @@ export function testPublicAudienceServing(): void {
           return recorder;
         },
       });
+      ({ admitMember, admitPage, publishPage, withdrawPage } = createPublicAudienceDwnHelpers(dwn));
     });
 
     beforeEach(async () => {
@@ -87,36 +91,6 @@ export function testPublicAudienceServing(): void {
       sinon.restore();
       await dwn.close();
     });
-
-    async function admitPage(
-      tenant: Persona,
-      options: Parameters<typeof buildPublicAudienceRootWrite>[0],
-    ): Promise<PublicAudienceRootWriteFixture> {
-      const fix = await buildPublicAudienceRootWrite(options);
-      expect((await dwn.processMessage(tenant.did, fix.message, { dataStream: fix.dataStream })).status.code).toBe(202);
-      return fix;
-    }
-
-    async function admitMember(
-      tenant: Persona,
-      options: Parameters<typeof buildPublicAudienceMemberWrite>[0],
-    ): Promise<PublicAudienceMemberWriteFixture> {
-      const fix = await buildPublicAudienceMemberWrite(options);
-      expect((await dwn.processMessage(tenant.did, fix.message, { dataStream: fix.dataStream })).status.code).toBe(202);
-      return fix;
-    }
-
-    async function publishPage(tenant: Persona, sourceMessage: RecordsWriteMessage): Promise<RecordsWriteMessage> {
-      const { recordsWrite } = await buildPublishRootUpdate({ sourceMessage, tenant });
-      expect((await dwn.processMessage(tenant.did, recordsWrite.message)).status.code).toBe(202);
-      return recordsWrite.message;
-    }
-
-    async function withdrawPage(tenant: Persona, sourceMessage: RecordsWriteMessage): Promise<RecordsWriteMessage> {
-      const recordsWrite = await buildWithdrawRootUpdate({ sourceMessage, tenant });
-      expect((await dwn.processMessage(tenant.did, recordsWrite.message)).status.code).toBe(202);
-      return recordsWrite.message;
-    }
 
     function stubSubscribe(hooks?: {
       beforeSubscribe?: () => Promise<void>;

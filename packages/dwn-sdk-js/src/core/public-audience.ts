@@ -1,6 +1,5 @@
 import type { Filter } from '../types/query-types.js';
 import type { GenericMessageReply } from '../types/message-types.js';
-import type { PublicAudienceKeyEncryption } from '../utils/encryption.js';
 import type { ValidationStateReader } from '../types/validation-state-reader.js';
 import type {
   RecordsCountMessage,
@@ -13,11 +12,12 @@ import type {
 
 import { DateSort } from '../types/records-types.js';
 import { DwnConstant } from './dwn-constant.js';
+import { Encryption } from '../utils/encryption.js';
 import { getPublicAudienceRootForChild } from '../utils/modules.js';
 import { Message } from './message.js';
 import { messageReplyFromError } from './message-reply.js';
-import { PUBLIC_AUDIENCE_DERIVATION_SCHEME } from '../utils/encryption.js';
 import { Records } from '../utils/records.js';
+import { Time } from '../utils/time.js';
 import { DwnError, DwnErrorCode } from './dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
 import { validateModuleUrlNormalized, validateSchemaUrlNormalized } from '../utils/url.js';
@@ -88,6 +88,7 @@ export function validatePublicAudienceRequest(message: PublicAudienceRequestMess
   if (filter.schema !== undefined) {
     validateSchemaUrlNormalized(filter.schema);
   }
+  Time.validateTimestamp(descriptor.messageTimestamp);
 }
 
 /** Resolves and authorizes the governing `$publicAudience` root page for an already-parsed request. */
@@ -188,11 +189,7 @@ export async function fetchEligiblePublicAudiencePage(
     return undefined;
   }
 
-  try {
-    if (Records.getDisclosedAudienceKeyBytes(latestState) === undefined) {
-      return undefined;
-    }
-  } catch {
+  if (!Records.hasDisclosedAudienceKey(latestState)) {
     return undefined;
   }
 
@@ -203,27 +200,17 @@ export async function fetchEligiblePublicAudiencePage(
 
 /** Verifies a child `RecordsWriteMessage` matches exact page scope and carries the single matching `publicAudience` wrap tuple. */
 export function matchesPublicAudienceMember(recordsWrite: RecordsWriteMessage, scope: PublicAudienceMemberScope): boolean {
-  if (
-    recordsWrite.descriptor.module !== scope.module ||
-    recordsWrite.descriptor.modulePath !== scope.memberPath ||
-    recordsWrite.descriptor.parentId !== scope.pageId ||
-    recordsWrite.contextId !== `${scope.pageContextId}/${recordsWrite.recordId}`
-  ) {
-    return false;
-  }
-
-  const entries = recordsWrite.encryption?.keyEncryption.filter(
-    (entry): entry is PublicAudienceKeyEncryption => entry.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME,
-  );
-  if (entries?.length !== 1) {
-    return false;
-  }
-
-  const [entry] = entries;
-  return entry.module === scope.module
-    && entry.rootPath === scope.rootPath
-    && entry.rootContextId === scope.pageContextId
-    && entry.keyId === scope.audienceKeyId;
+  return recordsWrite.descriptor.module === scope.module
+    && recordsWrite.descriptor.modulePath === scope.memberPath
+    && recordsWrite.descriptor.parentId === scope.pageId
+    && recordsWrite.contextId === `${scope.pageContextId}/${recordsWrite.recordId}`
+    && recordsWrite.encryption !== undefined
+    && Encryption.findSinglePublicAudienceWrap(recordsWrite.encryption.keyEncryption, {
+      keyId         : scope.audienceKeyId,
+      module        : scope.module,
+      rootContextId : scope.pageContextId,
+      rootPath      : scope.rootPath,
+    }) !== undefined;
 }
 
 /** Builds the exact store or event-log filter for listed direct children without injecting `published: true`. */
