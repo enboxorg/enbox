@@ -2,6 +2,7 @@ import type { KeyDecrypter } from '../../src/types/encryption-types.js';
 import type { PrivateKeyJwk } from '../../src/types/jose-types.js';
 import type { PublicKeyJwk } from '../../src/types/jose-types.js';
 import type { RecordsWriteMessage } from '../../src/types/records-types.js';
+import type { SealKeyWrap } from '../../src/utils/encryption.js';
 
 import { ArrayUtility } from '../../src/utils/array.js';
 import { Cid } from '../../src/utils/cid.js';
@@ -356,7 +357,7 @@ describe('Encryption', () => {
         encryptedKey       : Encoder.bytesToBase64Url(wrappedKey.encryptedKey),
         ephemeralPublicKey : wrappedKey.ephemeralPublicKey,
         keyId,
-      } as unknown as Parameters<typeof Encryption.unwrapSeal>[0]['seal'];
+      } as unknown as SealKeyWrap;
       await expect(Encryption.unwrapSeal({
         audienceKeyId       : keyId,
         contextId           : 'context',
@@ -365,11 +366,11 @@ describe('Encryption', () => {
         rolePath            : 'member',
         seal                : unsupportedSeal,
       })).rejects.toThrow(unsupportedMessage);
-      expect(() => Encryption.validateEncryptionProperty({
+      await expect(Encryption.validateEncryptionIntegrity({
         algorithm            : ContentEncryptionAlgorithm.A256CTR,
         initializationVector : Encoder.bytesToBase64Url(TestDataGenerator.randomBytes(16)),
         keyEncryption        : [unsupportedKeyEncryption],
-      })).toThrow(unsupportedMessage);
+      })).rejects.toThrow(unsupportedMessage);
     });
   });
 
@@ -481,7 +482,7 @@ describe('Encryption', () => {
       const audienceKeyId = await Encryption.getKeyId(audiencePublicKey);
       const audiencePrivateKeyBytes = await X25519.privateKeyToBytes({ privateKey: audiencePrivateKey });
 
-      const seal = await Encryption.wrapPublicAudienceSeal({
+      const seal = await Encryption.wrapSeal({
         privateKeyBytes : audiencePrivateKeyBytes,
         keyInput        : {
           algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
@@ -495,7 +496,7 @@ describe('Encryption', () => {
         },
       });
 
-      const unsealed = await Encryption.unwrapPublicAudienceSeal({
+      const unsealed = await Encryption.unwrapSeal({
         audienceKeyId,
         module              : 'https://example.com/notes',
         recipientPrivateKey : sealingPrivateKey,
@@ -506,16 +507,16 @@ describe('Encryption', () => {
       expect(ArrayUtility.byteArraysEqual(unsealed, audiencePrivateKeyBytes)).toBe(true);
 
       // Wrong module, rootPath, rootContextId, or audienceKeyId must fail unwrap.
-      await expect(Encryption.unwrapPublicAudienceSeal({
+      await expect(Encryption.unwrapSeal({
         audienceKeyId, module: 'https://example.com/other', recipientPrivateKey: sealingPrivateKey, rootContextId: 'nb/page1', rootPath: 'notebook/page', seal,
       })).rejects.toThrow();
-      await expect(Encryption.unwrapPublicAudienceSeal({
+      await expect(Encryption.unwrapSeal({
         audienceKeyId, module: 'https://example.com/notes', recipientPrivateKey: sealingPrivateKey, rootContextId: 'nb/page2', rootPath: 'notebook/page', seal,
       })).rejects.toThrow();
-      await expect(Encryption.unwrapPublicAudienceSeal({
+      await expect(Encryption.unwrapSeal({
         audienceKeyId, module: 'https://example.com/notes', recipientPrivateKey: sealingPrivateKey, rootContextId: 'nb/page1', rootPath: 'notebook/other', seal,
       })).rejects.toThrow();
-      await expect(Encryption.unwrapPublicAudienceSeal({
+      await expect(Encryption.unwrapSeal({
         audienceKeyId: sealingKeyId, module: 'https://example.com/notes', recipientPrivateKey: sealingPrivateKey, rootContextId: 'nb/page1', rootPath: 'notebook/page', seal,
       })).rejects.toThrow();
 
@@ -560,7 +561,7 @@ describe('Encryption', () => {
       const otherPrivBytes = await X25519.privateKeyToBytes({ privateKey: otherPriv });
       const lowOrderPub: PublicKeyJwk = { crv: 'X25519', kty: 'OKP', x: Encoder.bytesToBase64Url(new Uint8Array(32)) };
 
-      const seal = await Encryption.wrapPublicAudienceSeal({
+      const seal = await Encryption.wrapSeal({
         privateKeyBytes : audiencePrivBytes,
         keyInput        : {
           algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,

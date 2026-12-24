@@ -15,8 +15,8 @@ import {
   DwnInterfaceName,
   DwnMethodName,
   enforcedModuleDefinitionsEqual,
-  getPublicAudienceMembers,
   getPublicAudienceRootForChild,
+  getRuleSetAtPath,
   Message,
   Modules,
 } from '../../src/index.js';
@@ -1407,10 +1407,10 @@ describe('ModulesConfigure', () => {
           const def = createNotesdPublicAudienceDefinition();
           expect(() => ModulesConfigure.validateModuleDefinition(def, { requireKeyAgreement: false })).not.toThrow();
 
-          expect(getPublicAudienceMembers(def, 'notebook/page')).toEqual(['delta', 'attachment']);
-          expect(getPublicAudienceMembers(def, 'standaloneDoc')).toBeUndefined();
+          expect(getRuleSetAtPath('notebook/page', def.structure)?.$publicAudience).toEqual(['delta', 'attachment']);
+          expect(getRuleSetAtPath('standaloneDoc', def.structure)?.$publicAudience).toBeUndefined();
           expect(getPublicAudienceRootForChild(def, 'notebook/page/delta')?.rootPath).toBe('notebook/page');
-          expect(getPublicAudienceRootForChild(def, 'notebook/page/attachment')?.childName).toBe('attachment');
+          expect(getPublicAudienceRootForChild(def, 'notebook/page/attachment')?.rootPath).toBe('notebook/page');
           expect(getPublicAudienceRootForChild(def, 'notebook/page/privateNote')).toBeUndefined();
           expect(getPublicAudienceRootForChild(def, 'standaloneDoc')).toBeUndefined();
 

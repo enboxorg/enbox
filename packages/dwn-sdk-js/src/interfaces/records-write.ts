@@ -266,7 +266,7 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
     const { encodedData: _, initialWrite: __, ...messageToValidate } = message as RecordsWriteMessage & Record<string, unknown>;
     Message.validateJsonSchema(messageToValidate);
     if (message.encryption !== undefined) {
-      Encryption.validateEncryptionProperty(message.encryption);
+      await Encryption.validateEncryptionIntegrity(message.encryption);
     }
 
     // asynchronous checks that are required by the constructor to initialize members properly
@@ -683,9 +683,6 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
 
     await this.validateEncryptionCidIntegrity(signaturePayload);
     this.validateEncryptedPublicationIntegrity();
-    if (this.message.encryption !== undefined) {
-      await Encryption.validateEncryptionIntegrity(this.message.encryption);
-    }
 
     validateModuleUrlNormalized(this.message.descriptor.module);
     if (this.message.descriptor.schema !== undefined) {

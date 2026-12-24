@@ -16,6 +16,10 @@ import { Time } from '../../src/utils/time.js';
 import { X25519 } from '@enbox/crypto';
 
 import {
+  buildPublicAudienceRootWrite,
+  createNotesdPublicAudienceDefinition,
+} from '../utils/public-audience-test-helpers.js';
+import {
   ContentEncryptionAlgorithm,
   DwnInterfaceName,
   DwnMethodName,
@@ -24,9 +28,8 @@ import {
   KeyAgreementAlgorithm,
   KeyDerivationScheme,
   Message,
+  Modules,
   PermissionsModule,
-  PUBLIC_AUDIENCE_DERIVATION_SCHEME,
-  PUBLIC_AUDIENCE_SEAL_DERIVATION_SCHEME,
   ROLE_AUDIENCE_DERIVATION_SCHEME,
 } from '../../src/index.js';
 
@@ -782,121 +785,57 @@ describe('RecordsWrite', () => {
   describe('encrypted publication integrity & createFrom()', () => {
     it('should enforce atomic published <-> disclosedAudienceKey and strip disclosedAudienceKey on createFrom withdraw', async () => {
       const alice = await TestDataGenerator.generatePersona();
-      const sealingPriv = await X25519.generateKey();
-      const sealingPub = await X25519.getPublicKey({ key: sealingPriv }) as PublicKeyJwk;
-      const sealingKeyId = await Encryption.getKeyId(sealingPub);
-      const audiencePriv = await X25519.generateKey();
-      const audiencePub = await X25519.getPublicKey({ key: audiencePriv }) as PublicKeyJwk;
-      const audienceKeyId = await Encryption.getKeyId(audiencePub);
-      const audiencePrivBytes = await X25519.privateKeyToBytes({ privateKey: audiencePriv });
-      const disclosedAudienceKey = Encoder.bytesToBase64Url(audiencePrivBytes);
-
-      const data = TestDataGenerator.randomBytes(16);
-      const module = 'https://example.com/pub-integrity';
-      const modulePath = 'doc';
-      const timestamp = Time.getCurrentTimestamp();
-      const descriptor = await RecordsWrite.createDescriptor({
-        data, dataFormat: 'application/json', dateCreated: timestamp, messageTimestamp: timestamp, module, modulePath,
+      const definition = await Modules.deriveAndInjectPublicEncryptionKeys(
+        createNotesdPublicAudienceDefinition('https://example.com/pub-integrity'),
+        TestDataGenerator.createModulePathKeyDeriver(alice.keyId, alice.encryptionKeyPair.privateJwk),
+      );
+      const validPub = await buildPublicAudienceRootWrite({
+        author: alice, definition, modulePath: 'standaloneDoc', published: true,
       });
-      const recordId = await RecordsWrite.getEntryId(alice.did, descriptor);
-      const sealedPrivateKey = await Encryption.wrapPublicAudienceSeal({
-        privateKeyBytes : audiencePrivBytes,
-        keyInput        : {
-          algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
-          audienceKeyId,
-          derivationScheme : PUBLIC_AUDIENCE_SEAL_DERIVATION_SCHEME,
-          keyId            : sealingKeyId,
-          module,
-          publicKey        : sealingPub,
-          rootContextId    : recordId,
-          rootPath         : modulePath,
-        },
-      });
-      const publicAudience = { keyId: audienceKeyId, publicKeyJwk: audiencePub, sealedPrivateKey };
-      const baseEncryptionInput: EncryptionInput = {
-        initializationVector : TestDataGenerator.randomBytes(16),
-        key                  : TestDataGenerator.randomBytes(32),
-        keyEncryptionInputs  : [
-          {
-            algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
-            derivationScheme : KeyDerivationScheme.ModulePath,
-            keyId            : sealingKeyId,
-            publicKey        : sealingPub,
-          },
-          {
-            algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
-            derivationScheme : PUBLIC_AUDIENCE_DERIVATION_SCHEME,
-            keyId            : audienceKeyId,
-            module,
-            publicKey        : audiencePub,
-            rootContextId    : recordId,
-            rootPath         : modulePath,
-          },
-        ],
-        publicAudience,
-      };
+      await expect(RecordsWrite.parse(validPub.message)).resolves.toBeDefined();
 
       // Published encrypted write without disclosedAudienceKey fails parse().
-      const pubWithoutKey = await RecordsWrite.create({
-        data,
-        dataFormat       : 'application/json',
-        dateCreated      : timestamp,
-        encryptionInput  : baseEncryptionInput,
-        messageTimestamp : timestamp,
-        module,
-        modulePath,
-        published        : true,
-        recordId,
-        signer           : Jws.createSigner(alice),
+      const { disclosedAudienceKey: _disclosed, ...withoutDisclosed } = validPub.message.encryption!;
+      const pubWithoutKey = await RecordsWrite.createFrom({
+        encryption          : withoutDisclosed,
+        published           : true,
+        recordsWriteMessage : validPub.message,
+        signer              : Jws.createSigner(alice),
       });
       await expect(RecordsWrite.parse(pubWithoutKey.message))
         .rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyMissing);
 
       // Unpublished encrypted write with disclosedAudienceKey fails parse().
-      const unpubWithKey = await RecordsWrite.create({
-        data,
-        dataFormat       : 'application/json',
-        dateCreated      : timestamp,
-        encryptionInput  : { ...baseEncryptionInput, disclosedAudienceKey },
-        messageTimestamp : timestamp,
-        module,
-        modulePath,
-        recordId,
-        signer           : Jws.createSigner(alice),
+      const unpubWithKey = await RecordsWrite.createFrom({
+        encryption          : validPub.message.encryption,
+        published           : false,
+        recordsWriteMessage : validPub.message,
+        signer              : Jws.createSigner(alice),
       });
       await expect(RecordsWrite.parse(unpubWithKey.message))
         .rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyNotAllowed);
 
-      // Valid published write parses, createFrom(published: false) strips disclosedAudienceKey while keeping publicAudience.
-      const validPub = await RecordsWrite.create({
-        data,
-        dataFormat       : 'application/json',
-        dateCreated      : timestamp,
-        encryptionInput  : { ...baseEncryptionInput, disclosedAudienceKey },
-        messageTimestamp : timestamp,
-        module,
-        modulePath,
-        published        : true,
-        recordId,
-        signer           : Jws.createSigner(alice),
-      });
-      await expect(RecordsWrite.parse(validPub.message)).resolves.toBeDefined();
-
       // createFrom rejects passing both encryption and encryptionInput.
+      const dummyEncryptionInput: EncryptionInput = {
+        initializationVector : TestDataGenerator.randomBytes(16),
+        key                  : TestDataGenerator.randomBytes(32),
+        keyEncryptionInputs  : [],
+      };
       await expect(RecordsWrite.createFrom({
         encryption          : validPub.message.encryption,
-        encryptionInput     : baseEncryptionInput,
+        encryptionInput     : dummyEncryptionInput,
         recordsWriteMessage : validPub.message,
         signer              : Jws.createSigner(alice),
       })).rejects.toThrow(DwnErrorCode.RecordsWriteCreateEncryptionAndEncryptionInputMutuallyExclusive);
 
+      // createFrom(published: false) strips disclosedAudienceKey while keeping publicAudience.
       const withdrawn = await RecordsWrite.createFrom({
         published           : false,
         recordsWriteMessage : validPub.message,
         signer              : Jws.createSigner(alice),
       });
       expect(withdrawn.message.encryption?.disclosedAudienceKey).toBeUndefined();
-      expect(withdrawn.message.encryption?.publicAudience).toEqual(publicAudience);
+      expect(withdrawn.message.encryption?.publicAudience).toEqual(validPub.publicAudience);
       await expect(RecordsWrite.parse(withdrawn.message)).resolves.toBeDefined();
     });
   });

@@ -183,6 +183,20 @@ export async function verifyModulePathEncryptionIfNeeded(
   await verifyRoleAudienceEncryptionIfNeeded(tenant, inboundMessage, resolvedNode, validationStateReader);
 }
 
+function matchesSinglePublicAudienceWrap(
+  entries: readonly PublicAudienceKeyEncryption[],
+  expected: { keyId?: string; module: string; rootContextId: string | undefined; rootPath: string },
+): boolean {
+  if (entries.length !== 1 || expected.rootContextId === undefined || expected.rootContextId === '') {
+    return false;
+  }
+  const [entry] = entries;
+  return entry.module === expected.module &&
+    entry.rootPath === expected.rootPath &&
+    entry.rootContextId === expected.rootContextId &&
+    (expected.keyId === undefined || entry.keyId === expected.keyId);
+}
+
 /**
  * Config-owned `$publishable` / `$publicAudience` encryption invariants (zero store reads;
  * shared between live admission and `validateStoredInitialWrite`).
@@ -207,14 +221,12 @@ function verifyPublicAudienceEncryptionConfig(
         `publishable root '${modulePath}' requires encryption.publicAudience sealed to its $keyAgreement key.`
       );
     }
-    const selfWrap = publicAudienceEntries[0];
-    if (
-      publicAudienceEntries.length !== 1 ||
-      selfWrap.module !== module ||
-      selfWrap.rootPath !== modulePath ||
-      selfWrap.rootContextId !== inboundMessage.contextId ||
-      selfWrap.keyId !== bundle.keyId
-    ) {
+    if (!matchesSinglePublicAudienceWrap(publicAudienceEntries, {
+      keyId         : bundle.keyId,
+      module,
+      rootContextId : inboundMessage.contextId,
+      rootPath      : modulePath,
+    })) {
       throw new DwnError(
         DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceInvalid,
         `publishable root '${modulePath}' requires exactly one publicAudience self-wrap matching its publicAudience.keyId and root context.`
@@ -232,16 +244,11 @@ function verifyPublicAudienceEncryptionConfig(
 
   const audienceParent = getPublicAudienceRootForChild(moduleDefinition, modulePath);
   if (audienceParent !== undefined) {
-    const parentContextId = Records.getParentContextFromOfContextId(inboundMessage.contextId);
-    const memberWrap = publicAudienceEntries[0];
-    if (
-      publicAudienceEntries.length !== 1 ||
-      memberWrap.module !== module ||
-      memberWrap.rootPath !== audienceParent.rootPath ||
-      parentContextId === undefined ||
-      parentContextId === '' ||
-      memberWrap.rootContextId !== parentContextId
-    ) {
+    if (!matchesSinglePublicAudienceWrap(publicAudienceEntries, {
+      module,
+      rootContextId : Records.getParentContextFromOfContextId(inboundMessage.contextId),
+      rootPath      : audienceParent.rootPath,
+    })) {
       throw new DwnError(
         DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceInvalid,
         `publicAudience member '${modulePath}' requires exactly one publicAudience wrap matching its parent root.`

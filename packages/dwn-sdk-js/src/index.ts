@@ -75,12 +75,7 @@ export type {
   ModulePathKeyEncryption,
   ModulePathKeyEncryptionInput,
   PublicAudienceBundle,
-  PublicAudienceKeyEncryption,
   PublicAudienceKeyEncryptionInput,
-  PublicAudienceSealKeyWrap,
-  PublicAudienceSealKeyWrapInput,
-  PublicAudienceSealUnwrapInput,
-  PublicAudienceSealWrapInput,
   SealKeyWrap,
   SealKeyWrapInput,
   SealUnwrapInput,
@@ -120,7 +115,6 @@ export {
   Modules,
   authoredModuleDefinitionsEqual,
   enforcedModuleDefinitionsEqual,
-  getPublicAudienceMembers,
   getPublicAudienceRootForChild,
   getRecordsWriteRoleIdentity,
   getRoleAudienceContextId,
@@ -132,7 +126,7 @@ export {
   parseCrossModuleRef,
   walkModuleRuleSets,
 } from './utils/modules.js';
-export type { CrossModuleRef, PublicAudienceRootInfo, RoleRecordIdentity } from './utils/modules.js';
+export type { CrossModuleRef, RoleRecordIdentity } from './utils/modules.js';
 export { resolveModuleContextRoles, resolveModuleContextRoot, resolveModuleRoleScope } from './utils/module-role-scope.js';
 export type { ModuleContextRoot, ResolvedModuleRoleScope } from './utils/module-role-scope.js';
 export { lexicographicalCompare } from './utils/string.js';

@@ -647,7 +647,7 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     }
 
     for (const actionRule of ruleSet.$actions ?? []) {
-      if (actionRule.can.some((action): boolean => ModulesConfigure.publishableRootForbiddenWriteActions.has(action))) {
+      if (ModulesConfigure.hasForbiddenPublishableWriteAction(actionRule)) {
         throw new DwnError(
           DwnErrorCode.ModulesConfigureInvalidPublishable,
           `'$publishable: true' path '${modulePath}' cannot grant collaborator write actions in '$actions'; publishable roots are tenant-managed.`
@@ -658,6 +658,12 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     if (ruleSet.$publicAudience !== undefined) {
       ModulesConfigure.validatePublicAudienceMembers(input);
     }
+  }
+
+  private static hasForbiddenPublishableWriteAction(actionRule: ModuleActionRule): boolean {
+    return actionRule.can.some(
+      (action): boolean => ModulesConfigure.publishableRootForbiddenWriteActions.has(action)
+    );
   }
 
   private static validatePublicAudienceMembers(input: RuleSetValidationInput): void {
@@ -719,18 +725,9 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
         );
       }
 
-      if (childRuleSet.$publicAudience !== undefined) {
-        throw new DwnError(
-          DwnErrorCode.ModulesConfigureInvalidPublicAudience,
-          `'$publicAudience' member '${memberName}' at module path '${modulePath}' cannot declare nested '$publicAudience'.`
-        );
-      }
-
       for (const actionRule of childRuleSet.$actions ?? []) {
-        const grantsWrite = actionRule.can.some(
-          (action): boolean => ModulesConfigure.publishableRootForbiddenWriteActions.has(action)
-        );
-        if (grantsWrite && actionRule.role !== undefined && !rootReadRoles.has(actionRule.role)) {
+        if (ModulesConfigure.hasForbiddenPublishableWriteAction(actionRule) &&
+            actionRule.role !== undefined && !rootReadRoles.has(actionRule.role)) {
           throw new DwnError(
             DwnErrorCode.ModulesConfigureInvalidPublicAudience,
             `'$publicAudience' member '${modulePath}/${memberName}' grants write access to role '${actionRule.role}', ` +

@@ -15,13 +15,6 @@ export type CrossModuleRef = {
   modulePath: string;
 };
 
-/** Declaring `$publicAudience` root metadata for a listed direct child path. */
-export type PublicAudienceRootInfo = {
-  rootPath: string;
-  childName: string;
-  rootRuleSet: ModuleRuleSet;
-};
-
 export type { RoleRecordIdentity } from '../core/module-role-records.js';
 export { getRoleAudienceContextId, getRoleContextPrefix, getRoleRecordIdentity, getRecordsWriteRoleIdentity } from '../core/module-role-records.js';
 
@@ -124,20 +117,11 @@ export function enforcedModuleDefinitionsEqual(left: ModuleDefinition, right: Mo
     === canonicalJsonStringify(normalizeModulePolicyForComparison(stripTopLevelModuleMetadata(right), false));
 }
 
-/** Returns the declared `$publicAudience` direct child names on `modulePath`, if any. */
-export function getPublicAudienceMembers(
-  definition: ModuleDefinition,
-  modulePath: string,
-): readonly string[] | undefined {
-  const members = getRuleSetAtPath(modulePath, definition.structure)?.$publicAudience;
-  return members !== undefined && members.length > 0 ? members : undefined;
-}
-
-/** Returns the declaring `$publicAudience` root info when `modulePath` is a listed direct child. */
+/** Returns the declaring `$publicAudience` root metadata when `modulePath` is a listed direct child. */
 export function getPublicAudienceRootForChild(
   definition: ModuleDefinition,
   modulePath: string,
-): PublicAudienceRootInfo | undefined {
+): { rootPath: string; rootRuleSet: ModuleRuleSet } | undefined {
   const lastSlash = modulePath.lastIndexOf('/');
   if (lastSlash === -1) {
     return undefined;
@@ -147,7 +131,7 @@ export function getPublicAudienceRootForChild(
   const childName = modulePath.slice(lastSlash + 1);
   const rootRuleSet = getRuleSetAtPath(rootPath, definition.structure);
   return rootRuleSet?.$publicAudience?.includes(childName) === true
-    ? { rootPath, childName, rootRuleSet }
+    ? { rootPath, rootRuleSet }
     : undefined;
 }
 

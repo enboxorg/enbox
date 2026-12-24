@@ -1,7 +1,7 @@
 import type { Jwk } from '@enbox/crypto';
 import type { PublicKeyJwk } from '../types/jose-types.js';
 
-import { AesCtr, AesKw, computeJwkThumbprint, Hkdf, isCanonicalBase64Url32, isX25519PublicJwk, X25519 } from '@enbox/crypto';
+import { AesCtr, AesKw, computeJwkThumbprint, Hkdf, isCanonicalBase64Url32, X25519 } from '@enbox/crypto';
 
 import { Encoder } from './encoder.js';
 import { KeyDerivationScheme } from './hd-key.js';
@@ -153,55 +153,41 @@ export type X25519KeyWrapInput = {
   keyInput: X25519KeyEncryptionInput;
 };
 
-export type SealWrapInput = {
+export type SealWrapInput<
+  TInput extends SealKeyWrapInput | PublicAudienceSealKeyWrapInput = SealKeyWrapInput | PublicAudienceSealKeyWrapInput,
+> = {
   privateKeyBytes: Uint8Array;
-  keyInput: SealKeyWrapInput;
+  keyInput: TInput;
 };
 
-export type SealUnwrapInput = {
-  seal: SealKeyWrap;
-  recipientPrivateKey: Jwk;
-  module: string;
-  rolePath: string;
-  contextId: string;
-  audienceKeyId: string;
-};
+export type SealUnwrapInput =
+  | {
+    seal: SealKeyWrap;
+    recipientPrivateKey: Jwk;
+    module: string;
+    rolePath: string;
+    contextId: string;
+    audienceKeyId: string;
+  }
+  | {
+    seal: PublicAudienceSealKeyWrap;
+    recipientPrivateKey: Jwk;
+    module: string;
+    rootPath: string;
+    rootContextId: string;
+    audienceKeyId: string;
+  };
 
-export type PublicAudienceSealWrapInput = {
-  privateKeyBytes: Uint8Array;
-  keyInput: PublicAudienceSealKeyWrapInput;
-};
-
-export type PublicAudienceSealUnwrapInput = {
-  seal: PublicAudienceSealKeyWrap;
-  recipientPrivateKey: Jwk;
-  module: string;
-  rootPath: string;
-  rootContextId: string;
-  audienceKeyId: string;
-};
-
-type SealKeyUnwrapInfo = SealKeyWrap & {
-  module: string;
-  rolePath: string;
-  contextId: string;
-  audienceKeyId: string;
-};
-
-type PublicAudienceSealKeyUnwrapInfo = PublicAudienceSealKeyWrap & {
-  module: string;
-  rootPath: string;
-  rootContextId: string;
-  audienceKeyId: string;
-};
+type SealKeyUnwrapInfo =
+  | (SealKeyWrap & { module: string; rolePath: string; contextId: string; audienceKeyId: string })
+  | (PublicAudienceSealKeyWrap & { module: string; rootPath: string; rootContextId: string; audienceKeyId: string });
 
 type X25519KekDerivationInput =
   | X25519KeyEncryptionInput
   | X25519KeyEncryption
   | SealKeyWrapInput
-  | SealKeyUnwrapInfo
   | PublicAudienceSealKeyWrapInput
-  | PublicAudienceSealKeyUnwrapInfo;
+  | SealKeyUnwrapInfo;
 
 export class Encryption {
   public static async encrypt(
@@ -246,30 +232,31 @@ export class Encryption {
   }
 
   public static async wrapKey(input: X25519KeyWrapInput): Promise<{ encryptedKey: Uint8Array; ephemeralPublicKey: PublicKeyJwk }> {
-    if (Encryption.isX25519KeyAgreementAlgorithm(input.keyInput.algorithm)) {
-      return Encryption.wrapX25519Key(input);
-    }
-
-    throw new Error(Encryption.unsupportedKeyAgreementAlgorithmMessage(input.keyInput.algorithm));
+    return Encryption.wrapKeyBytes(input.cek, input.keyInput);
   }
 
-  public static async wrapSeal(input: SealWrapInput): Promise<SealKeyWrap> {
-    return Encryption.wrapSealBytes(input.privateKeyBytes, input.keyInput);
-  }
-
-  public static async wrapPublicAudienceSeal(input: PublicAudienceSealWrapInput): Promise<PublicAudienceSealKeyWrap> {
-    return Encryption.wrapSealBytes(input.privateKeyBytes, input.keyInput);
-  }
-
-  private static async wrapSealBytes<TInput extends SealKeyWrapInput | PublicAudienceSealKeyWrapInput>(
-    privateKeyBytes: Uint8Array,
-    keyInput: TInput,
+  public static async wrapSeal<TInput extends SealKeyWrapInput | PublicAudienceSealKeyWrapInput>(
+    input: SealWrapInput<TInput>,
   ): Promise<X25519KeyEncryptionBase & { derivationScheme: TInput['derivationScheme'] }> {
+    const { encryptedKey, ephemeralPublicKey } = await Encryption.wrapKeyBytes(input.privateKeyBytes, input.keyInput);
+    return {
+      algorithm        : input.keyInput.algorithm,
+      derivationScheme : input.keyInput.derivationScheme,
+      encryptedKey     : Encoder.bytesToBase64Url(encryptedKey),
+      ephemeralPublicKey,
+      keyId            : input.keyInput.keyId,
+    };
+  }
+
+  private static async wrapKeyBytes(
+    keyBytes: Uint8Array,
+    keyInput: X25519KeyEncryptionInput | SealKeyWrapInput | PublicAudienceSealKeyWrapInput,
+  ): Promise<{ encryptedKey: Uint8Array; ephemeralPublicKey: PublicKeyJwk }> {
     if (!Encryption.isX25519KeyAgreementAlgorithm(keyInput.algorithm)) {
       throw new Error(Encryption.unsupportedKeyAgreementAlgorithmMessage(keyInput.algorithm));
     }
 
-    Encryption.validateContentEncryptionKey(privateKeyBytes);
+    Encryption.validateContentEncryptionKey(keyBytes);
 
     const privateKey = await X25519.generateKey();
     const publicKey = await X25519.getPublicKey({ key: privateKey }) as PublicKeyJwk;
@@ -278,34 +265,10 @@ export class Encryption {
       publicKeyB  : keyInput.publicKey as Jwk,
     });
     const kek = await Encryption.deriveKek(sharedSecret, keyInput);
-    const unwrappedKey = await AesKw.bytesToPrivateKey({ privateKeyBytes });
     const encryptedKey = await AesKw.wrapKey({
-      encryptionKey: Encryption.toA256KwJwk(kek),
-      unwrappedKey,
+      encryptionKey : Encryption.toA256KwJwk(kek),
+      unwrappedKey  : Encryption.toA256CtrJwk(keyBytes),
     });
-
-    return {
-      algorithm          : keyInput.algorithm,
-      derivationScheme   : keyInput.derivationScheme,
-      encryptedKey       : Encoder.bytesToBase64Url(encryptedKey),
-      ephemeralPublicKey : publicKey,
-      keyId              : keyInput.keyId,
-    };
-  }
-
-  private static async wrapX25519Key(input: X25519KeyWrapInput): Promise<{ encryptedKey: Uint8Array; ephemeralPublicKey: PublicKeyJwk }> {
-    Encryption.validateContentEncryptionKey(input.cek);
-
-    const privateKey = await X25519.generateKey();
-    const publicKey = await X25519.getPublicKey({ key: privateKey }) as PublicKeyJwk;
-    const sharedSecret = await X25519.sharedSecret({
-      privateKeyA : privateKey,
-      publicKeyB  : input.keyInput.publicKey as Jwk,
-    });
-    const kek = await Encryption.deriveKek(sharedSecret, input.keyInput);
-    const cekJwk = Encryption.toA256CtrJwk(input.cek);
-    const kekJwk: Jwk = { alg: 'A256KW', k: Encoder.bytesToBase64Url(kek), kty: 'oct' };
-    const encryptedKey = await AesKw.wrapKey({ encryptionKey: kekJwk, unwrappedKey: cekJwk });
 
     return { encryptedKey, ephemeralPublicKey: publicKey };
   }
@@ -314,68 +277,29 @@ export class Encryption {
     recipientPrivateKey: Jwk,
     keyEncryption: X25519KeyEncryption,
   ): Promise<Uint8Array> {
-    if (Encryption.isX25519KeyAgreementAlgorithm(keyEncryption.algorithm)) {
-      return Encryption.unwrapX25519Key(recipientPrivateKey, keyEncryption);
-    }
-
-    throw new Error(Encryption.unsupportedKeyAgreementAlgorithmMessage(keyEncryption.algorithm));
+    return Encryption.unwrapKeyBytes(recipientPrivateKey, keyEncryption);
   }
 
   public static async unwrapSeal(input: SealUnwrapInput): Promise<Uint8Array> {
-    return Encryption.unwrapSealBytes(input.seal, input.recipientPrivateKey, {
-      ...input.seal,
-      audienceKeyId : input.audienceKeyId,
-      contextId     : input.contextId,
-      module        : input.module,
-      rolePath      : input.rolePath,
-    });
+    const { recipientPrivateKey, seal, ...context } = input;
+    return Encryption.unwrapKeyBytes(recipientPrivateKey, { ...seal, ...context } as SealKeyUnwrapInfo);
   }
 
-  public static async unwrapPublicAudienceSeal(input: PublicAudienceSealUnwrapInput): Promise<Uint8Array> {
-    return Encryption.unwrapSealBytes(input.seal, input.recipientPrivateKey, {
-      ...input.seal,
-      audienceKeyId : input.audienceKeyId,
-      module        : input.module,
-      rootContextId : input.rootContextId,
-      rootPath      : input.rootPath,
-    });
-  }
-
-  private static async unwrapSealBytes(
-    seal: SealKeyWrap | PublicAudienceSealKeyWrap,
+  private static async unwrapKeyBytes(
     recipientPrivateKey: Jwk,
-    keyEncryption: SealKeyUnwrapInfo | PublicAudienceSealKeyUnwrapInfo,
+    keyEncryption: X25519KeyEncryption | SealKeyUnwrapInfo,
   ): Promise<Uint8Array> {
-    if (!Encryption.isX25519KeyAgreementAlgorithm(seal.algorithm)) {
-      throw new Error(Encryption.unsupportedKeyAgreementAlgorithmMessage(seal.algorithm));
+    if (!Encryption.isX25519KeyAgreementAlgorithm(keyEncryption.algorithm)) {
+      throw new Error(Encryption.unsupportedKeyAgreementAlgorithmMessage(keyEncryption.algorithm));
     }
 
-    const sharedSecret = await X25519.sharedSecret({
-      privateKeyA : recipientPrivateKey,
-      publicKeyB  : seal.ephemeralPublicKey as Jwk,
-    });
-    const kek = await Encryption.deriveKek(sharedSecret, keyEncryption);
-    const unwrappedKey = await AesKw.unwrapKey({
-      decryptionKey       : Encryption.toA256KwJwk(kek),
-      wrappedKeyAlgorithm : 'A256KW',
-      wrappedKeyBytes     : Encoder.base64UrlToBytes(seal.encryptedKey),
-    });
-
-    return AesKw.privateKeyToBytes({ privateKey: unwrappedKey });
-  }
-
-  private static async unwrapX25519Key(
-    recipientPrivateKey: Jwk,
-    keyEncryption: X25519KeyEncryption,
-  ): Promise<Uint8Array> {
     const sharedSecret = await X25519.sharedSecret({
       privateKeyA : recipientPrivateKey,
       publicKeyB  : keyEncryption.ephemeralPublicKey as Jwk,
     });
     const kek = await Encryption.deriveKek(sharedSecret, keyEncryption);
-    const kekJwk: Jwk = { alg: 'A256KW', k: Encoder.bytesToBase64Url(kek), kty: 'oct' };
     const unwrappedJwk = await AesKw.unwrapKey({
-      decryptionKey       : kekJwk,
+      decryptionKey       : Encryption.toA256KwJwk(kek),
       wrappedKeyAlgorithm : ContentEncryptionAlgorithm.A256CTR,
       wrappedKeyBytes     : Encoder.base64UrlToBytes(keyEncryption.encryptedKey),
     });
@@ -417,7 +341,11 @@ export class Encryption {
     return Encoder.base64UrlToBytes(disclosedAudienceKey);
   }
 
-  public static validateEncryptionProperty(encryption: DwnEncryption): void {
+  /**
+   * Validates structural and cryptographic integrity for `encryption`, including IV length,
+   * `publicAudience` bundles, `disclosedAudienceKey`, and `keyEncryption` entries.
+   */
+  public static async validateEncryptionIntegrity(encryption: DwnEncryption): Promise<void> {
     const initializationVector = Encoder.base64UrlToBytes(encryption.initializationVector);
     if (initializationVector.byteLength !== AES_CTR_COUNTER_LENGTH_BYTES) {
       throw new DwnError(
@@ -436,22 +364,9 @@ export class Encryption {
       Encryption.decodeDisclosedAudienceKey(encryption.disclosedAudienceKey);
     }
 
-    const seenPublicAudienceRoots = new Set<string>();
-    for (const entry of encryption.keyEncryption) {
-      Encryption.validateKeyEncryptionEntry(entry, seenPublicAudienceRoots);
-    }
-  }
-
-  /**
-   * Asynchronous cryptographic integrity checks for `publicAudience` bundles, `disclosedAudienceKey`,
-   * and `publicAudience` wrap entries (non-low-order X25519 points, thumbprints, key derivation).
-   */
-  public static async validateEncryptionIntegrity(encryption: DwnEncryption): Promise<void> {
-    Encryption.validateEncryptionProperty(encryption);
-
     if (encryption.publicAudience !== undefined) {
       const { keyId, publicKeyJwk, sealedPrivateKey } = encryption.publicAudience;
-      await Encryption.validateX25519KeyOrThrow(
+      const publicKeyX = await Encryption.validateX25519KeyOrThrow(
         publicKeyJwk,
         DwnErrorCode.RecordsWriteValidateIntegrityEncryptionPublicAudienceInvalid,
         'encryption.publicAudience.publicKeyJwk',
@@ -468,11 +383,11 @@ export class Encryption {
         'encryption.publicAudience.sealedPrivateKey.ephemeralPublicKey',
       );
 
-      if (encryption.disclosedAudienceKey !== undefined && isX25519PublicJwk(publicKeyJwk)) {
+      if (encryption.disclosedAudienceKey !== undefined) {
         const derived = await X25519.computePublicKey({
-          key: { crv: 'X25519', d: encryption.disclosedAudienceKey, kty: 'OKP', x: publicKeyJwk.x },
+          key: { crv: 'X25519', d: encryption.disclosedAudienceKey, kty: 'OKP', x: publicKeyX },
         });
-        if (derived.x !== publicKeyJwk.x || await Encryption.getKeyId(derived as PublicKeyJwk) !== keyId) {
+        if (derived.x !== publicKeyX) {
           throw new DwnError(
             DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyInvalid,
             'encryption.disclosedAudienceKey does not match encryption.publicAudience.publicKeyJwk.'
@@ -481,14 +396,9 @@ export class Encryption {
       }
     }
 
+    const seenPublicAudienceRoots = new Set<string>();
     for (const entry of encryption.keyEncryption) {
-      if (entry.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME) {
-        await Encryption.validateX25519KeyOrThrow(
-          entry.ephemeralPublicKey,
-          DwnErrorCode.RecordsWriteValidateIntegrityEncryptionEphemeralPublicKeyInvalid,
-          'publicAudience keyEncryption ephemeralPublicKey',
-        );
-      }
+      await Encryption.validateKeyEncryptionEntry(entry, seenPublicAudienceRoots);
     }
   }
 
@@ -496,9 +406,10 @@ export class Encryption {
     key: PublicKeyJwk,
     errorCode: DwnErrorCode,
     label: string,
-  ): Promise<void> {
+  ): Promise<string> {
     try {
       await X25519.validatePublicKey({ key });
+      return (key as { x: string }).x;
     } catch {
       throw new DwnError(errorCode, `${label} must be a valid non-low-order OKP X25519 public key.`);
     }
@@ -541,7 +452,10 @@ export class Encryption {
     };
   }
 
-  private static validateKeyEncryptionEntry(entry: X25519KeyEncryption, seenPublicAudienceRoots: Set<string>): void {
+  private static async validateKeyEncryptionEntry(
+    entry: X25519KeyEncryption,
+    seenPublicAudienceRoots: Set<string>,
+  ): Promise<void> {
     if (!Encryption.isX25519KeyAgreementAlgorithm(entry.algorithm)) {
       throw new DwnError(
         DwnErrorCode.RecordsWriteValidateIntegrityEncryptionEphemeralPublicKeyInvalid,
@@ -549,7 +463,13 @@ export class Encryption {
       );
     }
 
-    Encryption.validateX25519KeyEncryptionEntry(entry);
+    if (entry.ephemeralPublicKey.kty !== 'OKP' || entry.ephemeralPublicKey.crv !== 'X25519') {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionEphemeralPublicKeyInvalid,
+        'ephemeralPublicKey must be an OKP X25519 public key.'
+      );
+    }
+
     if (entry.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME) {
       const rootTupleKey = JSON.stringify([entry.module, entry.rootPath, entry.rootContextId]);
       if (seenPublicAudienceRoots.has(rootTupleKey)) {
@@ -559,14 +479,10 @@ export class Encryption {
         );
       }
       seenPublicAudienceRoots.add(rootTupleKey);
-    }
-  }
-
-  private static validateX25519KeyEncryptionEntry(entry: X25519KeyEncryption): void {
-    if (entry.ephemeralPublicKey.kty !== 'OKP' || entry.ephemeralPublicKey.crv !== 'X25519') {
-      throw new DwnError(
+      await Encryption.validateX25519KeyOrThrow(
+        entry.ephemeralPublicKey,
         DwnErrorCode.RecordsWriteValidateIntegrityEncryptionEphemeralPublicKeyInvalid,
-        'ephemeralPublicKey must be an OKP X25519 public key.'
+        'publicAudience keyEncryption ephemeralPublicKey',
       );
     }
   }
