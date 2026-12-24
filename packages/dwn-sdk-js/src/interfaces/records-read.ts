@@ -10,6 +10,7 @@ import { Records } from '../utils/records.js';
 import { RecordsGrantAuthorization } from '../core/records-grant-authorization.js';
 import { removeUndefinedProperties } from '@enbox/common';
 import { Time } from '../utils/time.js';
+import { validatePublicAudienceRequest } from '../core/public-audience.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
 
 export type RecordsReadOptions = {
@@ -31,11 +32,19 @@ export type RecordsReadOptions = {
 
   /** @internal Includes the bounded dependency closure needed to seed a role-holder replica. */
   includeReplicationSupport?: boolean;
+
+  /** Requests anonymous member access scoped to one live published `$publicAudience` root page. */
+  publicAudience?: true;
 };
 
 export class RecordsRead extends AbstractMessage<RecordsReadMessage> {
 
   public static async parse(message: RecordsReadMessage): Promise<RecordsRead> {
+    if (message.descriptor.publicAudience === true) {
+      validatePublicAudienceRequest(message);
+      return new RecordsRead(message);
+    }
+
     Records.validatePublishedSort(
       message.descriptor.filter,
       message.descriptor.dateSort,
@@ -79,6 +88,7 @@ export class RecordsRead extends AbstractMessage<RecordsReadMessage> {
       messageTimestamp          : options.messageTimestamp ?? currentTime,
       dateSort,
       includeReplicationSupport : options.includeReplicationSupport,
+      publicAudience            : options.publicAudience,
       ...permissionGrantInvocation,
     };
 

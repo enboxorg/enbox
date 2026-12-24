@@ -5,7 +5,7 @@ import type { GenericMessage } from '../types/message-types.js';
 import type { MessageStore } from '../types/message-store.js';
 import type { ModuleDefinition } from '../types/modules-types.js';
 import type { ValidationStateReader } from '../types/validation-state-reader.js';
-import type { DataEncodedRecordsWriteMessage, RecordsWriteMessage } from '../types/records-types.js';
+import type { DataEncodedRecordsWriteMessage, RecordsDeleteMessage, RecordsWriteMessage } from '../types/records-types.js';
 
 import { ENCRYPTION_CONTROL_AUDIENCE_PATH } from './constants.js';
 import { PermissionGrant } from '../modules/permission-grant.js';
@@ -223,6 +223,16 @@ export class StoreValidationStateReader implements ValidationStateReader {
     );
 
     return messages[0];
+  }
+
+  /** @inheritdoc */
+  public async fetchLatestRecordState(tenant: string, recordId: string): Promise<RecordsWriteMessage | RecordsDeleteMessage | undefined> {
+    const { messages } = await this.messageStore.query(tenant, [{
+      interface         : DwnInterfaceName.Records,
+      recordId,
+      isLatestBaseState : true,
+    }], undefined, { limit: 1 });
+    return messages[0] as RecordsWriteMessage | RecordsDeleteMessage | undefined;
   }
 
   /** @inheritdoc */

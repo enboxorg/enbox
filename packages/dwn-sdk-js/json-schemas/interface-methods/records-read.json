@@ -44,6 +44,9 @@
         "includeReplicationSupport": {
           "type": "boolean"
         },
+        "publicAudience": {
+          "const": true
+        },
         "dateSort": {
           "enum": [
             "createdAscending",
