@@ -9,6 +9,7 @@ import type {
   ResumableTaskStore,
 } from '../../src/index.js';
 import type { EventLog, EventSubscription, SubscriptionEvent, SubscriptionMessage } from '../../src/types/subscriptions.js';
+import type { PublicAudienceMemberWriteFixture, PublicAudienceRootWriteFixture } from '../utils/public-audience-test-helpers.js';
 
 import sinon from 'sinon';
 
@@ -87,6 +88,24 @@ export function testPublicAudienceServing(): void {
       await dwn.close();
     });
 
+    async function admitPage(
+      tenant: Persona,
+      options: Parameters<typeof buildPublicAudienceRootWrite>[0],
+    ): Promise<PublicAudienceRootWriteFixture> {
+      const fix = await buildPublicAudienceRootWrite(options);
+      expect((await dwn.processMessage(tenant.did, fix.message, { dataStream: fix.dataStream })).status.code).toBe(202);
+      return fix;
+    }
+
+    async function admitMember(
+      tenant: Persona,
+      options: Parameters<typeof buildPublicAudienceMemberWrite>[0],
+    ): Promise<PublicAudienceMemberWriteFixture> {
+      const fix = await buildPublicAudienceMemberWrite(options);
+      expect((await dwn.processMessage(tenant.did, fix.message, { dataStream: fix.dataStream })).status.code).toBe(202);
+      return fix;
+    }
+
     async function publishPage(tenant: Persona, sourceMessage: RecordsWriteMessage): Promise<RecordsWriteMessage> {
       const { recordsWrite } = await buildPublishRootUpdate({ sourceMessage, tenant });
       expect((await dwn.processMessage(tenant.did, recordsWrite.message)).status.code).toBe(202);
@@ -97,6 +116,42 @@ export function testPublicAudienceServing(): void {
       const recordsWrite = await buildWithdrawRootUpdate({ sourceMessage, tenant });
       expect((await dwn.processMessage(tenant.did, recordsWrite.message)).status.code).toBe(202);
       return recordsWrite.message;
+    }
+
+    function stubSubscribe(hooks?: {
+      beforeSubscribe?: () => Promise<void>;
+      onClose?: () => void;
+      onSubscribed?: () => Promise<void> | void;
+    }): { closeCalls: () => number } {
+      const originalSubscribe = eventLog.subscribe.bind(eventLog);
+      let closes = 0;
+      sinon.stub(eventLog, 'subscribe').callsFake(async (...args): Promise<EventSubscription> => {
+        await hooks?.beforeSubscribe?.();
+        const sub = await originalSubscribe(...args);
+        const origClose = sub.close.bind(sub);
+        sub.close = async (): Promise<void> => { closes++; hooks?.onClose?.(); await origClose(); };
+        await hooks?.onSubscribed?.();
+        return sub;
+      });
+      return { closeCalls: (): number => closes };
+    }
+
+    function wrapQueryWithdraw(
+      tenant: Persona,
+      getPage: () => RecordsWriteMessage,
+      setPage: (updated: RecordsWriteMessage) => void,
+    ): { triggered: () => boolean } {
+      const orig = messageStore.query.bind(messageStore);
+      let done = false;
+      sinon.stub(messageStore, 'query').callsFake(async (t, filters, sort, pagination, options) => {
+        const res = await orig(t, filters, sort, pagination, options);
+        if (!done && filters.some((f): boolean => f.modulePath === 'notebook/page/delta')) {
+          done = true;
+          setPage(await withdrawPage(tenant, getPage()));
+        }
+        return res;
+      });
+      return { triggered: (): boolean => done };
     }
 
     async function assertOpaqueNotFound(
@@ -130,55 +185,33 @@ export function testPublicAudienceServing(): void {
       const editor = await TestDataGenerator.generateDidKeyPersona();
       const admin = await TestDataGenerator.generateDidKeyPersona();
       const setup = await setupNotesdPublicAudienceNotebook(dwn, alice, { admin, editor });
+      const pageBase = {
+        author          : alice, definition      : setup.definition, modulePath      : 'notebook/page',
+        parentContextId : setup.notebook.contextId, roleAudiences   : setup.roleAudiences,
+      };
+      const pageAFix = await admitPage(alice, pageBase);
+      const pageBFix = await admitPage(alice, pageBase);
 
-      const pageAFix = await buildPublicAudienceRootWrite({
-        author          : alice,
-        definition      : setup.definition,
-        modulePath      : 'notebook/page',
-        parentContextId : setup.notebook.contextId,
-        roleAudiences   : setup.roleAudiences,
+      const deltaBase = { definition: setup.definition, modulePath: 'notebook/page/delta', roleAudiences: setup.roleAudiences };
+      const delta1 = await admitMember(alice, {
+        ...deltaBase, author: alice, parentPage: pageAFix.message, plaintext: Encoder.stringToBytes('delta-1'),
       });
-      expect((await dwn.processMessage(alice.did, pageAFix.message, { dataStream: pageAFix.dataStream })).status.code).toBe(202);
-      const pageBFix = await buildPublicAudienceRootWrite({
-        author          : alice,
-        definition      : setup.definition,
-        modulePath      : 'notebook/page',
-        parentContextId : setup.notebook.contextId,
-        roleAudiences   : setup.roleAudiences,
-      });
-      expect((await dwn.processMessage(alice.did, pageBFix.message, { dataStream: pageBFix.dataStream })).status.code).toBe(202);
-
-      const delta1 = await buildPublicAudienceMemberWrite({
-        author        : alice, definition    : setup.definition, modulePath    : 'notebook/page/delta',
-        parentPage    : pageAFix.message, plaintext     : Encoder.stringToBytes('delta-1'), roleAudiences : setup.roleAudiences,
-      });
-      expect((await dwn.processMessage(alice.did, delta1.message, { dataStream: delta1.dataStream })).status.code).toBe(202);
-
       await Time.minimalSleep();
-      const delta2 = await buildPublicAudienceMemberWrite({
-        author        : editor, definition    : setup.definition, modulePath    : 'notebook/page/delta', moduleRole    : 'notebook/editor',
-        parentPage    : pageAFix.message, plaintext     : Encoder.stringToBytes('delta-2-editor'), roleAudiences : setup.roleAudiences,
+      const delta2 = await admitMember(alice, {
+        ...deltaBase, author: editor, moduleRole: 'notebook/editor', parentPage: pageAFix.message, plaintext: Encoder.stringToBytes('delta-2-editor'),
       });
-      expect((await dwn.processMessage(alice.did, delta2.message, { dataStream: delta2.dataStream })).status.code).toBe(202);
-
-      const largeAttachment = await buildPublicAudienceMemberWrite({
+      const largeAttachment = await admitMember(alice, {
         author        : editor, definition    : setup.definition, modulePath    : 'notebook/page/attachment', moduleRole    : 'notebook/editor',
         parentPage    : pageAFix.message, plaintext     : TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 64),
         roleAudiences : setup.roleAudiences,
       });
-      expect((await dwn.processMessage(alice.did, largeAttachment.message, { dataStream: largeAttachment.dataStream })).status.code).toBe(202);
-
-      const privateNoteA = await buildPublicAudienceMemberWrite({
+      const privateNoteA = await admitMember(alice, {
         author                 : alice, definition             : setup.definition, modulePath             : 'notebook/page/privateNote',
         parentPage             : pageAFix.message, plaintext              : Encoder.objectToBytes({ secret: true }), publicAudienceOverride : [],
       });
-      expect((await dwn.processMessage(alice.did, privateNoteA.message, { dataStream: privateNoteA.dataStream })).status.code).toBe(202);
-
-      const deltaB = await buildPublicAudienceMemberWrite({
-        author        : alice, definition    : setup.definition, modulePath    : 'notebook/page/delta',
-        parentPage    : pageBFix.message, plaintext     : Encoder.stringToBytes('page-b'), roleAudiences : setup.roleAudiences,
+      const deltaB = await admitMember(alice, {
+        ...deltaBase, author: alice, parentPage: pageBFix.message, plaintext: Encoder.stringToBytes('page-b'),
       });
-      expect((await dwn.processMessage(alice.did, deltaB.message, { dataStream: deltaB.dataStream })).status.code).toBe(202);
 
       const deltaFilter = { module: MODULE_URI, modulePath: 'notebook/page/delta', parentId: pageAFix.message.recordId };
       // Private page A returns opaque 404 across all 4 methods.
@@ -265,11 +298,9 @@ export function testPublicAudienceServing(): void {
       expect(subReply.entries!.map((e): string => e.recordId)).toEqual([delta1.message.recordId, delta2.message.recordId]);
 
       await Time.minimalSleep();
-      const delta3 = await buildPublicAudienceMemberWrite({
-        author        : editor, definition    : setup.definition, modulePath    : 'notebook/page/delta', moduleRole    : 'notebook/editor',
-        parentPage    : pageA, plaintext     : Encoder.stringToBytes('delta-3-live'), roleAudiences : setup.roleAudiences,
+      const delta3 = await admitMember(alice, {
+        ...deltaBase, author: editor, moduleRole: 'notebook/editor', parentPage: pageA, plaintext: Encoder.stringToBytes('delta-3-live'),
       });
-      expect((await dwn.processMessage(alice.did, delta3.message, { dataStream: delta3.dataStream })).status.code).toBe(202);
       await Poller.pollUntilSuccessOrTimeout(async () => { expect(liveMessages).toHaveLength(1); });
       const cursorAfterDelta3 = (liveMessages[0] as SubscriptionEvent).cursor;
 
@@ -283,19 +314,13 @@ export function testPublicAudienceServing(): void {
 
       // Admin squash + post-squash write + delete.
       await Time.minimalSleep();
-      const squashDelta = await buildPublicAudienceMemberWrite({
-        author        : admin, definition    : setup.definition, modulePath    : 'notebook/page/delta', moduleRole    : 'notebook/admin',
-        parentPage    : pageA, plaintext     : Encoder.stringToBytes('delta-squash'), roleAudiences : setup.roleAudiences, squash        : true,
+      const squashDelta = await admitMember(alice, {
+        ...deltaBase, author: admin, moduleRole: 'notebook/admin', parentPage: pageA, plaintext: Encoder.stringToBytes('delta-squash'), squash: true,
       });
-      expect((await dwn.processMessage(alice.did, squashDelta.message, { dataStream: squashDelta.dataStream })).status.code).toBe(202);
-
       await Time.minimalSleep();
-      const postSquash = await buildPublicAudienceMemberWrite({
-        author        : editor, definition    : setup.definition, modulePath    : 'notebook/page/delta', moduleRole    : 'notebook/editor',
-        parentPage    : pageA, plaintext     : Encoder.stringToBytes('post-squash'), roleAudiences : setup.roleAudiences,
+      const postSquash = await admitMember(alice, {
+        ...deltaBase, author: editor, moduleRole: 'notebook/editor', parentPage: pageA, plaintext: Encoder.stringToBytes('post-squash'),
       });
-      expect((await dwn.processMessage(alice.did, postSquash.message, { dataStream: postSquash.dataStream })).status.code).toBe(202);
-
       await Time.minimalSleep();
       expect((await dwn.processMessage(alice.did, (await RecordsDelete.create({
         recordId: postSquash.message.recordId, signer: Jws.createSigner(alice),
@@ -325,11 +350,9 @@ export function testPublicAudienceServing(): void {
       expect(cursorMessages.map((m): string => m.type)).toEqual(['event', 'event', 'event', 'eose']);
 
       await Time.minimalSleep();
-      const delta5 = await buildPublicAudienceMemberWrite({
-        author        : editor, definition    : setup.definition, modulePath    : 'notebook/page/delta', moduleRole    : 'notebook/editor',
-        parentPage    : pageA, plaintext     : Encoder.stringToBytes('delta-5'), roleAudiences : setup.roleAudiences,
+      await admitMember(alice, {
+        ...deltaBase, author: editor, moduleRole: 'notebook/editor', parentPage: pageA, plaintext: Encoder.stringToBytes('delta-5'),
       });
-      expect((await dwn.processMessage(alice.did, delta5.message, { dataStream: delta5.dataStream })).status.code).toBe(202);
       await Poller.pollUntilSuccessOrTimeout(async () => { expect(cursorMessages).toHaveLength(5); });
 
       // Stale cursor returns 410 ProgressGap.
@@ -346,16 +369,13 @@ export function testPublicAudienceServing(): void {
     it('should return opaque 404 for withdrawn, deleted, missing, unlisted, and dataless-replica pages and enforce $recordLimit', async () => {
       const alice = await TestDataGenerator.generateDidKeyPersona();
       const setup = await setupNotesdPublicAudienceNotebook(dwn, alice);
-      const pageFix = await buildPublicAudienceRootWrite({
+      const pageFix = await admitPage(alice, {
         author          : alice, definition      : setup.definition, modulePath      : 'notebook/page',
         parentContextId : setup.notebook.contextId, roleAudiences   : setup.roleAudiences,
       });
-      expect((await dwn.processMessage(alice.did, pageFix.message, { dataStream: pageFix.dataStream })).status.code).toBe(202);
-      const delta1 = await buildPublicAudienceMemberWrite({
-        author        : alice, definition    : setup.definition, modulePath    : 'notebook/page/delta',
-        parentPage    : pageFix.message, roleAudiences : setup.roleAudiences,
+      const delta1 = await admitMember(alice, {
+        author: alice, definition: setup.definition, modulePath: 'notebook/page/delta', parentPage: pageFix.message, roleAudiences: setup.roleAudiences,
       });
-      expect((await dwn.processMessage(alice.did, delta1.message, { dataStream: delta1.dataStream })).status.code).toBe(202);
 
       let page = await publishPage(alice, pageFix.message);
       const filter = { module: MODULE_URI, modulePath: 'notebook/page/delta', parentId: page.recordId, recordId: delta1.message.recordId };
@@ -417,17 +437,12 @@ export function testPublicAudienceServing(): void {
           page: { $publishable: true, $publicAudience: ['item'], item: { $recordLimit: { max: 1 } } },
         },
       } as ModuleDefinition);
-      const cappedPage = await buildPublicAudienceRootWrite({ author: alice, definition: cappedDef, modulePath: 'page', published: true });
-      expect((await dwn.processMessage(alice.did, cappedPage.message, { dataStream: cappedPage.dataStream })).status.code).toBe(202);
-      const newerItem = await buildPublicAudienceMemberWrite({
-        author: alice, definition: cappedDef, modulePath: 'page/item', parentPage: cappedPage.message,
-      });
-      expect((await dwn.processMessage(alice.did, newerItem.message, { dataStream: newerItem.dataStream })).status.code).toBe(202);
+      const cappedPage = await admitPage(alice, { author: alice, definition: cappedDef, modulePath: 'page', published: true });
+      const newerItem = await admitMember(alice, { author: alice, definition: cappedDef, modulePath: 'page/item', parentPage: cappedPage.message });
       const olderTs = Time.createOffsetTimestamp({ seconds: -10 }, newerItem.message.descriptor.dateCreated);
-      const olderItem = await buildPublicAudienceMemberWrite({
+      const olderItem = await admitMember(alice, {
         author: alice, dateCreated: olderTs, messageTimestamp: olderTs, definition: cappedDef, modulePath: 'page/item', parentPage: cappedPage.message,
       });
-      expect((await dwn.processMessage(alice.did, olderItem.message, { dataStream: olderItem.dataStream })).status.code).toBe(202);
 
       const cappedFilter = { module: cappedUri, modulePath: 'page/item', parentId: cappedPage.message.recordId };
       const cappedCount = await dwn.processMessage(alice.did, (await RecordsCount.create({ filter: cappedFilter, publicAudience: true })).message);
@@ -442,36 +457,23 @@ export function testPublicAudienceServing(): void {
     it('should discard results and return opaque 404 on post-selection withdrawal race in Read, Query, and Count', async () => {
       const alice = await TestDataGenerator.generateDidKeyPersona();
       const setup = await setupNotesdPublicAudienceNotebook(dwn, alice);
-      const pageFix = await buildPublicAudienceRootWrite({
+      const pageFix = await admitPage(alice, {
         author          : alice, definition      : setup.definition, modulePath      : 'notebook/page',
         parentContextId : setup.notebook.contextId, roleAudiences   : setup.roleAudiences,
       });
-      expect((await dwn.processMessage(alice.did, pageFix.message, { dataStream: pageFix.dataStream })).status.code).toBe(202);
-      const largeDelta = await buildPublicAudienceMemberWrite({
+      const largeDelta = await admitMember(alice, {
         author        : alice, definition    : setup.definition, modulePath    : 'notebook/page/delta', parentPage    : pageFix.message,
         plaintext     : TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 32),
         roleAudiences : setup.roleAudiences,
       });
-      expect((await dwn.processMessage(alice.did, largeDelta.message, { dataStream: largeDelta.dataStream })).status.code).toBe(202);
       const deltaFilter = { module: MODULE_URI, modulePath: 'notebook/page/delta', parentId: pageFix.message.recordId };
 
       let page = await publishPage(alice, pageFix.message);
-      const wrapQueryWithdraw = (): { triggered: () => boolean } => {
-        const orig = messageStore.query.bind(messageStore);
-        let done = false;
-        sinon.stub(messageStore, 'query').callsFake(async (tenant, filters, sort, pagination, options) => {
-          const res = await orig(tenant, filters, sort, pagination, options);
-          if (!done && filters.some((f): boolean => f.modulePath === 'notebook/page/delta')) {
-            done = true;
-            page = await withdrawPage(alice, page);
-          }
-          return res;
-        });
-        return { triggered: (): boolean => done };
-      };
+      const getPage = (): RecordsWriteMessage => page;
+      const setPage = (updated: RecordsWriteMessage): void => { page = updated; };
 
       // 1. Read post-selection withdrawal race (cancels external DataStore stream).
-      const readRace = wrapQueryWithdraw();
+      const readRace = wrapQueryWithdraw(alice, getPage, setPage);
       const readReply = await dwn.processMessage(alice.did, (await RecordsRead.create({
         filter: { ...deltaFilter, recordId: largeDelta.message.recordId }, publicAudience: true,
       })).message);
@@ -482,7 +484,7 @@ export function testPublicAudienceServing(): void {
 
       // 2. Query post-selection withdrawal race.
       page = await publishPage(alice, page);
-      const queryRace = wrapQueryWithdraw();
+      const queryRace = wrapQueryWithdraw(alice, getPage, setPage);
       const queryReply = await dwn.processMessage(alice.did, (await RecordsQuery.create({ filter: deltaFilter, publicAudience: true })).message);
       expect(queryRace.triggered()).toBe(true);
       expect(queryReply.status).toEqual({ code: 404, detail: 'Not Found' });
@@ -511,99 +513,63 @@ export function testPublicAudienceServing(): void {
       const alice = await TestDataGenerator.generateDidKeyPersona();
       const editor = await TestDataGenerator.generateDidKeyPersona();
       const setup = await setupNotesdPublicAudienceNotebook(dwn, alice, { editor });
+      const deltaBase = { author: alice, definition: setup.definition, modulePath: 'notebook/page/delta', roleAudiences: setup.roleAudiences };
 
       // Part A: Idle withdrawal and idle deletion emit RecordsSubscribeDeliveryAuthorizationFailed & close.
-      const pageAFix = await buildPublicAudienceRootWrite({
-        author          : alice, definition      : setup.definition, modulePath      : 'notebook/page',
-        parentContextId : setup.notebook.contextId, roleAudiences   : setup.roleAudiences, published       : true,
-      });
-      expect((await dwn.processMessage(alice.did, pageAFix.message, { dataStream: pageAFix.dataStream })).status.code).toBe(202);
-      let pageA = pageAFix.message;
+      let pageA!: RecordsWriteMessage;
+      for (const action of ['withdraw', 'delete'] as const) {
+        const pageFix = await admitPage(alice, {
+          author          : alice, definition      : setup.definition, modulePath      : 'notebook/page',
+          parentContextId : setup.notebook.contextId, roleAudiences   : setup.roleAudiences, published       : true,
+        });
+        const msgs: SubscriptionMessage[] = [];
+        const sub = await dwn.processMessage(alice.did, (await RecordsSubscribe.create({
+          filter: { module: MODULE_URI, modulePath: 'notebook/page/delta', parentId: pageFix.message.recordId }, publicAudience: true,
+        })).message, { subscriptionHandler: (msg): void => { msgs.push(msg); } });
+        expect(sub.status.code).toBe(200);
+        const closeSpy = sinon.spy(sub.subscription!, 'close');
+        if (action === 'withdraw') {
+          pageA = await withdrawPage(alice, pageFix.message);
+        } else {
+          await Time.minimalSleep();
+          expect((await dwn.processMessage(alice.did, (await RecordsDelete.create({
+            recordId: pageFix.message.recordId, signer: Jws.createSigner(alice),
+          })).message)).status.code).toBe(202);
+        }
+        await Poller.pollUntilSuccessOrTimeout(async () => { expect(msgs).toHaveLength(1); });
+        expect(msgs[0].type === 'error' && msgs[0].error.code).toBe(DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed);
+        expect(closeSpy.calledOnce).toBe(true);
+        if (action === 'withdraw') {
+          // Subsequent child write is never delivered after close.
+          await admitMember(alice, { ...deltaBase, author: editor, moduleRole: 'notebook/editor', parentPage: pageA });
+          await Time.minimalSleep();
+          expect(msgs).toHaveLength(1);
+        }
+      }
       const deltaFilter = { module: MODULE_URI, modulePath: 'notebook/page/delta', parentId: pageA.recordId };
-
-      const idleMessages: SubscriptionMessage[] = [];
-      const idleSub = await dwn.processMessage(alice.did, (await RecordsSubscribe.create({
-        filter: deltaFilter, publicAudience: true,
-      })).message, { subscriptionHandler: (msg): void => { idleMessages.push(msg); } });
-      expect(idleSub.status.code).toBe(200);
-      const idleCloseSpy = sinon.spy(idleSub.subscription!, 'close');
-
-      pageA = await withdrawPage(alice, pageA);
-      await Poller.pollUntilSuccessOrTimeout(async () => { expect(idleMessages).toHaveLength(1); });
-      expect(idleMessages[0].type === 'error' && idleMessages[0].error.code).toBe(DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed);
-      expect(idleCloseSpy.calledOnce).toBe(true);
-
-      // Subsequent child write is never delivered after close.
-      const afterWithdraw = await buildPublicAudienceMemberWrite({
-        author        : editor, definition    : setup.definition, modulePath    : 'notebook/page/delta', moduleRole    : 'notebook/editor',
-        parentPage    : pageA, roleAudiences : setup.roleAudiences,
-      });
-      expect((await dwn.processMessage(alice.did, afterWithdraw.message, { dataStream: afterWithdraw.dataStream })).status.code).toBe(202);
-      await Time.minimalSleep();
-      expect(idleMessages).toHaveLength(1);
-
-      // Idle deletion also closes with RecordsSubscribeDeliveryAuthorizationFailed.
-      const pageBFix = await buildPublicAudienceRootWrite({
-        author          : alice, definition      : setup.definition, modulePath      : 'notebook/page',
-        parentContextId : setup.notebook.contextId, roleAudiences   : setup.roleAudiences, published       : true,
-      });
-      expect((await dwn.processMessage(alice.did, pageBFix.message, { dataStream: pageBFix.dataStream })).status.code).toBe(202);
-      const deleteMessages: SubscriptionMessage[] = [];
-      const deleteSub = await dwn.processMessage(alice.did, (await RecordsSubscribe.create({
-        filter: { module: MODULE_URI, modulePath: 'notebook/page/delta', parentId: pageBFix.message.recordId }, publicAudience: true,
-      })).message, { subscriptionHandler: (msg): void => { deleteMessages.push(msg); } });
-      const deleteCloseSpy = sinon.spy(deleteSub.subscription!, 'close');
-      await Time.minimalSleep();
-      expect((await dwn.processMessage(alice.did, (await RecordsDelete.create({
-        recordId: pageBFix.message.recordId, signer: Jws.createSigner(alice),
-      })).message)).status.code).toBe(202);
-      await Poller.pollUntilSuccessOrTimeout(async () => { expect(deleteMessages).toHaveLength(1); });
-      expect(deleteMessages[0].type === 'error' && deleteMessages[0].error.code).toBe(DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed);
-      expect(deleteCloseSpy.calledOnce).toBe(true);
 
       // Part B: Republish page A, seed cursor + replay deltas, and test setup races, abort, throwing listener, backpressure.
       pageA = await publishPage(alice, pageA);
       const cursorBeforeReplay = (await eventLog.getReplayBounds(alice.did))!.latest;
       for (const label of ['r1', 'r2']) {
         await Time.minimalSleep();
-        const m = await buildPublicAudienceMemberWrite({
-          author        : alice, definition    : setup.definition, modulePath    : 'notebook/page/delta',
-          parentPage    : pageA, plaintext     : Encoder.stringToBytes(label), roleAudiences : setup.roleAudiences,
-        });
-        expect((await dwn.processMessage(alice.did, m.message, { dataStream: m.dataStream })).status.code).toBe(202);
+        await admitMember(alice, { ...deltaBase, parentPage: pageA, plaintext: Encoder.stringToBytes(label) });
       }
 
-      const originalSubscribe = eventLog.subscribe.bind(eventLog);
       // 1. Snapshot post-registration withdrawal race -> closed once, opaque 404, zero events.
-      let postRegCloseCount = 0;
-      sinon.stub(eventLog, 'subscribe').callsFake(async (...args): Promise<EventSubscription> => {
-        const sub = await originalSubscribe(...args);
-        const origClose = sub.close.bind(sub);
-        sub.close = async (): Promise<void> => { postRegCloseCount++; await origClose(); };
-        pageA = await withdrawPage(alice, pageA);
-        return sub;
-      });
+      const postRegStub = stubSubscribe({ onSubscribed: async (): Promise<void> => { pageA = await withdrawPage(alice, pageA); } });
       const postRegReceived: SubscriptionMessage[] = [];
       const postRegReply = await dwn.processMessage(alice.did, (await RecordsSubscribe.create({
         filter: deltaFilter, publicAudience: true,
       })).message, { subscriptionHandler: (msg): void => { postRegReceived.push(msg); } });
       expect(postRegReply.status).toEqual({ code: 404, detail: 'Not Found' });
-      expect(postRegCloseCount).toBe(1);
+      expect(postRegStub.closeCalls()).toBe(1);
       expect(postRegReceived).toEqual([]);
       sinon.restore();
 
       // 2. Snapshot post-snapshot withdrawal race -> discards snapshot, closes, opaque 404.
       pageA = await publishPage(alice, pageA);
-      const origQuery = messageStore.query.bind(messageStore);
-      let withdrewPostSnap = false;
-      sinon.stub(messageStore, 'query').callsFake(async (tenant, filters, sort, pagination, options) => {
-        const res = await origQuery(tenant, filters, sort, pagination, options);
-        if (!withdrewPostSnap && filters.some((f): boolean => f.modulePath === 'notebook/page/delta')) {
-          withdrewPostSnap = true;
-          pageA = await withdrawPage(alice, pageA);
-        }
-        return res;
-      });
+      wrapQueryWithdraw(alice, (): RecordsWriteMessage => pageA, (updated): void => { pageA = updated; });
       const postSnapReply = await dwn.processMessage(alice.did, (await RecordsSubscribe.create({
         filter: deltaFilter, publicAudience: true,
       })).message, { subscriptionHandler: (): void => {} });
@@ -616,17 +582,9 @@ export function testPublicAudienceServing(): void {
       for (const [label, failOnCall] of [['post-registration', 2], ['post-snapshot', 3]] as const) {
         const origFetchLatest = recorder.fetchLatestRecordState.bind(recorder);
         let fetchCalls = 0;
-        let closeCalls = 0;
         const delivered: SubscriptionMessage[] = [];
-        const gatedDelta = await buildPublicAudienceMemberWrite({
-          author: alice, definition: setup.definition, modulePath: 'notebook/page/delta', parentPage: pageA, roleAudiences: setup.roleAudiences,
-        });
-        sinon.stub(eventLog, 'subscribe').callsFake(async (...args): Promise<EventSubscription> => {
-          const sub = await originalSubscribe(...args);
-          const origClose = sub.close.bind(sub);
-          sub.close = async (): Promise<void> => { closeCalls++; await origClose(); };
-          return sub;
-        });
+        const gatedDelta = await buildPublicAudienceMemberWrite({ ...deltaBase, parentPage: pageA });
+        const subStub = stubSubscribe();
         sinon.stub(recorder, 'fetchLatestRecordState').callsFake(async (tenant, recordId) => {
           fetchCalls++;
           if (fetchCalls === failOnCall) {
@@ -643,14 +601,11 @@ export function testPublicAudienceServing(): void {
           expect(errReply.status.detail).toContain(`${label} storage failure`);
           expect(errReply.subscription).toBeUndefined();
           expect(errReply.entries).toBeUndefined();
-          expect(closeCalls).toBe(1);
+          expect(subStub.closeCalls()).toBe(1);
         } finally {
           sinon.restore();
         }
-        const postErrDelta = await buildPublicAudienceMemberWrite({
-          author: alice, definition: setup.definition, modulePath: 'notebook/page/delta', parentPage: pageA, roleAudiences: setup.roleAudiences,
-        });
-        expect((await dwn.processMessage(alice.did, postErrDelta.message, { dataStream: postErrDelta.dataStream })).status.code).toBe(202);
+        await admitMember(alice, { ...deltaBase, parentPage: pageA });
         await Time.minimalSleep();
         expect(delivered).toEqual([]);
       }
@@ -658,10 +613,7 @@ export function testPublicAudienceServing(): void {
       // 3. Cursor pre-EOSE (empty catch-up) withdrawal -> opaque 404, zero EOSE delivered.
       pageA = await publishPage(alice, pageA);
       const latestCursor = (await eventLog.getReplayBounds(alice.did))!.latest;
-      sinon.stub(eventLog, 'subscribe').callsFake(async (...args): Promise<EventSubscription> => {
-        pageA = await withdrawPage(alice, pageA);
-        return originalSubscribe(...args);
-      });
+      stubSubscribe({ beforeSubscribe: async (): Promise<void> => { pageA = await withdrawPage(alice, pageA); } });
       const preEoseMsgs: SubscriptionMessage[] = [];
       const preEoseReply = await dwn.processMessage(alice.did, (await RecordsSubscribe.create({
         filter: deltaFilter, cursor: latestCursor, publicAudience: true,
@@ -672,41 +624,31 @@ export function testPublicAudienceServing(): void {
 
       // 4. Cursor post-EOSE withdrawal -> terminal error, closed once, opaque 404.
       pageA = await publishPage(alice, pageA);
-      let postEoseCloses = 0;
-      sinon.stub(eventLog, 'subscribe').callsFake(async (...args): Promise<EventSubscription> => {
-        const sub = await originalSubscribe(...args);
-        const origClose = sub.close.bind(sub);
-        sub.close = async (): Promise<void> => { postEoseCloses++; await origClose(); };
-        pageA = await withdrawPage(alice, pageA);
-        return sub;
-      });
+      const postEoseStub = stubSubscribe({ onSubscribed: async (): Promise<void> => { pageA = await withdrawPage(alice, pageA); } });
       const postEoseMsgs: SubscriptionMessage[] = [];
       const postEoseReply = await dwn.processMessage(alice.did, (await RecordsSubscribe.create({
         filter: deltaFilter, cursor: cursorBeforeReplay, publicAudience: true,
       })).message, { subscriptionHandler: (msg): void => { postEoseMsgs.push(msg); } });
       expect(postEoseReply.status).toEqual({ code: 404, detail: 'Not Found' });
-      expect(postEoseCloses).toBe(1);
+      expect(postEoseStub.closeCalls()).toBe(1);
       expect(postEoseMsgs.at(-1)?.type).toBe('error');
       sinon.restore();
 
       // 4b. Cursor post-EOSE withdrawal while a live async listener is in flight and rejects -> returns 500 (not 404) without overlapping error.
       pageA = await publishPage(alice, pageA);
-      const drainLiveDelta = await buildPublicAudienceMemberWrite({
-        author: alice, definition: setup.definition, modulePath: 'notebook/page/delta', parentPage: pageA, roleAudiences: setup.roleAudiences,
-      });
+      const drainLiveDelta = await buildPublicAudienceMemberWrite({ ...deltaBase, parentPage: pageA });
       let signalDrainLive!: () => void;
       let releaseDrainLive!: () => void;
       const drainLiveStarted = new Promise<void>((r): void => { signalDrainLive = r; });
       const drainLiveGate = new Promise<void>((r): void => { releaseDrainLive = r; });
       const drainMsgs: SubscriptionMessage[] = [];
-      sinon.stub(eventLog, 'subscribe').callsFake(async (...args): Promise<EventSubscription> => {
-        const sub = await originalSubscribe(...args);
-        const origClose = sub.close.bind(sub);
-        sub.close = async (): Promise<void> => { releaseDrainLive(); await origClose(); };
-        expect((await dwn.processMessage(alice.did, drainLiveDelta.message, { dataStream: drainLiveDelta.dataStream })).status.code).toBe(202);
-        await drainLiveStarted;
-        pageA = await withdrawPage(alice, pageA);
-        return sub;
+      stubSubscribe({
+        onClose      : (): void => { releaseDrainLive(); },
+        onSubscribed : async (): Promise<void> => {
+          expect((await dwn.processMessage(alice.did, drainLiveDelta.message, { dataStream: drainLiveDelta.dataStream })).status.code).toBe(202);
+          await drainLiveStarted;
+          pageA = await withdrawPage(alice, pageA);
+        },
       });
       try {
         const drainReply = await dwn.processMessage(alice.did, (await RecordsSubscribe.create({
@@ -759,18 +701,11 @@ export function testPublicAudienceServing(): void {
       })).message, { subscriptionHandler: (): void => {}, subscriptionSignal: aborted.signal })).status.code).toBe(500);
 
       const midAbort = new AbortController();
-      let midAbortCloses = 0;
-      sinon.stub(eventLog, 'subscribe').callsFake(async (...args): Promise<EventSubscription> => {
-        const sub = await originalSubscribe(...args);
-        const origClose = sub.close.bind(sub);
-        sub.close = async (): Promise<void> => { midAbortCloses++; await origClose(); };
-        midAbort.abort(new Error('mid-setup abort'));
-        return sub;
-      });
+      const midAbortStub = stubSubscribe({ onSubscribed: (): void => { midAbort.abort(new Error('mid-setup abort')); } });
       await expect(dwn.processMessage(alice.did, (await RecordsSubscribe.create({
         filter: deltaFilter, publicAudience: true,
       })).message, { subscriptionHandler: (): void => {}, subscriptionSignal: midAbort.signal })).rejects.toThrow('mid-setup abort');
-      expect(midAbortCloses).toBe(1);
+      expect(midAbortStub.closeCalls()).toBe(1);
       sinon.restore();
 
       const throwReplayReply = await dwn.processMessage(alice.did, (await RecordsSubscribe.create({
@@ -784,10 +719,7 @@ export function testPublicAudienceServing(): void {
         filter: deltaFilter, publicAudience: true,
       })).message, { subscriptionHandler: (msg): void => { liveThrowMsgs.push(msg); throw new Error('live throw'); } });
       const liveThrowCloseSpy = sinon.spy(liveThrowSub.subscription!, 'close');
-      const trig = await buildPublicAudienceMemberWrite({
-        author: alice, definition: setup.definition, modulePath: 'notebook/page/delta', parentPage: pageA, roleAudiences: setup.roleAudiences,
-      });
-      expect((await dwn.processMessage(alice.did, trig.message, { dataStream: trig.dataStream })).status.code).toBe(202);
+      await admitMember(alice, { ...deltaBase, parentPage: pageA });
       await Poller.pollUntilSuccessOrTimeout(async () => { expect(liveThrowCloseSpy.calledOnce).toBe(true); });
 
       // 7. Slow async listener preserves backpressure and strict FIFO ordering.
@@ -809,14 +741,8 @@ export function testPublicAudienceServing(): void {
           order.push(`end:${id}`);
         },
       });
-      const bp1 = await buildPublicAudienceMemberWrite({
-        author: alice, definition: setup.definition, modulePath: 'notebook/page/delta', parentPage: pageA, roleAudiences: setup.roleAudiences,
-      });
-      const bp2 = await buildPublicAudienceMemberWrite({
-        author: alice, definition: setup.definition, modulePath: 'notebook/page/delta', parentPage: pageA, roleAudiences: setup.roleAudiences,
-      });
-      expect((await dwn.processMessage(alice.did, bp1.message, { dataStream: bp1.dataStream })).status.code).toBe(202);
-      expect((await dwn.processMessage(alice.did, bp2.message, { dataStream: bp2.dataStream })).status.code).toBe(202);
+      const bp1 = await admitMember(alice, { ...deltaBase, parentPage: pageA });
+      const bp2 = await admitMember(alice, { ...deltaBase, parentPage: pageA });
       await Poller.pollUntilSuccessOrTimeout(async () => { expect(order).toEqual([`start:${bp1.message.recordId}`]); });
       await Time.minimalSleep();
       expect(order).toEqual([`start:${bp1.message.recordId}`]);
@@ -833,21 +759,15 @@ export function testPublicAudienceServing(): void {
     it('should reject invalid publicAudience: true requests with 400, never leak private contextId, and validate stored state via ValidationStateReader', async () => {
       const alice = await TestDataGenerator.generateDidKeyPersona();
       const setup = await setupNotesdPublicAudienceNotebook(dwn, alice);
-      const pageAFix = await buildPublicAudienceRootWrite({
-        author          : alice, definition      : setup.definition, modulePath      : 'notebook/page',
-        parentContextId : setup.notebook.contextId, roleAudiences   : setup.roleAudiences, published       : true,
-      });
-      const pageBFix = await buildPublicAudienceRootWrite({
+      const pageBase = {
         author          : alice, definition      : setup.definition, modulePath      : 'notebook/page',
         parentContextId : setup.notebook.contextId, roleAudiences   : setup.roleAudiences,
+      };
+      const pageAFix = await admitPage(alice, { ...pageBase, published: true });
+      const pageBFix = await admitPage(alice, pageBase);
+      const deltaA = await admitMember(alice, {
+        author: alice, definition: setup.definition, modulePath: 'notebook/page/delta', parentPage: pageAFix.message, roleAudiences: setup.roleAudiences,
       });
-      expect((await dwn.processMessage(alice.did, pageAFix.message, { dataStream: pageAFix.dataStream })).status.code).toBe(202);
-      expect((await dwn.processMessage(alice.did, pageBFix.message, { dataStream: pageBFix.dataStream })).status.code).toBe(202);
-      const deltaA = await buildPublicAudienceMemberWrite({
-        author        : alice, definition    : setup.definition, modulePath    : 'notebook/page/delta',
-        parentPage    : pageAFix.message, roleAudiences : setup.roleAudiences,
-      });
-      expect((await dwn.processMessage(alice.did, deltaA.message, { dataStream: deltaA.dataStream })).status.code).toBe(202);
 
       const base = { module: MODULE_URI, modulePath: 'notebook/page/delta', parentId: pageAFix.message.recordId };
       const anonErr = expect.objectContaining({ code: 400, errorCode: DwnErrorCode.RecordsPublicAudienceRequestMustBeAnonymous });
@@ -858,10 +778,10 @@ export function testPublicAudienceServing(): void {
       expect((await dwn.processMessage(alice.did, (await RecordsRead.create({
         filter: { ...base, recordId: deltaA.message.recordId }, publicAudience: true, signer,
       })).message)).status).toEqual(anonErr);
-      const signedQuery = await RecordsQuery.create({ filter: base, publicAudience: true, signer });
-      expect((await dwn.processMessage(alice.did, signedQuery.message)).status).toEqual(anonErr);
-      const signedCount = await RecordsCount.create({ filter: base, publicAudience: true, signer });
-      expect((await dwn.processMessage(alice.did, signedCount.message)).status).toEqual(anonErr);
+      expect((await dwn.processMessage(alice.did, (await RecordsQuery.create({ filter: base, publicAudience: true, signer })).message)).status)
+        .toEqual(anonErr);
+      expect((await dwn.processMessage(alice.did, (await RecordsCount.create({ filter: base, publicAudience: true, signer })).message)).status)
+        .toEqual(anonErr);
       expect((await dwn.processMessage(alice.did, (await RecordsSubscribe.create({ filter: base, publicAudience: true, signer })).message, {
         subscriptionHandler: (): void => {},
       })).status).toEqual(anonErr);
@@ -895,21 +815,21 @@ export function testPublicAudienceServing(): void {
         { ...base, contextId: overDepth },
         { ...base, contextId: `wrongNotebook/${pageAFix.message.recordId}` },
       ]) {
-        const badQ = await RecordsQuery.create({ filter, publicAudience: true });
-        expect((await dwn.processMessage(alice.did, badQ.message)).status).toEqual(filterErr);
-        const badC = await RecordsCount.create({ filter, publicAudience: true });
-        expect((await dwn.processMessage(alice.did, badC.message)).status).toEqual(filterErr);
-        const badS = await RecordsSubscribe.create({ filter, publicAudience: true });
-        expect((await dwn.processMessage(alice.did, badS.message, { subscriptionHandler: (): void => {} })).status).toEqual(filterErr);
+        expect((await dwn.processMessage(alice.did, (await RecordsQuery.create({ filter, publicAudience: true })).message)).status)
+          .toEqual(filterErr);
+        expect((await dwn.processMessage(alice.did, (await RecordsCount.create({ filter, publicAudience: true })).message)).status)
+          .toEqual(filterErr);
+        expect((await dwn.processMessage(alice.did, (await RecordsSubscribe.create({ filter, publicAudience: true })).message, {
+          subscriptionHandler: (): void => {},
+        })).status).toEqual(filterErr);
       }
 
       // Read-specific missing recordId, live contextId mismatch -> 400; private page wrong prefix -> opaque 404 (no oracle).
-      const readNoId = await RecordsRead.create({ filter: base, publicAudience: true });
-      expect((await dwn.processMessage(alice.did, readNoId.message)).status).toEqual(filterErr);
-      const readWrongPrefix = await RecordsRead.create({
+      expect((await dwn.processMessage(alice.did, (await RecordsRead.create({ filter: base, publicAudience: true })).message)).status)
+        .toEqual(filterErr);
+      expect((await dwn.processMessage(alice.did, (await RecordsRead.create({
         filter: { ...base, recordId: deltaA.message.recordId, contextId: `wrongNotebook/${pageAFix.message.recordId}` }, publicAudience: true,
-      });
-      expect((await dwn.processMessage(alice.did, readWrongPrefix.message)).status).toEqual(filterErr);
+      })).message)).status).toEqual(filterErr);
       await assertOpaqueNotFound(alice.did, {
         module     : MODULE_URI,
         modulePath : 'notebook/page/delta',
@@ -920,12 +840,14 @@ export function testPublicAudienceServing(): void {
 
       // PublishedAscending / PublishedDescending rejected on Read, Query, Subscribe -> 400.
       for (const dateSort of [DateSort.PublishedAscending, DateSort.PublishedDescending]) {
-        const sortR = await RecordsRead.create({ filter: { ...base, recordId: deltaA.message.recordId }, dateSort, publicAudience: true });
-        expect((await dwn.processMessage(alice.did, sortR.message)).status).toEqual(filterErr);
-        const sortQ = await RecordsQuery.create({ filter: base, dateSort, publicAudience: true });
-        expect((await dwn.processMessage(alice.did, sortQ.message)).status).toEqual(filterErr);
-        const sortS = await RecordsSubscribe.create({ filter: base, dateSort, publicAudience: true });
-        expect((await dwn.processMessage(alice.did, sortS.message, { subscriptionHandler: (): void => {} })).status).toEqual(filterErr);
+        expect((await dwn.processMessage(alice.did, (await RecordsRead.create({
+          filter: { ...base, recordId: deltaA.message.recordId }, dateSort, publicAudience: true,
+        })).message)).status).toEqual(filterErr);
+        expect((await dwn.processMessage(alice.did, (await RecordsQuery.create({ filter: base, dateSort, publicAudience: true })).message)).status)
+          .toEqual(filterErr);
+        expect((await dwn.processMessage(alice.did, (await RecordsSubscribe.create({ filter: base, dateSort, publicAudience: true })).message, {
+          subscriptionHandler: (): void => {},
+        })).status).toEqual(filterErr);
       }
 
       // Live page resolution routes through ValidationStateReader.fetchLatestRecordState and fails closed on corrupt stored state.

@@ -9,13 +9,13 @@ import { Message } from '../core/message.js';
 import { messageReplyFromError } from '../core/message-reply.js';
 import { Records } from '../utils/records.js';
 import { RecordsCount } from '../interfaces/records-count.js';
+import { withPublicAudienceScope } from '../core/public-audience.js';
 import { authorizeRecordsCollection, buildRecordsSnapshotFilters, countPublicAudienceRecords } from './records-collection.js';
 import {
   countRecordsWithRecordLimitOccupancy,
   queryRecordsWithRecordLimitOccupancy,
   resolveRecordLimitOccupancy,
 } from '../utils/record-limit-occupancy.js';
-import { fetchEligiblePublicAudiencePage, resolvePublicAudienceRequest } from '../core/public-audience.js';
 
 export class RecordsCountHandler implements MethodHandler {
 
@@ -33,7 +33,10 @@ export class RecordsCountHandler implements MethodHandler {
     }
 
     if (message.descriptor.publicAudience === true) {
-      return this.handlePublicAudienceCount(tenant, recordsCount);
+      return withPublicAudienceScope(tenant, recordsCount.message, this.deps.validationStateReader, async (scope): Promise<RecordsCountReply> => ({
+        status : { code: 200, detail: 'OK' },
+        count  : await countPublicAudienceRecords(tenant, recordsCount, scope, this.deps),
+      }));
     }
 
     const requester = Message.getRequester(recordsCount.message);
@@ -64,20 +67,6 @@ export class RecordsCountHandler implements MethodHandler {
       status: { code: 200, detail: 'OK' },
       count,
     };
-  }
-
-  private async handlePublicAudienceCount(tenant: string, recordsCount: RecordsCount): Promise<RecordsCountReply> {
-    const resolution = await resolvePublicAudienceRequest(tenant, recordsCount.message, this.deps.validationStateReader);
-    if ('errorReply' in resolution) {
-      return resolution.errorReply;
-    }
-    const { resolvedPage } = resolution;
-
-    const count = await countPublicAudienceRecords(tenant, recordsCount, resolvedPage, this.deps);
-    if (await fetchEligiblePublicAudiencePage(tenant, resolvedPage, this.deps.validationStateReader) === undefined) {
-      return { status: { code: 404, detail: 'Not Found' } };
-    }
-    return { status: { code: 200, detail: 'OK' }, count };
   }
 
   private async countProjectedRecords(

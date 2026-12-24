@@ -1,7 +1,7 @@
 import type { Filter } from '../types/query-types.js';
+import type { PublicAudienceMemberScope } from '../core/public-audience.js';
 import type { RecordsCollectionVisibility } from './records-collection.js';
 import type { ResolvedModuleRole } from '../core/module-authorization-action.js';
-import type { ResolvedPublicAudiencePage } from '../core/public-audience.js';
 import type { ControlledGuardedSubscriptionHandler, GuardedSubscriptionSetupMode } from './guarded-subscription.js';
 import type { EventSubscription, ProgressGapInfo, ProgressToken, SubscriptionEvent, SubscriptionListener } from '../types/subscriptions.js';
 import type { HandlerDependencies, MethodHandler } from '../types/method-handler.js';
@@ -66,7 +66,7 @@ type SubscriptionPlan =
     eventFilters: Filter[];
     guardedSubscriptionHandler: ControlledGuardedSubscriptionHandler;
     messageCid: string;
-    publicAudiencePage?: ResolvedPublicAudiencePage;
+    publicAudienceScope?: PublicAudienceMemberScope;
     visibility: RecordsCollectionVisibility;
   };
 
@@ -115,20 +115,20 @@ export class RecordsSubscribeHandler implements MethodHandler {
       return this.handleEmptyVisibilitySubscription(tenant, plan.messageCid, eventLogCursor, subscriptionHandler, subscriptionSignal);
     }
 
-    const { eventFilters, guardedSubscriptionHandler, messageCid, publicAudiencePage, visibility } = plan;
+    const { eventFilters, guardedSubscriptionHandler, messageCid, publicAudienceScope, visibility } = plan;
     if (eventLogCursor !== undefined) {
       // ---- Cursor mode: catch-up from EventLog + EOSE + live ----
       // All catch-up, buffering, dedup, and EOSE delivery are handled by the
       // EventLog implementation. The handler just passes the cursor and filters.
       // The subscriptionHandler receives SubscriptionMessage (event + EOSE) directly.
       return this.handleCursorSubscription(
-        tenant, messageCid, eventFilters, eventLogCursor, guardedSubscriptionHandler, subscriptionSignal, publicAudiencePage,
+        tenant, messageCid, eventFilters, eventLogCursor, guardedSubscriptionHandler, subscriptionSignal, publicAudienceScope,
       );
     }
 
     // ---- No cursor: existing behavior (initial snapshot from MessageStore) ----
     return this.handleSnapshotSubscription(
-      tenant, messageCid, recordsSubscribe, eventFilters, visibility, guardedSubscriptionHandler, subscriptionSignal, publicAudiencePage,
+      tenant, messageCid, recordsSubscribe, eventFilters, visibility, guardedSubscriptionHandler, subscriptionSignal, publicAudienceScope,
     );
   }
 
@@ -150,23 +150,23 @@ export class RecordsSubscribeHandler implements MethodHandler {
       if ('errorReply' in resolution) {
         return resolution;
       }
-      const { resolvedPage } = resolution;
+      const { scope } = resolution;
       delete message.authorization;
       const messageCid = await Message.getCid(message);
       const eventFilters: Filter[] = [
-        buildPublicAudienceChildFilter(message.descriptor.filter, resolvedPage, 'event'),
-        { interface: DwnInterfaceName.Records, recordId: resolvedPage.pageId },
+        buildPublicAudienceChildFilter(message.descriptor.filter, scope, 'event'),
+        { interface: DwnInterfaceName.Records, recordId: scope.pageId },
       ];
       const guardedSubscriptionHandler = RecordsSubscribeHandler.createPublicAudienceDeliveryGuard({
         deps      : this.deps,
         recordsSubscribe,
-        resolvedPage,
+        scope,
         setupMode : eventLogCursor === undefined ? 'snapshot' : 'replay',
         subscriptionHandler,
         subscriptionSignal,
         tenant,
       });
-      return { eventFilters, guardedSubscriptionHandler, messageCid, publicAudiencePage: resolvedPage, visibility: 'published' };
+      return { eventFilters, guardedSubscriptionHandler, messageCid, publicAudienceScope: scope, visibility: 'published' };
     }
 
     let deliveryAuthorization: RecordsSubscribeDeliveryAuthorization | undefined;
@@ -306,7 +306,7 @@ export class RecordsSubscribeHandler implements MethodHandler {
     eventLogCursor: ProgressToken,
     guardedSubscriptionHandler: ControlledGuardedSubscriptionHandler,
     subscriptionSignal?: AbortSignal,
-    publicAudiencePage?: ResolvedPublicAudiencePage,
+    publicAudienceScope?: PublicAudienceMemberScope,
   ): Promise<RecordsSubscribeReply> {
     try {
       const subscription = await this.deps.eventLog!.subscribe(tenant, messageCid, guardedSubscriptionHandler.listener, {
@@ -316,9 +316,9 @@ export class RecordsSubscribeHandler implements MethodHandler {
       });
       await guardedSubscriptionHandler.setSubscription(subscription);
 
-      if (publicAudiencePage !== undefined) {
+      if (publicAudienceScope !== undefined) {
         const failure = await this.finalizePublicAudienceCursorSetup(
-          tenant, publicAudiencePage, guardedSubscriptionHandler, subscriptionSignal,
+          tenant, publicAudienceScope, guardedSubscriptionHandler, subscriptionSignal,
         );
         if (failure !== undefined) {
           return failure;
@@ -337,7 +337,7 @@ export class RecordsSubscribeHandler implements MethodHandler {
 
   private async finalizePublicAudienceCursorSetup(
     tenant: string,
-    resolvedPage: ResolvedPublicAudiencePage,
+    scope: PublicAudienceMemberScope,
     guarded: ControlledGuardedSubscriptionHandler,
     subscriptionSignal?: AbortSignal,
   ): Promise<RecordsSubscribeReply | undefined> {
@@ -369,21 +369,16 @@ export class RecordsSubscribeHandler implements MethodHandler {
       return earlyFailure;
     }
 
-    const stillEligible = await fetchEligiblePublicAudiencePage(tenant, resolvedPage, this.deps.validationStateReader) !== undefined;
+    const stillEligible = await fetchEligiblePublicAudiencePage(tenant, scope, this.deps.validationStateReader) !== undefined;
     const postCheckFailure = await setupError();
     if (postCheckFailure !== undefined) {
       return postCheckFailure;
     }
     if (!stillEligible) {
-      if (guarded.lastCursor !== undefined) {
-        await guarded.emitTerminalError(
-          guarded.lastCursor,
-          DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
-          'public audience subscription authorization failed during delivery',
-        );
-      } else {
-        await guarded.abortSetup();
-      }
+      await guarded.emitTerminalError(
+        DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
+        'public audience subscription authorization failed during delivery',
+      );
       return abortOrListenerError() ?? { status: { code: 404, detail: 'Not Found' } };
     }
 
@@ -414,11 +409,11 @@ export class RecordsSubscribeHandler implements MethodHandler {
     visibility: RecordsCollectionVisibility,
     guardedSubscriptionHandler: ControlledGuardedSubscriptionHandler,
     subscriptionSignal?: AbortSignal,
-    publicAudiencePage?: ResolvedPublicAudiencePage,
+    publicAudienceScope?: PublicAudienceMemberScope,
   ): Promise<RecordsSubscribeReply> {
     const checkSnapshotEligibility = async (): Promise<RecordsSubscribeReply | undefined> => {
       subscriptionSignal?.throwIfAborted();
-      const eligible = await fetchEligiblePublicAudiencePage(tenant, publicAudiencePage!, this.deps.validationStateReader);
+      const eligible = await fetchEligiblePublicAudiencePage(tenant, publicAudienceScope!, this.deps.validationStateReader);
       subscriptionSignal?.throwIfAborted();
       if (eligible === undefined) {
         await guardedSubscriptionHandler.abortSetup();
@@ -442,15 +437,15 @@ export class RecordsSubscribeHandler implements MethodHandler {
 
     // Step 2: Recheck eligibility and query for initial snapshot of matching records
     try {
-      if (publicAudiencePage !== undefined) {
+      if (publicAudienceScope !== undefined) {
         const postRegFailure = await checkSnapshotEligibility();
         if (postRegFailure !== undefined) {
           return postRegFailure;
         }
       }
 
-      const queryResult = publicAudiencePage !== undefined
-        ? await queryPublicAudienceRecordsPage(tenant, recordsSubscribe, publicAudiencePage, this.deps)
+      const queryResult = publicAudienceScope !== undefined
+        ? await queryPublicAudienceRecordsPage(tenant, recordsSubscribe, publicAudienceScope, this.deps)
         : await queryVisibleRecordsPage({ deps: this.deps, tenant, request: recordsSubscribe, visibility });
 
       const entries = await attachInitialWrites({
@@ -460,7 +455,7 @@ export class RecordsSubscribeHandler implements MethodHandler {
         operationName : 'RecordsSubscribe',
       });
 
-      if (publicAudiencePage !== undefined) {
+      if (publicAudienceScope !== undefined) {
         const postSnapFailure = await checkSnapshotEligibility();
         if (postSnapFailure !== undefined) {
           return postSnapFailure;
@@ -503,15 +498,15 @@ export class RecordsSubscribeHandler implements MethodHandler {
   private static createPublicAudienceDeliveryGuard(input: {
     deps: HandlerDependencies;
     recordsSubscribe: RecordsSubscribe;
-    resolvedPage: ResolvedPublicAudiencePage;
+    scope: PublicAudienceMemberScope;
     setupMode: Extract<GuardedSubscriptionSetupMode, 'snapshot' | 'replay'>;
     subscriptionHandler: SubscriptionListener;
     subscriptionSignal?: AbortSignal;
     tenant: string;
   }): ControlledGuardedSubscriptionHandler {
-    const { deps, recordsSubscribe, resolvedPage, setupMode, subscriptionHandler, subscriptionSignal, tenant } = input;
+    const { deps, recordsSubscribe, scope, setupMode, subscriptionHandler, subscriptionSignal, tenant } = input;
     const ensureEligible = async (fail: (code: DwnErrorCode, detail: string) => void): Promise<boolean> => {
-      if (await fetchEligiblePublicAudiencePage(tenant, resolvedPage, deps.validationStateReader) !== undefined) {
+      if (await fetchEligiblePublicAudiencePage(tenant, scope, deps.validationStateReader) !== undefined) {
         return true;
       }
       fail(DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed, 'public audience subscription authorization failed during delivery');
@@ -531,11 +526,11 @@ export class RecordsSubscribeHandler implements MethodHandler {
         const recordId = Records.isRecordsWrite(eventMessage)
           ? eventMessage.recordId
           : (eventMessage.descriptor as { recordId?: string }).recordId;
-        if (recordId === resolvedPage.pageId) {
+        if (recordId === scope.pageId) {
           return undefined;
         }
         if (Records.isRecordsWrite(eventMessage)) {
-          return matchesPublicAudienceMember(eventMessage, resolvedPage)
+          return matchesPublicAudienceMember(eventMessage, scope)
             && await RecordsSubscribeHandler.checkRecordLimitOccupant(
               deps, tenant, eventMessage, recordsSubscribe.message.descriptor.messageTimestamp, fail,
             )
@@ -545,7 +540,7 @@ export class RecordsSubscribeHandler implements MethodHandler {
         if (eventMessage.descriptor.interface === DwnInterfaceName.Records && eventMessage.descriptor.method === DwnMethodName.Delete) {
           const initialWrite = subscriptionEvent.event.initialWrite
             ?? await deps.validationStateReader.fetchInitialWrite(tenant, (eventMessage as RecordsDeleteMessage).descriptor.recordId);
-          if (initialWrite === undefined || !matchesPublicAudienceMember(initialWrite, resolvedPage)) {
+          if (initialWrite === undefined || !matchesPublicAudienceMember(initialWrite, scope)) {
             return undefined;
           }
           return subscriptionEvent.event.initialWrite !== undefined ? subscriptionEvent : {

@@ -20,6 +20,7 @@ import { PUBLIC_AUDIENCE_DERIVATION_SCHEME } from '../utils/encryption.js';
 import { Records } from '../utils/records.js';
 import { DwnError, DwnErrorCode } from './dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
+import { validateModuleUrlNormalized, validateSchemaUrlNormalized } from '../utils/url.js';
 
 export type PublicAudienceRequestMessage =
   | RecordsReadMessage
@@ -35,8 +36,6 @@ export type PublicAudienceMemberScope = {
   pageId: string;
   rootPath: string;
 };
-
-export type ResolvedPublicAudiencePage = PublicAudienceMemberScope & { page: RecordsWriteMessage };
 
 const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 
@@ -84,6 +83,11 @@ export function validatePublicAudienceRequest(message: PublicAudienceRequestMess
       );
     }
   }
+
+  validateModuleUrlNormalized(filter.module);
+  if (filter.schema !== undefined) {
+    validateSchemaUrlNormalized(filter.schema);
+  }
 }
 
 /** Resolves and authorizes the governing `$publicAudience` root page for an already-parsed request. */
@@ -91,7 +95,7 @@ export async function resolvePublicAudienceRequest(
   tenant: string,
   message: PublicAudienceRequestMessage,
   validationStateReader: ValidationStateReader,
-): Promise<{ resolvedPage: ResolvedPublicAudiencePage } | { errorReply: GenericMessageReply }> {
+): Promise<{ scope: PublicAudienceMemberScope } | { errorReply: GenericMessageReply }> {
   const notFound = (): { errorReply: GenericMessageReply } => ({ errorReply: { status: { code: 404, detail: 'Not Found' } } });
   const { filter } = message.descriptor;
   const module = filter.module!;
@@ -130,16 +134,35 @@ export async function resolvePublicAudienceRequest(
   }
 
   return {
-    resolvedPage: {
+    scope: {
       audienceKeyId : page.encryption!.publicAudience!.keyId,
       memberPath,
       module,
-      page,
       pageContextId : page.contextId,
       pageId        : page.recordId,
       rootPath      : rootInfo.rootPath,
     },
   };
+}
+
+/** Resolves the `$publicAudience` scope, runs `execute`, and rechecks live page eligibility before returning. */
+export async function withPublicAudienceScope<TReply extends GenericMessageReply>(
+  tenant: string,
+  message: PublicAudienceRequestMessage,
+  validationStateReader: ValidationStateReader,
+  execute: (scope: PublicAudienceMemberScope) => Promise<TReply>,
+  onRevoked?: (reply: TReply) => Promise<void> | void,
+): Promise<TReply> {
+  const resolution = await resolvePublicAudienceRequest(tenant, message, validationStateReader);
+  if ('errorReply' in resolution) {
+    return resolution.errorReply as TReply;
+  }
+  const reply = await execute(resolution.scope);
+  if (await fetchEligiblePublicAudiencePage(tenant, resolution.scope, validationStateReader) === undefined) {
+    await onRevoked?.(reply);
+    return { status: { code: 404, detail: 'Not Found' } } as TReply;
+  }
+  return reply;
 }
 
 /** Loads latest base state for `target.pageId` and returns it iff live, directly published, and tenant-authored with valid `disclosedAudienceKey`. */
@@ -206,18 +229,17 @@ export function matchesPublicAudienceMember(recordsWrite: RecordsWriteMessage, s
 /** Builds the exact store or event-log filter for listed direct children without injecting `published: true`. */
 export function buildPublicAudienceChildFilter(
   filter: RecordsFilter,
-  resolvedPage: ResolvedPublicAudiencePage,
+  scope: PublicAudienceMemberScope,
   purpose: 'snapshot' | 'event',
-  dateSort?: DateSort,
 ): Filter {
   return {
-    ...Records.convertFilter(filter, purpose === 'snapshot' ? dateSort : undefined),
+    ...Records.convertFilter(filter),
     interface  : DwnInterfaceName.Records,
     method     : purpose === 'snapshot' ? DwnMethodName.Write : [DwnMethodName.Write, DwnMethodName.Delete],
-    module     : resolvedPage.module,
-    modulePath : resolvedPage.memberPath,
-    parentId   : resolvedPage.pageId,
-    contextId  : { subtree: filter.contextId ?? resolvedPage.pageContextId },
+    module     : scope.module,
+    modulePath : scope.memberPath,
+    parentId   : scope.pageId,
+    contextId  : { subtree: filter.contextId ?? scope.pageContextId },
     ...(purpose === 'snapshot' ? { isLatestBaseState: true } : {}),
   };
 }

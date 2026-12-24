@@ -1,10 +1,10 @@
 import type { HandlerDependencies } from '../types/method-handler.js';
+import type { PublicAudienceMemberScope } from '../core/public-audience.js';
 import type { RecordLimitOccupancy } from '../types/message-store.js';
 import type { RecordsCount } from '../interfaces/records-count.js';
 import type { RecordsQuery } from '../interfaces/records-query.js';
 import type { RecordsSubscribe } from '../interfaces/records-subscribe.js';
 import type { ResolvedModuleRole } from '../core/module-authorization-action.js';
-import type { ResolvedPublicAudiencePage } from '../core/public-audience.js';
 import type { Filter, PaginationCursor } from '../types/query-types.js';
 import type { RecordsFilter, RecordsQueryReplyEntry } from '../types/records-types.js';
 
@@ -201,17 +201,16 @@ export async function queryVisibleRecordsPage(input: {
 async function preparePublicAudienceCollectionScope(
   tenant: string,
   request: RecordsCollectionRequest,
-  resolvedPage: ResolvedPublicAudiencePage,
+  scope: PublicAudienceMemberScope,
   deps: HandlerDependencies,
 ): Promise<{ childFilter: Filter; recordLimit: RecordLimitOccupancy | undefined }> {
   const { descriptor } = request.message;
-  const dateSort = 'dateSort' in descriptor ? descriptor.dateSort : undefined;
   return {
-    childFilter : buildPublicAudienceChildFilter(descriptor.filter, resolvedPage, 'snapshot', dateSort),
+    childFilter : buildPublicAudienceChildFilter(descriptor.filter, scope, 'snapshot'),
     recordLimit : await resolveRecordLimitOccupancy({
       validationStateReader : deps.validationStateReader,
       tenant,
-      recordsFilter         : { ...descriptor.filter, contextId: descriptor.filter.contextId ?? resolvedPage.pageContextId },
+      recordsFilter         : { ...descriptor.filter, contextId: descriptor.filter.contextId ?? scope.pageContextId },
       messageTimestamp      : descriptor.messageTimestamp,
     }),
   };
@@ -221,11 +220,11 @@ async function preparePublicAudienceCollectionScope(
 export async function queryPublicAudienceRecordsPage(
   tenant: string,
   request: RecordsQuery | RecordsSubscribe,
-  resolvedPage: ResolvedPublicAudiencePage,
+  scope: PublicAudienceMemberScope,
   deps: HandlerDependencies,
 ): Promise<{ messages: RecordsQueryReplyEntry[]; cursor?: PaginationCursor }> {
   const { dateSort, pagination } = request.message.descriptor;
-  const { childFilter, recordLimit } = await preparePublicAudienceCollectionScope(tenant, request, resolvedPage, deps);
+  const { childFilter, recordLimit } = await preparePublicAudienceCollectionScope(tenant, request, scope, deps);
   const result = await queryRecordsWithRecordLimitOccupancy({
     messageStore : deps.messageStore,
     tenant,
@@ -235,7 +234,7 @@ export async function queryPublicAudienceRecordsPage(
     pagination,
   });
   return {
-    messages : result.messages.filter((message): boolean => matchesPublicAudienceMember(message, resolvedPage)),
+    messages : result.messages.filter((message): boolean => matchesPublicAudienceMember(message, scope)),
     cursor   : result.cursor,
   };
 }
@@ -244,10 +243,10 @@ export async function queryPublicAudienceRecordsPage(
 export async function countPublicAudienceRecords(
   tenant: string,
   request: RecordsCount,
-  resolvedPage: ResolvedPublicAudiencePage,
+  scope: PublicAudienceMemberScope,
   deps: HandlerDependencies,
 ): Promise<number> {
-  const { childFilter, recordLimit } = await preparePublicAudienceCollectionScope(tenant, request, resolvedPage, deps);
+  const { childFilter, recordLimit } = await preparePublicAudienceCollectionScope(tenant, request, scope, deps);
   return countRecordsWithRecordLimitOccupancy({ messageStore: deps.messageStore, tenant, filters: [childFilter], recordLimit });
 }
 

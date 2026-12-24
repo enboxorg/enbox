@@ -212,7 +212,6 @@ describe('createGuardedSubscriptionHandler', () => {
     await listenerStarted;
 
     const terminalDelivery = guarded.emitTerminalError(
-      firstEvent.cursor,
       DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
       'public audience withdrawn',
     );
@@ -259,7 +258,6 @@ describe('createGuardedSubscriptionHandler', () => {
     await listenerStarted;
 
     const terminalDelivery = guarded.emitTerminalError(
-      firstEvent.cursor,
       DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
       'public audience withdrawn',
     );

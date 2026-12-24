@@ -12,7 +12,6 @@ import { removeUndefinedProperties } from '@enbox/common';
 import { Time } from '../utils/time.js';
 import { validatePublicAudienceRequest } from '../core/public-audience.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
-import { validateModuleUrlNormalized, validateSchemaUrlNormalized } from '../utils/url.js';
 
 export type RecordsReadOptions = {
   filter: RecordsFilter;
@@ -43,10 +42,6 @@ export class RecordsRead extends AbstractMessage<RecordsReadMessage> {
   public static async parse(message: RecordsReadMessage): Promise<RecordsRead> {
     if (message.descriptor.publicAudience === true) {
       validatePublicAudienceRequest(message);
-      validateModuleUrlNormalized(message.descriptor.filter.module!);
-      if (message.descriptor.filter.schema !== undefined) {
-        validateSchemaUrlNormalized(message.descriptor.filter.schema);
-      }
     }
 
     Records.validatePublishedSort(

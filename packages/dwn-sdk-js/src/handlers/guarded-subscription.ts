@@ -19,10 +19,9 @@ export type GuardedSubscriptionHandler = {
 
 export type ControlledGuardedSubscriptionHandler = GuardedSubscriptionHandler & {
   abortSetup(): Promise<void>;
-  emitTerminalError(cursor: ProgressToken, code: DwnErrorCode, detail: string): Promise<void>;
+  emitTerminalError(code: DwnErrorCode, detail: string): Promise<void>;
   openDelivery(): void;
   readonly isClosed: boolean;
-  readonly lastCursor: ProgressToken | undefined;
   readonly listenerFailure: { error: unknown } | undefined;
 };
 
@@ -117,7 +116,6 @@ export function createGuardedSubscriptionHandler(input: {
 
   return {
     get isClosed(): boolean { return closeRequested; },
-    get lastCursor(): ProgressToken | undefined { return lastCursor; },
     get listenerFailure(): { error: unknown } | undefined { return listenerFailure; },
     listener: (message): Promise<void> => {
       const next = deliveryQueue.then((): Promise<void> => deliver(message));
@@ -139,13 +137,13 @@ export function createGuardedSubscriptionHandler(input: {
       settleGate(false);
       return closeSubscription();
     },
-    emitTerminalError: async (cursor, code, detail): Promise<void> => {
+    emitTerminalError: async (code, detail): Promise<void> => {
       settleGate(false);
       await closeSubscription();
       await deliveryQueue;
-      if (!terminalErrorEmitted && listenerFailure === undefined && !input.signal?.aborted) {
+      if (lastCursor !== undefined && !terminalErrorEmitted && listenerFailure === undefined && !input.signal?.aborted) {
         terminalErrorEmitted = true;
-        await input.listener({ type: 'error', cursor, error: { code, detail } });
+        await input.listener({ type: 'error', cursor: lastCursor, error: { code, detail } });
       }
     },
     openDelivery: (): void => {

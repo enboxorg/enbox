@@ -5,8 +5,8 @@ import type { RecordsQueryMessage, RecordsQueryReply } from '../types/records-ty
 import { attachInitialWrites } from '../utils/initial-write-attachment.js';
 import { messageReplyFromError } from '../core/message-reply.js';
 import { RecordsQuery } from '../interfaces/records-query.js';
+import { withPublicAudienceScope } from '../core/public-audience.js';
 import { authorizeRecordsCollection, queryPublicAudienceRecordsPage, queryVisibleRecordsPage } from './records-collection.js';
-import { fetchEligiblePublicAudiencePage, resolvePublicAudienceRequest } from '../core/public-audience.js';
 
 export class RecordsQueryHandler implements MethodHandler {
 
@@ -24,7 +24,13 @@ export class RecordsQueryHandler implements MethodHandler {
     }
 
     if (message.descriptor.publicAudience === true) {
-      return this.handlePublicAudienceQuery(tenant, recordsQuery);
+      return withPublicAudienceScope(tenant, recordsQuery.message, this.deps.validationStateReader, async (scope): Promise<RecordsQueryReply> => {
+        const result = await queryPublicAudienceRecordsPage(tenant, recordsQuery, scope, this.deps);
+        const entries = await attachInitialWrites({
+          messageStore: this.deps.messageStore, tenant, recordsWrites: result.messages, operationName: 'RecordsQuery',
+        });
+        return { status: { code: 200, detail: 'OK' }, entries, cursor: result.cursor };
+      });
     }
 
     let visibility: RecordsCollectionVisibility;
@@ -54,23 +60,5 @@ export class RecordsQueryHandler implements MethodHandler {
       entries,
       cursor : result.cursor,
     };
-  }
-
-  private async handlePublicAudienceQuery(tenant: string, recordsQuery: RecordsQuery): Promise<RecordsQueryReply> {
-    const resolution = await resolvePublicAudienceRequest(tenant, recordsQuery.message, this.deps.validationStateReader);
-    if ('errorReply' in resolution) {
-      return resolution.errorReply;
-    }
-    const { resolvedPage } = resolution;
-
-    const result = await queryPublicAudienceRecordsPage(tenant, recordsQuery, resolvedPage, this.deps);
-    const entries = await attachInitialWrites({
-      messageStore: this.deps.messageStore, tenant, recordsWrites: result.messages, operationName: 'RecordsQuery',
-    });
-
-    if (await fetchEligiblePublicAudiencePage(tenant, resolvedPage, this.deps.validationStateReader) === undefined) {
-      return { status: { code: 404, detail: 'Not Found' } };
-    }
-    return { status: { code: 200, detail: 'OK' }, entries, cursor: result.cursor };
   }
 }
