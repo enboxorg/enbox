@@ -473,11 +473,7 @@ describe('Encryption', () => {
   });
 
   describe('publicAudience seal, wrap, and validateEncryptionIntegrity', () => {
-    async function createPublicAudienceSealFixture(
-      module = 'https://example.com/notes',
-      rootPath = 'notebook/page',
-      rootContextId = 'nb/page1',
-    ): Promise<{
+    type PublicAudienceSealFixture = {
       audienceKeyId: string;
       audiencePrivateKey: Jwk;
       audiencePrivateKeyBytes: Uint8Array;
@@ -488,8 +484,13 @@ describe('Encryption', () => {
       seal: PublicAudienceSealKeyWrap;
       sealingKeyId: string;
       sealingPrivateKey: Jwk;
-      sealingPublicKey: PublicKeyJwk;
-    }> {
+    };
+
+    async function createPublicAudienceSealFixture(
+      module = 'https://example.com/notes',
+      rootPath = 'notebook/page',
+      rootContextId = 'nb/page1',
+    ): Promise<PublicAudienceSealFixture> {
       const sealingPrivateKey = await X25519.generateKey();
       const sealingPublicKey = await X25519.getPublicKey({ key: sealingPrivateKey }) as PublicKeyJwk;
       const sealingKeyId = await Encryption.getKeyId(sealingPublicKey);
@@ -511,57 +512,32 @@ describe('Encryption', () => {
         },
       });
       return {
-        audienceKeyId,
-        audiencePrivateKey,
-        audiencePrivateKeyBytes,
-        audiencePublicKey,
-        module,
-        rootContextId,
-        rootPath,
-        seal,
-        sealingKeyId,
-        sealingPrivateKey,
-        sealingPublicKey,
+        audienceKeyId, audiencePrivateKey, audiencePrivateKeyBytes, audiencePublicKey,
+        module, rootContextId, rootPath, seal, sealingKeyId, sealingPrivateKey,
       };
     }
 
     it('should round-trip and domain-separate publicAudienceSeal and publicAudience wraps', async () => {
-      const {
-        audienceKeyId,
-        audiencePrivateKey,
-        audiencePrivateKeyBytes,
-        audiencePublicKey,
-        module,
-        rootContextId,
-        rootPath,
-        seal,
-        sealingKeyId,
-        sealingPrivateKey,
-      } = await createPublicAudienceSealFixture();
-
-      const unsealed = await Encryption.unwrapSeal({
-        audienceKeyId,
-        module,
-        recipientPrivateKey: sealingPrivateKey,
-        rootContextId,
-        rootPath,
-        seal,
-      });
-      expect(ArrayUtility.byteArraysEqual(unsealed, audiencePrivateKeyBytes)).toBe(true);
+      const f = await createPublicAudienceSealFixture();
+      const unwrapArgs = {
+        audienceKeyId       : f.audienceKeyId,
+        module              : f.module,
+        recipientPrivateKey : f.sealingPrivateKey,
+        rootContextId       : f.rootContextId,
+        rootPath            : f.rootPath,
+        seal                : f.seal,
+      };
+      expect(ArrayUtility.byteArraysEqual(await Encryption.unwrapSeal(unwrapArgs), f.audiencePrivateKeyBytes)).toBe(true);
 
       // Wrong module, rootPath, rootContextId, or audienceKeyId must fail unwrap.
-      await expect(Encryption.unwrapSeal({
-        audienceKeyId, module: 'https://example.com/other', recipientPrivateKey: sealingPrivateKey, rootContextId, rootPath, seal,
-      })).rejects.toThrow();
-      await expect(Encryption.unwrapSeal({
-        audienceKeyId, module, recipientPrivateKey: sealingPrivateKey, rootContextId: 'nb/page2', rootPath, seal,
-      })).rejects.toThrow();
-      await expect(Encryption.unwrapSeal({
-        audienceKeyId, module, recipientPrivateKey: sealingPrivateKey, rootContextId, rootPath: 'notebook/other', seal,
-      })).rejects.toThrow();
-      await expect(Encryption.unwrapSeal({
-        audienceKeyId: sealingKeyId, module, recipientPrivateKey: sealingPrivateKey, rootContextId, rootPath, seal,
-      })).rejects.toThrow();
+      for (const override of [
+        { module: 'https://example.com/other' },
+        { rootContextId: 'nb/page2' },
+        { rootPath: 'notebook/other' },
+        { audienceKeyId: f.sealingKeyId },
+      ]) {
+        await expect(Encryption.unwrapSeal({ ...unwrapArgs, ...override })).rejects.toThrow();
+      }
 
       // Member/self CEK wrap round-trip and domain separation.
       const cek = TestDataGenerator.randomBytes(32);
@@ -570,11 +546,11 @@ describe('Encryption', () => {
         keyInput: {
           algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
           derivationScheme : PUBLIC_AUDIENCE_DERIVATION_SCHEME,
-          keyId            : audienceKeyId,
-          module,
-          publicKey        : audiencePublicKey,
-          rootContextId,
-          rootPath,
+          keyId            : f.audienceKeyId,
+          module           : f.module,
+          publicKey        : f.audiencePublicKey,
+          rootContextId    : f.rootContextId,
+          rootPath         : f.rootPath,
         },
       });
       const baseEntry = {
@@ -582,90 +558,63 @@ describe('Encryption', () => {
         derivationScheme   : PUBLIC_AUDIENCE_DERIVATION_SCHEME,
         encryptedKey       : Encoder.bytesToBase64Url(wrapped.encryptedKey),
         ephemeralPublicKey : wrapped.ephemeralPublicKey,
-        keyId              : audienceKeyId,
-        module,
-        rootContextId,
-        rootPath,
+        keyId              : f.audienceKeyId,
+        module             : f.module,
+        rootContextId      : f.rootContextId,
+        rootPath           : f.rootPath,
       } as const;
-      expect(ArrayUtility.byteArraysEqual(await Encryption.unwrapKey(audiencePrivateKey, baseEntry), cek)).toBe(true);
-      await expect(Encryption.unwrapKey(audiencePrivateKey, { ...baseEntry, rootContextId: 'nb/page2' })).rejects.toThrow();
-      await expect(Encryption.unwrapKey(audiencePrivateKey, { ...baseEntry, rootPath: 'notebook/other' })).rejects.toThrow();
+      expect(ArrayUtility.byteArraysEqual(await Encryption.unwrapKey(f.audiencePrivateKey, baseEntry), cek)).toBe(true);
+      await expect(Encryption.unwrapKey(f.audiencePrivateKey, { ...baseEntry, rootContextId: 'nb/page2' })).rejects.toThrow();
+      await expect(Encryption.unwrapKey(f.audiencePrivateKey, { ...baseEntry, rootPath: 'notebook/other' })).rejects.toThrow();
 
       // findSinglePublicAudienceWrap matches unique tuple and rejects empty rootContextId, mismatch, or duplicates.
-      expect(Encryption.findSinglePublicAudienceWrap([baseEntry], { module, rootPath, rootContextId, keyId: audienceKeyId })).toEqual(baseEntry);
-      expect(Encryption.findSinglePublicAudienceWrap([baseEntry], { module, rootPath, rootContextId: '' })).toBeUndefined();
-      expect(Encryption.findSinglePublicAudienceWrap([baseEntry], { module, rootPath, rootContextId, keyId: sealingKeyId })).toBeUndefined();
-      expect(Encryption.findSinglePublicAudienceWrap([baseEntry, baseEntry], { module, rootPath, rootContextId })).toBeUndefined();
+      const tuple = { module: f.module, rootPath: f.rootPath, rootContextId: f.rootContextId };
+      expect(Encryption.findSinglePublicAudienceWrap([baseEntry], { ...tuple, keyId: f.audienceKeyId })).toEqual(baseEntry);
+      expect(Encryption.findSinglePublicAudienceWrap([baseEntry], { ...tuple, rootContextId: '' })).toBeUndefined();
+      expect(Encryption.findSinglePublicAudienceWrap([baseEntry], { ...tuple, keyId: f.sealingKeyId })).toBeUndefined();
+      expect(Encryption.findSinglePublicAudienceWrap([baseEntry, baseEntry], tuple)).toBeUndefined();
     });
 
     it('should validate publicAudience bundle, disclosedAudienceKey, duplicate wraps, and low-order keys in validateEncryptionIntegrity', async () => {
-      const {
-        audienceKeyId,
-        audiencePrivateKeyBytes,
-        audiencePublicKey,
-        module,
-        rootContextId,
-        rootPath,
-        seal,
-        sealingKeyId,
-      } = await createPublicAudienceSealFixture('https://example.com/notes', 'page', 'ctx1');
-      const otherPriv = await X25519.generateKey();
-      const otherPrivBytes = await X25519.privateKeyToBytes({ privateKey: otherPriv });
+      const f = await createPublicAudienceSealFixture('https://example.com/notes', 'page', 'ctx1');
+      const otherPrivBytes = await X25519.privateKeyToBytes({ privateKey: await X25519.generateKey() });
       const lowOrderPub: PublicKeyJwk = { crv: 'X25519', kty: 'OKP', x: Encoder.bytesToBase64Url(new Uint8Array(32)) };
 
       const valid = await Encryption.buildEncryptionProperty({
-        disclosedAudienceKey : Encoder.bytesToBase64Url(audiencePrivateKeyBytes),
+        disclosedAudienceKey : Encoder.bytesToBase64Url(f.audiencePrivateKeyBytes),
         initializationVector : TestDataGenerator.randomBytes(16),
         key                  : TestDataGenerator.randomBytes(32),
         keyEncryptionInputs  : [{
           algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
           derivationScheme : PUBLIC_AUDIENCE_DERIVATION_SCHEME,
-          keyId            : audienceKeyId,
-          module,
-          publicKey        : audiencePublicKey,
-          rootContextId,
-          rootPath,
+          keyId            : f.audienceKeyId,
+          module           : f.module,
+          publicKey        : f.audiencePublicKey,
+          rootContextId    : f.rootContextId,
+          rootPath         : f.rootPath,
         }],
-        publicAudience: { keyId: audienceKeyId, publicKeyJwk: audiencePublicKey, sealedPrivateKey: seal },
+        publicAudience: { keyId: f.audienceKeyId, publicKeyJwk: f.audiencePublicKey, sealedPrivateKey: f.seal },
       });
       await expect(Encryption.validateEncryptionIntegrity(valid)).resolves.toBeUndefined();
 
-      // disclosedAudienceKey without publicAudience
-      await expect(Encryption.validateEncryptionIntegrity({ ...valid, publicAudience: undefined }))
-        .rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyNotAllowed);
-
-      // non-canonical disclosedAudienceKey
-      await expect(Encryption.validateEncryptionIntegrity({ ...valid, disclosedAudienceKey: 'short' }))
-        .rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyInvalid);
-
-      // mismatched disclosedAudienceKey
-      await expect(Encryption.validateEncryptionIntegrity({
-        ...valid, disclosedAudienceKey: Encoder.bytesToBase64Url(otherPrivBytes),
-      })).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyInvalid);
-
-      // low-order publicKeyJwk & mismatched keyId thumbprint
-      await expect(Encryption.validateEncryptionIntegrity({
-        ...valid, publicAudience: { ...valid.publicAudience!, publicKeyJwk: lowOrderPub },
-      })).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionPublicAudienceInvalid);
-      await expect(Encryption.validateEncryptionIntegrity({
-        ...valid, publicAudience: { ...valid.publicAudience!, keyId: sealingKeyId },
-      })).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionPublicAudienceInvalid);
-
-      // low-order ephemeralPublicKey in seal & in publicAudience keyEncryption entry
-      await expect(Encryption.validateEncryptionIntegrity({
-        ...valid,
-        publicAudience: { ...valid.publicAudience!, sealedPrivateKey: { ...seal, ephemeralPublicKey: lowOrderPub } },
-      })).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionEphemeralPublicKeyInvalid);
-      await expect(Encryption.validateEncryptionIntegrity({
-        ...valid,
-        keyEncryption: [{ ...valid.keyEncryption[0], ephemeralPublicKey: lowOrderPub }],
-      })).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionEphemeralPublicKeyInvalid);
-
-      // duplicate publicAudience wrap for the same root
-      await expect(Encryption.validateEncryptionIntegrity({
-        ...valid,
-        keyEncryption: [valid.keyEncryption[0], valid.keyEncryption[0]],
-      })).rejects.toThrow(DwnErrorCode.RecordsWriteValidateIntegrityEncryptionPublicAudienceInvalid);
+      const bundle = valid.publicAudience!;
+      const wrap0 = valid.keyEncryption[0];
+      const pubAudInvalid = DwnErrorCode.RecordsWriteValidateIntegrityEncryptionPublicAudienceInvalid;
+      const ephInvalid = DwnErrorCode.RecordsWriteValidateIntegrityEncryptionEphemeralPublicKeyInvalid;
+      const keyInvalid = DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyInvalid;
+      const invalidCases: Array<[typeof valid, DwnErrorCode]> = [
+        [{ ...valid, publicAudience: undefined }, DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyNotAllowed],
+        [{ ...valid, disclosedAudienceKey: 'short' }, keyInvalid],
+        [{ ...valid, disclosedAudienceKey: Encoder.bytesToBase64Url(otherPrivBytes) }, keyInvalid],
+        [{ ...valid, publicAudience: { ...bundle, publicKeyJwk: lowOrderPub } }, pubAudInvalid],
+        [{ ...valid, publicAudience: { ...bundle, keyId: f.sealingKeyId } }, pubAudInvalid],
+        [{ ...valid, publicAudience: { ...bundle, sealedPrivateKey: { ...f.seal, ephemeralPublicKey: lowOrderPub } } }, ephInvalid],
+        [{ ...valid, keyEncryption: [{ ...wrap0, ephemeralPublicKey: lowOrderPub }] }, ephInvalid],
+        [{ ...valid, keyEncryption: [wrap0, wrap0] }, pubAudInvalid],
+      ];
+      for (const [candidate, expectedCode] of invalidCases) {
+        await expect(Encryption.validateEncryptionIntegrity(candidate)).rejects.toThrow(expectedCode);
+      }
     });
   });
 });

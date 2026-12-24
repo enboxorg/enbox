@@ -25,7 +25,6 @@ import {
   buildPublicAudienceRootReplacement,
   buildPublicAudienceRootWrite,
   buildPublishRootUpdate,
-  buildWithdrawRootUpdate,
   createPublicAudienceDwnHelpers,
   createPublicAudienceWrapInput,
   setupNotesdPublicAudienceNotebook,
@@ -111,10 +110,9 @@ export function testPublicAudience(): void {
       expect(ArrayUtility.byteArraysEqual(decryptedV1, initialPlaintext)).toBe(true);
 
       // Withdraw in a single dataless write — strips disclosedAudienceKey while retaining publicAudience.
-      const withdrawn = await buildWithdrawRootUpdate({ sourceMessage: published.recordsWrite.message, tenant: alice });
-      expect(withdrawn.message.encryption?.disclosedAudienceKey).toBeUndefined();
-      expect(withdrawn.message.encryption?.publicAudience).toEqual(doc.publicAudience);
-      expect((await dwn.processMessage(alice.did, withdrawn.message)).status.code).toBe(202);
+      const withdrawn = await helpers.withdrawPage(alice, published.recordsWrite.message);
+      expect(withdrawn.encryption?.disclosedAudienceKey).toBeUndefined();
+      expect(withdrawn.encryption?.publicAudience).toEqual(doc.publicAudience);
 
       // Replacement data update while published (new CEK/IV/ciphertext, immutable publicAudience).
       const v2Plaintext = Encoder.objectToBytes({ doc: 'v2-public' });
@@ -124,7 +122,7 @@ export function testPublicAudience(): void {
         plaintext            : v2Plaintext,
         published            : true,
         signer               : alice,
-        sourceMessage        : withdrawn.message,
+        sourceMessage        : withdrawn,
       });
       expect((await dwn.processMessage(alice.did, v2.message, { dataStream: v2.dataStream })).status.code).toBe(202);
 
@@ -138,12 +136,9 @@ export function testPublicAudience(): void {
       const alice = await TestDataGenerator.generateDidKeyPersona();
       const bobAdmin = await TestDataGenerator.generateDidKeyPersona();
       const carolEditor = await TestDataGenerator.generateDidKeyPersona();
-      const daveViewer = await TestDataGenerator.generateDidKeyPersona();
 
       const { definition, notebook, roleAudiences } = await setupNotesdPublicAudienceNotebook(dwn, alice, {
-        admin  : bobAdmin,
-        editor : carolEditor,
-        viewer : daveViewer,
+        admin: bobAdmin, editor: carolEditor,
       });
 
       const pagePlaintext = Encoder.objectToBytes({ title: 'Architecture Notes' });
@@ -419,28 +414,21 @@ export function testPublicAudience(): void {
       expect(changedBundleReply.status.code).toBe(400);
       expect(changedBundleReply.status.detail).toContain(DwnErrorCode.RecordsWriteImmutablePropertyChanged);
 
-      // 2. Dataless metadata-only update mutating initializationVector -> 400.
-      await Time.minimalSleep();
-      const ivTamperDataless = await RecordsWrite.createFrom({
-        encryption          : { ...doc.message.encryption!, initializationVector: Encoder.bytesToBase64Url(TestDataGenerator.randomBytes(16)) },
-        recordsWriteMessage : doc.message,
-        signer              : Jws.createSigner(alice),
-      });
-      const ivTamperReply = await dwn.processMessage(alice.did, ivTamperDataless.message);
-      expect(ivTamperReply.status.code).toBe(400);
-      expect(ivTamperReply.status.detail).toContain(DwnErrorCode.RecordsWriteEncryptionMetadataMutationNotAllowed);
-
-      // 3. Body-bearing same-dataCid update mutating IV -> 400.
-      await Time.minimalSleep();
-      const ivTamperBody = await RecordsWrite.createFrom({
-        data                : doc.ciphertext,
-        encryption          : { ...doc.message.encryption!, initializationVector: Encoder.bytesToBase64Url(TestDataGenerator.randomBytes(16)) },
-        recordsWriteMessage : doc.message,
-        signer              : Jws.createSigner(alice),
-      });
-      const ivTamperBodyReply = await dwn.processMessage(alice.did, ivTamperBody.message, { dataStream: DataStream.fromBytes(doc.ciphertext) });
-      expect(ivTamperBodyReply.status.code).toBe(400);
-      expect(ivTamperBodyReply.status.detail).toContain(DwnErrorCode.RecordsWriteEncryptionMetadataMutationNotAllowed);
+      // 2-3. Dataless & body-bearing same-dataCid updates mutating initializationVector -> 400.
+      for (const bodyData of [undefined, doc.ciphertext]) {
+        await Time.minimalSleep();
+        const ivTamper = await RecordsWrite.createFrom({
+          data                : bodyData,
+          encryption          : { ...doc.message.encryption!, initializationVector: Encoder.bytesToBase64Url(TestDataGenerator.randomBytes(16)) },
+          recordsWriteMessage : doc.message,
+          signer              : Jws.createSigner(alice),
+        });
+        const ivTamperReply = await dwn.processMessage(
+          alice.did, ivTamper.message, bodyData === undefined ? undefined : { dataStream: DataStream.fromBytes(bodyData) }
+        );
+        expect(ivTamperReply.status.code).toBe(400);
+        expect(ivTamperReply.status.detail).toContain(DwnErrorCode.RecordsWriteEncryptionMetadataMutationNotAllowed);
+      }
 
       // 4. Published metadata-only update flipping an unclamped X25519 scalar bit -> 400.
       const publishedMessage = await helpers.publishPage(alice, doc.message);

@@ -3,7 +3,6 @@ import type { Persona } from './test-data-generator.js';
 import type {
   DataEncodedRecordsWriteMessage,
   Dwn,
-  DwnEncryption,
   ModuleDefinition,
   ModuleRuleSet,
   PublicAudienceBundle,
@@ -37,6 +36,59 @@ import { getRuleSetAtPath, RecordsWrite } from '../../src/index.js';
 
 export const NOTESD_PUBLIC_AUDIENCE_MODULE_URI = 'https://notesd.example/public-audience/v1';
 
+type RoleAudienceFixture = { keyId: string; module: string; publicKey: PublicKeyJwk; rolePath: string };
+
+type RootWriteOptions = {
+  author: Persona;
+  dataFormat?: string;
+  dateCreated?: string;
+  definition: ModuleDefinition;
+  delegatedGrant?: DataEncodedRecordsWriteMessage;
+  messageTimestamp?: string;
+  modulePath: string;
+  parentContextId?: string;
+  permissionGrantId?: string;
+  plaintext?: Uint8Array;
+  published?: boolean;
+  roleAudiences?: RoleAudienceFixture[];
+  schema?: string;
+  signer?: Persona;
+};
+
+type MemberWriteOptions = {
+  author: Persona;
+  dataFormat?: string;
+  dateCreated?: string;
+  definition: ModuleDefinition;
+  messageTimestamp?: string;
+  modulePath: string;
+  moduleRole?: string;
+  parentPage: RecordsWriteMessage;
+  plaintext?: Uint8Array;
+  publicAudienceOverride?: X25519KeyEncryptionInput[];
+  roleAudiences?: RoleAudienceFixture[];
+  schema?: string;
+  squash?: true;
+};
+
+type RootWriteFixture = {
+  audiencePrivateKeyBytes: Uint8Array;
+  ciphertext: Uint8Array;
+  dataStream: ReadableStream<Uint8Array>;
+  message: RecordsWriteMessage;
+  plaintext: Uint8Array;
+  publicAudience: PublicAudienceBundle;
+  recordsWrite: RecordsWrite;
+};
+
+type MemberWriteFixture = {
+  ciphertext: Uint8Array;
+  dataStream: ReadableStream<Uint8Array>;
+  message: RecordsWriteMessage;
+  plaintext: Uint8Array;
+  recordsWrite: RecordsWrite;
+};
+
 export function createPublicAudienceWrapInput(input: {
   keyId: string;
   module: string;
@@ -47,33 +99,23 @@ export function createPublicAudienceWrapInput(input: {
   return {
     algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
     derivationScheme : PUBLIC_AUDIENCE_DERIVATION_SCHEME,
-    keyId            : input.keyId,
-    module           : input.module,
-    publicKey        : input.publicKey,
-    rootContextId    : input.rootContextId,
-    rootPath         : input.rootPath,
+    ...input,
   };
 }
 
 export function createPublicAudienceDwnHelpers(dwn: Dwn): {
-  admitMember: (tenant: Persona, options: Parameters<typeof buildPublicAudienceMemberWrite>[0]) => Promise<PublicAudienceMemberWriteFixture>;
-  admitPage: (tenant: Persona, options: Parameters<typeof buildPublicAudienceRootWrite>[0]) => Promise<PublicAudienceRootWriteFixture>;
+  admitMember: (tenant: Persona, options: MemberWriteOptions) => Promise<MemberWriteFixture>;
+  admitPage: (tenant: Persona, options: RootWriteOptions) => Promise<RootWriteFixture>;
   publishPage: (tenant: Persona, sourceMessage: RecordsWriteMessage) => Promise<RecordsWriteMessage>;
   withdrawPage: (tenant: Persona, sourceMessage: RecordsWriteMessage) => Promise<RecordsWriteMessage>;
 } {
   return {
-    admitPage: async (
-      tenant: Persona,
-      options: Parameters<typeof buildPublicAudienceRootWrite>[0],
-    ): Promise<PublicAudienceRootWriteFixture> => {
+    admitPage: async (tenant: Persona, options: RootWriteOptions): Promise<RootWriteFixture> => {
       const fix = await buildPublicAudienceRootWrite(options);
       expect((await dwn.processMessage(tenant.did, fix.message, { dataStream: fix.dataStream })).status.code).toBe(202);
       return fix;
     },
-    admitMember: async (
-      tenant: Persona,
-      options: Parameters<typeof buildPublicAudienceMemberWrite>[0],
-    ): Promise<PublicAudienceMemberWriteFixture> => {
+    admitMember: async (tenant: Persona, options: MemberWriteOptions): Promise<MemberWriteFixture> => {
       const fix = await buildPublicAudienceMemberWrite(options);
       expect((await dwn.processMessage(tenant.did, fix.message, { dataStream: fix.dataStream })).status.code).toBe(202);
       return fix;
@@ -84,44 +126,15 @@ export function createPublicAudienceDwnHelpers(dwn: Dwn): {
       return recordsWrite.message;
     },
     withdrawPage: async (tenant: Persona, sourceMessage: RecordsWriteMessage): Promise<RecordsWriteMessage> => {
-      const recordsWrite = await buildWithdrawRootUpdate({ sourceMessage, tenant });
+      await Time.minimalSleep();
+      const recordsWrite = await RecordsWrite.createFrom({
+        published: false, recordsWriteMessage: sourceMessage, signer: Jws.createSigner(tenant),
+      });
       expect((await dwn.processMessage(tenant.did, recordsWrite.message)).status.code).toBe(202);
       return recordsWrite.message;
     },
   };
 }
-
-export type RoleAudienceFixture = {
-  keyId: string;
-  module: string;
-  publicKey: PublicKeyJwk;
-  rolePath: string;
-};
-
-export type NotesdPublicAudienceSetup = {
-  definition: ModuleDefinition;
-  moduleUri: string;
-  notebook: RecordsWriteMessage;
-  roleAudiences: RoleAudienceFixture[];
-};
-
-export type PublicAudienceRootWriteFixture = {
-  audiencePrivateKeyBytes: Uint8Array;
-  ciphertext: Uint8Array;
-  dataStream: ReadableStream<Uint8Array>;
-  message: RecordsWriteMessage;
-  plaintext: Uint8Array;
-  publicAudience: PublicAudienceBundle;
-  recordsWrite: RecordsWrite;
-};
-
-export type PublicAudienceMemberWriteFixture = {
-  ciphertext: Uint8Array;
-  dataStream: ReadableStream<Uint8Array>;
-  message: RecordsWriteMessage;
-  plaintext: Uint8Array;
-  recordsWrite: RecordsWrite;
-};
 
 export function createNotesdPublicAudienceDefinition(
   moduleUri = NOTESD_PUBLIC_AUDIENCE_MODULE_URI,
@@ -134,7 +147,6 @@ export function createNotesdPublicAudienceDefinition(
       notebook      : { schema: 'https://notesd.example/schemas/notebook', dataFormats: ['application/json'] },
       admin         : { schema: 'https://notesd.example/schemas/admin', dataFormats: ['application/json'] },
       editor        : { schema: 'https://notesd.example/schemas/editor', dataFormats: ['application/json'] },
-      viewer        : { schema: 'https://notesd.example/schemas/viewer', dataFormats: ['application/json'] },
       page          : { schema: 'https://notesd.example/schemas/page', dataFormats: ['application/json'], encryptionRequired: true },
       delta         : { schema: 'https://notesd.example/schemas/delta', dataFormats: ['application/octet-stream'], encryptionRequired: true },
       attachment    : { schema: 'https://notesd.example/schemas/attachment', dataFormats: ['application/octet-stream'], encryptionRequired: true },
@@ -145,14 +157,12 @@ export function createNotesdPublicAudienceDefinition(
       notebook      : {
         admin  : { $role: true },
         editor : { $role: true },
-        viewer : { $role: true },
         page   : {
           $publishable    : true,
           $publicAudience : ['delta', 'attachment'],
           $actions        : [
             { role: 'notebook/admin', can: [ModuleAction.Read, ModuleAction.CoDelete] },
             { role: 'notebook/editor', can: [ModuleAction.Read] },
-            { role: 'notebook/viewer', can: [ModuleAction.Read] },
           ],
           delta: {
             $immutable : true,
@@ -160,7 +170,6 @@ export function createNotesdPublicAudienceDefinition(
             $actions   : [
               { role: 'notebook/admin', can: [ModuleAction.Create, ModuleAction.Read, ModuleAction.Squash] },
               { role: 'notebook/editor', can: [ModuleAction.Create, ModuleAction.Read] },
-              { role: 'notebook/viewer', can: [ModuleAction.Read] },
             ],
           },
           attachment: {
@@ -168,7 +177,6 @@ export function createNotesdPublicAudienceDefinition(
             $actions   : [
               { role: 'notebook/admin', can: [ModuleAction.Create, ModuleAction.Read] },
               { role: 'notebook/editor', can: [ModuleAction.Create, ModuleAction.Read] },
-              { role: 'notebook/viewer', can: [ModuleAction.Read] },
             ],
           },
           privateNote: {},
@@ -214,10 +222,7 @@ async function encryptAtModulePath(input: {
     ...(input.roleAudiences ?? []).map((audience): X25519KeyEncryptionInput => ({
       algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
       derivationScheme : ROLE_AUDIENCE_DERIVATION_SCHEME,
-      keyId            : audience.keyId,
-      module           : audience.module,
-      publicKey        : audience.publicKey,
-      rolePath         : audience.rolePath,
+      ...audience,
     })),
   ];
 
@@ -236,13 +241,8 @@ async function encryptAtModulePath(input: {
 export async function setupNotesdPublicAudienceNotebook(
   dwn: Dwn,
   tenant: Persona,
-  options: {
-    admin?: Persona;
-    editor?: Persona;
-    moduleUri?: string;
-    viewer?: Persona;
-  } = {},
-): Promise<NotesdPublicAudienceSetup> {
+  options: { admin?: Persona; editor?: Persona; moduleUri?: string } = {},
+): Promise<{ definition: ModuleDefinition; moduleUri: string; notebook: RecordsWriteMessage; roleAudiences: RoleAudienceFixture[] }> {
   const moduleUri = options.moduleUri ?? NOTESD_PUBLIC_AUDIENCE_MODULE_URI;
   const definition = await installEncryptedModule(dwn, tenant, createNotesdPublicAudienceDefinition(moduleUri));
 
@@ -260,25 +260,15 @@ export async function setupNotesdPublicAudienceNotebook(
   const roleAssignments: Array<[string, Persona | undefined, string]> = [
     ['notebook/admin', options.admin, 'https://notesd.example/schemas/admin'],
     ['notebook/editor', options.editor, 'https://notesd.example/schemas/editor'],
-    ['notebook/viewer', options.viewer, 'https://notesd.example/schemas/viewer'],
   ];
 
   for (const [rolePath, member, schema] of roleAssignments) {
     const roleRuleSet = getRuleSetAtPath(rolePath, definition.structure) as ModuleRuleSet;
     const audience = await createAudienceControlWrite({
-      author    : tenant,
-      contextId : notebookWrite.message.contextId,
-      module    : moduleUri,
-      rolePath,
-      roleRuleSet,
+      author: tenant, contextId: notebookWrite.message.contextId, module: moduleUri, rolePath, roleRuleSet,
     });
     await processControlWrite(dwn, tenant.did, audience);
-    roleAudiences.push({
-      keyId     : audience.keyId,
-      module    : moduleUri,
-      publicKey : tenant.encryptionKeyPair.publicJwk,
-      rolePath,
-    });
+    roleAudiences.push({ keyId: audience.keyId, module: moduleUri, publicKey: tenant.encryptionKeyPair.publicJwk, rolePath });
 
     if (member !== undefined) {
       const roleWrite = await TestDataGenerator.generateRecordsWrite({
@@ -298,31 +288,11 @@ export async function setupNotesdPublicAudienceNotebook(
   return { definition, moduleUri, notebook: notebookWrite.message, roleAudiences };
 }
 
-export async function buildPublicAudienceRootWrite(input: {
-  author: Persona;
-  dataFormat?: string;
-  dateCreated?: string;
-  definition: ModuleDefinition;
-  delegatedGrant?: DataEncodedRecordsWriteMessage;
-  messageTimestamp?: string;
-  modulePath: string;
-  parentContextId?: string;
-  permissionGrantId?: string;
-  plaintext?: Uint8Array;
-  published?: boolean;
-  roleAudiences?: RoleAudienceFixture[];
-  schema?: string;
-  signer?: Persona;
-}): Promise<PublicAudienceRootWriteFixture> {
+export async function buildPublicAudienceRootWrite(input: RootWriteOptions): Promise<RootWriteFixture> {
   const { author, definition, modulePath, parentContextId, published } = input;
   const plaintext = input.plaintext ?? Encoder.objectToBytes({ title: 'Page', body: 'Hello world' });
   const encrypted = await encryptAtModulePath({
-    dataFormat    : input.dataFormat,
-    definition,
-    modulePath,
-    plaintext,
-    roleAudiences : input.roleAudiences,
-    schema        : input.schema,
+    dataFormat: input.dataFormat, definition, modulePath, plaintext, roleAudiences: input.roleAudiences, schema: input.schema,
   });
   const timestamp = input.dateCreated ?? Time.getCurrentTimestamp();
   const messageTimestamp = input.messageTimestamp ?? timestamp;
@@ -342,9 +312,7 @@ export async function buildPublicAudienceRootWrite(input: {
     schema            : encrypted.schema,
   });
   const recordId = await RecordsWrite.getEntryId(author.did, descriptor);
-  const rootContextId = parentContextId === undefined || parentContextId === ''
-    ? recordId
-    : `${parentContextId}/${recordId}`;
+  const rootContextId = parentContextId ? `${parentContextId}/${recordId}` : recordId;
 
   const audiencePrivateKey = await X25519.generateKey() as PrivateKeyJwk;
   const audiencePublicKey = await X25519.getPublicKey({ key: audiencePrivateKey }) as PublicKeyJwk;
@@ -363,11 +331,7 @@ export async function buildPublicAudienceRootWrite(input: {
       rootPath         : modulePath,
     },
   });
-  const publicAudience: PublicAudienceBundle = {
-    keyId        : audienceKeyId,
-    publicKeyJwk : audiencePublicKey,
-    sealedPrivateKey,
-  };
+  const publicAudience: PublicAudienceBundle = { keyId: audienceKeyId, publicKeyJwk: audiencePublicKey, sealedPrivateKey };
 
   const recordsWrite = await RecordsWrite.create({
     data            : encrypted.ciphertext,
@@ -382,11 +346,7 @@ export async function buildPublicAudienceRootWrite(input: {
       keyEncryptionInputs  : [
         ...encrypted.keyEncryptionInputs,
         createPublicAudienceWrapInput({
-          keyId     : audienceKeyId,
-          module    : definition.module,
-          publicKey : audiencePublicKey,
-          rootContextId,
-          rootPath  : modulePath,
+          keyId: audienceKeyId, module: definition.module, publicKey: audiencePublicKey, rootContextId, rootPath: modulePath,
         }),
       ],
       publicAudience,
@@ -419,10 +379,9 @@ export async function buildPublicAudienceRootReplacement(input: {
   plaintext: Uint8Array;
   publicAudience?: PublicAudienceBundle;
   published?: boolean;
-  roleAudiences?: RoleAudienceFixture[];
   signer: Persona;
   sourceMessage: RecordsWriteMessage;
-}): Promise<{ ciphertext: Uint8Array; dataStream: ReadableStream<Uint8Array>; message: RecordsWriteMessage; recordsWrite: RecordsWrite }> {
+}): Promise<{ ciphertext: Uint8Array; dataStream: ReadableStream<Uint8Array>; message: RecordsWriteMessage }> {
   const { definition, sourceMessage } = input;
   const publicAudience = input.publicAudience ?? sourceMessage.encryption!.publicAudience!;
   const modulePath = sourceMessage.descriptor.modulePath;
@@ -436,8 +395,7 @@ export async function buildPublicAudienceRootReplacement(input: {
       rootPath      : modulePath,
     })],
     modulePath,
-    plaintext     : input.plaintext,
-    roleAudiences : input.roleAudiences,
+    plaintext: input.plaintext,
   });
 
   await Time.minimalSleep();
@@ -454,30 +412,10 @@ export async function buildPublicAudienceRootReplacement(input: {
     recordsWriteMessage : sourceMessage,
     signer              : Jws.createSigner(input.signer),
   });
-
-  return {
-    ciphertext : encrypted.ciphertext,
-    dataStream : DataStream.fromBytes(encrypted.ciphertext),
-    message    : recordsWrite.message,
-    recordsWrite,
-  };
+  return { ciphertext: encrypted.ciphertext, dataStream: DataStream.fromBytes(encrypted.ciphertext), message: recordsWrite.message };
 }
 
-export async function buildPublicAudienceMemberWrite(input: {
-  author: Persona;
-  dataFormat?: string;
-  dateCreated?: string;
-  definition: ModuleDefinition;
-  messageTimestamp?: string;
-  modulePath: string;
-  moduleRole?: string;
-  parentPage: RecordsWriteMessage;
-  plaintext?: Uint8Array;
-  publicAudienceOverride?: X25519KeyEncryptionInput[];
-  roleAudiences?: RoleAudienceFixture[];
-  schema?: string;
-  squash?: true;
-}): Promise<PublicAudienceMemberWriteFixture> {
+export async function buildPublicAudienceMemberWrite(input: MemberWriteOptions): Promise<MemberWriteFixture> {
   const { author, definition, modulePath, parentPage } = input;
   const plaintext = input.plaintext ?? Encoder.stringToBytes(`member:${modulePath}`);
   const parentBundle = parentPage.encryption!.publicAudience!;
@@ -550,35 +488,14 @@ export async function buildPublishRootUpdate(input: {
     seal                : bundle.sealedPrivateKey,
   });
   const disclosedAudienceKey = Encoder.bytesToBase64Url(audiencePrivateKeyBytes);
-  const encryption: DwnEncryption = {
-    ...sourceMessage.encryption!,
-    disclosedAudienceKey,
-  };
   await Time.minimalSleep();
   const recordsWrite = await RecordsWrite.createFrom({
     delegatedGrant      : input.delegatedGrant,
-    encryption,
+    encryption          : { ...sourceMessage.encryption!, disclosedAudienceKey },
     messageTimestamp    : input.messageTimestamp,
     published           : true,
     recordsWriteMessage : sourceMessage,
     signer              : Jws.createSigner(input.signer ?? tenant),
   });
   return { disclosedAudienceKey, recordsWrite };
-}
-
-export async function buildWithdrawRootUpdate(input: {
-  delegatedGrant?: DataEncodedRecordsWriteMessage;
-  messageTimestamp?: string;
-  signer?: Persona;
-  sourceMessage: RecordsWriteMessage;
-  tenant: Persona;
-}): Promise<RecordsWrite> {
-  await Time.minimalSleep();
-  return RecordsWrite.createFrom({
-    delegatedGrant      : input.delegatedGrant,
-    messageTimestamp    : input.messageTimestamp,
-    published           : false,
-    recordsWriteMessage : input.sourceMessage,
-    signer              : Jws.createSigner(input.signer ?? input.tenant),
-  });
 }
