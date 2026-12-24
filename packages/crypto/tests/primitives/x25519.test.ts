@@ -284,4 +284,96 @@ describe('X25519', () => {
       ).rejects.toThrow('shared secret cannot be computed from a single key pair');
     });
   });
+
+  describe('validatePublicKey()', () => {
+    it('accepts valid X25519 public keys', async () => {
+      await expect(X25519.validatePublicKey({ key: publicKey })).resolves.toBeUndefined();
+
+      const { kid: _kid, ...withoutKid } = publicKey;
+      await expect(X25519.validatePublicKey({ key: withoutKid })).resolves.toBeUndefined();
+
+      // Also accepts the public key derived from the fixed validation probe scalar itself.
+      const probePrivateKey = await X25519.bytesToPrivateKey({ privateKeyBytes: new Uint8Array(32).fill(1) });
+      const probePublicKey = await X25519.getPublicKey({ key: probePrivateKey });
+      await expect(X25519.validatePublicKey({ key: probePublicKey })).resolves.toBeUndefined();
+    });
+
+    it('rejects non-X25519 keys, private keys, and malformed inputs', async () => {
+      const ed25519PublicKey: Jwk = {
+        kty : 'OKP',
+        crv : 'Ed25519',
+        x   : publicKey.x,
+      };
+      const secp256k1PublicKey: Jwk = {
+        kty : 'EC',
+        crv : 'secp256k1',
+        x   : 'N1KVEnQCMpbIp0sP_kL4L_S01LukMmR3QicD92H1klg',
+        y   : 'wmp0ZbmnesDD8c7bE5xCiwsfu1UWhntSdjbzKG9wVVM',
+      };
+      const withUndefinedD = {
+        kty : 'OKP',
+        crv : 'X25519',
+        x   : publicKey.x,
+        d   : undefined,
+      };
+
+      for (const invalidKey of [
+        null,
+        undefined,
+        'not-a-jwk',
+        [],
+        {},
+        ed25519PublicKey,
+        secp256k1PublicKey,
+        privateKey,
+        withUndefinedD,
+      ]) {
+        await expect(
+          X25519.validatePublicKey({ key: invalidKey })
+        ).rejects.toThrow('not a valid X25519 OKP public key');
+      }
+    });
+
+    it('rejects non-canonical or wrong-length base64url x values', async () => {
+      const validX = publicKey.x!;
+      const paddedX = `${validX}=`;
+      const nonZeroTrailingBitsX = `${validX.slice(0, 42)}B`;
+      const shortX = Convert.uint8Array(new Uint8Array(31).fill(7)).toBase64Url();
+      const longX = Convert.uint8Array(new Uint8Array(33).fill(7)).toBase64Url();
+
+      for (const x of ['too-short', shortX, longX, paddedX, nonZeroTrailingBitsX, 'not!valid!base64url']) {
+        await expect(
+          X25519.validatePublicKey({ key: { kty: 'OKP', crv: 'X25519', x } })
+        ).rejects.toThrow('not canonical 32-byte base64url');
+      }
+    });
+
+    it('rejects all known Curve25519 low-order points (including all-zero)', async () => {
+      const lowOrderPointsHex = [
+        '0000000000000000000000000000000000000000000000000000000000000000',
+        '0100000000000000000000000000000000000000000000000000000000000000',
+        'e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800',
+        '5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157',
+        'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+        'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+        'eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+        '0000000000000000000000000000000000000000000000000000000000000080',
+        '0100000000000000000000000000000000000000000000000000000000000080',
+        'e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b880',
+        '5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f11d7',
+        'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
+        'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
+        'eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
+      ];
+
+      for (const hex of lowOrderPointsHex) {
+        const key = await X25519.bytesToPublicKey({
+          publicKeyBytes: Convert.hex(hex).toUint8Array(),
+        });
+        await expect(
+          X25519.validatePublicKey({ key })
+        ).rejects.toThrow('low-order point');
+      }
+    });
+  });
 });
