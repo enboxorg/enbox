@@ -7,6 +7,7 @@ import type {
   ModuleDefinition,
   ModuleRuleSet,
   PublicAudienceBundle,
+  PublicAudienceKeyEncryptionInput,
   RecordsWriteMessage,
   X25519KeyEncryptionInput,
 } from '../../src/index.js';
@@ -35,6 +36,60 @@ import { createAudienceControlWrite, installEncryptedModule, processControlWrite
 import { getRuleSetAtPath, RecordsWrite } from '../../src/index.js';
 
 export const NOTESD_PUBLIC_AUDIENCE_MODULE_URI = 'https://notesd.example/public-audience/v1';
+
+export function createPublicAudienceWrapInput(input: {
+  keyId: string;
+  module: string;
+  publicKey: PublicKeyJwk;
+  rootContextId: string;
+  rootPath: string;
+}): PublicAudienceKeyEncryptionInput {
+  return {
+    algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+    derivationScheme : PUBLIC_AUDIENCE_DERIVATION_SCHEME,
+    keyId            : input.keyId,
+    module           : input.module,
+    publicKey        : input.publicKey,
+    rootContextId    : input.rootContextId,
+    rootPath         : input.rootPath,
+  };
+}
+
+export function createPublicAudienceDwnHelpers(dwn: Dwn): {
+  admitMember: (tenant: Persona, options: Parameters<typeof buildPublicAudienceMemberWrite>[0]) => Promise<PublicAudienceMemberWriteFixture>;
+  admitPage: (tenant: Persona, options: Parameters<typeof buildPublicAudienceRootWrite>[0]) => Promise<PublicAudienceRootWriteFixture>;
+  publishPage: (tenant: Persona, sourceMessage: RecordsWriteMessage) => Promise<RecordsWriteMessage>;
+  withdrawPage: (tenant: Persona, sourceMessage: RecordsWriteMessage) => Promise<RecordsWriteMessage>;
+} {
+  return {
+    admitPage: async (
+      tenant: Persona,
+      options: Parameters<typeof buildPublicAudienceRootWrite>[0],
+    ): Promise<PublicAudienceRootWriteFixture> => {
+      const fix = await buildPublicAudienceRootWrite(options);
+      expect((await dwn.processMessage(tenant.did, fix.message, { dataStream: fix.dataStream })).status.code).toBe(202);
+      return fix;
+    },
+    admitMember: async (
+      tenant: Persona,
+      options: Parameters<typeof buildPublicAudienceMemberWrite>[0],
+    ): Promise<PublicAudienceMemberWriteFixture> => {
+      const fix = await buildPublicAudienceMemberWrite(options);
+      expect((await dwn.processMessage(tenant.did, fix.message, { dataStream: fix.dataStream })).status.code).toBe(202);
+      return fix;
+    },
+    publishPage: async (tenant: Persona, sourceMessage: RecordsWriteMessage): Promise<RecordsWriteMessage> => {
+      const { recordsWrite } = await buildPublishRootUpdate({ sourceMessage, tenant });
+      expect((await dwn.processMessage(tenant.did, recordsWrite.message)).status.code).toBe(202);
+      return recordsWrite.message;
+    },
+    withdrawPage: async (tenant: Persona, sourceMessage: RecordsWriteMessage): Promise<RecordsWriteMessage> => {
+      const recordsWrite = await buildWithdrawRootUpdate({ sourceMessage, tenant });
+      expect((await dwn.processMessage(tenant.did, recordsWrite.message)).status.code).toBe(202);
+      return recordsWrite.message;
+    },
+  };
+}
 
 export type RoleAudienceFixture = {
   keyId: string;
@@ -326,15 +381,13 @@ export async function buildPublicAudienceRootWrite(input: {
       key                  : encrypted.cek,
       keyEncryptionInputs  : [
         ...encrypted.keyEncryptionInputs,
-        {
-          algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
-          derivationScheme : PUBLIC_AUDIENCE_DERIVATION_SCHEME,
-          keyId            : audienceKeyId,
-          module           : definition.module,
-          publicKey        : audiencePublicKey,
+        createPublicAudienceWrapInput({
+          keyId     : audienceKeyId,
+          module    : definition.module,
+          publicKey : audiencePublicKey,
           rootContextId,
-          rootPath         : modulePath,
-        },
+          rootPath  : modulePath,
+        }),
       ],
       publicAudience,
     },
@@ -375,15 +428,13 @@ export async function buildPublicAudienceRootReplacement(input: {
   const modulePath = sourceMessage.descriptor.modulePath;
   const encrypted = await encryptAtModulePath({
     definition,
-    extraKeyEncryptionInputs: [{
-      algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
-      derivationScheme : PUBLIC_AUDIENCE_DERIVATION_SCHEME,
-      keyId            : publicAudience.keyId,
-      module           : definition.module,
-      publicKey        : publicAudience.publicKeyJwk,
-      rootContextId    : sourceMessage.contextId,
-      rootPath         : modulePath,
-    }],
+    extraKeyEncryptionInputs: [createPublicAudienceWrapInput({
+      keyId         : publicAudience.keyId,
+      module        : definition.module,
+      publicKey     : publicAudience.publicKeyJwk,
+      rootContextId : sourceMessage.contextId,
+      rootPath      : modulePath,
+    })],
     modulePath,
     plaintext     : input.plaintext,
     roleAudiences : input.roleAudiences,
@@ -433,15 +484,13 @@ export async function buildPublicAudienceMemberWrite(input: {
   const encrypted = await encryptAtModulePath({
     dataFormat               : input.dataFormat,
     definition,
-    extraKeyEncryptionInputs : input.publicAudienceOverride ?? [{
-      algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
-      derivationScheme : PUBLIC_AUDIENCE_DERIVATION_SCHEME,
-      keyId            : parentBundle.keyId,
-      module           : definition.module,
-      publicKey        : parentBundle.publicKeyJwk,
-      rootContextId    : parentPage.contextId,
-      rootPath         : parentPage.descriptor.modulePath,
-    }],
+    extraKeyEncryptionInputs : input.publicAudienceOverride ?? [createPublicAudienceWrapInput({
+      keyId         : parentBundle.keyId,
+      module        : definition.module,
+      publicKey     : parentBundle.publicKeyJwk,
+      rootContextId : parentPage.contextId,
+      rootPath      : parentPage.descriptor.modulePath,
+    })],
     modulePath,
     plaintext,
     roleAudiences : input.roleAudiences,
@@ -485,17 +534,12 @@ export async function buildPublishRootUpdate(input: {
 }): Promise<{ disclosedAudienceKey: string; recordsWrite: RecordsWrite }> {
   const { sourceMessage, tenant } = input;
   const bundle = sourceMessage.encryption!.publicAudience!;
-  const fullPath = [
-    KeyDerivationScheme.ModulePath,
-    sourceMessage.descriptor.module,
-    ...sourceMessage.descriptor.modulePath.split('/'),
-  ];
   const pathPrivateKeyBytes = await Records.derivePrivateKey({
     derivationPath    : [],
     derivationScheme  : KeyDerivationScheme.ModulePath,
     derivedPrivateKey : tenant.encryptionKeyPair.privateJwk,
     rootKeyId         : tenant.keyId,
-  }, fullPath);
+  }, Records.constructKeyDerivationPathUsingModulePathScheme(sourceMessage.descriptor));
   const pathPrivateKey = await X25519.bytesToPrivateKey({ privateKeyBytes: pathPrivateKeyBytes });
   const audiencePrivateKeyBytes = await Encryption.unwrapSeal({
     audienceKeyId       : bundle.keyId,

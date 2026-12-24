@@ -1,7 +1,6 @@
 import type { DerivedPrivateJwk } from './hd-key.js';
 import type { KeyDecrypter } from '../types/encryption-types.js';
 import type { ModulesConfigureMessage } from '../types/modules-types.js';
-import type { PublicKeyJwk } from '../types/jose-types.js';
 import type { Filter, KeyValues, StartsWithFilter } from '../types/query-types.js';
 import type { GenericMessage, GenericSignaturePayload, MessageSort } from '../types/message-types.js';
 import type { MessagesQueryMessage, MessagesSubscribeMessage } from '../types/messages-types.js';
@@ -19,12 +18,12 @@ import { Message } from '../core/message.js';
 import { PermissionGrant } from '../modules/permission-grant.js';
 import { removeUndefinedProperties } from '@enbox/common';
 import { SortDirection } from '../types/query-types.js';
-import { X25519 } from '@enbox/crypto';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
 import { Encryption, PUBLIC_AUDIENCE_DERIVATION_SCHEME, ROLE_AUDIENCE_DERIVATION_SCHEME } from './encryption.js';
 import { ENCRYPTION_CONTROL_PATHS, isEncryptionControlPath } from '../core/constants.js';
 import { HdKey, KeyDerivationScheme } from './hd-key.js';
+import { isCanonicalBase64Url32, X25519 } from '@enbox/crypto';
 import { normalizeModuleUrl, normalizeSchemaUrl } from './url.js';
 
 type AuthorDelegableMessage =
@@ -72,6 +71,16 @@ export class Records {
     );
     const newestRecordsDelete = await Message.getNewestMessage(recordsDeleteMessages);
     return newestRecordsDelete as RecordsDeleteMessage | undefined;
+  }
+
+  /**
+   * Returns `true` when the record is published and carries `encryption.publicAudience`
+   * with a canonical 32-byte base64url `encryption.disclosedAudienceKey`.
+   */
+  public static hasDisclosedAudienceKey(recordsWrite: RecordsWriteMessage): boolean {
+    return recordsWrite.descriptor.published === true &&
+      recordsWrite.encryption?.publicAudience !== undefined &&
+      isCanonicalBase64Url32(recordsWrite.encryption.disclosedAudienceKey);
   }
 
   /**
@@ -133,7 +142,7 @@ export class Records {
     }
 
     const privateKeyJwk = await X25519.bytesToPrivateKey({ privateKeyBytes: audiencePrivateKeyBytes });
-    const keyId = await Encryption.getKeyId(privateKeyJwk as PublicKeyJwk);
+    const keyId = privateKeyJwk.kid!;
     const modulePath = recordsWrite.descriptor.modulePath;
     const lastSlash = modulePath.lastIndexOf('/');
     const parentModulePath = lastSlash === -1 ? undefined : modulePath.slice(0, lastSlash);

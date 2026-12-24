@@ -587,10 +587,11 @@ export class RecordsWriteHandler implements MethodHandler {
     newestExistingMessage: GenericMessage | undefined;
   }): Promise<{ messageToCommit: RecordsQueryReplyEntry; isLatestBaseState: boolean; associatedExternalRef: boolean }> {
     const { tenant, message, incomingCid, newMessageIsInitialWrite, preparedMessageWithData, newestExistingMessage } = input;
+    if (!newMessageIsInitialWrite) {
+      this.verifyEncryptedMetadataUpdateInvariant(message, newestExistingMessage, preparedMessageWithData === undefined);
+    }
+
     if (preparedMessageWithData !== undefined) {
-      if (!newMessageIsInitialWrite) {
-        this.verifyEncryptedMetadataUpdateInvariant(message, newestExistingMessage, false);
-      }
       return { messageToCommit: preparedMessageWithData, isLatestBaseState: true, associatedExternalRef: false };
     }
 
@@ -598,7 +599,6 @@ export class RecordsWriteHandler implements MethodHandler {
       const messageToCommit = await this.processMessageWithoutDataStream(
         tenant, message, newestExistingMessage as RecordsQueryReplyEntry, incomingCid
       );
-      this.verifyEncryptedMetadataUpdateInvariant(message, newestExistingMessage, true);
       const associatedExternalRef = message.descriptor.dataSize > DwnConstant.maxDataSizeAllowedToBeEncoded;
       return { messageToCommit, isLatestBaseState: true, associatedExternalRef };
     }
@@ -626,10 +626,10 @@ export class RecordsWriteHandler implements MethodHandler {
       return;
     }
 
-    const sameCiphertext = isDatalessUpdate || (
-      message.descriptor.dataSize > 0 &&
-      message.descriptor.dataCid === newestExistingMessage.descriptor.dataCid
-    );
+    const sameCiphertext =
+      message.descriptor.dataCid === newestExistingMessage.descriptor.dataCid &&
+      message.descriptor.dataSize === newestExistingMessage.descriptor.dataSize &&
+      (isDatalessUpdate || message.descriptor.dataSize > 0);
     if (!sameCiphertext) {
       return;
     }
@@ -1030,13 +1030,7 @@ export class RecordsWriteHandler implements MethodHandler {
       await recordsWrite.authorizeOwnerDelegate(this.deps.validationStateReader);
     }
 
-    if (moduleRuleSet.$publishable === true) {
-      if (recordsWrite.author !== tenant) {
-        throw new DwnError(
-          DwnErrorCode.ModuleAuthorizationPublishableRootAuthorNotTenant,
-          `publishable root path '${recordsWrite.message.descriptor.modulePath}' can only be written by the tenant.`
-        );
-      }
+    if (ModuleAuthorization.verifyPublishableRootAuthorIfNeeded(tenant, recordsWrite, moduleRuleSet)) {
       return;
     }
 

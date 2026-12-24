@@ -2,11 +2,13 @@ import type { DidResolver } from '@enbox/dids';
 import type { DataStore, DwnEncryption, EventLog, MessageStore, ResumableTaskStore } from '../../src/index.js';
 import type { PrivateKeyJwk, PublicKeyJwk } from '../../src/types/jose-types.js';
 
+import sinon from 'sinon';
 import { X25519 } from '@enbox/crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 
 import { ArrayUtility } from '../../src/utils/array.js';
 import { DataStream } from '../../src/utils/data-stream.js';
+import { DwnConstant } from '../../src/core/dwn-constant.js';
 import { Encoder } from '../../src/utils/encoder.js';
 import { Jws } from '../../src/utils/jws.js';
 import { ModuleAuthorization } from '../../src/core/module-authorization.js';
@@ -24,6 +26,8 @@ import {
   buildPublicAudienceRootWrite,
   buildPublishRootUpdate,
   buildWithdrawRootUpdate,
+  createPublicAudienceDwnHelpers,
+  createPublicAudienceWrapInput,
   setupNotesdPublicAudienceNotebook,
 } from '../utils/public-audience-test-helpers.js';
 import { DidKey, UniversalResolver } from '@enbox/dids';
@@ -51,6 +55,7 @@ export function testPublicAudience(): void {
     let resumableTaskStore: ResumableTaskStore;
     let eventLog: EventLog;
     let dwn: Dwn;
+    let helpers: ReturnType<typeof createPublicAudienceDwnHelpers>;
 
     beforeAll(async () => {
       didResolver = new UniversalResolver({ didResolvers: [DidKey] });
@@ -60,15 +65,18 @@ export function testPublicAudience(): void {
       resumableTaskStore = stores.resumableTaskStore;
       eventLog = TestEventLog.get();
       dwn = await Dwn.create({ didResolver, messageStore, dataStore, eventLog, resumableTaskStore });
+      helpers = createPublicAudienceDwnHelpers(dwn);
     });
 
     beforeEach(async () => {
+      sinon.restore();
       await messageStore.clear();
       await dataStore.clear();
       await resumableTaskStore.clear();
     });
 
     afterAll(async () => {
+      sinon.restore();
       await dwn.close();
     });
 
@@ -77,13 +85,13 @@ export function testPublicAudience(): void {
       const { definition } = await setupNotesdPublicAudienceNotebook(dwn, alice);
 
       const initialPlaintext = Encoder.objectToBytes({ doc: 'v1-secret' });
-      const doc = await buildPublicAudienceRootWrite({
+      const doc = await helpers.admitPage(alice, {
         author     : alice,
         definition,
         modulePath : 'standaloneDoc',
         plaintext  : initialPlaintext,
       });
-      expect((await dwn.processMessage(alice.did, doc.message, { dataStream: doc.dataStream })).status.code).toBe(202);
+      expect(Records.hasDisclosedAudienceKey(doc.message)).toBe(false);
       expect(Records.getDisclosedAudienceKeyBytes(doc.message)).toBeUndefined();
       await expect(Records.decryptPublic(doc.message, DataStream.fromBytes(doc.ciphertext)))
         .rejects.toThrow(DwnErrorCode.RecordsDecryptDisclosedAudienceKeyMissing);
@@ -91,6 +99,11 @@ export function testPublicAudience(): void {
       // Publish in a single dataless write by unsealing the sealed public-audience private key.
       const published = await buildPublishRootUpdate({ sourceMessage: doc.message, tenant: alice });
       expect((await dwn.processMessage(alice.did, published.recordsWrite.message)).status.code).toBe(202);
+      expect(Records.hasDisclosedAudienceKey(published.recordsWrite.message)).toBe(true);
+      expect(Records.hasDisclosedAudienceKey({
+        ...published.recordsWrite.message,
+        encryption: { ...published.recordsWrite.message.encryption!, disclosedAudienceKey: 'invalid' },
+      })).toBe(false);
 
       const decryptedV1 = await DataStream.toBytes(
         await Records.decryptPublic(published.recordsWrite.message, DataStream.fromBytes(doc.ciphertext))
@@ -134,7 +147,7 @@ export function testPublicAudience(): void {
       });
 
       const pagePlaintext = Encoder.objectToBytes({ title: 'Architecture Notes' });
-      const page = await buildPublicAudienceRootWrite({
+      const page = await helpers.admitPage(alice, {
         author          : alice,
         definition,
         modulePath      : 'notebook/page',
@@ -142,9 +155,8 @@ export function testPublicAudience(): void {
         plaintext       : pagePlaintext,
         roleAudiences,
       });
-      expect((await dwn.processMessage(alice.did, page.message, { dataStream: page.dataStream })).status.code).toBe(202);
 
-      const delta1 = await buildPublicAudienceMemberWrite({
+      await helpers.admitMember(alice, {
         author     : carolEditor,
         definition,
         modulePath : 'notebook/page/delta',
@@ -153,10 +165,9 @@ export function testPublicAudience(): void {
         plaintext  : Encoder.stringToBytes('crdt-delta-1'),
         roleAudiences,
       });
-      expect((await dwn.processMessage(alice.did, delta1.message, { dataStream: delta1.dataStream })).status.code).toBe(202);
 
       const attachmentPlaintext = Encoder.stringToBytes('png-binary-bytes');
-      const attachment = await buildPublicAudienceMemberWrite({
+      const attachment = await helpers.admitMember(alice, {
         author     : carolEditor,
         definition,
         modulePath : 'notebook/page/attachment',
@@ -165,11 +176,10 @@ export function testPublicAudience(): void {
         plaintext  : attachmentPlaintext,
         roleAudiences,
       });
-      expect((await dwn.processMessage(alice.did, attachment.message, { dataStream: attachment.dataStream })).status.code).toBe(202);
 
       await Time.minimalSleep();
       const squashPlaintext = Encoder.stringToBytes('crdt-squashed-snapshot');
-      const deltaSquash = await buildPublicAudienceMemberWrite({
+      const deltaSquash = await helpers.admitMember(alice, {
         author     : bobAdmin,
         definition,
         modulePath : 'notebook/page/delta',
@@ -179,17 +189,14 @@ export function testPublicAudience(): void {
         roleAudiences,
         squash     : true,
       });
-      expect((await dwn.processMessage(alice.did, deltaSquash.message, { dataStream: deltaSquash.dataStream })).status.code).toBe(202);
 
-      const published = await buildPublishRootUpdate({ sourceMessage: page.message, tenant: alice });
-      expect((await dwn.processMessage(alice.did, published.recordsWrite.message)).status.code).toBe(202);
-
-      const audienceKey = Records.getDisclosedAudienceKeyBytes(published.recordsWrite.message)!;
+      const publishedPage = await helpers.publishPage(alice, page.message);
+      const audienceKey = Records.getDisclosedAudienceKeyBytes(publishedPage)!;
       expect(audienceKey).toBeInstanceOf(Uint8Array);
       expect(audienceKey.byteLength).toBe(32);
 
       const decryptedPage = await DataStream.toBytes(
-        await Records.decryptPublic(published.recordsWrite.message, DataStream.fromBytes(page.ciphertext))
+        await Records.decryptPublic(publishedPage, DataStream.fromBytes(page.ciphertext))
       );
       const decryptedSquash = await DataStream.toBytes(
         await Records.decryptWithPublicAudience(deltaSquash.message, DataStream.fromBytes(deltaSquash.ciphertext), audienceKey)
@@ -214,8 +221,7 @@ export function testPublicAudience(): void {
       await expect(Records.decryptWithPublicAudience(notebook, DataStream.fromBytes(new Uint8Array(4)), audienceKey))
         .rejects.toThrow(DwnErrorCode.RecordsDecryptNoMatchingKeyEncryptedFound);
 
-      const withdrawn = await buildWithdrawRootUpdate({ sourceMessage: published.recordsWrite.message, tenant: alice });
-      expect((await dwn.processMessage(alice.did, withdrawn.message)).status.code).toBe(202);
+      await helpers.withdrawPage(alice, publishedPage);
     });
 
     it('should allow tenant authorDelegatedGrant (respecting publication condition) and reject non-owner root writes', async () => {
@@ -336,23 +342,24 @@ export function testPublicAudience(): void {
 
       // Admit valid page1 & page2 for member checks.
       expect((await dwn.processMessage(alice.did, validPage.message, { dataStream: validPage.dataStream })).status.code).toBe(202);
-      const page2 = await buildPublicAudienceRootWrite({
+      const page2 = await helpers.admitPage(alice, {
         author: alice, definition, modulePath: 'notebook/page', parentContextId: notebook.contextId, roleAudiences,
       });
-      expect((await dwn.processMessage(alice.did, page2.message, { dataStream: page2.dataStream })).status.code).toBe(202);
 
-      const wrapFor = (keyId: string, publicKey: PublicKeyJwk, rootContextId: string) => ({
-        algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
-        derivationScheme : PUBLIC_AUDIENCE_DERIVATION_SCHEME,
-        keyId,
-        module           : definition.module,
-        publicKey,
-        rootContextId,
-        rootPath         : 'notebook/page',
-      } as const);
-
-      const page1Wrap = wrapFor(validPage.publicAudience.keyId, validPage.publicAudience.publicKeyJwk, validPage.message.contextId);
-      const page2Wrap = wrapFor(page2.publicAudience.keyId, page2.publicAudience.publicKeyJwk, page2.message.contextId);
+      const page1Wrap = createPublicAudienceWrapInput({
+        keyId         : validPage.publicAudience.keyId,
+        module        : definition.module,
+        publicKey     : validPage.publicAudience.publicKeyJwk,
+        rootContextId : validPage.message.contextId,
+        rootPath      : 'notebook/page',
+      });
+      const page2Wrap = createPublicAudienceWrapInput({
+        keyId         : page2.publicAudience.keyId,
+        module        : definition.module,
+        publicKey     : page2.publicAudience.publicKeyJwk,
+        rootContextId : page2.message.contextId,
+        rootPath      : 'notebook/page',
+      });
       const invalidMemberCases: Array<[Promise<{ dataStream: ReadableStream<Uint8Array>; message: RecordsWrite['message'] }>, DwnErrorCode]> = [
         // 4. Member missing publicAudience wrap
         [buildPublicAudienceMemberWrite({ author: alice, definition, modulePath: 'notebook/page/delta', parentPage: validPage.message, publicAudienceOverride: [], roleAudiences }), DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceInvalid],
@@ -361,7 +368,7 @@ export function testPublicAudience(): void {
         // 6. Member with duplicate publicAudience wraps (different roots)
         [buildPublicAudienceMemberWrite({ author: alice, definition, modulePath: 'notebook/page/delta', parentPage: validPage.message, publicAudienceOverride: [page1Wrap, page2Wrap], roleAudiences }), DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceInvalid],
         // 7. Member key substitution (valid rootContextId, wrong keyId)
-        [buildPublicAudienceMemberWrite({ author: alice, definition, modulePath: 'notebook/page/delta', parentPage: validPage.message, publicAudienceOverride: [wrapFor(wrongKeyId, wrongPub, validPage.message.contextId)], roleAudiences }), DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceParentKeyMismatch],
+        [buildPublicAudienceMemberWrite({ author: alice, definition, modulePath: 'notebook/page/delta', parentPage: validPage.message, publicAudienceOverride: [{ ...page1Wrap, keyId: wrongKeyId, publicKey: wrongPub }], roleAudiences }), DwnErrorCode.ModuleAuthorizationEncryptionPublicAudienceParentKeyMismatch],
         // 8. Member with published: true (even with valid publicAudience + disclosedAudienceKey)
         [buildPublicAudienceRootWrite({ author: alice, definition, modulePath: 'notebook/page/delta', parentContextId: validPage.message.contextId, published: true, roleAudiences }), DwnErrorCode.ModuleAuthorizationEncryptedPublishNotAllowed],
         // 9. Member carrying encryption.publicAudience
@@ -385,8 +392,7 @@ export function testPublicAudience(): void {
       const rootPathPublicKey = getRuleSetAtPath('standaloneDoc', definition.structure)!.$keyAgreement!.publicKeyJwk;
       const rootPathKeyId = await Encryption.getKeyId(rootPathPublicKey);
 
-      const doc = await buildPublicAudienceRootWrite({ author: alice, definition, modulePath: 'standaloneDoc' });
-      expect((await dwn.processMessage(alice.did, doc.message, { dataStream: doc.dataStream })).status.code).toBe(202);
+      const doc = await helpers.admitPage(alice, { author: alice, definition, modulePath: 'standaloneDoc' });
 
       // 1. Replacement update re-sealing publicAudience (same keypair, fresh ephemeral key) -> 400 ImmutablePropertyChanged.
       const resealed = await Encryption.wrapSeal({
@@ -437,16 +443,15 @@ export function testPublicAudience(): void {
       expect(ivTamperBodyReply.status.detail).toContain(DwnErrorCode.RecordsWriteEncryptionMetadataMutationNotAllowed);
 
       // 4. Published metadata-only update flipping an unclamped X25519 scalar bit -> 400.
-      const published = await buildPublishRootUpdate({ sourceMessage: doc.message, tenant: alice });
-      expect((await dwn.processMessage(alice.did, published.recordsWrite.message)).status.code).toBe(202);
+      const publishedMessage = await helpers.publishPage(alice, doc.message);
 
       const flippedBytes = new Uint8Array(doc.audiencePrivateKeyBytes);
       flippedBytes[0] ^= 0x01; // X25519 clamps low 3 bits of byte 0, so same public key but different string.
       await Time.minimalSleep();
       const flippedUpdate = await RecordsWrite.createFrom({
-        encryption          : { ...published.recordsWrite.message.encryption!, disclosedAudienceKey: Encoder.bytesToBase64Url(flippedBytes) },
+        encryption          : { ...publishedMessage.encryption!, disclosedAudienceKey: Encoder.bytesToBase64Url(flippedBytes) },
         published           : true,
-        recordsWriteMessage : published.recordsWrite.message,
+        recordsWriteMessage : publishedMessage,
         signer              : Jws.createSigner(alice),
       });
       const flippedReply = await dwn.processMessage(alice.did, flippedUpdate.message);
@@ -454,15 +459,40 @@ export function testPublicAudience(): void {
       expect(flippedReply.status.detail).toContain(DwnErrorCode.RecordsWriteEncryptionMetadataMutationNotAllowed);
 
       // 5. Zero-byte replacement update with new IV/CEK (same empty dataCid) is allowed.
-      const emptyDoc = await buildPublicAudienceRootWrite({
+      const emptyDoc = await helpers.admitPage(alice, {
         author: alice, definition, modulePath: 'standaloneDoc', plaintext: new Uint8Array(0),
       });
-      expect((await dwn.processMessage(alice.did, emptyDoc.message, { dataStream: emptyDoc.dataStream })).status.code).toBe(202);
 
       const emptyReplacement = await buildPublicAudienceRootReplacement({
         definition, plaintext: new Uint8Array(0), signer: alice, sourceMessage: emptyDoc.message,
       });
       expect((await dwn.processMessage(alice.did, emptyReplacement.message, { dataStream: emptyReplacement.dataStream })).status.code).toBe(202);
+
+      // 6. External-data (>30 KB) dataless metadata tamper rejects before DataStore.associate (no leaked owner ref).
+      const largeDoc = await helpers.admitPage(alice, {
+        author     : alice,
+        definition,
+        modulePath : 'standaloneDoc',
+        plaintext  : TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 1024),
+      });
+      const associateSpy = typeof dataStore.associate === 'function' ? sinon.spy(dataStore, 'associate') : undefined;
+      await Time.minimalSleep();
+      const largeTamper = await RecordsWrite.createFrom({
+        encryption          : { ...largeDoc.message.encryption!, initializationVector: Encoder.bytesToBase64Url(TestDataGenerator.randomBytes(16)) },
+        recordsWriteMessage : largeDoc.message,
+        signer              : Jws.createSigner(alice),
+      });
+      const largeTamperReply = await dwn.processMessage(alice.did, largeTamper.message);
+      expect(largeTamperReply.status.code).toBe(400);
+      expect(largeTamperReply.status.detail).toContain(DwnErrorCode.RecordsWriteEncryptionMetadataMutationNotAllowed);
+      if (associateSpy !== undefined) {
+        expect(associateSpy.callCount).toBe(0);
+      }
+
+      await Time.minimalSleep();
+      const deleteLarge = await RecordsDelete.create({ recordId: largeDoc.message.recordId, signer: Jws.createSigner(alice) });
+      expect((await dwn.processMessage(alice.did, deleteLarge.message)).status.code).toBe(202);
+      expect(await dataStore.get(alice.did, largeDoc.message.recordId, largeDoc.message.descriptor.dataCid)).toBeUndefined();
     });
 
     it('should support dataless initial page, soft-deleted parent replay, replication classifications, and parentless validateStoredInitialWrite', async () => {
@@ -475,23 +505,20 @@ export function testPublicAudience(): void {
       const datalessPage = await buildPublicAudienceRootWrite({ ...pageBase, author: alice });
       expect((await dwn.processMessage(alice.did, datalessPage.message)).status.code).toBe(204);
 
-      const deltaOnDataless = await buildPublicAudienceMemberWrite({
+      await helpers.admitMember(alice, {
         author: alice, definition, modulePath: 'notebook/page/delta', parentPage: datalessPage.message, roleAudiences,
       });
-      expect((await dwn.processMessage(alice.did, deltaOnDataless.message, { dataStream: deltaOnDataless.dataStream })).status.code).toBe(202);
 
       // 2. Soft-deleted parent still allows replaying a valid member referencing its retained initial write.
-      const softDeletePage = await buildPublicAudienceRootWrite({ ...pageBase, author: alice });
-      expect((await dwn.processMessage(alice.did, softDeletePage.message, { dataStream: softDeletePage.dataStream })).status.code).toBe(202);
+      const softDeletePage = await helpers.admitPage(alice, { ...pageBase, author: alice });
 
       await Time.minimalSleep();
       const softDelete = await RecordsDelete.create({ recordId: softDeletePage.message.recordId, signer: Jws.createSigner(alice) });
       expect((await dwn.processMessage(alice.did, softDelete.message)).status.code).toBe(202);
 
-      const deltaOnSoftDeleted = await buildPublicAudienceMemberWrite({
+      await helpers.admitMember(alice, {
         author: alice, definition, modulePath: 'notebook/page/delta', parentPage: softDeletePage.message, roleAudiences,
       });
-      expect((await dwn.processMessage(alice.did, deltaOnSoftDeleted.message, { dataStream: deltaOnSoftDeleted.dataStream })).status.code).toBe(202);
 
       // 3. Missing parent preserves ModuleAuthorizationParentRecordNotFound & replication Incomplete classification.
       const missingParentPage = await buildPublicAudienceRootWrite({ ...pageBase, author: alice });
@@ -507,8 +534,7 @@ export function testPublicAudience(): void {
       });
 
       // 4. Pruned parent also preserves ModuleAuthorizationParentRecordNotFound (never ParentKeyMismatch).
-      const prunedPage = await buildPublicAudienceRootWrite({ ...pageBase, author: alice });
-      expect((await dwn.processMessage(alice.did, prunedPage.message, { dataStream: prunedPage.dataStream })).status.code).toBe(202);
+      const prunedPage = await helpers.admitPage(alice, { ...pageBase, author: alice });
       await Time.minimalSleep();
       const pruneDelete = await RecordsDelete.create({ prune: true, recordId: prunedPage.message.recordId, signer: Jws.createSigner(alice) });
       expect((await dwn.processMessage(alice.did, pruneDelete.message)).status.code).toBe(202);

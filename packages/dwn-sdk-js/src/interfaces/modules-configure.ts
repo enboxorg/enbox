@@ -20,7 +20,7 @@ import { validateModuleDefinitionSchema } from '../schema-validator.js';
 import { validateModuleTagSchemaDefinition } from '../utils/module-tags.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
-import { getRuleSetAtPath, isCrossModuleRef, parseCrossModuleRef } from '../utils/modules.js';
+import { getRuleSetAtPath, getTypeName, isCrossModuleRef, parseCrossModuleRef } from '../utils/modules.js';
 import { ModuleAction, ModuleActor } from '../types/modules-types.js';
 import { normalizeModuleUrl, normalizeSchemaUrl, validateModuleUrlNormalized, validateSchemaUrlNormalized } from '../utils/url.js';
 
@@ -584,7 +584,7 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     if (modulePath === '' || ruleSet.$ref !== undefined) {
       return;
     }
-    const typeName = modulePath.split('/').pop()!;
+    const typeName = getTypeName(modulePath);
     if (types[typeName]?.encryptionRequired !== true) {
       return;
     }
@@ -624,7 +624,7 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
       return;
     }
 
-    const typeName = modulePath.split('/').pop()!;
+    const typeName = getTypeName(modulePath);
     if (types[typeName]?.encryptionRequired !== true) {
       throw new DwnError(
         DwnErrorCode.ModulesConfigureInvalidPublishable,

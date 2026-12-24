@@ -331,14 +331,54 @@ export class Encryption {
     return computeJwkThumbprint({ jwk: publicKeyJwk });
   }
 
-  public static decodeDisclosedAudienceKey(disclosedAudienceKey: string): Uint8Array {
+  private static assertCanonicalDisclosedAudienceKey(disclosedAudienceKey: string): void {
     if (!isCanonicalBase64Url32(disclosedAudienceKey)) {
       throw new DwnError(
         DwnErrorCode.RecordsWriteValidateIntegrityEncryptionDisclosedAudienceKeyInvalid,
         `disclosedAudienceKey must be a canonical unpadded base64url string decoding to ${AES_256_KEY_LENGTH_BYTES} bytes.`
       );
     }
+  }
+
+  public static decodeDisclosedAudienceKey(disclosedAudienceKey: string): Uint8Array {
+    Encryption.assertCanonicalDisclosedAudienceKey(disclosedAudienceKey);
     return Encoder.base64UrlToBytes(disclosedAudienceKey);
+  }
+
+  /**
+   * Returns the unique `publicAudience` wrap entry matching `(module, rootPath, rootContextId)`
+   * (and optional `keyId`), or `undefined` if there are zero, multiple, or mismatched entries.
+   */
+  public static findSinglePublicAudienceWrap(
+    keyEncryption: readonly X25519KeyEncryption[],
+    expected: { keyId?: string; module: string; rootContextId: string | undefined; rootPath: string },
+  ): PublicAudienceKeyEncryption | undefined {
+    if (expected.rootContextId === undefined || expected.rootContextId === '') {
+      return undefined;
+    }
+
+    let matched: PublicAudienceKeyEncryption | undefined;
+    for (const entry of keyEncryption) {
+      if (entry.derivationScheme !== PUBLIC_AUDIENCE_DERIVATION_SCHEME) {
+        continue;
+      }
+      if (matched !== undefined) {
+        return undefined;
+      }
+      matched = entry;
+    }
+
+    if (
+      matched === undefined ||
+      matched.module !== expected.module ||
+      matched.rootPath !== expected.rootPath ||
+      matched.rootContextId !== expected.rootContextId ||
+      (expected.keyId !== undefined && matched.keyId !== expected.keyId)
+    ) {
+      return undefined;
+    }
+
+    return matched;
   }
 
   /**
@@ -361,7 +401,7 @@ export class Encryption {
           'encryption.disclosedAudienceKey requires encryption.publicAudience.'
         );
       }
-      Encryption.decodeDisclosedAudienceKey(encryption.disclosedAudienceKey);
+      Encryption.assertCanonicalDisclosedAudienceKey(encryption.disclosedAudienceKey);
     }
 
     if (encryption.publicAudience !== undefined) {
@@ -463,13 +503,6 @@ export class Encryption {
       );
     }
 
-    if (entry.ephemeralPublicKey.kty !== 'OKP' || entry.ephemeralPublicKey.crv !== 'X25519') {
-      throw new DwnError(
-        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionEphemeralPublicKeyInvalid,
-        'ephemeralPublicKey must be an OKP X25519 public key.'
-      );
-    }
-
     if (entry.derivationScheme === PUBLIC_AUDIENCE_DERIVATION_SCHEME) {
       const rootTupleKey = JSON.stringify([entry.module, entry.rootPath, entry.rootContextId]);
       if (seenPublicAudienceRoots.has(rootTupleKey)) {
@@ -483,6 +516,11 @@ export class Encryption {
         entry.ephemeralPublicKey,
         DwnErrorCode.RecordsWriteValidateIntegrityEncryptionEphemeralPublicKeyInvalid,
         'publicAudience keyEncryption ephemeralPublicKey',
+      );
+    } else if (entry.ephemeralPublicKey.kty !== 'OKP' || entry.ephemeralPublicKey.crv !== 'X25519') {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteValidateIntegrityEncryptionEphemeralPublicKeyInvalid,
+        'ephemeralPublicKey must be an OKP X25519 public key.'
       );
     }
   }
