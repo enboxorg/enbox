@@ -269,8 +269,8 @@ describe('createGuardedSubscriptionHandler', () => {
     await terminalDelivery;
 
     expect(deliveredTypes).toEqual(['event']);
-    expect(guarded.hasListenerError).toBe(true);
-    expect((guarded.listenerError as Error).message).toBe('in-flight listener failed');
+    expect(guarded.listenerFailure).toBeDefined();
+    expect((guarded.listenerFailure!.error as Error).message).toBe('in-flight listener failed');
   });
 
   it('should gate delivery in snapshot setup mode until openDelivery or discard on abortSetup', async () => {

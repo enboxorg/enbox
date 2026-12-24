@@ -318,7 +318,7 @@ export class RecordsSubscribeHandler implements MethodHandler {
 
       if (publicAudiencePage !== undefined) {
         const failure = await this.finalizePublicAudienceCursorSetup(
-          tenant, publicAudiencePage, eventLogCursor, guardedSubscriptionHandler, subscriptionSignal,
+          tenant, publicAudiencePage, guardedSubscriptionHandler, subscriptionSignal,
         );
         if (failure !== undefined) {
           return failure;
@@ -338,17 +338,17 @@ export class RecordsSubscribeHandler implements MethodHandler {
   private async finalizePublicAudienceCursorSetup(
     tenant: string,
     resolvedPage: ResolvedPublicAudiencePage,
-    eventLogCursor: ProgressToken,
     guarded: ControlledGuardedSubscriptionHandler,
     subscriptionSignal?: AbortSignal,
   ): Promise<RecordsSubscribeReply | undefined> {
     const abortOrListenerError = (): RecordsSubscribeReply | undefined => {
-      if (!subscriptionSignal?.aborted && !guarded.hasListenerError) {
-        return undefined;
+      if (subscriptionSignal?.aborted) {
+        return RecordsSubscribeHandler.mapCursorSubscribeErrorToReply(subscriptionSignal.reason);
       }
-      return RecordsSubscribeHandler.mapCursorSubscribeErrorToReply(
-        subscriptionSignal?.aborted ? subscriptionSignal.reason : guarded.listenerError,
-      );
+      if (guarded.listenerFailure !== undefined) {
+        return RecordsSubscribeHandler.mapCursorSubscribeErrorToReply(guarded.listenerFailure.error);
+      }
+      return undefined;
     };
 
     const setupError = async (): Promise<RecordsSubscribeReply | undefined> => {
@@ -375,9 +375,9 @@ export class RecordsSubscribeHandler implements MethodHandler {
       return postCheckFailure;
     }
     if (!stillEligible) {
-      if (guarded.deliveredToCaller) {
+      if (guarded.lastCursor !== undefined) {
         await guarded.emitTerminalError(
-          guarded.lastCursor ?? eventLogCursor,
+          guarded.lastCursor,
           DwnErrorCode.RecordsSubscribeDeliveryAuthorizationFailed,
           'public audience subscription authorization failed during delivery',
         );

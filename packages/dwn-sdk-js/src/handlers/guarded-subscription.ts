@@ -21,11 +21,9 @@ export type ControlledGuardedSubscriptionHandler = GuardedSubscriptionHandler & 
   abortSetup(): Promise<void>;
   emitTerminalError(cursor: ProgressToken, code: DwnErrorCode, detail: string): Promise<void>;
   openDelivery(): void;
-  readonly deliveredToCaller: boolean;
-  readonly hasListenerError: boolean;
   readonly isClosed: boolean;
   readonly lastCursor: ProgressToken | undefined;
-  readonly listenerError: unknown;
+  readonly listenerFailure: { error: unknown } | undefined;
 };
 
 /** Serializes projection, fences terminal delivery, and owns exactly one subscription close. */
@@ -43,10 +41,8 @@ export function createGuardedSubscriptionHandler(input: {
   let closePromise: Promise<void> | undefined;
   let deliveryQueue: Promise<void> = Promise.resolve();
   let setupComplete = setupMode === 'standard';
-  let deliveredToCaller = false;
   let terminalErrorEmitted = false;
-  let hasListenerError = false;
-  let listenerError: unknown;
+  let listenerFailure: { error: unknown } | undefined;
   let lastCursor: ProgressToken | undefined;
   let resolveGate: ((authorized: boolean) => void) | undefined;
   let gatePromise: Promise<boolean> | undefined = setupMode === 'snapshot'
@@ -69,18 +65,9 @@ export function createGuardedSubscriptionHandler(input: {
     return closePromise;
   };
 
-  const callListener = (message: SubscriptionMessage): void | Promise<void> => {
-    if (!rethrowSetupErrors || setupComplete) {
-      return input.listener(message);
-    }
-    return Promise.resolve().then((): void | Promise<void> => input.listener(message)).catch(async (error): Promise<never> => {
-      if (!hasListenerError) {
-        hasListenerError = true;
-        listenerError = error;
-      }
-      await closeSubscription();
-      throw error;
-    });
+  const recordListenerError = (error: unknown): Promise<void> => {
+    listenerFailure ??= { error };
+    return closeSubscription();
   };
 
   const deliver = async (message: SubscriptionMessage): Promise<void> => {
@@ -91,7 +78,7 @@ export function createGuardedSubscriptionHandler(input: {
       return;
     }
     if (message.type !== 'event' && !(message.type === 'eose' && input.onEose !== undefined)) {
-      await callListener(message);
+      await input.listener(message);
       return;
     }
 
@@ -101,7 +88,7 @@ export function createGuardedSubscriptionHandler(input: {
         return;
       }
       void closeSubscription();
-      if (!setupComplete && !deliveredToCaller) {
+      if (!setupComplete && lastCursor === undefined) {
         return;
       }
       terminalErrorEmitted = true;
@@ -119,32 +106,28 @@ export function createGuardedSubscriptionHandler(input: {
       return;
     }
     if (terminalError !== undefined) {
-      await callListener(terminalError);
+      await input.listener(terminalError);
       return;
     }
     if (outgoing !== undefined && !closeRequested) {
-      deliveredToCaller = true;
       lastCursor = message.cursor;
-      await callListener(outgoing);
+      await input.listener(outgoing);
     }
   };
 
   return {
-    get deliveredToCaller(): boolean { return deliveredToCaller; },
-    get hasListenerError(): boolean { return hasListenerError; },
     get isClosed(): boolean { return closeRequested; },
     get lastCursor(): ProgressToken | undefined { return lastCursor; },
-    get listenerError(): unknown { return listenerError; },
+    get listenerFailure(): { error: unknown } | undefined { return listenerFailure; },
     listener: (message): Promise<void> => {
       const next = deliveryQueue.then((): Promise<void> => deliver(message));
-      deliveryQueue = next.catch((error): Promise<void> => {
-        if (!hasListenerError) {
-          hasListenerError = true;
-          listenerError = error;
-        }
-        return closeSubscription();
-      });
-      return rethrowSetupErrors && !setupComplete ? next : deliveryQueue;
+      deliveryQueue = next.catch(recordListenerError);
+      return rethrowSetupErrors && !setupComplete
+        ? next.catch(async (error): Promise<never> => {
+          await recordListenerError(error);
+          throw error;
+        })
+        : deliveryQueue;
     },
     setSubscription: async (eventSubscription): Promise<void> => {
       subscription = eventSubscription;
@@ -160,9 +143,9 @@ export function createGuardedSubscriptionHandler(input: {
       settleGate(false);
       await closeSubscription();
       await deliveryQueue;
-      if (!terminalErrorEmitted && !hasListenerError && !input.signal?.aborted) {
+      if (!terminalErrorEmitted && listenerFailure === undefined && !input.signal?.aborted) {
         terminalErrorEmitted = true;
-        await callListener({ type: 'error', cursor, error: { code, detail } });
+        await input.listener({ type: 'error', cursor, error: { code, detail } });
       }
     },
     openDelivery: (): void => {
