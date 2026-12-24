@@ -717,32 +717,33 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
 
       expect(anonymousDwn.didResolver).toBe(harness.agent.did);
 
-      // Fail-fast regression (#200): publicAudience: true without publicAudienceContext rejects BEFORE RPC or handler.
-      const rpcSpy = sinon.spy(inProcessRpc, 'sendDwnRequest');
-      const handlerSpy = sinon.spy();
+      // Without publicAudienceContext, AnonymousDwnApi sends ordinary unsigned requests (no publicAudience flag).
+      const unscopedSpy = sinon.spy(inProcessRpc, 'sendDwnRequest');
       try {
-        await expect(anonymousDwn.recordsSubscribe(aliceDid.uri, { cursor: makeCursor('1'), filter: deltaFilter, publicAudience: true }, handlerSpy))
-          .rejects.toThrow('require a verified publicAudienceContext');
-        await expect(anonymousDwn.recordsQuery(aliceDid.uri, { filter: deltaFilter, publicAudience: true }))
-          .rejects.toThrow('require a verified publicAudienceContext');
-        await expect(anonymousDwn.recordsRead(aliceDid.uri, {
-          filter         : { module: moduleDef.module, modulePath: 'notebook/page/attachment', parentId: ctx.rootRecordId, recordId: setup.attachmentWrite.recordId },
-          publicAudience : true,
-        })).rejects.toThrow('require a verified publicAudienceContext');
-        await expect(anonymousDwn.recordsCount(aliceDid.uri, { filter: deltaFilter, publicAudience: true }))
-          .rejects.toThrow('require a verified publicAudienceContext');
-        expect(rpcSpy.called).toBe(false);
-        expect(handlerSpy.called).toBe(false);
+        const unscopedQuery = await anonymousDwn.recordsQuery(aliceDid.uri, { filter: deltaFilter });
+        expect(unscopedQuery.status.code).toBe(200);
+        expect(unscopedQuery.entries).toHaveLength(0);
+        expect((unscopedSpy.lastCall.args[0].message.descriptor as { publicAudience?: true }).publicAudience).toBeUndefined();
+
+        const unscopedRead = await anonymousDwn.recordsRead(aliceDid.uri, {
+          filter: {
+            module     : moduleDef.module,
+            modulePath : 'notebook/page/attachment',
+            parentId   : ctx.rootRecordId,
+            recordId   : setup.attachmentWrite.recordId,
+          },
+        });
+        expect(unscopedRead.status.code).toBe(401);
       } finally {
-        rpcSpy.restore();
+        unscopedSpy.restore();
       }
 
-      // Scoped count, query, and read.
-      const countReply = await anonymousDwn.recordsCount(aliceDid.uri, { filter: deltaFilter, publicAudience: true, publicAudienceContext: ctx });
+      // Passing publicAudienceContext sets publicAudience: true on the wire across count, query, read, and subscribe.
+      const countReply = await anonymousDwn.recordsCount(aliceDid.uri, { filter: deltaFilter, publicAudienceContext: ctx });
       expect(countReply.status.code).toBe(200);
       expect(countReply.count).toBe(2);
 
-      const queryReply = await anonymousDwn.recordsQuery(aliceDid.uri, { filter: deltaFilter, publicAudience: true, publicAudienceContext: ctx });
+      const queryReply = await anonymousDwn.recordsQuery(aliceDid.uri, { filter: deltaFilter, publicAudienceContext: ctx });
       expect(queryReply.status.code).toBe(200);
       expect(queryReply.entries).toHaveLength(2);
       const texts = await Promise.all(queryReply.entries!.map(async (entry): Promise<string> => {
@@ -758,8 +759,7 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
           parentId   : ctx.rootRecordId,
           recordId   : setup.attachmentWrite.recordId,
         },
-        publicAudience        : true,
-        publicAudienceContext : ctx,
+        publicAudienceContext: ctx,
       });
       expect(readReply.status.code).toBe(200);
       const attPlain = await DataStream.toBytes(
@@ -767,17 +767,18 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
       );
       expect(attPlain).toEqual(setup.attachmentBytes);
 
-      // Scoped subscribe forwards resubscribeFactory, delivers live collaborator delta, and stops on withdrawal.
+      // Scoped subscribe sets publicAudience: true, forwards resubscribeFactory, delivers live delta, and stops on withdrawal.
       const liveEvents: DwnSubscriptionMessage[] = [];
       const customFactory = async (cursor?: ProgressToken): Promise<any> =>
         (await RecordsSubscribe.create({ cursor, filter: deltaFilter, publicAudience: true })).message;
       const subSpy = sinon.spy(inProcessRpc, 'sendDwnRequest');
       const subReply = await anonymousDwn.recordsSubscribe(
         aliceDid.uri,
-        { filter: deltaFilter, publicAudience: true, publicAudienceContext: ctx, resubscribeFactory: customFactory },
+        { filter: deltaFilter, publicAudienceContext: ctx, resubscribeFactory: customFactory },
         (msg): void => { liveEvents.push(msg); },
       );
       expect(subReply.status.code).toBe(200);
+      expect((subSpy.lastCall.args[0].message.descriptor as { publicAudience?: true }).publicAudience).toBe(true);
       expect(subSpy.lastCall.args[0].subscription?.resubscribeFactory).toBe(customFactory);
       subSpy.restore();
 
@@ -829,9 +830,9 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
       });
       await subReply.subscription!.close();
 
-      const afterWithdraw = await anonymousDwn.recordsQuery(aliceDid.uri, { filter: deltaFilter, publicAudience: true, publicAudienceContext: ctx });
+      const afterWithdraw = await anonymousDwn.recordsQuery(aliceDid.uri, { filter: deltaFilter, publicAudienceContext: ctx });
       expect(afterWithdraw.status.code).toBe(404);
-      await expect(anonymousDwn.recordsQuery(carolDid.uri, { filter: deltaFilter, publicAudience: true, publicAudienceContext: ctx }))
+      await expect(anonymousDwn.recordsQuery(carolDid.uri, { filter: deltaFilter, publicAudienceContext: ctx }))
         .rejects.toThrow('does not match verified tenant');
     });
 
@@ -931,7 +932,7 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
       expect((await anonymousDwn.recordsRead(aliceDid.uri, { filter: { recordId: publishedPage!.recordId } })).status.code).toBe(404);
       const blockFilter = { module: moduleDef.module, modulePath: 'standalonePage/standaloneBlock', parentId: publishedPage!.recordId };
       const preQuery = await anonymousDwn.recordsQuery(aliceDid.uri, {
-        filter: blockFilter, publicAudience: true, publicAudienceContext: verifiedCtx,
+        filter: blockFilter, publicAudienceContext: verifiedCtx,
       });
       expect(preQuery.status.code).toBe(404);
 
@@ -944,7 +945,7 @@ describe('Public audience ($publicAudience) reader, verification & AnonymousDwnA
       expect(postPage.status.code).toBe(200);
       await postPage.entry!.data!.cancel();
       const postQuery = await anonymousDwn.recordsQuery(aliceDid.uri, {
-        filter: blockFilter, publicAudience: true, publicAudienceContext: verifiedCtx,
+        filter: blockFilter, publicAudienceContext: verifiedCtx,
       });
       expect(postQuery.status.code).toBe(200);
       expect(postQuery.entries).toHaveLength(1);

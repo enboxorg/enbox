@@ -40,7 +40,7 @@ export type AnonymousDwnApiParams = {
 };
 
 type AnonymousPublicAudienceOptions = {
-  publicAudience?: true;
+  /** Verified `$publicAudience` root context; when provided, sends a scoped `publicAudience: true` request. */
   publicAudienceContext?: VerifiedPublicAudienceContext;
 };
 
@@ -131,7 +131,7 @@ export class AnonymousDwnApi {
   /**
    * Send an anonymous (unsigned) `RecordsQuery` to a remote DWN.
    *
-   * Only published records are returned unless scoped with `publicAudience: true` and `publicAudienceContext`.
+   * Only published records are returned unless scoped with a verified `publicAudienceContext`.
    */
   public async recordsQuery(target: string, params: AnonymousRecordsQueryParams): Promise<RecordsQueryReply> {
     const recordsQuery = await RecordsQuery.create({
@@ -139,7 +139,7 @@ export class AnonymousDwnApi {
       dateSort         : params.dateSort,
       pagination       : params.pagination,
       messageTimestamp : params.messageTimestamp,
-      publicAudience   : params.publicAudience,
+      publicAudience   : params.publicAudienceContext === undefined ? undefined : true,
     });
 
     return await this.sendRequest<RecordsQueryReply>(target, recordsQuery.message, undefined, undefined, {
@@ -157,7 +157,7 @@ export class AnonymousDwnApi {
     const recordsRead = await RecordsRead.create({
       filter           : params.filter,
       messageTimestamp : params.messageTimestamp,
-      publicAudience   : params.publicAudience,
+      publicAudience   : params.publicAudienceContext === undefined ? undefined : true,
     });
 
     return await this.sendRequest<RecordsReadReply>(target, recordsRead.message, undefined, undefined, {
@@ -168,7 +168,7 @@ export class AnonymousDwnApi {
   /**
    * Send an anonymous (unsigned) `RecordsSubscribe` to a remote DWN.
    *
-   * Only published record events are received unless scoped with `publicAudience: true` and `publicAudienceContext`.
+   * Only published record events are received unless scoped with a verified `publicAudienceContext`.
    */
   public async recordsSubscribe(
     target: string,
@@ -181,7 +181,7 @@ export class AnonymousDwnApi {
       pagination       : params.pagination,
       cursor           : params.cursor,
       messageTimestamp : params.messageTimestamp,
-      publicAudience   : params.publicAudience,
+      publicAudience   : params.publicAudienceContext === undefined ? undefined : true,
     });
 
     return await this.sendRequest<RecordsSubscribeReply>(
@@ -199,13 +199,13 @@ export class AnonymousDwnApi {
   /**
    * Send an anonymous (unsigned) `RecordsCount` to a remote DWN.
    *
-   * Only published records are counted unless scoped with `publicAudience: true` and `publicAudienceContext`.
+   * Only published records are counted unless scoped with a verified `publicAudienceContext`.
    */
   public async recordsCount(target: string, params: AnonymousRecordsCountParams): Promise<RecordsCountReply> {
     const recordsCount = await RecordsCount.create({
       filter           : params.filter,
       messageTimestamp : params.messageTimestamp,
-      publicAudience   : params.publicAudience,
+      publicAudience   : params.publicAudienceContext === undefined ? undefined : true,
     });
 
     return await this.sendRequest<RecordsCountReply>(target, recordsCount.message as RecordsCountMessage, undefined, undefined, {
@@ -249,9 +249,6 @@ export class AnonymousDwnApi {
     },
   ): Promise<TReply> {
     const publicAudienceContext = options?.publicAudienceContext;
-    if ((message.descriptor as { publicAudience?: true }).publicAudience === true && publicAudienceContext === undefined) {
-      throw new Error('AnonymousDwnApi: publicAudience requests require a verified publicAudienceContext.');
-    }
     if (publicAudienceContext !== undefined) {
       assertPublicAudienceRequestMatchesContext(target, message, publicAudienceContext);
     }

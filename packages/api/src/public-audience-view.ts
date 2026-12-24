@@ -14,6 +14,7 @@ import { verifyPublishedPublicAudienceRoot } from '@enbox/agent';
 import { DwnErrorCode, getPublicAudienceMembers, getRuleSetAtPath, Records, RecordsSubscribe } from '@enbox/dwn-sdk-js';
 
 import { isNewerRecordsWrite } from './utils.js';
+import { PublicAudienceInitialSubscription } from './public-audience-initial-subscription.js';
 import { ReadOnlyRecord } from './read-only-record.js';
 
 type ExtractPublicAudienceChildren<R> = string extends keyof R ? string : {
@@ -44,9 +45,10 @@ export type PublicAudienceDateSort = Exclude<DateSort, DateSort.PublishedAscendi
 export type PublicAudienceQueryOptions = { filter?: PublicAudienceScopedFilter; dateSort?: PublicAudienceDateSort; pagination?: Pagination };
 export type PublicAudienceCountOptions = { filter?: PublicAudienceScopedFilter };
 export type PublicAudienceSubscribeOptions = PublicAudienceQueryOptions & { cursor?: ProgressToken };
+export type PublicAudienceInitialSubscribeOptions = PublicAudienceQueryOptions & { initial: true };
 
 export type PublicAudienceSubscriptionEvent =
-  | { type: 'write'; record: ReadOnlyRecord; cursor: ProgressToken }
+  | { type: 'write'; record: ReadOnlyRecord; cursor?: ProgressToken }
   | { type: 'delete'; recordId: string; initialWrite?: RecordsWriteMessage; cursor: ProgressToken }
   | { type: 'eose'; cursor: ProgressToken }
   | { type: 'disconnected' }
@@ -73,7 +75,6 @@ export class PublicAudienceAccessLostError extends Error {
 }
 
 type FetchedPage = {
-  allowedChildren: ReadonlySet<string>;
   context: VerifiedPublicAudienceContext;
   data?: ReadableStream;
   initialWrite?: RecordsWriteMessage;
@@ -87,7 +88,6 @@ type FetchedPage = {
 export class PublicAudienceView<ChildName extends string = string> {
   private readonly _anonymousDwn: AnonymousDwnApi;
   private readonly _definition: ModuleDefinition;
-  private readonly _allowedChildren: ReadonlySet<string>;
   private readonly _subscriptions = new Set<PublicAudienceSubscription>();
   private _context?: VerifiedPublicAudienceContext;
   private _page: ReadOnlyRecord;
@@ -97,13 +97,11 @@ export class PublicAudienceView<ChildName extends string = string> {
   private constructor(
     anonymousDwn: AnonymousDwnApi,
     definition: ModuleDefinition,
-    allowedChildren: ReadonlySet<string>,
     context: VerifiedPublicAudienceContext,
     page: ReadOnlyRecord,
   ) {
     this._anonymousDwn = anonymousDwn;
     this._definition = definition;
-    this._allowedChildren = allowedChildren;
     this._context = context;
     this._page = page;
   }
@@ -120,7 +118,7 @@ export class PublicAudienceView<ChildName extends string = string> {
     const page = new ReadOnlyRecord({
       anonymousDwn, data: fetched.data, initialWrite: fetched.initialWrite, rawMessage: fetched.recordsWrite, remoteOrigin: request.from,
     });
-    return new PublicAudienceView(anonymousDwn, definition, fetched.allowedChildren, fetched.context, page);
+    return new PublicAudienceView(anonymousDwn, definition, fetched.context, page);
   }
 
   /** Verified `ReadOnlyRecord` snapshot for the published root page. Call {@link refreshPage} to fetch newer updates. */
@@ -138,7 +136,7 @@ export class PublicAudienceView<ChildName extends string = string> {
   public async query(childName: ChildName, options?: PublicAudienceQueryOptions): Promise<ReaderRecordsQueryResponse> {
     const { ctx, filter, modulePath } = this.buildScopedFilter(childName, options?.filter);
     const reply = await this._anonymousDwn.recordsQuery(ctx.tenantDid, {
-      dateSort: options?.dateSort, filter, pagination: options?.pagination, publicAudience: true, publicAudienceContext: ctx,
+      dateSort: options?.dateSort, filter, pagination: options?.pagination, publicAudienceContext: ctx,
     });
     const records = (reply.entries ?? []).map((entry): ReadOnlyRecord =>
       this.createMemberRecord(entry, modulePath, entry.encodedData, undefined, entry.initialWrite));
@@ -149,7 +147,7 @@ export class PublicAudienceView<ChildName extends string = string> {
   public async read(childName: ChildName, recordId: string): Promise<ReaderRecordsReadResponse> {
     const { ctx, filter, modulePath } = this.buildScopedFilter(childName, { recordId });
     const reply = await this._anonymousDwn.recordsRead(ctx.tenantDid, {
-      filter, publicAudience: true, publicAudienceContext: ctx,
+      filter, publicAudienceContext: ctx,
     });
     let record: ReadOnlyRecord | undefined;
     if (reply.status.code === 200 && reply.entry?.recordsWrite !== undefined) {
@@ -169,13 +167,53 @@ export class PublicAudienceView<ChildName extends string = string> {
   public async count(childName: ChildName, options?: PublicAudienceCountOptions): Promise<ReaderRecordsCountResponse> {
     const { ctx, filter } = this.buildScopedFilter(childName, options?.filter);
     const reply = await this._anonymousDwn.recordsCount(ctx.tenantDid, {
-      filter, publicAudience: true, publicAudienceContext: ctx,
+      filter, publicAudienceContext: ctx,
     });
     return { count: reply.count, status: reply.status };
   }
 
+  /**
+   * Subscribes to live changes for a listed direct child, delivering initial retained records
+   * and automatically recovering from pre-cursor reconnects and progress gaps.
+   */
+  public subscribe(
+    childName: ChildName,
+    options: PublicAudienceInitialSubscribeOptions,
+    handler: PublicAudienceSubscriptionHandler,
+  ): Promise<PublicAudienceSubscription>;
+
   /** Subscribes to live changes for a listed direct child under this published page. */
+  public subscribe(
+    childName: ChildName,
+    handler: PublicAudienceSubscriptionHandler,
+    options?: PublicAudienceSubscribeOptions,
+  ): Promise<PublicAudienceSubscribeResponse>;
+
   public async subscribe(
+    childName: ChildName,
+    handlerOrOptions: PublicAudienceSubscriptionHandler | PublicAudienceInitialSubscribeOptions,
+    optionsOrHandler?: PublicAudienceSubscribeOptions | PublicAudienceSubscriptionHandler,
+  ): Promise<PublicAudienceSubscription | PublicAudienceSubscribeResponse> {
+    if (typeof handlerOrOptions !== 'function') {
+      const options = handlerOrOptions;
+      const handler = optionsOrHandler as PublicAudienceSubscriptionHandler;
+      this.buildScopedFilter(childName, options.filter);
+      return PublicAudienceInitialSubscription.open({
+        closeView             : (): Promise<void> => this.close(),
+        createAccessLostError : (detail, code): Error => new PublicAudienceAccessLostError(detail, code),
+        isViewClosed          : (): boolean => this._closed || this._context === undefined,
+        query                 : (queryOptions): Promise<ReaderRecordsQueryResponse> => this.query(childName, queryOptions),
+        refreshPage           : (): Promise<ReadOnlyRecord> => this.refreshPage(),
+        registerHandle        : (handle): void => { this._subscriptions.add(handle); },
+        subscribeRaw          : (rawHandler, rawOptions): Promise<PublicAudienceSubscribeResponse> =>
+          this.subscribeRaw(childName, rawHandler, rawOptions),
+        unregisterHandle: (handle): void => { this._subscriptions.delete(handle); },
+      }, options, handler);
+    }
+    return this.subscribeRaw(childName, handlerOrOptions, optionsOrHandler as PublicAudienceSubscribeOptions | undefined);
+  }
+
+  private async subscribeRaw(
     childName: ChildName,
     handler: PublicAudienceSubscriptionHandler,
     options?: PublicAudienceSubscribeOptions,
@@ -207,7 +245,10 @@ export class PublicAudienceView<ChildName extends string = string> {
         throw error;
       }
       return (await RecordsSubscribe.create({
-        cursor, dateSort: options?.dateSort, filter, pagination: options?.pagination, publicAudience: true,
+        cursor,
+        ...(cursor === undefined ? { dateSort: options?.dateSort, pagination: options?.pagination } : {}),
+        filter,
+        publicAudience: true,
       })).message;
     };
 
@@ -218,7 +259,6 @@ export class PublicAudienceView<ChildName extends string = string> {
         dateSort              : options?.dateSort,
         filter,
         pagination            : options?.pagination,
-        publicAudience        : true,
         publicAudienceContext : ctx,
         resubscribeFactory,
       },
@@ -257,23 +297,34 @@ export class PublicAudienceView<ChildName extends string = string> {
     );
 
     if (reply.subscription !== undefined) {
-      const remoteSub = reply.subscription;
-      handle = {
-        close: async (): Promise<void> => {
-          this._subscriptions.delete(handle!);
-          await remoteSub.close();
-        },
-      };
+      handle = this.trackRemoteSubscription(reply.subscription);
       if (this._closed) {
         await handle.close();
         return { cursor: reply.cursor, records: [], status: reply.status };
       }
-      this._subscriptions.add(handle);
     }
 
     const records = (reply.entries ?? []).map((entry): ReadOnlyRecord =>
       this.createMemberRecord(entry, modulePath, entry.encodedData, undefined, entry.initialWrite));
     return { cursor: reply.cursor, records, status: reply.status, subscription: handle };
+  }
+
+  private trackRemoteSubscription(remoteSub: { close: () => Promise<void> }): PublicAudienceSubscription {
+    let handleClosed = false;
+    const handle: PublicAudienceSubscription = {
+      close: async (): Promise<void> => {
+        if (handleClosed) {
+          return;
+        }
+        handleClosed = true;
+        this._subscriptions.delete(handle);
+        await remoteSub.close();
+      },
+    };
+    if (!this._closed) {
+      this._subscriptions.add(handle);
+    }
+    return handle;
   }
 
   /** Zeroes the active audience private key bytes and closes all tracked subscriptions. */
@@ -323,7 +374,7 @@ export class PublicAudienceView<ChildName extends string = string> {
         recordsWrite,
         tenantDid          : from,
       });
-      return { allowedChildren: new Set(members), context, data, initialWrite, recordsWrite };
+      return { context, data, initialWrite, recordsWrite };
     } catch (error) {
       void data?.cancel().catch((): void => {});
       throw error;
@@ -342,10 +393,10 @@ export class PublicAudienceView<ChildName extends string = string> {
     extra?: RecordsFilter,
   ): { ctx: VerifiedPublicAudienceContext; filter: RecordsFilter; modulePath: string } {
     const ctx = this.requireActiveContext();
-    if (!this._allowedChildren.has(childName)) {
+    const modulePath = `${ctx.rootPath}/${childName}`;
+    if (!ctx.allowedMemberPaths.includes(modulePath)) {
       throw new Error(`PublicAudienceView: child '${childName}' is not listed in $publicAudience for '${ctx.rootPath}'.`);
     }
-    const modulePath = `${ctx.rootPath}/${childName}`;
     return { ctx, filter: { ...extra, module: ctx.module, modulePath, parentId: ctx.rootRecordId }, modulePath };
   }
 
@@ -370,7 +421,6 @@ export class PublicAudienceView<ChildName extends string = string> {
           const active = this.requireActiveContext();
           return this._anonymousDwn.recordsRead(active.tenantDid, {
             filter                : { dataCid, module: active.module, modulePath, parentId: active.rootRecordId, recordId },
-            publicAudience        : true,
             publicAudienceContext : active,
           });
         },
