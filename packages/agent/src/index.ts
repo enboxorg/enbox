@@ -36,7 +36,48 @@ export * from './did-resolution-error.js';
 export * from './dwn-api.js';
 export * from './dwn-discovery-file.js';
 export * from './dwn-discovery-payload.js';
-export * from './dwn-encryption.js';
+export {
+  AudienceDecryptError,
+  audienceDeliveryWrapsKeyId,
+  buildEncryptionInput,
+  buildFixedPrivateKeyDecrypter,
+  buildKmsDecryptCallback,
+  buildModulePathSubtreeDecrypter,
+  createAudienceDeliveryRecord,
+  createAudienceRecord,
+  createGrantKeyRecordsForGrants,
+  createPublicAudienceBundle,
+  decryptRecordData,
+  encryptAndComputeCid,
+  generateAudienceKey,
+  getAudienceDecryptionKeyCacheKey,
+  getEncryptionKeyDeriver,
+  getEncryptionKeyInfo,
+  getKeyDecrypter,
+  hasAudienceSealCoverage,
+  isEncryptionControlRecordFor,
+  ivLength,
+  queryAudienceDeliveryMessages,
+  queryAudienceDeliveryMessagesDetailed,
+  resolveAudienceDecryptionKey,
+  resolveKeyDecrypter,
+  unsealAudienceKey,
+  unsealPublicAudiencePrivateKey,
+  verifyAudienceKeyMaterial,
+  verifyAuthenticatedPublicAudienceRootRecord,
+  verifyPublishedPublicAudienceRoot,
+} from './dwn-encryption.js';
+export type {
+  AudienceDecryptFailureCause,
+  AudienceDecryptionKeyCache,
+  AudienceDecryptionKeyEntry,
+  AudienceDeliveryReadActor,
+  AudienceKeyPayload,
+  DelegateDecryptionKeyEntry,
+  EncodedRecordsWriteMessage,
+  QueryAudienceDeliveryMessagesParams,
+  VerifiedPublicAudienceContext,
+} from './dwn-encryption.js';
 export * from './dwn-type-guards.js';
 export * from './hd-identity-vault.js';
 export * from './identity-api.js';

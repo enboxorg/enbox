@@ -1,7 +1,7 @@
 /// <reference types="@enbox/dwn-sdk-js" />
 
-import type { AnonymousDwnApi } from '@enbox/agent';
 import type { RecordData } from './record-data.js';
+import type { AnonymousDwnApi, VerifiedPublicAudienceContext } from '@enbox/agent';
 import type { RecordsWriteMessage, RecordsWriteTags } from '@enbox/dwn-sdk-js';
 
 import { getRecordAuthor } from '@enbox/agent';
@@ -9,6 +9,21 @@ import { isNewerRecordsWrite } from './utils.js';
 import { Records } from '@enbox/dwn-sdk-js';
 import { Convert, Stream } from '@enbox/common';
 import { createRecordData, extractVerifiedReadData } from './record-data.js';
+
+const publicAudienceContexts = new WeakMap<ReadOnlyRecord, () => VerifiedPublicAudienceContext>();
+
+/**
+ * Creates a {@link ReadOnlyRecord} bound to an open {@link PublicAudienceView}'s active context getter.
+ * Package-internal — intentionally not re-exported from `@enbox/api`.
+ */
+export function createPublicAudienceRecord(
+  options: ReadOnlyRecordOptions,
+  getActiveContext: () => VerifiedPublicAudienceContext,
+): ReadOnlyRecord {
+  const record = new ReadOnlyRecord(options);
+  publicAudienceContexts.set(record, getActiveContext);
+  return record;
+}
 
 /**
  * Construction options for a {@link ReadOnlyRecord}.
@@ -264,10 +279,21 @@ export class ReadOnlyRecord {
   // Private helpers
   // ---------------------------------------------------------------------------
 
-  /** Decrypts a published encrypted record stream using `encryption.disclosedAudienceKey`; plaintext passes through. */
+  /** Decrypts a published or `$publicAudience`-bound encrypted record stream; plaintext passes through. */
   private async maybeDecryptData(stream: ReadableStream<Uint8Array>): Promise<ReadableStream<Uint8Array>> {
     if (this._rawMessage.encryption === undefined) {
       return stream;
+    }
+    const getContext = publicAudienceContexts.get(this);
+    if (getContext !== undefined) {
+      let audiencePrivateKeyBytes: Uint8Array;
+      try {
+        audiencePrivateKeyBytes = getContext().audiencePrivateKeyBytes;
+      } catch (error) {
+        void stream.cancel().catch((): void => {});
+        throw error;
+      }
+      return Records.decryptWithPublicAudience(this._rawMessage, stream, audiencePrivateKeyBytes);
     }
     return Records.decryptPublic(this._rawMessage, stream);
   }
@@ -276,10 +302,21 @@ export class ReadOnlyRecord {
    * Fetches the record's data from the remote DWN using an anonymous `RecordsRead`.
    */
   private async readRecordData(): Promise<ReadableStream<Uint8Array>> {
+    const publicAudienceContext = publicAudienceContexts.get(this)?.();
     try {
-      const reply = await this._anonymousDwn.recordsRead(this._remoteOrigin, {
-        filter: { recordId: this.id, dataCid: this.dataCid },
-      });
+      const filter = publicAudienceContext === undefined
+        ? { recordId: this.id, dataCid: this.dataCid }
+        : {
+          dataCid    : this.dataCid,
+          module     : publicAudienceContext.module,
+          modulePath : this.modulePath,
+          parentId   : publicAudienceContext.rootRecordId,
+          recordId   : this.id,
+        };
+      const reply = await this._anonymousDwn.recordsRead(
+        publicAudienceContext?.tenantDid ?? this._remoteOrigin,
+        { filter, ...(publicAudienceContext === undefined ? {} : { publicAudienceContext }) },
+      );
       const { recordsWrite, data } = extractVerifiedReadData(reply, this.id, this.dataCid);
 
       if (await isNewerRecordsWrite(recordsWrite, this._rawMessage)) {
