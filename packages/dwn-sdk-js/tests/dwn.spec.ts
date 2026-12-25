@@ -152,6 +152,11 @@ export function testDwnClass(): void {
         const anonymousRead = await RecordsRead.create({ filter });
         expect((await dwn.processMessage(alice.did, anonymousRead.message)).status.code).toBe(200);
 
+        const signedQuery = await RecordsQuery.create({ filter, signer: Jws.createSigner(alice) });
+        const signedQueryReply = await dwn.processMessage(alice.did, signedQuery.message);
+        expect(signedQueryReply.status.code).toBe(200);
+        expect(signedQueryReply.entries).toHaveLength(1);
+
         const signedRead = await RecordsRead.create({ filter, signer: Jws.createSigner(alice) });
         expect((await dwn.processMessage(alice.did, signedRead.message)).status.code).toBe(200);
       });

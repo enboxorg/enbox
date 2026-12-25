@@ -119,6 +119,7 @@ export enum DwnErrorCode {
   MessagesQueryAuthorizationFailed = 'MessagesQueryAuthorizationFailed',
   MessagesReadAuthorizationFailed = 'MessagesReadAuthorizationFailed',
   MessageGetInvalidCid = 'MessageGetInvalidCid',
+  MessageGetSignerMissingSignature = 'MessageGetSignerMissingSignature',
   MessagesReadVerifyScopeFailed = 'MessagesReadVerifyScopeFailed',
   ParseCidCodecNotSupported = 'ParseCidCodecNotSupported',
   ParseCidMultihashNotSupported = 'ParseCidMultihashNotSupported',

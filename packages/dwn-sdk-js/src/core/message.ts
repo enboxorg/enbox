@@ -79,7 +79,7 @@ export class Message {
 
     const signatureEntry = message.authorization.signature?.signatures?.[0];
     if (signatureEntry === undefined) {
-      throw new DwnError(DwnErrorCode.JwsDecodeProtectedHeaderInvalid, 'authorization signature entry is missing');
+      throw new DwnError(DwnErrorCode.MessageGetSignerMissingSignature, 'authorization signature entry is missing');
     }
 
     const signer = Jws.getSignerDid(signatureEntry);
