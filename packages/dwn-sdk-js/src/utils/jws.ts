@@ -4,8 +4,8 @@ import type { KeyMaterial, PublicKeyJwk } from '../types/jose-types.js';
 
 import { Encoder } from './encoder.js';
 import { PrivateKeySigner } from './private-key-signer.js';
+import { verifyJwsSignature } from '../jose/algorithms/signing/signature-algorithms.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
-import { getSupportedCurve, verifyJwsSignature } from '../jose/algorithms/signing/signature-algorithms.js';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) {
@@ -69,7 +69,6 @@ export class Jws {
    * @returns `true` if signature is valid; `false` otherwise
    */
   public static async verifySignature(base64UrlPayload: string, signatureEntry: SignatureEntry, jwkPublic: PublicKeyJwk): Promise<boolean> {
-    getSupportedCurve(jwkPublic);
     const { alg } = Jws.decodeProtectedHeader(signatureEntry);
     return await verifyJwsSignature(base64UrlPayload, signatureEntry, jwkPublic, alg);
   }

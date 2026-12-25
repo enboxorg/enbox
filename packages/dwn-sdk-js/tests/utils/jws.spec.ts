@@ -63,7 +63,10 @@ describe('Jws', () => {
   describe('verifySignature', () => {
     it('throws an error for unsupported crv', async () => {
       const jwkPublic = { kty: 'EC', crv: 'P-384', x: 'abc', y: 'def' } as any;
-      const signatureEntry = { protected: '', signature: '' };
+      const signatureEntry = {
+        protected : Encoder.stringToBase64Url(JSON.stringify({ kid: 'did:example:alice#key-1', alg: 'ES384' })),
+        signature : 'abc',
+      };
 
       try {
         await Jws.verifySignature('payload', signatureEntry, jwkPublic);

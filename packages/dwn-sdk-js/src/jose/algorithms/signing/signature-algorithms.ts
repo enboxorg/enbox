@@ -51,21 +51,6 @@ export const signatureAlgorithms: Record<SupportedCurve, SignatureAlgorithm> = {
 };
 
 /**
- * Resolves the supported curve (`crv`) of a public JWK or throws `JwsVerifySignatureUnsupportedCrv`.
- */
-export function getSupportedCurve(jwkPublic: PublicKeyJwk): SupportedCurve {
-  const crv = 'crv' in jwkPublic && typeof jwkPublic.crv === 'string' ? jwkPublic.crv : undefined;
-  if (crv === undefined || !Object.hasOwn(signatureAlgorithms, crv)) {
-    throw new DwnError(
-      DwnErrorCode.JwsVerifySignatureUnsupportedCrv,
-      `unsupported crv. crv must be one of ${Object.keys(signatureAlgorithms)}`,
-    );
-  }
-
-  return crv as SupportedCurve;
-}
-
-/**
  * Verifies a JWS signature entry against a public JWK using an already-decoded protected header `alg`.
  * Enforces strict `alg`↔`crv` matching.
  */
@@ -75,7 +60,15 @@ export async function verifyJwsSignature(
   jwkPublic: PublicKeyJwk,
   alg: unknown,
 ): Promise<boolean> {
-  const supportedCurve = getSupportedCurve(jwkPublic);
+  const crv = 'crv' in jwkPublic && typeof jwkPublic.crv === 'string' ? jwkPublic.crv : undefined;
+  if (crv === undefined || !Object.hasOwn(signatureAlgorithms, crv)) {
+    throw new DwnError(
+      DwnErrorCode.JwsVerifySignatureUnsupportedCrv,
+      `unsupported crv. crv must be one of ${Object.keys(signatureAlgorithms)}`,
+    );
+  }
+
+  const supportedCurve = crv as SupportedCurve;
   const expectedAlg = curveToSignatureAlgorithm[supportedCurve];
 
   if (alg !== expectedAlg) {

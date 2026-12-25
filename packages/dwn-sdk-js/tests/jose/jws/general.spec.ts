@@ -336,6 +336,18 @@ describe('General JWS Sign/Verify', () => {
         ).rejects.toThrow(DwnErrorCode.GeneralJwsVerifierMissingAlg);
       }
     });
+
+    it('should reject malformed protected headers with a typed DwnError', async () => {
+      const resolverStub = sinon.createStubInstance(UniversalResolver);
+      const jws = {
+        payload    : Encoder.stringToBase64Url('payload'),
+        signatures : [{ protected: Encoder.stringToBase64Url(JSON.stringify({ kid: 123, alg: 'EdDSA' })), signature: 'abc' }],
+      };
+
+      await expect(
+        GeneralJwsVerifier.verifySignatures(jws, resolverStub),
+      ).rejects.toThrow(DwnErrorCode.GeneralJwsVerifierMissingKid);
+    });
   });
 
   describe('exact kid matching', () => {
