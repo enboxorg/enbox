@@ -25,7 +25,7 @@ import { TestDataGenerator } from '../utils/test-data-generator.js';
 import { TestEventLog } from '../test-event-stream.js';
 import { TestStores } from '../test-stores.js';
 import { Time } from '../../src/utils/time.js';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { DidKey, UniversalResolver } from '@enbox/dids';
 import { DwnInterfaceName, DwnMethodName } from '../../src/enums/dwn-interface-method.js';
 
@@ -1065,6 +1065,51 @@ describe('StoreValidationStateReader', () => {
       });
 
       expect(capturedFilters?.[0]['tag.keyId']).toBeUndefined();
+    });
+  });
+
+  describe('hasStoredData()', () => {
+    const createReader = (get: DataStore['get']): StoreValidationStateReader => new StoreValidationStateReader({
+      dataStore    : { get } as unknown as DataStore,
+      messageStore : {} as MessageStore,
+    });
+
+    it('should cancel the returned dataStream once when data exists', async () => {
+      const dataStream = new ReadableStream<Uint8Array>();
+      const cancelSpy = spyOn(dataStream, 'cancel');
+      const reader = createReader(async () => ({ dataSize: 3, dataStream }));
+
+      expect(await reader.hasStoredData('did:example:alice', 'rec-1', 'cid-1')).toBe(true);
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('should return false when dataStore.get() returns undefined', async () => {
+      const reader = createReader(async () => undefined);
+      expect(await reader.hasStoredData('did:example:alice', 'rec-1', 'cid-1')).toBe(false);
+    });
+
+    it('should still return true when dataStream.cancel() rejects', async () => {
+      const dataStream = new ReadableStream<Uint8Array>({
+        cancel: (): Promise<void> => Promise.reject(new Error('cancel failed')),
+      });
+      const cancelSpy = spyOn(dataStream, 'cancel');
+      const reader = createReader(async () => ({ dataSize: 3, dataStream }));
+
+      expect(await reader.hasStoredData('did:example:alice', 'rec-1', 'cid-1')).toBe(true);
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('should propagate errors thrown by dataStore.get() unchanged', async () => {
+      const getError = new Error('storage read failed');
+      const reader = createReader(async () => { throw getError; });
+
+      let caught: unknown;
+      try {
+        await reader.hasStoredData('did:example:alice', 'rec-1', 'cid-1');
+      } catch (error) {
+        caught = error;
+      }
+      expect(Object.is(caught, getError)).toBe(true);
     });
   });
 });

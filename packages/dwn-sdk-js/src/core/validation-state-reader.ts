@@ -292,8 +292,9 @@ export class StoreValidationStateReader implements ValidationStateReader {
 
   /** @inheritdoc */
   public async hasStoredData(tenant: string, recordId: string, dataCid: string): Promise<boolean> {
-    const dataStoreGetResult = await this.dataStore.get(tenant, recordId, dataCid);
-    return dataStoreGetResult !== undefined;
+    const result = await this.dataStore.get(tenant, recordId, dataCid);
+    await result?.dataStream.cancel().catch((): void => {});
+    return result !== undefined;
   }
 
   /**
