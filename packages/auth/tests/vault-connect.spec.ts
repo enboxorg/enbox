@@ -561,6 +561,7 @@ describe('vaultConnect', () => {
       scope       : { interface: 'Messages', method: 'Read', module: 'https://modules.example/chat' },
       delegated   : true,
     });
+    const grantBytes = new TextEncoder().encode(grantData);
     const encoded = btoa(grantData).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     const grantEntry = {
       recordId    : 'grant-1',
@@ -575,7 +576,7 @@ describe('vaultConnect', () => {
         dateCreated : '2025-01-01T00:00:00.000000Z',
         dataFormat  : 'application/json',
         dataCid     : 'bafytest',
-        dataSize    : 100,
+        dataSize    : grantBytes.byteLength,
       },
       authorization: { signature: { signatures: [{ protected: btoa(JSON.stringify({ kid: 'did:dht:owner1#sig' })) }] } },
     };

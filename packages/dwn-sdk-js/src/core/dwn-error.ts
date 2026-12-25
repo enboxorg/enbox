@@ -33,6 +33,7 @@ export enum GeneralJwsVerifierPublicKeyFailure {
  * DWN SDK error codes.
  */
 export enum DwnErrorCode {
+  AuthenticateDelegatedGrantNotInitialWrite = 'AuthenticateDelegatedGrantNotInitialWrite',
   AuthenticateJwsMissing = 'AuthenticateJwsMissing',
   AuthenticateDescriptorCidMismatch = 'AuthenticateDescriptorCidMismatch',
   AuthenticationMoreThanOneSignatureNotSupported = 'AuthenticationMoreThanOneSignatureNotSupported',
@@ -136,11 +137,20 @@ export enum DwnErrorCode {
   PermissionsModuleValidateScopeModuleMismatch = 'PermissionsModuleValidateScopeModuleMismatch',
   PermissionsModuleValidateScopeMissingModuleTag = 'PermissionsModuleValidateScopeMissingModuleTag',
   PermissionsModuleValidateRevocationModuleTagMismatch = 'PermissionsModuleValidateRevocationModuleTagMismatch',
+  PermissionGrantParseDataSizeMismatch = 'PermissionGrantParseDataSizeMismatch',
+  PermissionGrantParseEncodedDataTooLarge = 'PermissionGrantParseEncodedDataTooLarge',
+  PermissionGrantParseInvalidData = 'PermissionGrantParseInvalidData',
+  PermissionGrantParseInvalidDataFormat = 'PermissionGrantParseInvalidDataFormat',
+  PermissionGrantParseInvalidDataSize = 'PermissionGrantParseInvalidDataSize',
+  PermissionGrantParseInvalidModule = 'PermissionGrantParseInvalidModule',
+  PermissionGrantParseInvalidModulePath = 'PermissionGrantParseInvalidModulePath',
   PermissionGrantParseMissingAuthorization = 'PermissionGrantParseMissingAuthorization',
   PermissionGrantParseMissingEncodedData = 'PermissionGrantParseMissingEncodedData',
   PermissionGrantParseMissingRecipient = 'PermissionGrantParseMissingRecipient',
   PermissionGrantParseMissingScope = 'PermissionGrantParseMissingScope',
   PermissionGrantParseMissingDateExpires = 'PermissionGrantParseMissingDateExpires',
+  PermissionGrantParseNestedAuthorDelegatedGrant = 'PermissionGrantParseNestedAuthorDelegatedGrant',
+  PermissionGrantParseParentIdNotAllowed = 'PermissionGrantParseParentIdNotAllowed',
   PermissionRequestParseMissingAuthorization = 'PermissionRequestParseMissingAuthorization',
   PermissionRequestParseMissingEncodedData = 'PermissionRequestParseMissingEncodedData',
   PermissionRequestParseMissingScope = 'PermissionRequestParseMissingScope',

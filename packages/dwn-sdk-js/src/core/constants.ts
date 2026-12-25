@@ -4,6 +4,19 @@
  */
 
 /**
+ * Well-known module path for permission grant records.
+ * Defined here (rather than on `PermissionsModule`) to avoid circular
+ * dependencies between `permission-grant-parser.ts` and `modules/permissions.ts`.
+ */
+export const PERMISSIONS_GRANT_PATH = 'grant';
+
+/**
+ * Maximum allowed payload size in bytes for permission grant records.
+ * Matches `PermissionsModule.definition.structure.grant.$size.max`.
+ */
+export const PERMISSIONS_GRANT_MAX_DATA_SIZE = 10000;
+
+/**
  * Well-known module path for permission grant revocation records.
  * Defined here (rather than on `PermissionsModule`) to avoid circular
  * dependencies between `grant-authorization.ts` and `modules/permissions.ts`.

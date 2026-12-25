@@ -744,7 +744,7 @@ describe('publicAudience writers & key lifecycle', () => {
 
       const validGrant = await makeGrant();
       const badGrantCases: Array<[DataEncodedRecordsWriteMessage, boolean | undefined, string]> = [
-        [await makeGrant({ module: 'https://example.com/ordinary-app', modulePath: 'comment' }), undefined, 'not a valid PermissionsModule grant'],
+        [await makeGrant({ module: 'https://example.com/ordinary-app', modulePath: 'comment' }), undefined, DwnErrorCode.PermissionGrantParseInvalidModule],
         [{
           ...validGrant,
           encodedData: Encoder.bytesToBase64Url(Encoder.objectToBytes({

@@ -145,15 +145,17 @@ async function seedInterruptedDisconnect(
 
 /** Build a mock grant record (as returned by RecordsRead). */
 function mockGrantRecord(grantId: string): any {
+  const grantData = JSON.stringify({
+    dateExpires : '2040-06-25T16:09:16.693356Z',
+    scope       : { interface: 'Records', method: 'Read', module: 'https://test.xyz' },
+    delegated   : true,
+  });
+  const grantBytes = new TextEncoder().encode(grantData);
   return {
     recordId    : grantId,
     contextId   : grantId,
-    encodedData : btoa(JSON.stringify({
-      dateExpires : '2040-06-25T16:09:16.693356Z',
-      scope       : { interface: 'Records', method: 'Read', module: 'https://test.xyz' },
-      delegated   : true,
-    })),
-    descriptor: {
+    encodedData : btoa(grantData),
+    descriptor  : {
       interface   : 'Records',
       method      : 'Write',
       module      : 'https://identity.foundation/dwn/permissions',
@@ -162,7 +164,7 @@ function mockGrantRecord(grantId: string): any {
       dateCreated : '2025-01-01T00:00:00.000000Z',
       dataFormat  : 'application/json',
       dataCid     : 'bafytest',
-      dataSize    : 100,
+      dataSize    : grantBytes.byteLength,
     },
     authorization: {
       signature: {

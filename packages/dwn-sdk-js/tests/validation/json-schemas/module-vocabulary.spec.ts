@@ -1,6 +1,7 @@
 import type { DataEncodedRecordsWriteMessage } from '../../../src/types/records-types.js';
 import type { PermissionScope } from '../../../src/types/permission-types.js';
 
+import { DwnErrorCode } from '../../../src/core/dwn-error.js';
 import { Encoder } from '../../../src/utils/encoder.js';
 import { Jws } from '../../../src/utils/jws.js';
 import { Message } from '../../../src/core/message.js';
@@ -197,8 +198,13 @@ describe('module wire vocabulary', () => {
       expect(PermissionGrant.parse(signedGrant).scope).toEqual({ interface: 'Messages', method: 'Read', module: moduleUri });
       const data = Encoder.base64UrlToObject(signedGrant.encodedData) as { scope: WireObject };
       data.scope = legacyField(data.scope, 'module', 'protocol', mixed);
-      const message = { ...signedGrant, encodedData: Encoder.bytesToBase64Url(Encoder.objectToBytes(data)) };
-      expect(() => PermissionGrant.parse(message)).toThrow();
+      const encodedBytes = Encoder.objectToBytes(data);
+      const message = {
+        ...signedGrant,
+        descriptor  : { ...signedGrant.descriptor, dataSize: encodedBytes.byteLength },
+        encodedData : Encoder.bytesToBase64Url(encodedBytes),
+      };
+      expect(() => PermissionGrant.parse(message)).toThrow(DwnErrorCode.SchemaValidatorAdditionalPropertyNotAllowed);
     });
 
     it(`rejects ${form} Messages request scope instead of interpreting it as unscoped`, () => {

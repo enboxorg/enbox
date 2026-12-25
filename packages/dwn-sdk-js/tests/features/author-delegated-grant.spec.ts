@@ -1849,5 +1849,165 @@ export function testAuthorDelegatedGrant(): void {
       expect(bobRecordsQueryReply.status.code).toBe(200);
       expect(bobRecordsQueryReply.entries).toHaveLength(0);
     });
+
+    describe('embedded delegated grant integrity binding', () => {
+      const moduleA = 'https://example.com/module/app-a';
+      const moduleB = 'https://example.com/module/app-b';
+
+      const installNotesModule = async (
+        owner: Awaited<ReturnType<typeof TestDataGenerator.generateDidKeyPersona>>,
+        module: string,
+      ): Promise<void> => {
+        const config = await TestDataGenerator.generateModulesConfigure({
+          author           : owner,
+          moduleDefinition : { module, published: false, types: { note: { dataFormats: ['text/plain'] } }, structure: { note: {} } },
+        });
+        expect((await dwn.processMessage(owner.did, config.message)).status.code).toBe(202);
+      };
+
+      const createGrant = (
+        grantor: Awaited<ReturnType<typeof TestDataGenerator.generateDidKeyPersona>>,
+        grantee: Awaited<ReturnType<typeof TestDataGenerator.generateDidKeyPersona>>,
+        method: DwnMethodName.Write | DwnMethodName.Read,
+        module: string,
+      ): ReturnType<typeof PermissionsModule.createGrant> => PermissionsModule.createGrant({
+        signer      : Jws.createSigner(grantor),
+        grantedTo   : grantee.did,
+        dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),
+        delegated   : true,
+        scope       : { interface: DwnInterfaceName.Records, method, module },
+      });
+
+      const tamperGrantModule = (
+        grant: Awaited<ReturnType<typeof PermissionsModule.createGrant>>,
+        replacementModule: string,
+      ): typeof grant.dataEncodedMessage => {
+        const tamperedBytes = Encoder.objectToBytes({
+          ...grant.permissionGrantData,
+          scope: { ...grant.permissionGrantData.scope, module: replacementModule },
+        });
+        expect(tamperedBytes.byteLength).toBe(grant.permissionGrantBytes.byteLength);
+        return { ...grant.dataEncodedMessage, encodedData: Encoder.bytesToBase64Url(tamperedBytes) };
+      };
+
+      it('should accept a portable formatted multibyte JSON grant with trailing newline on RecordsWrite', async () => {
+        const [alice, deviceX] = await Promise.all([TestDataGenerator.generateDidKeyPersona(), TestDataGenerator.generateDidKeyPersona()]);
+        await installNotesModule(alice, moduleB);
+
+        const formattedBytes = Encoder.stringToBytes(`${JSON.stringify({
+          dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),
+          delegated   : true,
+          description : 'portable grant — héllo 🌍',
+          scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: moduleB },
+        }, null, 2)}\n`);
+        const grantWrite = await RecordsWrite.create({
+          signer     : Jws.createSigner(alice),
+          recipient  : deviceX.did,
+          module     : PermissionsModule.uri,
+          modulePath : PermissionsModule.grantPath,
+          dataFormat : 'application/json',
+          data       : formattedBytes,
+          tags       : { module: moduleB },
+        });
+
+        const data = Encoder.stringToBytes('from device X');
+        const recordsWrite = await RecordsWrite.create({
+          signer         : Jws.createSigner(deviceX),
+          delegatedGrant : { ...grantWrite.message, encodedData: Encoder.bytesToBase64Url(formattedBytes) },
+          module         : moduleB,
+          modulePath     : 'note',
+          dataFormat     : 'text/plain',
+          data,
+        });
+        expect((await dwn.processMessage(alice.did, recordsWrite.message, { dataStream: DataStream.fromBytes(data) })).status.code).toBe(202);
+      });
+
+      it('should reject same-length tampered encodedData across RecordsWrite, RecordsRead, and RecordsQuery', async () => {
+        const [alice, deviceX] = await Promise.all([TestDataGenerator.generateDidKeyPersona(), TestDataGenerator.generateDidKeyPersona()]);
+        await installNotesModule(alice, moduleB);
+
+        const seedData = Encoder.stringToBytes('secret note');
+        const seedWrite = await RecordsWrite.create({
+          signer: Jws.createSigner(alice), module: moduleB, modulePath: 'note', dataFormat: 'text/plain', data: seedData,
+        });
+        expect((await dwn.processMessage(alice.did, seedWrite.message, { dataStream: DataStream.fromBytes(seedData) })).status.code).toBe(202);
+
+        const tamperedWriteGrant = tamperGrantModule(await createGrant(alice, deviceX, DwnMethodName.Write, moduleA), moduleB);
+        const tamperedReadGrant = tamperGrantModule(await createGrant(alice, deviceX, DwnMethodName.Read, moduleA), moduleB);
+
+        const attackData = Encoder.stringToBytes('injected');
+        const attackWrite = await RecordsWrite.create({
+          signer: Jws.createSigner(deviceX), delegatedGrant: tamperedWriteGrant, module: moduleB, modulePath: 'note', dataFormat: 'text/plain', data: attackData,
+        });
+        const attackRead = await RecordsRead.create({
+          signer: Jws.createSigner(deviceX), delegatedGrant: tamperedReadGrant, filter: { recordId: seedWrite.message.recordId },
+        });
+        const attackQuery = await RecordsQuery.create({
+          signer: Jws.createSigner(deviceX), delegatedGrant: tamperedReadGrant, filter: { module: moduleB, modulePath: 'note' },
+        });
+
+        for (const reply of [
+          await dwn.processMessage(alice.did, attackWrite.message, { dataStream: DataStream.fromBytes(attackData) }),
+          await dwn.processMessage(alice.did, attackRead.message),
+          await dwn.processMessage(alice.did, attackQuery.message),
+        ]) {
+          expect(reply.status.code).toBe(401);
+          expect(reply.status.detail).toContain(DwnErrorCode.RecordsWriteDataCidMismatch);
+        }
+
+        const validReadGrant = (await createGrant(alice, deviceX, DwnMethodName.Read, moduleB)).dataEncodedMessage;
+        const validRead = await RecordsRead.create({
+          signer: Jws.createSigner(deviceX), delegatedGrant: validReadGrant, filter: { recordId: seedWrite.message.recordId },
+        });
+        const validQuery = await RecordsQuery.create({
+          signer: Jws.createSigner(deviceX), delegatedGrant: validReadGrant, filter: { module: moduleB, modulePath: 'note' },
+        });
+        expect((await dwn.processMessage(alice.did, validRead.message)).status.code).toBe(200);
+        const validQueryReply = await dwn.processMessage(alice.did, validQuery.message);
+        expect(validQueryReply.status.code).toBe(200);
+        expect(validQueryReply.entries).toHaveLength(1);
+      });
+
+      it('should reject non-initial, wrong-module, wrong-dataFormat, and nested embedded grants end-to-end', async () => {
+        const [alice, deviceX, deviceY] = await Promise.all([
+          TestDataGenerator.generateDidKeyPersona(),
+          TestDataGenerator.generateDidKeyPersona(),
+          TestDataGenerator.generateDidKeyPersona(),
+        ]);
+        await installNotesModule(alice, moduleB);
+
+        const initialGrant = await createGrant(alice, deviceX, DwnMethodName.Write, moduleB);
+        const grantUpdate = await RecordsWrite.createFrom({
+          recordsWriteMessage: initialGrant.recordsWrite.message, data: initialGrant.permissionGrantBytes, signer: Jws.createSigner(alice),
+        });
+        const wrongModuleWrite = await RecordsWrite.create({
+          signer: Jws.createSigner(alice), recipient: deviceX.did, module: 'https://example.com/not-permissions', modulePath: PermissionsModule.grantPath, dataFormat: 'application/json', data: initialGrant.permissionGrantBytes,
+        });
+        const wrongFormatWrite = await RecordsWrite.create({
+          signer: Jws.createSigner(alice), recipient: deviceX.did, module: PermissionsModule.uri, modulePath: PermissionsModule.grantPath, dataFormat: 'text/plain', data: initialGrant.permissionGrantBytes, tags: { module: moduleB },
+        });
+        const nestedGrantWrite = await RecordsWrite.create({
+          signer: Jws.createSigner(deviceX), delegatedGrant: initialGrant.dataEncodedMessage, recipient: deviceY.did, module: PermissionsModule.uri, modulePath: PermissionsModule.grantPath, dataFormat: 'application/json', data: initialGrant.permissionGrantBytes, tags: { module: moduleB },
+        });
+
+        const payload = Encoder.stringToBytes('note body');
+        const encodedData = initialGrant.dataEncodedMessage.encodedData;
+        const cases: Array<[typeof deviceX, typeof initialGrant.dataEncodedMessage, number, DwnErrorCode]> = [
+          [deviceX, { ...grantUpdate.message, encodedData }, 401, DwnErrorCode.AuthenticateDelegatedGrantNotInitialWrite],
+          [deviceX, { ...wrongModuleWrite.message, encodedData }, 400, DwnErrorCode.PermissionGrantParseInvalidModule],
+          [deviceX, { ...wrongFormatWrite.message, encodedData }, 400, DwnErrorCode.PermissionGrantParseInvalidDataFormat],
+          [deviceY, { ...nestedGrantWrite.message, encodedData }, 400, DwnErrorCode.PermissionGrantParseNestedAuthorDelegatedGrant],
+        ];
+
+        for (const [writer, delegatedGrant, expectedStatus, expectedCode] of cases) {
+          const write = await RecordsWrite.create({
+            signer: Jws.createSigner(writer), delegatedGrant, module: moduleB, modulePath: 'note', dataFormat: 'text/plain', data: payload,
+          });
+          const reply = await dwn.processMessage(alice.did, write.message, { dataStream: DataStream.fromBytes(payload) });
+          expect(reply.status.code).toBe(expectedStatus);
+          expect(reply.status.detail).toContain(expectedCode);
+        }
+      });
+    });
   });
 }

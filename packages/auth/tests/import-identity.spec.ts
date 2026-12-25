@@ -142,6 +142,7 @@ describe('importFromPortable', () => {
       scope       : { interface: 'Messages', method: 'Read', module: 'https://modules.example/chat' },
       delegated   : true,
     });
+    const grantBytes = new TextEncoder().encode(grantData);
     const encoded = btoa(grantData).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
     const agent = createMockAgent({
@@ -154,7 +155,7 @@ describe('importFromPortable', () => {
             recordId      : 'g1',
             contextId     : 'g1',
             encodedData   : encoded,
-            descriptor    : { interface: 'Records', method: 'Write', module: 'https://identity.foundation/dwn/permissions', modulePath: 'grant', recipient: 'did:jwk:delegate', dateCreated: '2025-01-01T00:00:00Z', dataFormat: 'application/json', dataCid: 'bafytest', dataSize: 100 },
+            descriptor    : { interface: 'Records', method: 'Write', module: 'https://identity.foundation/dwn/permissions', modulePath: 'grant', recipient: 'did:jwk:delegate', dateCreated: '2025-01-01T00:00:00Z', dataFormat: 'application/json', dataCid: 'bafytest', dataSize: grantBytes.byteLength },
             authorization : { signature: { signatures: [{ protected: btoa(JSON.stringify({ kid: 'did:dht:owner#sig' })) }] } },
           }] } };
         }
@@ -253,6 +254,7 @@ describe('importFromPortable', () => {
       scope       : { interface: 'Messages', method: 'Read' },
       delegated   : true,
     });
+    const grantBytes = new TextEncoder().encode(grantData);
     const encoded = btoa(grantData).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
     const agent = createMockAgent({
@@ -265,7 +267,7 @@ describe('importFromPortable', () => {
             recordId      : 'g-unscoped',
             contextId     : 'g-unscoped',
             encodedData   : encoded,
-            descriptor    : { interface: 'Records', method: 'Write', module: 'https://identity.foundation/dwn/permissions', modulePath: 'grant', recipient: 'did:jwk:delegate', dateCreated: '2025-01-01T00:00:00Z', dataFormat: 'application/json', dataCid: 'bafytest', dataSize: 100 },
+            descriptor    : { interface: 'Records', method: 'Write', module: 'https://identity.foundation/dwn/permissions', modulePath: 'grant', recipient: 'did:jwk:delegate', dateCreated: '2025-01-01T00:00:00Z', dataFormat: 'application/json', dataCid: 'bafytest', dataSize: grantBytes.byteLength },
             authorization : { signature: { signatures: [{ protected: btoa(JSON.stringify({ kid: 'did:dht:owner#sig' })) }] } },
           }] } };
         }

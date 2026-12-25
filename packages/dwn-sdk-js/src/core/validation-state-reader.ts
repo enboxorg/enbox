@@ -199,6 +199,7 @@ export class StoreValidationStateReader implements ValidationStateReader {
 
     if (dwnInterface !== DwnInterfaceName.Records ||
       dwnMethod !== DwnMethodName.Write ||
+      (possibleGrantMessage as RecordsWriteMessage).descriptor.module !== PermissionsModule.uri ||
       (possibleGrantMessage as RecordsWriteMessage).descriptor.modulePath !== PermissionsModule.grantPath) {
       throw new DwnError(
         DwnErrorCode.GrantAuthorizationGrantMissing,

@@ -65,6 +65,8 @@ describe('PermissionsModule', () => {
 
     it('should define the canonical grant revocation store filter', () => {
       expect(PermissionsModule.grantRevocationFilter('grant-id')).toEqual({
+        interface         : DwnInterfaceName.Records,
+        module            : PermissionsModule.uri,
         isLatestBaseState : true,
         parentId          : 'grant-id',
         modulePath        : PermissionsModule.revocationPath,
