@@ -1,7 +1,7 @@
 import type { JsonRpcSubscription } from '@enbox/dwn-clients';
 import type { ServerWebSocket } from 'bun';
 import type { WsData } from '../../src/http-api.js';
-import type { Dwn, EventSubscription, ModuleDefinition } from '@enbox/dwn-sdk-js';
+import type { Dwn, MessageSubscription, ModuleDefinition } from '@enbox/dwn-sdk-js';
 
 import log from 'loglevel';
 import sinon from 'sinon';
@@ -328,7 +328,7 @@ describe('SocketConnection', () => {
     let replayStarted = false;
     let gated = false;
     const originalSubscribe = eventLog.subscribe.bind(eventLog);
-    const subscription = sinon.stub(eventLog, 'subscribe').callsFake((...args): Promise<EventSubscription> => {
+    const subscription = sinon.stub(eventLog, 'subscribe').callsFake((...args): Promise<MessageSubscription> => {
       replayStarted = true;
       return originalSubscribe(...args);
     });

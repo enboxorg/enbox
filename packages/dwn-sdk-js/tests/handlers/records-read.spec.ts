@@ -12,7 +12,7 @@ import sinon from 'sinon';
 import socialMediaModuleDefinition from '../vectors/module-definitions/social-media.json' with { type: 'json' };
 import threadRoleModuleDefinition from '../vectors/module-definitions/thread-role.json' with { type: 'json' };
 
-import { ArrayUtility } from '../../src/utils/array.js';
+import { ArrayUtility } from '../utils/array.js';
 import { authenticate } from '../../src/core/auth.js';
 import { Encoder } from '../../src/utils/encoder.js';
 import { ENCRYPTION_CONTROL_AUDIENCE_PATH } from '../../src/core/constants.js';

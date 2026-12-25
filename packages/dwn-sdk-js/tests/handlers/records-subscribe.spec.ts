@@ -1,6 +1,6 @@
 import type { DidResolver } from '@enbox/dids';
-import type { DataStore, MessageStore, ModuleDefinition, ModuleRuleSet, RecordsDeleteMessage, RecordsWriteMessage, ResumableTaskStore } from '../../src/index.js';
-import type { EventLog, EventSubscription, SubscriptionListener, SubscriptionMessage } from '../../src/types/subscriptions.js';
+import type { DataStore, MessageStore, MessageSubscription, ModuleDefinition, ModuleRuleSet, RecordsDeleteMessage, RecordsWriteMessage, ResumableTaskStore } from '../../src/index.js';
+import type { EventLog, SubscriptionListener, SubscriptionMessage } from '../../src/types/subscriptions.js';
 import type { GenerateGrantCreateOutput, Persona } from '../utils/test-data-generator.js';
 import type { RecordEvent, RecordsFilter } from '../../src/types/records-types.js';
 
@@ -964,7 +964,7 @@ export function testRecordsSubscribeHandler(): void {
           alice: Persona;
           grant: GenerateGrantCreateOutput;
           received: SubscriptionMessage[];
-          subscription: EventSubscription;
+          subscription: MessageSubscription;
         }> => {
           const alice = await TestDataGenerator.generateDidKeyPersona();
           const grantee = await TestDataGenerator.generateDidKeyPersona();
@@ -1410,7 +1410,7 @@ export function testRecordsSubscribeHandler(): void {
           const terminalReceivedPromise = new Promise<void>((resolve) => { terminalReceived = resolve; });
           const originalSubscribe = eventLog.subscribe.bind(eventLog);
           let closeCallCount = 0;
-          sinon.stub(eventLog, 'subscribe').callsFake(async (...args): Promise<EventSubscription> => {
+          sinon.stub(eventLog, 'subscribe').callsFake(async (...args): Promise<MessageSubscription> => {
             const subscription = await originalSubscribe(...args);
             const originalClose = subscription.close.bind(subscription);
             subscription.close = async (): Promise<void> => {

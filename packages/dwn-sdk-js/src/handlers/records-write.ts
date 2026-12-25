@@ -689,15 +689,6 @@ export class RecordsWriteHandler implements MethodHandler {
     throw error;
   }
 
-  /**
-   * Returns a `RecordsQueryReplyEntry` with a copy of the incoming message and the incoming data encoded to `Base64URL`.
-   */
-  public async cloneAndAddEncodedData(message: RecordsWriteMessage, dataBytes: Uint8Array):Promise<RecordsQueryReplyEntry> {
-    const recordsWrite: RecordsQueryReplyEntry = { ...message };
-    recordsWrite.encodedData = Encoder.bytesToBase64Url(dataBytes);
-    return recordsWrite;
-  }
-
   private async processMessageWithDataStream(
     tenant: string,
     message: RecordsWriteMessage,
@@ -729,7 +720,10 @@ export class RecordsWriteHandler implements MethodHandler {
       await EncryptionControl.validateRecord({ tenant, message, dataBytes, validationStateReader: this.deps.validationStateReader });
     }
 
-    return this.cloneAndAddEncodedData(message, dataBytes);
+    return {
+      ...message,
+      encodedData: Encoder.bytesToBase64Url(dataBytes),
+    };
   }
 
   private async storeExternalDataStream(

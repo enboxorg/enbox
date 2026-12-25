@@ -220,7 +220,6 @@ export type ModuleTagSchema = {
   exclusiveMaximum?: number;
   minLength?: number;
   maxLength?: number;
-  pattern?: string;
   minItems?: number;
   maxItems?: number;
   uniqueItems?: boolean;

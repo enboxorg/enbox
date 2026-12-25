@@ -2,7 +2,7 @@ import type { CompoundIndexDefinition } from '../../src/store/index-level.js';
 import type { Filter } from '../../src/types/query-types.js';
 import type { IndexedItem } from '../../src/store/index-level.js';
 
-import { ArrayUtility } from '../../src/utils/array.js';
+import { ArrayUtility } from '../utils/array.js';
 import { createLevelDatabase } from '../../src/store/level-wrapper.js';
 import { IndexLevel } from '../../src/store/index-level.js';
 import { lexicographicalCompare } from '../../src/utils/string.js';

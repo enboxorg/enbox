@@ -202,21 +202,13 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
   }
 
   /**
-   * Validates the `uses` map: alias names must match `^[a-zA-Z][a-zA-Z0-9_-]*$`,
-   * values must be normalized module URLs, and no alias may reference the module itself.
+   * Validates the `uses` map: values must be normalized module URLs,
+   * no alias may reference the module itself, and each module URI may only appear once.
    */
   private static validateUses(uses: ModuleUses, ownModuleUri: string): void {
-    const aliasPattern = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
     const targetUris = new Set<string>();
 
     for (const alias in uses) {
-      if (!aliasPattern.test(alias)) {
-        throw new DwnError(
-          DwnErrorCode.ModulesConfigureInvalidUsesAlias,
-          `invalid 'uses' alias '${alias}': must match pattern ${aliasPattern.toString()}.`
-        );
-      }
-
       try {
         validateModuleUrlNormalized(uses[alias]);
       } catch {
@@ -341,7 +333,6 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     ModulesConfigure.validateActionRules(input);
     ModulesConfigure.validateEncryptedRecordRules(input);
     ModulesConfigure.validatePublishableAndPublicAudience(input);
-    ModulesConfigure.warnConflictingDirectives(ruleSet, modulePath);
 
     for (const recordType in ruleSet) {
       if (recordType.startsWith('$')) {
@@ -383,13 +374,6 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
   private static validateRecordLimitConstraint(ruleSet: ModuleRuleSet, modulePath: string): void {
     if (ruleSet.$recordLimit !== undefined) {
       const { max } = ruleSet.$recordLimit;
-
-      if (!Number.isInteger(max) || max < 1) {
-        throw new DwnError(
-          DwnErrorCode.ModulesConfigureInvalidRecordLimit,
-          `Invalid $recordLimit.max value ${max} at module path '${modulePath}': must be an integer >= 1.`
-        );
-      }
 
       if (max > DwnConstant.maxRecordLimit) {
         throw new DwnError(
@@ -528,27 +512,25 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
   private static validateAuthorActionPrerequisites(actionRule: ModuleActionRule): void {
     // validate that if `can` contains `update`, `delete`, or `prune`, it must also contain `create`
     // because these are author-only actions, and you can only be the author if you can create
-    if (actionRule.can !== undefined) {
-      if (actionRule.can.includes(ModuleAction.Update) && !actionRule.can.includes(ModuleAction.Create)) {
-        throw new DwnError(
-          DwnErrorCode.ModulesConfigureInvalidActionUpdateWithoutCreate,
-          `Action rule ${JSON.stringify(actionRule)} contains 'update' action but missing the required 'create' action.`
-        );
-      }
+    if (actionRule.can.includes(ModuleAction.Update) && !actionRule.can.includes(ModuleAction.Create)) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidActionUpdateWithoutCreate,
+        `Action rule ${JSON.stringify(actionRule)} contains 'update' action but missing the required 'create' action.`
+      );
+    }
 
-      if (actionRule.can.includes(ModuleAction.Delete) && !actionRule.can.includes(ModuleAction.Create)) {
-        throw new DwnError(
-          DwnErrorCode.ModulesConfigureInvalidActionDeleteWithoutCreate,
-          `Action rule ${JSON.stringify(actionRule)} contains 'delete' action but missing the required 'create' action.`
-        );
-      }
+    if (actionRule.can.includes(ModuleAction.Delete) && !actionRule.can.includes(ModuleAction.Create)) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidActionDeleteWithoutCreate,
+        `Action rule ${JSON.stringify(actionRule)} contains 'delete' action but missing the required 'create' action.`
+      );
+    }
 
-      if (actionRule.can.includes(ModuleAction.Prune) && !actionRule.can.includes(ModuleAction.Create)) {
-        throw new DwnError(
-          DwnErrorCode.ModulesConfigureInvalidActionPruneWithoutCreate,
-          `Action rule ${JSON.stringify(actionRule)} contains 'prune' action but missing the required 'create' action.`
-        );
-      }
+    if (actionRule.can.includes(ModuleAction.Prune) && !actionRule.can.includes(ModuleAction.Create)) {
+      throw new DwnError(
+        DwnErrorCode.ModulesConfigureInvalidActionPruneWithoutCreate,
+        `Action rule ${JSON.stringify(actionRule)} contains 'prune' action but missing the required 'create' action.`
+      );
     }
   }
 
@@ -761,36 +743,6 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     }
   }
 
-  private static warnConflictingDirectives(ruleSet: ModuleRuleSet, modulePath: string): void {
-    const actionRules = ruleSet.$actions ?? [];
-    // Warn when `$delivery` is set without `$actions`.
-    // Delivery targets are determined from `$actions` role records and actor rules.
-    // Without `$actions`, the server cannot determine who to deliver records to.
-    if (ruleSet.$delivery !== undefined && (ruleSet.$actions === undefined || ruleSet.$actions.length === 0)) {
-      console.warn(
-        `ModulesConfigure: module path '${modulePath}' has $delivery: '${ruleSet.$delivery}' ` +
-        `but no $actions rules. The server uses $actions to determine delivery targets — ` +
-        `without $actions, no participants can be resolved for delivery.`
-      );
-    }
-
-    // Warn when `$immutable: true` is combined with `$actions` that include `update` or `co-update`.
-    // The `$immutable` directive overrides any update permission — updates are always rejected.
-    if (ruleSet.$immutable === true && actionRules.length > 0) {
-      const hasUpdateAction = actionRules.some(
-        (rule: ModuleActionRule): boolean =>
-          rule.can.includes(ModuleAction.Update) || rule.can.includes(ModuleAction.CoUpdate)
-      );
-      if (hasUpdateAction) {
-        console.warn(
-          `ModulesConfigure: module path '${modulePath}' has $immutable: true ` +
-          `but $actions include 'update' or 'co-update'. The $immutable directive takes ` +
-          `precedence — updates will always be rejected regardless of action rules.`
-        );
-      }
-    }
-  }
-
   /** Rejects role paths that let any unrestricted caller issue a role. */
   private static validateRoleRecordIssuance(ruleSet: ModuleRuleSet, modulePath: string): void {
     if (ruleSet.$role !== true) {
@@ -829,14 +781,7 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     }
 
     const ref = ruleSet.$ref!;
-    const parsed = parseCrossModuleRef(ref);
-
-    if (parsed === undefined) {
-      throw new DwnError(
-        DwnErrorCode.ModulesConfigureInvalidRefAlias,
-        `'$ref' value '${ref}' at module path '${modulePath}' must be in 'alias:typePath' format.`
-      );
-    }
+    const parsed = parseCrossModuleRef(ref)!;
 
     // validate alias exists in `uses`
     if (uses?.[parsed.alias] === undefined) {
@@ -848,7 +793,7 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
 
     // validate that `$ref` nodes do not have other directives
     const forbiddenDirectives = [
-      '$role', '$size', '$tags', '$keyAgreement', '$encryption',
+      '$role', '$size', '$tags', '$keyAgreement',
       '$recordLimit', '$immutable', '$delivery', '$squash', '$publishable', '$publicAudience',
     ] as const;
     for (const directive of forbiddenDirectives) {
@@ -908,20 +853,7 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
   private static validateCrossModuleAlias(
     ref: string, uses: ModuleUses | undefined, modulePath: string, fieldName: string
   ): CrossModuleRef {
-    const parsed = parseCrossModuleRef(ref);
-
-    if (parsed === undefined) {
-      // should not happen if isCrossModuleRef() returned true, but guard defensively
-      const errorCode = fieldName === 'role'
-        ? DwnErrorCode.ModulesConfigureInvalidCrossModuleRole
-        : DwnErrorCode.ModulesConfigureInvalidCrossModuleOf;
-
-      throw new DwnError(
-        errorCode,
-        `cross-module '${fieldName}' reference '${ref}' at module path '${modulePath}' ` +
-        `could not be parsed as a valid 'alias:path' format.`
-      );
-    }
+    const parsed = parseCrossModuleRef(ref)!;
 
     if (uses?.[parsed.alias] === undefined) {
       const errorCode = fieldName === 'role'

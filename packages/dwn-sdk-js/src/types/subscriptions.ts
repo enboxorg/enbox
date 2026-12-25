@@ -1,6 +1,6 @@
 import type { RecordsWriteMessage } from './records-types.js';
 import type { Filter, KeyValues } from './query-types.js';
-import type { GenericMessage, GenericMessageReply, MessageSubscription } from './message-types.js';
+import type { GenericMessage, MessageSubscription } from './message-types.js';
 
 // ---------------------------------------------------------------------------
 // ProgressToken — structured cursor for EventLog replay/resume
@@ -60,15 +60,6 @@ export type MessageEvent = {
   message: GenericMessage;
   /** the initial write of the RecordsWrite or RecordsDelete message */
   initialWrite?: RecordsWriteMessage
-};
-
-export interface EventSubscription {
-  id: string;
-  close: () => Promise<void>;
-}
-
-export type SubscriptionReply = GenericMessageReply & {
-  subscription?: MessageSubscription;
 };
 
 // ---------------------------------------------------------------------------
@@ -269,7 +260,7 @@ export interface EventLog {
    * @param listener Callback that receives {@link SubscriptionMessage} events.
    * @param options  Optional cursor and filters for catch-up replay.
    */
-  subscribe(tenant: string, id: string, listener: SubscriptionListener, options?: EventLogSubscribeOptions): Promise<EventSubscription>;
+  subscribe(tenant: string, id: string, listener: SubscriptionListener, options?: EventLogSubscribeOptions): Promise<MessageSubscription>;
 
   /**
    * Returns the oldest and latest available progress tokens for a tenant,

@@ -1,4 +1,5 @@
-import type { MessageStore, ModuleRuleSet, ValidationStateReader } from '../../src/index.js';
+import type { ValidationStateReader } from '../../src/types/validation-state-reader.js';
+import type { MessageStore, ModuleRuleSet } from '../../src/index.js';
 
 import sinon from 'sinon';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';

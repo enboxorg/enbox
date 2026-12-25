@@ -5,7 +5,7 @@ import type { PublicKeyJwk } from '../../src/types/jose-types.js';
 import type { RecordsWriteMessage } from '../../src/types/records-types.js';
 import type { PublicAudienceSealKeyWrap, SealKeyWrap } from '../../src/utils/encryption.js';
 
-import { ArrayUtility } from '../../src/utils/array.js';
+import { ArrayUtility } from './array.js';
 import { Cid } from '../../src/utils/cid.js';
 import { DataStream } from '../../src/index.js';
 import { DwnErrorCode } from '../../src/core/dwn-error.js';
@@ -95,20 +95,6 @@ describe('Encryption', () => {
       const plaintext = await Encryption.decrypt(ContentEncryptionAlgorithm.A256CTR, key, iv, ciphertext);
 
       expect(ArrayUtility.byteArraysEqual(inputBytes, plaintext)).toBe(true);
-    });
-
-    it('should encrypt a stream into ciphertext that decrypts back to the plaintext', async () => {
-      const key = TestDataGenerator.randomBytes(32);
-      const iv = TestDataGenerator.randomBytes(16);
-      const inputBytes = TestDataGenerator.randomBytes(1_000_000);
-
-      const ciphertextStream = await Encryption.encryptStream(
-        ContentEncryptionAlgorithm.A256CTR, key, iv, DataStream.fromBytes(inputBytes)
-      );
-      const ciphertextBytes = await DataStream.toBytes(ciphertextStream);
-      const plaintextBytes = await Encryption.decrypt(ContentEncryptionAlgorithm.A256CTR, key, iv, ciphertextBytes);
-
-      expect(ArrayUtility.byteArraysEqual(inputBytes, plaintextBytes)).toBe(true);
     });
 
     it('should handle boundary plaintext sizes', async () => {

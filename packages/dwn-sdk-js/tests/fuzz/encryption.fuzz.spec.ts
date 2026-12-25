@@ -4,7 +4,7 @@ import { describe, expect, it } from 'bun:test';
 
 import * as fc from 'fast-check';
 
-import { ArrayUtility } from '../../src/utils/array.js';
+import { ArrayUtility } from '../utils/array.js';
 import { Encoder } from '../../src/utils/encoder.js';
 import { KeyDerivationScheme } from '../../src/utils/hd-key.js';
 import { X25519 } from '@enbox/crypto';

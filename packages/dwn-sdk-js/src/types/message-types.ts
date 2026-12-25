@@ -103,15 +103,6 @@ export type Descriptor = {
   messageTimestamp: string;
 };
 
-/**
- * Message returned in a query result.
- * NOTE: the message structure is a modified version of the message received, the most notable differences are:
- * 1. May include encoded data
- */
-export type QueryResultEntry = GenericMessage & {
-  encodedData?: string;
-};
-
 export interface MessageSubscription {
   id: string;
   close: () => Promise<void>;

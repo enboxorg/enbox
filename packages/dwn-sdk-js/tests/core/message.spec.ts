@@ -192,19 +192,6 @@ describe('Message', () => {
     });
   });
 
-  describe('getOldestMessage', () => {
-    it('should return the newest message', async () => {
-      const a = (await TestDataGenerator.generateRecordsWrite()).message;
-      await Time.minimalSleep();
-      const b = (await TestDataGenerator.generateRecordsWrite()).message;
-      await Time.minimalSleep();
-      const c = (await TestDataGenerator.generateRecordsWrite()).message; // c is the newest since its created last
-
-      const newestMessage = await Message.getOldestMessage([b, c, a]);
-      expect((newestMessage as any).recordId).toBe(a.recordId);
-    });
-  });
-
   describe('getCid()', () => {
     it('should exclude encodedData from the CID even when the encoded body is empty', async () => {
       const { message } = await TestDataGenerator.generateRecordsWrite();

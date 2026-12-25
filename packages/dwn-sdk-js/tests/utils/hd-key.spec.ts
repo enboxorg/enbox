@@ -1,4 +1,4 @@
-import { ArrayUtility } from '../../src/utils/array.js';
+import { ArrayUtility } from './array.js';
 import { DwnErrorCode } from '../../src/core/dwn-error.js';
 import { HdKey } from '../../src/utils/hd-key.js';
 import { TestDataGenerator } from './test-data-generator.js';

@@ -1,10 +1,11 @@
 import type { Filter } from '../types/query-types.js';
+import type { MessageSubscription } from '../types/message-types.js';
 import type { PublicAudienceMemberScope } from '../core/public-audience.js';
 import type { RecordsCollectionVisibility } from './records-collection.js';
 import type { ResolvedModuleRole } from '../core/module-authorization-action.js';
 import type { ControlledGuardedSubscriptionHandler, GuardedSubscriptionSetupMode } from './guarded-subscription.js';
-import type { EventSubscription, ProgressGapInfo, ProgressToken, SubscriptionEvent, SubscriptionListener } from '../types/subscriptions.js';
 import type { HandlerDependencies, MethodHandler } from '../types/method-handler.js';
+import type { ProgressGapInfo, ProgressToken, SubscriptionEvent, SubscriptionListener } from '../types/subscriptions.js';
 import type {
   RecordsDeleteMessage,
   RecordsSubscribeMessage,
@@ -255,7 +256,7 @@ export class RecordsSubscribeHandler implements MethodHandler {
     subscriptionHandler: SubscriptionListener,
     subscriptionSignal?: AbortSignal,
   ): Promise<RecordsSubscribeReply> {
-    const subscription: EventSubscription = {
+    const subscription: MessageSubscription = {
       id    : messageCid,
       close : async (): Promise<void> => {},
     };
@@ -423,7 +424,7 @@ export class RecordsSubscribeHandler implements MethodHandler {
     };
 
     // Step 1: Register event listener FIRST to ensure no events are missed between query and subscribe
-    let subscription: EventSubscription;
+    let subscription: MessageSubscription;
     try {
       subscription = await this.deps.eventLog!.subscribe(tenant, messageCid, guardedSubscriptionHandler.listener, {
         filters : eventFilters,

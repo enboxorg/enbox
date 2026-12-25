@@ -118,11 +118,6 @@ export class CoreModuleRegistry {
     return this._modules.get(uri)?.definition;
   }
 
-  /** Check whether a URI is a registered core module. */
-  public has(uri: string): boolean {
-    return this._modules.has(uri);
-  }
-
   /** Get all registered core modules. */
   public all(): CoreModule[] {
     return [...this._modules.values()];

@@ -327,10 +327,6 @@ export class PermissionsModule implements CoreModule {
 
   // ---------- Static utility methods ----------
 
-  public static parseRequest(base64UrlEncodedRequest: string): PermissionRequestData {
-    return Encoder.base64UrlToObject(base64UrlEncodedRequest);
-  }
-
   /**
    * Convenience method to create a permission request.
    */

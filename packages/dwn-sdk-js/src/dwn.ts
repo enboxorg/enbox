@@ -132,12 +132,11 @@ export class Dwn {
     this._coreModules.register(new PermissionsModule());
 
     // The single narrow surface through which validation logic reads state (replay-basis closure).
-    const validationStateReader = new StoreValidationStateReader({
+    this.validationStateReader = new StoreValidationStateReader({
       messageStore : this.messageStore,
       dataStore    : this.dataStore,
       coreModules  : this._coreModules,
     });
-    this.validationStateReader = config.instrumentValidationStateReader?.(validationStateReader) ?? validationStateReader;
 
     this.eventLog = config.eventLog;
 
@@ -250,15 +249,6 @@ export class Dwn {
     if (this.ownsResolver && typeof lifecycleResolver.close === 'function') {
       await lifecycleResolver.close();
     }
-  }
-
-  /**
-   * The registry of core modules (hardcoded, immutable, always-installed).
-   * Used by handlers and utilities that need to check whether a module URI
-   * belongs to a core module or to dispatch lifecycle hooks.
-   */
-  public get coreModules(): CoreModuleRegistry {
-    return this._coreModules;
   }
 
   /**
@@ -813,13 +803,6 @@ export type DwnConfig = {
    * Defaults to `false`.
    */
   skipResumeOnOpen?: boolean;
-
-  /**
-   * Instrumentation seam: wraps the internally constructed `ValidationStateReader` before it is
-   * handed to the handlers (e.g. with a `RecordingValidationStateReader`). Used by the
-   * replay-basis closure tests and harnesses to record every validation-time state read.
-   */
-  instrumentValidationStateReader?: (validationStateReader: ValidationStateReader) => ValidationStateReader;
 
   messageStore: MessageStore;
   dataStore: DataStore;
