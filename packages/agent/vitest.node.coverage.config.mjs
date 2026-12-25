@@ -35,6 +35,7 @@ export default defineConfig({
       'tests/sync-target-planner.spec.ts',
       'tests/sync-target-resolver.spec.ts',
     ],
+    pool        : 'threads',
     testTimeout : 10_000,
     coverage: {
       include: [
