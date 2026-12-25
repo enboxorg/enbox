@@ -1113,20 +1113,12 @@ export class EncryptionControl {
   }): Promise<RecordsWriteMessage[] | undefined> {
     const { tenant, tags, node, validationStateReader, rejectPrunedAncestors } = input;
     if (node.physicalAncestors.length === 0) {
-      return tags.contextId === '' ? [] : undefined;
+      return [];
     }
 
-    const parentRecordId = tags.contextId.split('/').pop();
-    if (parentRecordId === undefined || parentRecordId === '') {
-      return undefined;
-    }
-
+    const parentRecordId = tags.contextId.split('/').at(-1)!;
     const recordChain = await validationStateReader.constructRecordChain(tenant, parentRecordId);
-    if (recordChain.length !== node.physicalAncestors.length) {
-      return undefined;
-    }
-
-    if (recordChain.at(-1)!.contextId !== tags.contextId) {
+    if (recordChain.length !== node.physicalAncestors.length || recordChain.at(-1)!.contextId !== tags.contextId) {
       return undefined;
     }
 

@@ -25,7 +25,7 @@ import { TestDataGenerator } from '../utils/test-data-generator.js';
 import { TestEventLog } from '../test-event-stream.js';
 import { TestStores } from '../test-stores.js';
 import { Time } from '../../src/utils/time.js';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { DidKey, UniversalResolver } from '@enbox/dids';
 import { DwnInterfaceName, DwnMethodName } from '../../src/enums/dwn-interface-method.js';
 
@@ -1069,77 +1069,39 @@ describe('StoreValidationStateReader', () => {
   });
 
   describe('hasStoredData()', () => {
-    it('should cancel the returned dataStream once when data exists', async () => {
-      let cancelCalls = 0;
-      const dataStream = new ReadableStream<Uint8Array>({
-        cancel: (): void => {
-          cancelCalls += 1;
-        },
-      });
-      const dataStore = {
-        get: async (): Promise<{ dataSize: number; dataStream: ReadableStream<Uint8Array> }> => ({
-          dataSize: 3,
-          dataStream,
-        }),
-      } as unknown as DataStore;
-      const reader = new StoreValidationStateReader({
-        dataStore,
-        messageStore: {} as MessageStore,
-      });
+    const createReader = (get: DataStore['get']): StoreValidationStateReader => new StoreValidationStateReader({
+      dataStore    : { get } as unknown as DataStore,
+      messageStore : {} as MessageStore,
+    });
 
-      const result = await reader.hasStoredData('did:example:alice', 'rec-1', 'cid-1');
-      expect(result).toBe(true);
-      expect(cancelCalls).toBe(1);
+    it('should cancel the returned dataStream once when data exists', async () => {
+      const dataStream = new ReadableStream<Uint8Array>();
+      const cancelSpy = spyOn(dataStream, 'cancel');
+      const reader = createReader(async () => ({ dataSize: 3, dataStream }));
+
+      expect(await reader.hasStoredData('did:example:alice', 'rec-1', 'cid-1')).toBe(true);
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
     });
 
     it('should return false when dataStore.get() returns undefined', async () => {
-      const dataStore = {
-        get: async (): Promise<undefined> => undefined,
-      } as unknown as DataStore;
-      const reader = new StoreValidationStateReader({
-        dataStore,
-        messageStore: {} as MessageStore,
-      });
-
-      const result = await reader.hasStoredData('did:example:alice', 'rec-1', 'cid-1');
-      expect(result).toBe(false);
+      const reader = createReader(async () => undefined);
+      expect(await reader.hasStoredData('did:example:alice', 'rec-1', 'cid-1')).toBe(false);
     });
 
     it('should still return true when dataStream.cancel() rejects', async () => {
-      let cancelCalls = 0;
-      const dataStream = {
-        cancel: async (): Promise<void> => {
-          cancelCalls += 1;
-          throw new Error('cancel failed');
-        },
-      } as unknown as ReadableStream<Uint8Array>;
-      const dataStore = {
-        get: async (): Promise<{ dataSize: number; dataStream: ReadableStream<Uint8Array> }> => ({
-          dataSize: 3,
-          dataStream,
-        }),
-      } as unknown as DataStore;
-      const reader = new StoreValidationStateReader({
-        dataStore,
-        messageStore: {} as MessageStore,
+      const dataStream = new ReadableStream<Uint8Array>({
+        cancel: (): Promise<void> => Promise.reject(new Error('cancel failed')),
       });
+      const cancelSpy = spyOn(dataStream, 'cancel');
+      const reader = createReader(async () => ({ dataSize: 3, dataStream }));
 
-      const result = await reader.hasStoredData('did:example:alice', 'rec-1', 'cid-1');
-      expect(result).toBe(true);
-      expect(cancelCalls).toBe(1);
+      expect(await reader.hasStoredData('did:example:alice', 'rec-1', 'cid-1')).toBe(true);
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
     });
 
     it('should propagate errors thrown by dataStore.get() unchanged', async () => {
       const getError = new Error('storage read failed');
-      const dataStore = {
-        get: async (): Promise<undefined> => {
-          throw getError;
-        },
-      } as unknown as DataStore;
-      const reader = new StoreValidationStateReader({
-        dataStore,
-        messageStore: {} as MessageStore,
-      });
+      const reader = createReader(async () => { throw getError; });
 
       let caught: unknown;
       try {

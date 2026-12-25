@@ -696,23 +696,7 @@ describe('IndexLevel', () => {
         }
       });
 
-      it('propagates corrupt JSON index rows instead of returning empty results', async () => {
-        await testIndex.put(tenant, 'rec-1', { recordId: 'rec-1', val: 'a', schema: 'schema' });
-
-        const partition = await (await testIndex.db.partition(tenant)).partition('__recordId__');
-        let targetKey: string | undefined;
-        for await (const [key] of partition.iterator()) {
-          targetKey = key;
-        }
-        expect(targetKey).toBeDefined();
-        await partition.put(targetKey!, '{not-valid-json');
-
-        await expect(
-          testIndex.queryWithInMemoryPaging(tenant, [{ recordId: 'rec-1' }], { sortProperty: 'val' }),
-        ).rejects.toThrow(SyntaxError);
-      });
-
-      it('propagates failures on a later OR filter branch instead of returning partial matches', async () => {
+      it('propagates corrupt JSON index rows and failures on a later OR filter branch', async () => {
         await testIndex.put(tenant, 'rec-1', { recordId: 'rec-1', val: 'a' });
         await testIndex.put(tenant, 'rec-2', { recordId: 'rec-2', val: 'b' });
 
@@ -724,7 +708,11 @@ describe('IndexLevel', () => {
           }
         }
         expect(secondKey).toBeDefined();
-        await partition.put(secondKey!, '{corrupt-second-branch');
+        await partition.put(secondKey!, '{not-valid-json');
+
+        await expect(
+          testIndex.queryWithInMemoryPaging(tenant, [{ recordId: 'rec-2' }], { sortProperty: 'val' }),
+        ).rejects.toThrow(SyntaxError);
 
         await expect(
           testIndex.queryWithInMemoryPaging(
