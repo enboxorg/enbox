@@ -30,7 +30,7 @@ export type PermissionRequestCreateOptions = {
   /**
    * The signer of the request.
    */
-  signer?: MessageSigner;
+  signer: MessageSigner;
 
   dateRequested?: string;
 
@@ -49,7 +49,7 @@ export type PermissionGrantCreateOptions = {
   /**
    * The signer of the grant.
    */
-  signer?: MessageSigner;
+  signer: MessageSigner;
   grantedTo: string;
   dateGranted?: string;
 
@@ -74,7 +74,7 @@ export type PermissionRevocationCreateOptions = {
   /**
    * The signer of the grant.
    */
-  signer?: MessageSigner;
+  signer: MessageSigner;
   /**
    * The PermissionGrant this revocation is for.
    */

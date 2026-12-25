@@ -52,17 +52,6 @@ export type RecordsWriteMessageOptions = {
   dataStream?: ReadableStream<Uint8Array>;
 };
 
-/**
- * Internal RecordsWrite message representation that can be in an incomplete state.
- */
-export type InternalRecordsWriteMessage = GenericMessage & {
-  recordId?: string,
-  contextId?: string;
-  descriptor: RecordsWriteDescriptor;
-  attestation?: GeneralJws;
-  encryption?: DwnEncryption;
-};
-
 export type RecordsWriteMessage = {
   authorization: AuthorizationModel; // overriding `GenericMessage` with `authorization` being required
   recordId: string,

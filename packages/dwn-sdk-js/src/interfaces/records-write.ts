@@ -1,45 +1,33 @@
 import type { GeneralJws } from '../types/jws-types.js';
 import type { KeyValues } from '../types/query-types.js';
-import type { MessageInterface } from '../types/message-interface.js';
 import type { MessageSigner } from '../types/signer.js';
 import type { MessageStore } from '../types/message-store.js';
 import type { ValidationStateReader } from '../types/validation-state-reader.js';
+import type { AuthorizationModel, GenericMessage, GenericSignaturePayload } from '../types/message-types.js';
 import type {
   DataEncodedRecordsWriteMessage,
-  InternalRecordsWriteMessage,
+  RecordsWriteAttestationPayload,
   RecordsWriteDescriptor,
   RecordsWriteMessage,
   RecordsWriteSignaturePayload,
   RecordsWriteTags
 } from '../types/records-types.js';
 import type { DwnEncryption, EncryptionInput } from '../utils/encryption.js';
-import type { GenericMessage, GenericSignaturePayload } from '../types/message-types.js';
 
+import { AbstractMessage } from '../core/abstract-message.js';
 import { Cid } from '../utils/cid.js';
+import { Encoder } from '../utils/encoder.js';
 import { Encryption } from '../utils/encryption.js';
+import { GeneralJwsBuilder } from '../jose/jws/general/builder.js';
 import { Jws } from '../utils/jws.js';
 import { Message } from '../core/message.js';
 import { PermissionGrant } from '../modules/permission-grant.js';
 import { Records } from '../utils/records.js';
 import { RecordsGrantAuthorization } from '../core/records-grant-authorization.js';
-import { removeUndefinedProperties } from '@enbox/common';
 import { Time } from '../utils/time.js';
-import {
-  createAttestation,
-  createEncryptionProperty,
-  createSignerSignature,
-  validateAttestationIntegrity,
-} from './records-write-signing.js';
+import { canonicalJsonStringify, removeUndefinedProperties } from '@enbox/common';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
-import {
-  fetchInitialRecordsWrite,
-  fetchInitialRecordsWriteMessage,
-  fetchNewestRecordsWrite,
-  getAttesters,
-  getInitialWrite,
-  verifyEqualityOfImmutableProperties,
-} from './records-write-query.js';
 import { normalizeModuleUrl, normalizeSchemaUrl, validateModuleUrlNormalized, validateSchemaUrlNormalized } from '../utils/url.js';
 
 export type RecordsWriteOptions = {
@@ -69,7 +57,7 @@ export type RecordsWriteOptions = {
   /**
    * The signer of the message, which is commonly the author, but can also be a delegate.
    */
-  signer?: MessageSigner;
+  signer: MessageSigner;
 
   /**
    * The delegated grant invoked to sign on behalf of the logical author, which is the grantor of the delegated grant.
@@ -121,7 +109,7 @@ export type CreateFromOptions = {
   /**
    * The signer of the message, which is commonly the author, but can also be a delegate.
    */
-  signer?: MessageSigner;
+  signer: MessageSigner;
 
   /**
    * The delegated grant to sign on behalf of the logical author, which is the grantor (`grantedBy`) of the delegated grant.
@@ -136,37 +124,8 @@ export type CreateFromOptions = {
 
 /**
  * A class representing a RecordsWrite DWN message.
- * NOTE: Unable to extend `AbstractMessage` directly because the incompatible `_message` type, which is not just a generic `<M>` type.
  */
-export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
-  private readonly parentContextId: string | undefined;
-
-  private readonly _message: InternalRecordsWriteMessage;
-  /**
-   * Valid JSON message representing this RecordsWrite.
-   * @throws `DwnErrorCode.RecordsWriteMissingSigner` if the message is not signed yet.
-   */
-  public get message(): RecordsWriteMessage {
-    if (this._message.authorization === undefined) {
-      throw new DwnError(
-        DwnErrorCode.RecordsWriteMissingSigner,
-        'This RecordsWrite is not yet signed, JSON message cannot be generated from an incomplete state.'
-      );
-    }
-
-    return this._message as RecordsWriteMessage;
-  }
-
-  private _author: string | undefined;
-  public get author(): string | undefined {
-    return this._author;
-  }
-
-  private _signaturePayload: RecordsWriteSignaturePayload | undefined;
-  public get signaturePayload(): RecordsWriteSignaturePayload | undefined {
-    return this._signaturePayload;
-  }
-
+export class RecordsWrite extends AbstractMessage<RecordsWriteMessage, RecordsWriteSignaturePayload> {
   private _owner: string | undefined;
   /**
    * The owner DID of the message if owner signature is present in the message; `undefined` otherwise.
@@ -186,25 +145,10 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
   }
 
   /**
-   * If this message is signed by an author-delegate.
-   */
-  public get isSignedByAuthorDelegate(): boolean {
-    return Message.isSignedByAuthorDelegate(this._message);
-  }
-
-  /**
    * If this message is signed by an owner-delegate.
    */
   public get isSignedByOwnerDelegate(): boolean {
-    return Message.isSignedByOwnerDelegate(this._message);
-  }
-
-  /**
-   * Gets the signer of this message.
-   * This is not to be confused with the logical author of the message.
-   */
-  public get signer(): string | undefined {
-    return Message.getSigner(this._message);
+    return Message.isSignedByOwnerDelegate(this.message);
   }
 
   /**
@@ -214,39 +158,32 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
    * In the case that the owner signature is signed by the actual DWN owner, this value will be the same as {@link #owner}.
    */
   public get ownerSignatureSigner(): string | undefined {
-    if (this._message.authorization?.ownerSignature === undefined) {
+    if (this.message.authorization.ownerSignature === undefined) {
       return undefined;
     }
 
-    const signer = Jws.getSignerDid(this._message.authorization.ownerSignature.signatures[0]);
+    const signer = Jws.getSignerDid(this.message.authorization.ownerSignature.signatures[0]);
     return signer;
   }
 
-  readonly attesters: string[];
+  public readonly attesters: string[];
 
-  private constructor(message: InternalRecordsWriteMessage, parentContextId?: string) {
-    this.parentContextId = parentContextId;
-    this._message = message;
+  private constructor(message: RecordsWriteMessage) {
+    super(message);
 
-    if (message.authorization !== undefined) {
-      this._author = Message.getAuthor(message);
-
-      this._signaturePayload = Jws.decodePlainObjectPayload(message.authorization.signature);
-
-      if (message.authorization.ownerSignature !== undefined) {
-        // if the message authorization contains owner delegated grant, the owner would be the grantor of the grant
-        // else the owner would be the signer of the owner signature
-        if (message.authorization.ownerDelegatedGrant === undefined) {
-          this._owner = Jws.getSignerDid(message.authorization.ownerSignature.signatures[0]);
-        } else {
-          this._owner = Message.getSigner(message.authorization.ownerDelegatedGrant);
-        }
-
-        this._ownerSignaturePayload = Jws.decodePlainObjectPayload(message.authorization.ownerSignature);
+    if (message.authorization.ownerSignature !== undefined) {
+      // if the message authorization contains owner delegated grant, the owner would be the grantor of the grant
+      // else the owner would be the signer of the owner signature
+      if (message.authorization.ownerDelegatedGrant === undefined) {
+        this._owner = Jws.getSignerDid(message.authorization.ownerSignature.signatures[0]);
+      } else {
+        this._owner = Message.getSigner(message.authorization.ownerDelegatedGrant);
       }
+
+      this._ownerSignaturePayload = Jws.decodePlainObjectPayload(message.authorization.ownerSignature);
     }
 
-    this.attesters = getAttesters(message);
+    this.attesters = RecordsWrite.getAttesters(message);
 
     // consider converting isInitialWrite() & getEntryId() into properties for performance and convenience
   }
@@ -282,7 +219,7 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
       );
     }
 
-    await validateAttestationIntegrity(message);
+    await RecordsWrite.validateAttestationIntegrity(message);
 
     const recordsWrite = new RecordsWrite(message);
 
@@ -304,50 +241,79 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
    *                                If not given, it means this write is for a root module record.
    */
   public static async create(options: RecordsWriteOptions): Promise<RecordsWrite> {
-    RecordsWrite.validateCreateOptions(options, { requireSignerForDelegatedGrant: true });
-    const descriptor = await RecordsWrite.createDescriptor(options);
+    if (options.signer === undefined) {
+      throw new DwnError(DwnErrorCode.RecordsWriteCreateMissingSigner, '`signer` is required');
+    }
 
-    // `recordId` computation
-    const recordId = options.recordId;
+    const descriptor = await RecordsWrite.createDescriptor(options);
 
     // `attestation` generation
     const descriptorCid = await Cid.computeCid(descriptor);
-    const attestation = await createAttestation(descriptorCid, options.attestationSigners);
+    const attestation = await RecordsWrite.createAttestation(descriptorCid, options.attestationSigners);
 
     // `encryption` generation
-    const encryption = options.encryption ?? await createEncryptionProperty(options.encryptionInput);
+    const encryption = options.encryption ?? (
+      options.encryptionInput === undefined ? undefined : await Encryption.buildEncryptionProperty(options.encryptionInput)
+    );
     const permissionGrantInvocation = Message.normalizePermissionGrantInvocation({
       permissionGrantId: options.permissionGrantId,
     });
 
-    const message: InternalRecordsWriteMessage = {
+    // compute delegated grant ID and author if delegated grant is given
+    let delegatedGrantId: string | undefined;
+    let authorDid: string;
+    if (options.delegatedGrant === undefined) {
+      authorDid = Jws.extractDid(options.signer.keyId);
+    } else {
+      delegatedGrantId = await Message.getCid(options.delegatedGrant);
+      authorDid = Jws.getSignerDid(options.delegatedGrant.authorization.signature.signatures[0]);
+    }
+
+    // compute `recordId` if not given at creation time
+    const recordId = options.recordId ?? await RecordsWrite.getEntryId(authorDid, descriptor);
+
+    // compute `contextId` — all records belong to a module
+    const contextId = (options.parentContextId === undefined || options.parentContextId === '')
+      ? recordId
+      : `${options.parentContextId}/${recordId}`;
+
+    // `signature` generation
+    const signature = await RecordsWrite.createSignerSignature({
       recordId,
-      descriptor
+      contextId,
+      descriptorCid,
+      attestation,
+      encryption,
+      signer     : options.signer,
+      delegatedGrantId,
+      ...permissionGrantInvocation,
+      moduleRole : options.moduleRole,
+    });
+
+    const authorization: AuthorizationModel = { signature };
+    if (options.delegatedGrant !== undefined) {
+      authorization.authorDelegatedGrant = options.delegatedGrant;
+    }
+
+    const message: RecordsWriteMessage = {
+      recordId,
+      descriptor,
+      contextId,
+      authorization,
     };
 
     // assign optional properties only if they exist
     if (attestation !== undefined) { message.attestation = attestation; }
     if (encryption !== undefined) { message.encryption = encryption; }
 
-    const recordsWrite = new RecordsWrite(message, options.parentContextId);
-
-    if (options.signer !== undefined) {
-      await recordsWrite.sign({
-        signer         : options.signer,
-        delegatedGrant : options.delegatedGrant,
-        ...permissionGrantInvocation,
-        moduleRole     : options.moduleRole,
-      });
-    }
-
-    return recordsWrite;
+    return new RecordsWrite(message);
   }
 
   /**
    * Creates the descriptor that determines a RecordsWrite entry id without signing the message.
    */
-  public static async createDescriptor(options: RecordsWriteOptions): Promise<RecordsWriteDescriptor> {
-    RecordsWrite.validateCreateOptions(options, { requireSignerForDelegatedGrant: false });
+  public static async createDescriptor(options: Omit<RecordsWriteOptions, 'signer'>): Promise<RecordsWriteDescriptor> {
+    RecordsWrite.validateCreateOptions(options);
 
     const dataCid = options.dataCid ?? await Cid.computeDagPbCidFromBytes(options.data!);
     const dataSize = options.dataSize ?? options.data!.length;
@@ -383,7 +349,7 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
     return descriptor;
   }
 
-  private static validateCreateOptions(options: RecordsWriteOptions, optionsOverrides: { requireSignerForDelegatedGrant: boolean }): void {
+  private static validateCreateOptions(options: Omit<RecordsWriteOptions, 'signer'>): void {
     if (options.module === undefined || options.modulePath === undefined) {
       throw new DwnError(DwnErrorCode.RecordsWriteCreateMissingModule, '`module` and `modulePath` are required');
     }
@@ -396,10 +362,6 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
     if ((options.dataCid === undefined && options.dataSize !== undefined) ||
       (options.dataCid !== undefined && options.dataSize === undefined)) {
       throw new DwnError(DwnErrorCode.RecordsWriteCreateDataCidAndDataSizeMutuallyInclusive, '`dataCid` and `dataSize` must both be defined or undefined at the same time');
-    }
-
-    if (optionsOverrides.requireSignerForDelegatedGrant && options.signer === undefined && options.delegatedGrant !== undefined) {
-      throw new DwnError(DwnErrorCode.RecordsWriteCreateMissingSigner, '`signer` must be given when `delegatedGrant` is given');
     }
 
     if (options.encryption !== undefined && options.encryptionInput !== undefined) {
@@ -528,88 +490,14 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
   }
 
   /**
-   * Called by `JSON.stringify(...)` automatically.
-   */
-  toJSON(): RecordsWriteMessage {
-    return this.message;
-  }
-
-  /**
-   * Signs the RecordsWrite, the signer is commonly the author, but can also be a delegate.
-   */
-  public async sign(options: {
-    signer: MessageSigner,
-    delegatedGrant?: DataEncodedRecordsWriteMessage,
-    permissionGrantId?: string,
-    moduleRole?: string,
-  }): Promise<void> {
-    const { signer, delegatedGrant, permissionGrantId, moduleRole } = options;
-
-    // compute delegated grant ID and author if delegated grant is given
-    let delegatedGrantId;
-    let authorDid;
-    if (delegatedGrant === undefined) {
-      authorDid = Jws.extractDid(signer.keyId);
-    } else {
-      delegatedGrantId = await Message.getCid(delegatedGrant);
-      authorDid = Jws.getSignerDid(delegatedGrant.authorization.signature.signatures[0]);
-    }
-
-    const descriptor = this._message.descriptor;
-    const descriptorCid = await Cid.computeCid(descriptor);
-
-    // compute `recordId` if not given at construction time
-    this._message.recordId = this._message.recordId ?? await RecordsWrite.getEntryId(authorDid, descriptor);
-
-    // compute `contextId` — all records belong to a module
-    if (this.parentContextId === undefined || this.parentContextId === '') {
-      // root module record
-      this._message.contextId = this._message.recordId;
-    } else {
-      // non-root module record
-      this._message.contextId = this.parentContextId + '/' + this._message.recordId;
-    }
-
-    // `signature` generation
-    const signature = await createSignerSignature({
-      recordId    : this._message.recordId,
-      contextId   : this._message.contextId, // contextId is computed just above, always defined here
-      descriptorCid,
-      attestation : this._message.attestation,
-      encryption  : this._message.encryption,
-      signer,
-      delegatedGrantId,
-      permissionGrantId,
-      moduleRole
-    });
-
-    this._message.authorization = { signature };
-
-    if (delegatedGrant !== undefined) {
-      this._message.authorization.authorDelegatedGrant = delegatedGrant;
-    }
-
-    // there is opportunity to optimize here as the payload is constructed within `createAuthorization(...)`
-    this._signaturePayload = Jws.decodePlainObjectPayload(signature);
-    this._author = authorDid;
-  }
-
-  /**
    * Signs the `RecordsWrite` as the DWN owner.
    * This is used when the DWN owner wants to retain a copy of a message that the owner did not author.
-   * NOTE: requires the `RecordsWrite` to already have the author's signature.
    */
   public async signAsOwner(signer: MessageSigner): Promise<void> {
-    if (this._author === undefined) {
-      throw new DwnError(
-        DwnErrorCode.RecordsWriteSignAsOwnerUnknownAuthor,
-        'Unable to sign as owner without message signature because owner needs to sign over `recordId` which depends on author DID.');
-    }
-
-    const descriptor = this._message.descriptor;
+    const descriptor = this.message.descriptor;
     const ownerSignature = await Message.createSignature(descriptor, signer);
 
-    this._message.authorization!.ownerSignature = ownerSignature;
+    this.message.authorization.ownerSignature = ownerSignature;
 
     this._ownerSignaturePayload = Jws.decodePlainObjectPayload(ownerSignature);
     this._owner = Jws.extractDid(signer.keyId);
@@ -618,22 +506,15 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
   /**
    * Signs the `RecordsWrite` as the DWN owner-delegate.
    * This is used when a DWN owner-delegate wants to retain a copy of a message that the owner did not author.
-   * NOTE: requires the `RecordsWrite` to already have the author's signature.
    */
   public async signAsOwnerDelegate(signer: MessageSigner, delegatedGrant: DataEncodedRecordsWriteMessage): Promise<void> {
-    if (this._author === undefined) {
-      throw new DwnError(
-        DwnErrorCode.RecordsWriteSignAsOwnerDelegateUnknownAuthor,
-        'Unable to sign as owner delegate without message signature because owner delegate needs to sign over `recordId` which depends on author DID.');
-    }
-
     const delegatedGrantId = await Message.getCid(delegatedGrant);
 
-    const descriptor = this._message.descriptor;
+    const descriptor = this.message.descriptor;
     const ownerSignature = await Message.createSignature(descriptor, signer, { delegatedGrantId });
 
-    this._message.authorization!.ownerSignature = ownerSignature;
-    this._message.authorization!.ownerDelegatedGrant = delegatedGrant;
+    this.message.authorization.ownerSignature = ownerSignature;
+    this.message.authorization.ownerDelegatedGrant = delegatedGrant;
 
     this._ownerSignaturePayload = Jws.decodePlainObjectPayload(ownerSignature);
     this._owner = Jws.getSignerDid(delegatedGrant.authorization.signature.signatures[0]);
@@ -902,12 +783,24 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
     return (entryId === recordsWriteMessage.recordId);
   }
 
-  /** Delegate to `createAttestation` in `records-write-signing.ts`. */
+  /**
+   * Creates the `attestation` property of a RecordsWrite message if given signature inputs; returns `undefined` otherwise.
+   */
   public static async createAttestation(descriptorCid: string, signers?: MessageSigner[]): Promise<GeneralJws | undefined> {
-    return createAttestation(descriptorCid, signers);
+    if (signers === undefined || signers.length === 0) {
+      return undefined;
+    }
+
+    const attestationPayload: RecordsWriteAttestationPayload = { descriptorCid };
+    const attestationPayloadBytes = Encoder.objectToBytes(attestationPayload);
+
+    const builder = await GeneralJwsBuilder.create(attestationPayloadBytes, signers);
+    return builder.getJws();
   }
 
-  /** Delegate to `createSignerSignature` in `records-write-signing.ts`. */
+  /**
+   * Creates the `signature` property in the `authorization` of a `RecordsWrite` message.
+   */
   public static async createSignerSignature(input: {
     recordId: string,
     contextId: string,
@@ -919,44 +812,198 @@ export class RecordsWrite implements MessageInterface<RecordsWriteMessage> {
     permissionGrantId?: string,
     moduleRole?: string
   }): Promise<GeneralJws> {
-    return createSignerSignature(input);
+    const { recordId, contextId, descriptorCid, attestation, encryption, signer, delegatedGrantId, permissionGrantId, moduleRole } = input;
+
+    const attestationCid = attestation ? await Cid.computeCid(attestation) : undefined;
+    const encryptionCid = encryption ? await Cid.computeCid(encryption) : undefined;
+
+    const signaturePayload: RecordsWriteSignaturePayload = {
+      recordId,
+      descriptorCid,
+      contextId,
+      attestationCid,
+      encryptionCid,
+      delegatedGrantId,
+      permissionGrantId,
+      moduleRole
+    };
+    removeUndefinedProperties(signaturePayload);
+
+    const signaturePayloadBytes = Encoder.objectToBytes(signaturePayload);
+
+    const builder = await GeneralJwsBuilder.create(signaturePayloadBytes, [signer]);
+    const signature = builder.getJws();
+
+    return signature;
   }
 
-  /** Delegate to `getInitialWrite` in `records-write-query.ts`. */
+  /**
+   * Validates the structural integrity of the `attestation` property.
+   * NOTE: Cryptographic verification of attestation signatures is performed in `authenticate()`.
+   */
+  private static async validateAttestationIntegrity(message: RecordsWriteMessage): Promise<void> {
+    if (message.attestation === undefined) {
+      return;
+    }
+
+    // TODO: support multiple attesters (https://github.com/enboxorg/enbox/issues/223)
+    if (message.attestation.signatures.length !== 1) {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteAttestationIntegrityMoreThanOneSignature,
+        `Currently implementation only supports 1 attester, but got ${message.attestation.signatures.length}`
+      );
+    }
+
+    const payloadJson = Jws.decodePlainObjectPayload(message.attestation);
+    const { descriptorCid } = payloadJson;
+
+    // `descriptorCid` validation - ensure that the provided descriptorCid matches the CID of the actual message
+    const expectedDescriptorCid = await Cid.computeCid(message.descriptor);
+    if (descriptorCid !== expectedDescriptorCid) {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteAttestationIntegrityDescriptorCidMismatch,
+        `descriptorCid ${descriptorCid} does not match expected descriptorCid ${expectedDescriptorCid}`
+      );
+    }
+
+    // check to ensure that no other unexpected properties exist in payload.
+    const propertyCount = Object.keys(payloadJson).length;
+    if (propertyCount > 1) {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteAttestationIntegrityInvalidPayloadProperty,
+        `Only 'descriptorCid' is allowed in attestation payload, but got ${propertyCount} properties.`
+      );
+    }
+  }
+
+  /**
+   * Gets the initial write from the given list of messages.
+   */
   public static async getInitialWrite(messages: GenericMessage[]): Promise<RecordsWriteMessage> {
-    return getInitialWrite(messages);
+    for (const message of messages) {
+      if (await RecordsWrite.isInitialWrite(message)) {
+        return message as RecordsWriteMessage;
+      }
+    }
+
+    throw new DwnError(DwnErrorCode.RecordsWriteGetInitialWriteNotFound, `Initial write is not found.`);
   }
 
-  /** Delegate to `verifyEqualityOfImmutableProperties` in `records-write-query.ts`. */
+  /**
+   * Verifies that immutable properties of the two given messages are identical.
+   * @throws {DwnError} if immutable properties between two RecordsWrite messages differ.
+   */
   public static verifyEqualityOfImmutableProperties(
     existingWriteMessage: RecordsWriteMessage, newMessage: RecordsWriteMessage
   ): boolean {
-    return verifyEqualityOfImmutableProperties(existingWriteMessage, newMessage);
+    const mutableDescriptorProperties = ['dataCid', 'dataSize', 'dataFormat', 'datePublished', 'published', 'messageTimestamp', 'tags'];
+
+    // get distinct property names that exist in either the existing message given or new message
+    let descriptorPropertyNames: string[] = [];
+    descriptorPropertyNames.push(...Object.keys(existingWriteMessage.descriptor), ...Object.keys(newMessage.descriptor));
+    descriptorPropertyNames = [...new Set(descriptorPropertyNames)]; // step to remove duplicates
+
+    // ensure all immutable properties are not modified
+    for (const descriptorPropertyName of descriptorPropertyNames) {
+      // if property is supposed to be immutable
+      if (!mutableDescriptorProperties.includes(descriptorPropertyName)) {
+        const valueInExistingWrite = (existingWriteMessage.descriptor as Record<string, unknown>)[descriptorPropertyName];
+        const valueInNewMessage = (newMessage.descriptor as Record<string, unknown>)[descriptorPropertyName];
+        if (valueInNewMessage !== valueInExistingWrite) {
+          throw new DwnError(
+            DwnErrorCode.RecordsWriteImmutablePropertyChanged,
+            `${descriptorPropertyName} is an immutable property: cannot change '${valueInExistingWrite}' to '${valueInNewMessage}'`
+          );
+        }
+      }
+    }
+
+    const existingPublicAudience = existingWriteMessage.encryption?.publicAudience;
+    const newPublicAudience = newMessage.encryption?.publicAudience;
+    if (
+      (existingPublicAudience !== undefined || newPublicAudience !== undefined) &&
+      canonicalJsonStringify(existingPublicAudience) !== canonicalJsonStringify(newPublicAudience)
+    ) {
+      throw new DwnError(
+        DwnErrorCode.RecordsWriteImmutablePropertyChanged,
+        'encryption.publicAudience is an immutable property and cannot be changed.'
+      );
+    }
+
+    return true;
   }
 
-  /** Delegate to `getAttesters` in `records-write-query.ts`. */
-  public static getAttesters(message: InternalRecordsWriteMessage): string[] {
-    return getAttesters(message);
+  /**
+   * Gets the DID of the attesters of the given message.
+   */
+  public static getAttesters(message: RecordsWriteMessage): string[] {
+    const attestationSignatures = message.attestation?.signatures ?? [];
+    const attesters = attestationSignatures.map((signature): string => Jws.getSignerDid(signature));
+    return attesters;
   }
 
-  /** Delegate to `fetchNewestRecordsWrite` in `records-write-query.ts`. */
+  /**
+   * Fetches the newest RecordsWrite for a given recordId from the message store.
+   * @throws {DwnError} if no write is found.
+   */
   public static async fetchNewestRecordsWrite(
-    messageStore: MessageStore, tenant: string, recordId: string,
+    messageStore: MessageStore,
+    tenant: string,
+    recordId: string,
   ): Promise<RecordsWriteMessage> {
-    return fetchNewestRecordsWrite(messageStore, tenant, recordId);
+    // get existing RecordsWrite messages matching the `recordId`
+    const query = {
+      interface : DwnInterfaceName.Records,
+      method    : DwnMethodName.Write,
+      recordId  : recordId
+    };
+
+    const { messages: existingMessages } = await messageStore.query(tenant, [ query ]);
+    const newestWrite = await Message.getNewestMessage(existingMessages);
+    if (newestWrite !== undefined) {
+      return newestWrite as RecordsWriteMessage;
+    }
+
+    throw new DwnError(DwnErrorCode.RecordsWriteGetNewestWriteRecordNotFound, 'record not found');
   }
 
-  /** Delegate to `fetchInitialRecordsWrite` in `records-write-query.ts`. */
+  /**
+   * Fetches the initial RecordsWrite of a record.
+   * @returns The initial RecordsWrite if found; `undefined` otherwise.
+   */
   public static async fetchInitialRecordsWrite(
-    messageStore: MessageStore, tenant: string, recordId: string
+    messageStore: MessageStore,
+    tenant: string,
+    recordId: string
   ): Promise<RecordsWrite | undefined> {
-    return fetchInitialRecordsWrite(messageStore, tenant, recordId);
+    const initialRecordsWriteMessage = await RecordsWrite.fetchInitialRecordsWriteMessage(messageStore, tenant, recordId);
+    if (initialRecordsWriteMessage === undefined) {
+      return undefined;
+    }
+
+    const initialRecordsWrite = await RecordsWrite.parse(initialRecordsWriteMessage);
+    return initialRecordsWrite;
   }
 
-  /** Delegate to `fetchInitialRecordsWriteMessage` in `records-write-query.ts`. */
+  /**
+   * Fetches the initial RecordsWrite message of a record.
+   * @returns The initial RecordsWriteMessage if found; `undefined` otherwise.
+   */
   public static async fetchInitialRecordsWriteMessage(
-    messageStore: MessageStore, tenant: string, recordId: string
+    messageStore: MessageStore,
+    tenant: string,
+    recordId: string
   ): Promise<RecordsWriteMessage | undefined> {
-    return fetchInitialRecordsWriteMessage(messageStore, tenant, recordId);
+    // `entryId === recordId` identifies the initial write. Do not also filter on
+    // `isLatestBaseState:false`: that mutable index is updated after a newer
+    // write is inserted, so it can still be `true` during the update transition.
+    const query = { entryId: recordId };
+    const { messages } = await messageStore.query(tenant, [query]);
+
+    if (messages.length === 0) {
+      return undefined;
+    }
+
+    return messages[0] as RecordsWriteMessage;
   }
 }

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'bun:test';
 import * as fc from 'fast-check';
 
 import { DwnErrorCode } from '../../src/core/dwn-error.js';
-import { verifyEqualityOfImmutableProperties } from '../../src/interfaces/records-write-query.js';
+import { RecordsWrite } from '../../src/interfaces/records-write.js';
 
 const numRuns = Number(process.env.FAST_CHECK_NUM_RUNS) || 100;
 
@@ -44,7 +44,7 @@ describe('verifyEqualityOfImmutableProperties — fuzz', () => {
           recordsWriteDescriptor(),
           (descriptor) => {
             const msg = wrapMessage(descriptor);
-            expect(verifyEqualityOfImmutableProperties(msg, msg)).toBe(true);
+            expect(RecordsWrite.verifyEqualityOfImmutableProperties(msg, msg)).toBe(true);
           }
         ),
         { numRuns }
@@ -69,8 +69,8 @@ describe('verifyEqualityOfImmutableProperties — fuzz', () => {
             const msg1 = wrapMessage(desc1);
             const msg2 = wrapMessage(desc2);
 
-            expect(verifyEqualityOfImmutableProperties(msg1, msg2)).toBe(true);
-            expect(verifyEqualityOfImmutableProperties(msg2, msg1)).toBe(true);
+            expect(RecordsWrite.verifyEqualityOfImmutableProperties(msg1, msg2)).toBe(true);
+            expect(RecordsWrite.verifyEqualityOfImmutableProperties(msg2, msg1)).toBe(true);
           }
         ),
         { numRuns }
@@ -98,7 +98,7 @@ describe('verifyEqualityOfImmutableProperties — fuzz', () => {
             const msg1 = wrapMessage(descriptor);
             const msg2 = wrapMessage(modified);
 
-            expect(verifyEqualityOfImmutableProperties(msg1, msg2)).toBe(true);
+            expect(RecordsWrite.verifyEqualityOfImmutableProperties(msg1, msg2)).toBe(true);
           }
         ),
         { numRuns }
@@ -124,7 +124,7 @@ describe('verifyEqualityOfImmutableProperties — fuzz', () => {
             const msg1 = wrapMessage(descriptor);
             const msg2 = wrapMessage(modified);
 
-            expect(() => verifyEqualityOfImmutableProperties(msg1, msg2)).toThrow(
+            expect(() => RecordsWrite.verifyEqualityOfImmutableProperties(msg1, msg2)).toThrow(
               DwnErrorCode.RecordsWriteImmutablePropertyChanged
             );
           }

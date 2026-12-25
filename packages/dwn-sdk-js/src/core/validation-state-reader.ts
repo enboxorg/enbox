@@ -15,7 +15,6 @@ import { RecordsWrite } from '../interfaces/records-write.js';
 import { SortDirection } from '../types/query-types.js';
 import { DwnError, DwnErrorCode } from './dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
-import { fetchInitialRecordsWrite, fetchInitialRecordsWriteMessage, getInitialWrite } from '../interfaces/records-write-query.js';
 
 /**
  * The store-backed `ValidationStateReader` — the single place where validation-time state reads
@@ -38,7 +37,7 @@ export class StoreValidationStateReader implements ValidationStateReader {
 
   /** @inheritdoc */
   public async fetchInitialRecordsWrite(tenant: string, recordId: string): Promise<RecordsWrite | undefined> {
-    return fetchInitialRecordsWrite(this.messageStore, tenant, recordId);
+    return RecordsWrite.fetchInitialRecordsWrite(this.messageStore, tenant, recordId);
   }
 
   /** @inheritdoc */
@@ -54,7 +53,7 @@ export class StoreValidationStateReader implements ValidationStateReader {
       return undefined;
     }
 
-    const initialWrite = await getInitialWrite(messages);
+    const initialWrite = await RecordsWrite.getInitialWrite(messages);
     return initialWrite;
   }
 
@@ -98,7 +97,7 @@ export class StoreValidationStateReader implements ValidationStateReader {
   }): Promise<RecordsWriteMessage | undefined> {
     const { tenant, parentModuleUri, parentId } = input;
 
-    const initialWrite = await fetchInitialRecordsWriteMessage(this.messageStore, tenant, parentId);
+    const initialWrite = await RecordsWrite.fetchInitialRecordsWriteMessage(this.messageStore, tenant, parentId);
     if (initialWrite?.descriptor.module !== parentModuleUri) {
       return undefined;
     }

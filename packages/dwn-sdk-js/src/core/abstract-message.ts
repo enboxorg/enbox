@@ -7,7 +7,10 @@ import { Message } from './message.js';
 /**
  * An abstract implementation of the `MessageInterface` interface.
  */
-export abstract class AbstractMessage<M extends GenericMessage> implements MessageInterface<M> {
+export abstract class AbstractMessage<
+  M extends GenericMessage,
+  S extends GenericSignaturePayload = GenericSignaturePayload
+> implements MessageInterface<M> {
   private readonly _message: M;
   public get message(): M {
     return this._message;
@@ -23,8 +26,8 @@ export abstract class AbstractMessage<M extends GenericMessage> implements Messa
     return this._author;
   }
 
-  private readonly _signaturePayload: GenericSignaturePayload | undefined;
-  public get signaturePayload(): GenericSignaturePayload | undefined {
+  private readonly _signaturePayload: S | undefined;
+  public get signaturePayload(): S | undefined {
     return this._signaturePayload;
   }
 
@@ -56,7 +59,7 @@ export abstract class AbstractMessage<M extends GenericMessage> implements Messa
   /**
    * Called by `JSON.stringify(...)` automatically.
    */
-  toJSON(): GenericMessage {
+  toJSON(): M {
     return this.message;
   }
 }
