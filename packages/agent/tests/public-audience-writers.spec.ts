@@ -743,8 +743,14 @@ describe('publicAudience writers & key lifecycle', () => {
       await expect(verifyRoot(await makeRoot({ includeBundle: false }))).rejects.toThrow('missing encryption.publicAudience');
 
       const validGrant = await makeGrant();
+      const nonInitialGrantWrite = await RecordsWrite.createFrom({
+        messageTimestamp    : Time.createOffsetTimestamp({ seconds: 1 }),
+        recordsWriteMessage : validGrant,
+        signer              : tenantSigner,
+      });
       const badGrantCases: Array<[DataEncodedRecordsWriteMessage, boolean | undefined, string]> = [
         [await makeGrant({ module: 'https://example.com/ordinary-app', modulePath: 'comment' }), undefined, DwnErrorCode.PermissionGrantParseInvalidModule],
+        [{ ...nonInitialGrantWrite.message, encodedData: validGrant.encodedData }, undefined, DwnErrorCode.AuthenticateDelegatedGrantNotInitialWrite],
         [{
           ...validGrant,
           encodedData: Encoder.bytesToBase64Url(Encoder.objectToBytes({

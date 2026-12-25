@@ -58,7 +58,6 @@ import {
   Message,
   PermissionConditionPublication,
   PermissionScopeMatcher,
-  PermissionsModule,
   PUBLIC_AUDIENCE_SEAL_DERIVATION_SCHEME,
   Records,
   RecordsWrite,
@@ -1293,14 +1292,14 @@ export async function unsealPublicAudiencePrivateKey(params: {
 }
 
 /** Asserts tenant authorship, embedded grant validity, coordinates, and `publicAudience` presence on an authenticated `RecordsWrite`. */
-async function assertAuthenticatedPublicAudienceRootRecord(params: {
+function assertAuthenticatedPublicAudienceRootRecord(params: {
   expectedContextId: string;
   expectedModule: string;
   expectedRecordId: string;
   expectedRootPath: string;
   parsed: RecordsWrite;
   tenantDid: string;
-}): Promise<PublicAudienceBundle> {
+}): PublicAudienceBundle {
   const { expectedContextId, expectedModule, expectedRecordId, expectedRootPath, parsed, tenantDid } = params;
   if (parsed.author !== tenantDid) {
     throw new Error(
@@ -1308,7 +1307,7 @@ async function assertAuthenticatedPublicAudienceRootRecord(params: {
     );
   }
   if (parsed.message.authorization.authorDelegatedGrant !== undefined) {
-    await verifyEmbeddedAuthorDelegatedGrant({
+    verifyEmbeddedAuthorDelegatedGrant({
       authorDelegatedGrant: parsed.message.authorization.authorDelegatedGrant,
       expectedRecordId,
       parsed,
@@ -1367,9 +1366,9 @@ export type VerifiedPublicAudienceContext = {
 /**
  * Verifies an already parsed and authenticated published `$publicAudience` root `RecordsWrite`
  * (plus its already-verified `initialWrite`, when updated) without re-parsing or re-verifying
- * signatures or immutable-property equality.
+ * signatures, embedded delegated grant envelopes/CIDs, or immutable-property equality.
  */
-export async function verifyAuthenticatedPublishedPublicAudienceRoot(params: {
+export function verifyAuthenticatedPublishedPublicAudienceRoot(params: {
   allowedMemberPaths: readonly string[];
   expectedModule: string;
   expectedRecordId: string;
@@ -1377,7 +1376,7 @@ export async function verifyAuthenticatedPublishedPublicAudienceRoot(params: {
   parsedInitialWrite?: RecordsWrite;
   parsedRecordsWrite: RecordsWrite;
   tenantDid: string;
-}): Promise<VerifiedPublicAudienceContext> {
+}): VerifiedPublicAudienceContext {
   const {
     allowedMemberPaths, expectedModule, expectedRecordId, expectedRootPath,
     parsedInitialWrite, parsedRecordsWrite, tenantDid,
@@ -1393,14 +1392,14 @@ export async function verifyAuthenticatedPublishedPublicAudienceRoot(params: {
   const rootCheck = {
     expectedContextId: recordsWrite.contextId, expectedModule, expectedRecordId, expectedRootPath, tenantDid,
   };
-  const bundle = await assertAuthenticatedPublicAudienceRootRecord({ ...rootCheck, parsed: parsedRecordsWrite });
+  const bundle = assertAuthenticatedPublicAudienceRootRecord({ ...rootCheck, parsed: parsedRecordsWrite });
   const audiencePrivateKeyBytes = Records.getDisclosedAudienceKeyBytes(recordsWrite);
   if (audiencePrivateKeyBytes === undefined) {
     throw new Error(`AgentDwnApi: '$publicAudience' root '${expectedRecordId}' is not published with a disclosedAudienceKey.`);
   }
 
   if (parsedInitialWrite !== undefined) {
-    await assertAuthenticatedPublicAudienceRootRecord({ ...rootCheck, parsed: parsedInitialWrite });
+    assertAuthenticatedPublicAudienceRootRecord({ ...rootCheck, parsed: parsedInitialWrite });
   }
 
   return {
@@ -1458,34 +1457,20 @@ export async function verifyPublishedPublicAudienceRoot(params: {
   });
 }
 
-/** Verifies an embedded `authorDelegatedGrant` is an authentic initial `PermissionsModule` grant covering the root write. */
-async function verifyEmbeddedAuthorDelegatedGrant(params: {
+/**
+ * Verifies agent-level authorization constraints (Records.Write scope, active window, and
+ * publication condition) on an already-authenticated embedded `authorDelegatedGrant`.
+ *
+ * Precondition: `parsed` has already passed `RecordsWrite.parse()` and `authenticate()`,
+ * which enforce the `PermissionsModule` grant envelope, initial-write identity, data
+ * CID/size integrity, `delegated: true`, grantee/signer binding, and grantor signature.
+ */
+function verifyEmbeddedAuthorDelegatedGrant(params: {
   authorDelegatedGrant: DataEncodedRecordsWriteMessage;
   expectedRecordId: string;
   parsed: RecordsWrite;
-}): Promise<void> {
+}): void {
   const { authorDelegatedGrant, expectedRecordId, parsed } = params;
-  if (
-    authorDelegatedGrant.descriptor.module !== PermissionsModule.uri ||
-    authorDelegatedGrant.descriptor.modulePath !== PermissionsModule.grantPath ||
-    authorDelegatedGrant.descriptor.parentId !== undefined ||
-    authorDelegatedGrant.descriptor.dataFormat !== 'application/json' ||
-    Message.isSignedByAuthorDelegate(authorDelegatedGrant) ||
-    !await RecordsWrite.isInitialWrite(authorDelegatedGrant)
-  ) {
-    throw new Error(
-      `AgentDwnApi: '$publicAudience' root '${expectedRecordId}' authorDelegatedGrant is not a valid PermissionsModule grant record.`
-    );
-  }
-
-  const grantBytes = Encoder.base64UrlToBytes(authorDelegatedGrant.encodedData);
-  RecordsWrite.validateDataIntegrity(
-    authorDelegatedGrant.descriptor.dataCid,
-    authorDelegatedGrant.descriptor.dataSize,
-    await Cid.computeDagPbCidFromBytes(grantBytes),
-    grantBytes.byteLength,
-  );
-
   const grant = DwnPermissionGrant.parse(authorDelegatedGrant);
   if (
     grant.scope.interface !== DwnInterfaceName.Records ||
