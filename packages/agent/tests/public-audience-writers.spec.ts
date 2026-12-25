@@ -700,6 +700,7 @@ describe('publicAudience writers & key lifecycle', () => {
       };
 
       const makeGrant = async (overrides: {
+        dataFormat?: string;
         module?: string;
         modulePath?: string;
         scope?: DwnPermissionScope;
@@ -718,7 +719,7 @@ describe('publicAudience writers & key lifecycle', () => {
         });
         const gw = await RecordsWrite.create({
           data       : bytes,
-          dataFormat : 'application/json',
+          dataFormat : overrides.dataFormat ?? 'application/json',
           module     : overrides.module ?? PermissionsModule.uri,
           modulePath : overrides.modulePath ?? PermissionsModule.grantPath,
           recipient  : delegateDid.uri,
@@ -744,7 +745,8 @@ describe('publicAudience writers & key lifecycle', () => {
 
       const validGrant = await makeGrant();
       const badGrantCases: Array<[DataEncodedRecordsWriteMessage, boolean | undefined, string]> = [
-        [await makeGrant({ module: 'https://example.com/ordinary-app', modulePath: 'comment' }), undefined, 'not a valid PermissionsModule grant'],
+        [await makeGrant({ module: 'https://example.com/ordinary-app', modulePath: 'comment' }), undefined, DwnErrorCode.PermissionGrantParseInvalidModule],
+        [await makeGrant({ dataFormat: 'text/plain' }), undefined, 'not a valid PermissionsModule grant'],
         [{
           ...validGrant,
           encodedData: Encoder.bytesToBase64Url(Encoder.objectToBytes({
@@ -752,7 +754,7 @@ describe('publicAudience writers & key lifecycle', () => {
             delegated   : true,
             scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: notesdModuleDefinition.module },
           })),
-        }, undefined, DwnErrorCode.RecordsWriteDataCidMismatch],
+        }, undefined, DwnErrorCode.AuthenticateDelegatedGrantDataCidMismatch],
         [await makeGrant({
           scope: { interface: DwnInterfaceName.Records, method: DwnMethodName.Read, module: notesdModuleDefinition.module },
         }), undefined, 'invalid or out-of-scope'],
