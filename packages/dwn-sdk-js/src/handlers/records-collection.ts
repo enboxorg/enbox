@@ -267,7 +267,7 @@ function buildRecordsVisibilityFilters(input: {
     return [buildRecordsFilter({ dateSort, filter, purpose })];
   }
 
-  if (visibility === 'published') {
+  if (visibility === 'published' || dateSort === DateSort.PublishedAscending || dateSort === DateSort.PublishedDescending) {
     return [buildRecordsFilter({ dateSort, filter, purpose, published: true })];
   }
 
@@ -280,16 +280,17 @@ function buildRecordsVisibilityFilters(input: {
     return filters;
   }
 
-  if (EncryptionControl.isExactAudienceFilter(filter)) {
+  const hasUnrestrictedUnpublished =
+    EncryptionControl.isExactAudienceFilter(filter) ||
+    invokesModuleRole(request) ||
+    Message.getPermissionGrantId(request.signaturePayload!) !== undefined;
+  if (hasUnrestrictedUnpublished) {
     filters.push(buildRecordsFilter({ dateSort, filter, purpose, published: false }));
+    return filters;
   }
 
   if (shouldBuildUnpublishedAuthorFilter(filter, request.author!)) {
     filters.push(buildRecordsFilter({ author: request.author, dateSort, filter, purpose, published: false }));
-  }
-
-  if (invokesModuleRole(request) || Message.getPermissionGrantId(request.signaturePayload!) !== undefined) {
-    filters.push(buildRecordsFilter({ dateSort, filter, purpose, published: false }));
   }
 
   if (shouldBuildUnpublishedRecipientFilter(filter, request.author!)) {

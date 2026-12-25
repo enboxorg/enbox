@@ -143,6 +143,63 @@ export function testRecordsCountHandler(): void {
         expect(querySpy.called).toBe(false);
       });
 
+      it('should skip redundant counts and audience queries for non-owner counts when no control records exist', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const bob = await TestDataGenerator.generateDidKeyPersona();
+        const moduleDefinition: ModuleDefinition = {
+          module    : 'http://encryption-control-count-non-owner-fast-path.xyz',
+          published : false,
+          types     : {
+            message: { schema: 'http://message-schema', dataFormats: ['application/json'] },
+          },
+          structure: {
+            message: {
+              $actions: [{ who: 'anyone', can: ['create', 'read'] }],
+            },
+          },
+        };
+        const moduleConfigure = await TestDataGenerator.generateModulesConfigure({
+          author: alice,
+          moduleDefinition,
+        });
+        expect((await dwn.processMessage(alice.did, moduleConfigure.message)).status.code).toBe(202);
+
+        const write = await TestDataGenerator.generateRecordsWrite({
+          author     : alice,
+          dataFormat : 'application/json',
+          module     : moduleDefinition.module,
+          modulePath : 'message',
+          published  : true,
+          schema     : 'http://message-schema',
+        });
+        expect((await dwn.processMessage(alice.did, write.message, { dataStream: write.dataStream })).status.code).toBe(202);
+
+        const countSpy = sinon.spy(messageStore, 'count');
+        const querySpy = sinon.spy(messageStore, 'query');
+
+        const broadCount = await RecordsCount.create({
+          filter : { module: moduleDefinition.module },
+          signer : Jws.createSigner(bob),
+        });
+        const broadReply = await dwn.processMessage(alice.did, broadCount.message);
+        expect(broadReply.status.code).toBe(200);
+        expect(broadReply.count).toBe(1);
+        expect(countSpy.callCount).toBe(2);
+        expect(querySpy.called).toBe(false);
+
+        countSpy.resetHistory();
+        querySpy.resetHistory();
+
+        const controlOnlyCount = await RecordsCount.create({
+          filter : { module: moduleDefinition.module, modulePath: ENCRYPTION_CONTROL_AUDIENCE_PATH },
+          signer : Jws.createSigner(bob),
+        });
+        const controlOnlyReply = await dwn.processMessage(alice.did, controlOnlyCount.message);
+        expect(controlOnlyReply.status.code).toBe(200);
+        expect(controlOnlyReply.count).toBe(0);
+        expect(countSpy.callCount).toBe(1);
+      });
+
       it('should allow anonymous count of published records', async () => {
         const alice = await TestDataGenerator.generatePersona();
         TestStubGenerator.stubDidResolver(didResolver, [alice]);

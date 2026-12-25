@@ -14,7 +14,7 @@ import { messageReplyFromError } from '../core/message-reply.js';
 import { ModuleAuthorization } from '../core/module-authorization.js';
 import { ModulesConfigure } from '../interfaces/modules-configure.js';
 import { ModulesGrantAuthorization } from '../core/modules-grant-authorization.js';
-import { preloadModuleDefinitions } from '../core/module-graph-loader.js';
+import { preloadModuleDefinitionsWithoutCloning } from '../core/module-graph-loader.js';
 import { RecordsWrite } from '../interfaces/records-write.js';
 import { resolveModuleGraph } from '../core/module-graph.js';
 import { StorageController } from '../store/storage-controller.js';
@@ -429,7 +429,7 @@ export class ModulesConfigureHandler implements MethodHandler {
     validationStateReader: ValidationStateReader,
     messageTimestamp?: string,
   ): Promise<void> {
-    const definitions = await preloadModuleDefinitions(definition, async (uri): Promise<ModuleDefinition> => {
+    const definitions = await preloadModuleDefinitionsWithoutCloning(definition, async (uri): Promise<ModuleDefinition> => {
       try {
         return await validationStateReader.fetchModuleDefinition(tenant, uri, messageTimestamp);
       } catch (error) {
@@ -477,7 +477,7 @@ export class ModulesConfigureHandler implements MethodHandler {
     newDefinitions.set(incoming.module, incoming);
 
     const graph = async (definition: ModuleDefinition, snapshot: Map<string, ModuleDefinition>): Promise<ReturnType<typeof resolveModuleGraph>> => {
-      const closure = await preloadModuleDefinitions(definition, async (uri): Promise<ModuleDefinition> => {
+      const closure = await preloadModuleDefinitionsWithoutCloning(definition, async (uri): Promise<ModuleDefinition> => {
         const installed = snapshot.get(uri) ?? await this.deps.validationStateReader.fetchModuleDefinition(tenant, uri);
         snapshot.set(uri, installed);
         return installed;

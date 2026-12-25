@@ -342,8 +342,8 @@ export async function countWithCompoundIndex(
       }
     }
   } else {
-    // no residual filter — iterate keys via iterator without parsing values
-    for await (const [_key, _value] of partition.iterator(iteratorOptions, options)) {
+    // no residual filter — iterate keys only without fetching or decoding values
+    for await (const [_key] of partition.iterator({ ...iteratorOptions, values: false }, options)) {
       count++;
     }
   }

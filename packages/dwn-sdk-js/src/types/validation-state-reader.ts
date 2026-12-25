@@ -22,10 +22,9 @@ export interface ValidationStateReader {
   fetchInitialRecordsWrite(tenant: string, recordId: string): Promise<RecordsWrite | undefined>;
 
   /**
-   * Fetches a record's initial write from among all of the record's writes.
-   * @returns the initial write message, or `undefined` when the record has no messages at all.
-   * @throws {DwnError} with `RecordsWriteGetInitialWriteNotFound` when writes exist for the
-   *         record but none of them is the initial write.
+   * Fetches a record's initial write message matching both `recordId` and `entryId`
+   * (`{ recordId, entryId: recordId }`), so non-initial updates carrying that `entryId` never match.
+   * @returns the initial write message, or `undefined` when no initial write exists for `recordId`.
    */
   fetchInitialWrite(tenant: string, recordId: string): Promise<RecordsWriteMessage | undefined>;
 

@@ -30,7 +30,7 @@ import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.j
 import { ENCRYPTION_CONTROL_AUDIENCE_PATH, ENCRYPTION_CONTROL_DELIVERY_PATH, isEncryptionControlPath } from './constants.js';
 import { getRoleAudienceContextId, getRoleContextPrefix } from './module-role-records.js';
 import { grantKeyScopeCoversDeliveredScope, isGrantKeyEligibleRecordsScope } from '../utils/grant-key-coverage.js';
-import { loadModuleGraph, preloadModuleDefinitions } from './module-graph-loader.js';
+import { loadModuleGraph, preloadModuleDefinitionsWithoutCloning } from './module-graph-loader.js';
 import { ModuleAction, ModuleActor } from '../types/modules-types.js';
 
 type RoleAudienceDefinition = {
@@ -76,8 +76,23 @@ type ControlFilterInput<T extends RecordsWriteMessage> = {
   validationStateReader: ValidationStateReader;
 };
 
+type ResolvedControlReadGrants = {
+  author: string | undefined;
+  delegatedGrant?: PermissionGrant;
+  tenantGrant?: PermissionGrant;
+};
+
+type ControlReadCache = {
+  grantsPromise?: Promise<ResolvedControlReadGrants>;
+  moduleGraphsByUri: Map<string, Promise<ResolvedModuleGraph>>;
+  moduleDefinitionsByUri: Map<string, Promise<ModuleDefinition>>;
+  invokedRole?: string;
+  invokedRoleDecoded?: boolean;
+};
+
 type ControlRecordVisibilityInput<T extends RecordsWriteMessage> = Omit<ControlFilterInput<T>, 'recordsWriteMessages'> & {
   recordsWriteMessage: T;
+  cache?: ControlReadCache;
 };
 
 export class EncryptionControl {
@@ -221,6 +236,14 @@ export class EncryptionControl {
   }
 
   public static async filterVisibleControlRecords<T extends RecordsWriteMessage>(input: ControlFilterInput<T>): Promise<T[]> {
+    if (input.recordsWriteMessages.length === 0) {
+      return [];
+    }
+
+    const cache: ControlReadCache = {
+      moduleGraphsByUri      : new Map(),
+      moduleDefinitionsByUri : new Map(),
+    };
     const visibleRecordsWrites: T[] = [];
     for (const recordsWrite of input.recordsWriteMessages) {
       const visible = await EncryptionControl.isVisibleControlRecord({
@@ -229,6 +252,7 @@ export class EncryptionControl {
         requester             : input.requester,
         tenant                : input.tenant,
         validationStateReader : input.validationStateReader,
+        cache,
       });
 
       if (visible) {
@@ -263,6 +287,17 @@ export class EncryptionControl {
     recordsWriteMessage: RecordsWriteMessage;
     validationStateReader: ValidationStateReader;
   }): Promise<boolean> {
+    return EncryptionControl.canReadWithCache(input);
+  }
+
+  private static async canReadWithCache(input: {
+    tenant: string;
+    incomingMessage: ControlReadMessage;
+    requester: string | undefined;
+    recordsWriteMessage: RecordsWriteMessage;
+    validationStateReader: ValidationStateReader;
+    cache?: ControlReadCache;
+  }): Promise<boolean> {
     const { requester, recordsWriteMessage, tenant } = input;
     if (!EncryptionControl.isControlMessage(recordsWriteMessage)) {
       return true;
@@ -290,6 +325,7 @@ export class EncryptionControl {
         recordsWriteMessage,
         tags                  : EncryptionControl.getDeliveryTags(recordsWriteMessage),
         validationStateReader : input.validationStateReader,
+        cache                 : input.cache,
       });
     }
 
@@ -304,6 +340,7 @@ export class EncryptionControl {
       incomingMessage       : input.incomingMessage,
       tags,
       validationStateReader : input.validationStateReader,
+      cache                 : input.cache,
     });
   }
 
@@ -401,7 +438,7 @@ export class EncryptionControl {
     }
 
     const newestDefinition = await validationStateReader.fetchModuleDefinition(tenant, tags.module);
-    const newestDefinitions = await preloadModuleDefinitions(newestDefinition,
+    const newestDefinitions = await preloadModuleDefinitionsWithoutCloning(newestDefinition,
       uri => validationStateReader.fetchModuleDefinition(tenant, uri));
     const newestGraph = resolveModuleGraph(newestDefinition, uri => newestDefinitions.get(uri), { requireKeyAgreement: false });
     const newestNode = newestGraph.nodesByDeclaredPath.get(tags.rolePath);
@@ -499,7 +536,7 @@ export class EncryptionControl {
     }
 
     const tags = EncryptionControl.getDeliveryTags(message);
-    await EncryptionControl.verifyRoleAudienceDefinition(tenant, tags, message, validationStateReader, 'delivery');
+    const { graph } = await EncryptionControl.verifyRoleAudienceDefinition(tenant, tags, message, validationStateReader, 'delivery');
     const audiences = await validationStateReader.queryAudienceRecords({
       tenant,
       module    : tags.module,
@@ -518,6 +555,7 @@ export class EncryptionControl {
       tenant,
       message,
       tags,
+      graph,
       validationStateReader,
     });
   }
@@ -853,6 +891,7 @@ export class EncryptionControl {
     tenant: string;
     message: RecordsWriteMessage;
     tags: EncryptionControlDeliveryTags;
+    graph: ResolvedModuleGraph;
     validationStateReader: ValidationStateReader;
   }): Promise<void> {
     const { tags } = input;
@@ -876,12 +915,10 @@ export class EncryptionControl {
     tenant: string;
     message: RecordsWriteMessage;
     tags: EncryptionControlDeliveryTags;
+    graph: ResolvedModuleGraph;
     validationStateReader: ValidationStateReader;
   }): Promise<boolean> {
-    const graph = await loadModuleGraph(
-      input.tenant, input.tags.module, input.validationStateReader, input.message.descriptor.messageTimestamp,
-    );
-    const role = graph.resolveInvokedRole(input.tags.rolePath);
+    const role = input.graph.resolveInvokedRole(input.tags.rolePath);
     return EncryptionControl.hasRoleRecord(
       input.tenant, input.message.descriptor.recipient!, role, input.tags.contextId, input.validationStateReader,
     );
@@ -905,15 +942,17 @@ export class EncryptionControl {
     incomingMessage: ControlReadMessage;
     tags: RoleAudienceKeyId;
     validationStateReader: ValidationStateReader;
+    cache?: ControlReadCache;
   }): Promise<boolean> {
     const {
-      tenant, requester, incomingMessage, tags, validationStateReader
+      tenant, requester, incomingMessage, tags, validationStateReader, cache,
     } = input;
-    const { author, delegatedGrant, tenantGrant } = await EncryptionControl.resolveControlReadGrants({
+    const { author, delegatedGrant, tenantGrant } = await EncryptionControl.getControlReadGrants({
       tenant,
       requester,
       incomingMessage,
       validationStateReader,
+      cache,
     });
     if (author === undefined) {
       return false;
@@ -938,10 +977,9 @@ export class EncryptionControl {
       tags,
       messageTimestamp: incomingMessage.descriptor.messageTimestamp,
       validationStateReader,
+      cache,
     });
-    const invokedRole = incomingMessage.authorization === undefined
-      ? undefined
-      : Jws.decodePlainObjectPayload(incomingMessage.authorization.signature).moduleRole;
+    const invokedRole = EncryptionControl.getInvokedRole(incomingMessage, cache);
 
     return EncryptionControl.actorCanCreateRole({
       tenant,
@@ -966,13 +1004,15 @@ export class EncryptionControl {
     recordsWriteMessage: RecordsWriteMessage;
     tags: EncryptionControlDeliveryTags;
     validationStateReader: ValidationStateReader;
+    cache?: ControlReadCache;
   }): Promise<boolean> {
-    const { tenant, incomingMessage, requester, recordsWriteMessage, tags, validationStateReader } = input;
-    const { delegatedGrant, tenantGrant } = await EncryptionControl.resolveControlReadGrants({
+    const { tenant, incomingMessage, requester, recordsWriteMessage, tags, validationStateReader, cache } = input;
+    const { delegatedGrant, tenantGrant } = await EncryptionControl.getControlReadGrants({
       tenant,
       requester,
       incomingMessage,
       validationStateReader,
+      cache,
     });
     const recipient = recordsWriteMessage.descriptor.recipient;
     let moduleDefinition: ModuleDefinition | undefined;
@@ -990,11 +1030,13 @@ export class EncryptionControl {
         return true;
       }
 
-      moduleDefinition ??= await validationStateReader.fetchModuleDefinition(
+      moduleDefinition ??= await EncryptionControl.getModuleDefinition({
         tenant,
-        tags.module,
-        incomingMessage.descriptor.messageTimestamp,
-      );
+        moduleUri        : tags.module,
+        messageTimestamp : incomingMessage.descriptor.messageTimestamp,
+        validationStateReader,
+        cache,
+      });
       return grantKeyScopeCoversDeliveredScope({
         grantScope: grant.scope,
         deliveredScope,
@@ -1015,16 +1057,83 @@ export class EncryptionControl {
     return delegatedGrant === undefined || tenantGrant === undefined || await grantCoversDeliveredRole(tenantGrant);
   }
 
+  private static getControlReadGrants(input: {
+    tenant: string;
+    requester: string;
+    incomingMessage: ControlReadMessage;
+    validationStateReader: ValidationStateReader;
+    cache?: ControlReadCache;
+  }): Promise<ResolvedControlReadGrants> {
+    if (input.cache !== undefined) {
+      input.cache.grantsPromise ??= EncryptionControl.resolveControlReadGrants(input);
+      return input.cache.grantsPromise;
+    }
+
+    return EncryptionControl.resolveControlReadGrants(input);
+  }
+
+  private static getInvokedRole(incomingMessage: ControlReadMessage, cache?: ControlReadCache): string | undefined {
+    if (cache?.invokedRoleDecoded === true) {
+      return cache.invokedRole;
+    }
+
+    const invokedRole = incomingMessage.authorization === undefined
+      ? undefined
+      : Jws.decodePlainObjectPayload(incomingMessage.authorization.signature).moduleRole;
+    if (cache !== undefined) {
+      cache.invokedRole = invokedRole;
+      cache.invokedRoleDecoded = true;
+    }
+
+    return invokedRole;
+  }
+
+  private static getModuleGraph(input: {
+    tenant: string;
+    moduleUri: string;
+    messageTimestamp: string;
+    validationStateReader: ValidationStateReader;
+    cache?: ControlReadCache;
+  }): Promise<ResolvedModuleGraph> {
+    const { tenant, moduleUri, messageTimestamp, validationStateReader, cache } = input;
+    if (cache === undefined) {
+      return loadModuleGraph(tenant, moduleUri, validationStateReader, messageTimestamp);
+    }
+
+    let graphPromise = cache.moduleGraphsByUri.get(moduleUri);
+    if (graphPromise === undefined) {
+      graphPromise = loadModuleGraph(tenant, moduleUri, validationStateReader, messageTimestamp);
+      cache.moduleGraphsByUri.set(moduleUri, graphPromise);
+    }
+    return graphPromise;
+  }
+
+  private static getModuleDefinition(input: {
+    tenant: string;
+    moduleUri: string;
+    messageTimestamp: string;
+    validationStateReader: ValidationStateReader;
+    cache?: ControlReadCache;
+  }): Promise<ModuleDefinition> {
+    const { tenant, moduleUri, messageTimestamp, validationStateReader, cache } = input;
+    if (cache === undefined) {
+      return validationStateReader.fetchModuleDefinition(tenant, moduleUri, messageTimestamp);
+    }
+
+    let definitionPromise = cache.moduleDefinitionsByUri.get(moduleUri);
+    if (definitionPromise === undefined) {
+      definitionPromise = validationStateReader.fetchModuleDefinition(tenant, moduleUri, messageTimestamp);
+      cache.moduleDefinitionsByUri.set(moduleUri, definitionPromise);
+    }
+    return definitionPromise;
+  }
+
   private static async resolveControlReadGrants(input: {
     tenant: string;
     requester: string;
     incomingMessage: ControlReadMessage;
     validationStateReader: ValidationStateReader;
-  }): Promise<{
-    author: string | undefined;
-    delegatedGrant?: PermissionGrant;
-    tenantGrant?: PermissionGrant;
-  }> {
+  }): Promise<ResolvedControlReadGrants> {
     const author = Message.getAuthor(input.incomingMessage);
     if (author === undefined) {
       return { author: undefined };
@@ -1076,9 +1185,16 @@ export class EncryptionControl {
     tags: RoleAudienceKeyId;
     messageTimestamp: string;
     validationStateReader: ValidationStateReader;
+    cache?: ControlReadCache;
   }): Promise<RoleAudienceDefinition> {
-    const { tenant, tags, messageTimestamp, validationStateReader } = input;
-    const graph = await loadModuleGraph(tenant, tags.module, validationStateReader, messageTimestamp);
+    const { tenant, tags, messageTimestamp, validationStateReader, cache } = input;
+    const graph = await EncryptionControl.getModuleGraph({
+      tenant,
+      moduleUri: tags.module,
+      messageTimestamp,
+      validationStateReader,
+      cache,
+    });
     const node = graph.nodesByDeclaredPath.get(tags.rolePath);
     if (node?.kind !== 'record' || node.ruleSet.$role !== true || node.ruleSet.$keyAgreement === undefined) {
       throw new DwnError(DwnErrorCode.EncryptionControlValidateAudienceRolePathInvalid,
@@ -1202,12 +1318,13 @@ export class EncryptionControl {
     }
 
     try {
-      return await EncryptionControl.canRead({
+      return await EncryptionControl.canReadWithCache({
         tenant                : input.tenant,
         incomingMessage       : input.incomingMessage,
         requester             : input.requester,
         recordsWriteMessage   : input.recordsWriteMessage,
         validationStateReader : input.validationStateReader,
+        cache                 : input.cache,
       });
     } catch (error) {
       if (error instanceof DwnError) {

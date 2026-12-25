@@ -11,7 +11,7 @@ import { TestDataGenerator } from '../utils/test-data-generator.js';
 import { validateImportedModuleContracts } from '../../src/core/module-upgrade.js';
 import { describe, expect, it } from 'bun:test';
 import { DwnError, DwnErrorCode } from '../../src/core/dwn-error.js';
-import { loadModuleGraph, preloadModuleDefinitions } from '../../src/core/module-graph-loader.js';
+import { loadModuleGraph, preloadModuleDefinitions, preloadModuleDefinitionsWithoutCloning } from '../../src/core/module-graph-loader.js';
 
 const baseUri = 'https://example.com/modules/base';
 const messagesUri = 'https://example.com/modules/messages';
@@ -428,6 +428,19 @@ describe('preloadModuleDefinitions', () => {
     base.uses = { messages: messagesUri };
     await expect(preloadModuleDefinitions(messagesDefinition(), async (): Promise<ModuleDefinition> => base))
       .rejects.toThrow(DwnErrorCode.ModulesConfigureInvalidUsesCycle);
+  });
+
+  it('clones definitions on the public export while the internal helper avoids cloning', async () => {
+    const base = baseDefinition();
+    const consumer = messagesDefinition();
+
+    const cloned = await preloadModuleDefinitions(consumer, async (): Promise<ModuleDefinition> => base);
+    const uncloned = await preloadModuleDefinitionsWithoutCloning(consumer, async (): Promise<ModuleDefinition> => base);
+
+    expect(cloned.get(consumer.module)).not.toBe(consumer);
+    expect(cloned.get(base.module)).not.toBe(base);
+    expect(uncloned.get(consumer.module)).toBe(consumer);
+    expect(uncloned.get(base.module)).toBe(base);
   });
 
   it('rejects cross-module $publicAudience nested beneath a $publicAudience member and protects imported $publicAudience contracts', () => {

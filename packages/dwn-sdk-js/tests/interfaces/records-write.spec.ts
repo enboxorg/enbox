@@ -808,4 +808,49 @@ describe('RecordsWrite', () => {
     });
   });
 
+  describe('fetchInitialRecordsWriteMessage()', () => {
+    it('should return the initial write for recordId and undefined for an update entryId', async () => {
+      const messageStore = new MessageStoreLevel({ location: 'TEST-MESSAGESTORE-INITIAL-WRITE' });
+      await messageStore.open();
+      try {
+        await messageStore.clear();
+
+        const alice = await TestDataGenerator.generatePersona();
+        const { message: initialMessage, recordsWrite: initialWrite } = await TestDataGenerator.generateRecordsWrite({
+          author: alice,
+        });
+        await Time.minimalSleep();
+        const { message: updateMessage, recordsWrite: updateWrite } = await TestDataGenerator.generateFromRecordsWrite({
+          author        : alice,
+          existingWrite : initialWrite,
+        });
+
+        await messageStore.put(alice.did, initialMessage, await initialWrite.constructIndexes(false));
+        await messageStore.put(alice.did, updateMessage, await updateWrite.constructIndexes(true));
+
+        const initialEntryId = await RecordsWrite.getEntryId(alice.did, initialMessage.descriptor);
+        const updateEntryId = await RecordsWrite.getEntryId(alice.did, updateMessage.descriptor);
+        expect(initialEntryId).toBe(initialMessage.recordId);
+        expect(updateEntryId).not.toBe(initialMessage.recordId);
+
+        const fetchedByRecordId = await RecordsWrite.fetchInitialRecordsWriteMessage(
+          messageStore,
+          alice.did,
+          initialMessage.recordId,
+        );
+        expect(fetchedByRecordId).toEqual(initialMessage);
+
+        const fetchedByUpdateEntryId = await RecordsWrite.fetchInitialRecordsWriteMessage(
+          messageStore,
+          alice.did,
+          updateEntryId,
+        );
+        expect(fetchedByUpdateEntryId).toBeUndefined();
+      } finally {
+        await messageStore.clear();
+        await messageStore.close();
+      }
+    });
+  });
+
 });

@@ -42,19 +42,7 @@ export class StoreValidationStateReader implements ValidationStateReader {
 
   /** @inheritdoc */
   public async fetchInitialWrite(tenant: string, recordId: string): Promise<RecordsWriteMessage | undefined> {
-    const query: Filter = {
-      interface : DwnInterfaceName.Records,
-      method    : DwnMethodName.Write,
-      recordId  : recordId
-    };
-    const { messages } = await this.messageStore.query(tenant, [query]);
-
-    if (messages.length === 0) {
-      return undefined;
-    }
-
-    const initialWrite = await RecordsWrite.getInitialWrite(messages);
-    return initialWrite;
+    return RecordsWrite.fetchInitialRecordsWriteMessage(this.messageStore, tenant, recordId);
   }
 
   /** @inheritdoc */
