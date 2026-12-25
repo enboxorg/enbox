@@ -152,7 +152,7 @@ export class StorageController {
 
     // Group messages by recordId — RecordsWrite messages use `message.recordId`,
     // RecordsDelete messages use `message.descriptor.recordId`.
-    const recordIdToMessages = StorageController.groupSquashSiblingsByRecordId(siblingMessages);
+    const recordIdToMessages = StorageController.groupMessagesByRecordId(siblingMessages);
 
     // Delete all records whose newest message timestamp is strictly older than the squash timestamp.
     // Skip the squash record itself.
@@ -177,10 +177,9 @@ export class StorageController {
 
   /**
    * Groups the given messages by `recordId` — RecordsWrite messages use `message.recordId`,
-   * RecordsDelete messages use `message.descriptor.recordId`. Used by `performRecordsSquash()`
-   * to identify sibling records at the squash record's module path and parent context.
+   * RecordsDelete messages use `message.descriptor.recordId`.
    */
-  private static groupSquashSiblingsByRecordId(messages: GenericMessage[]): Map<string, GenericMessage[]> {
+  private static groupMessagesByRecordId(messages: GenericMessage[]): Map<string, GenericMessage[]> {
     const recordIdToMessages = new Map<string, GenericMessage[]>();
     for (const msg of messages) {
       let recordId: string;
@@ -278,22 +277,7 @@ export class StorageController {
     const { messages: childMessages } = await messageStore.query(tenant, [filter]);
 
     // group the child messages by `recordId`
-    const recordIdToMessagesMap = new Map<string, GenericMessage[]>();
-    for (const message of childMessages) {
-      let recordId;
-      if (Records.isRecordsWrite(message)) {
-        recordId = message.recordId;
-      } else {
-        recordId = (message as RecordsDeleteMessage).descriptor.recordId;
-      }
-
-      const existingMessages = recordIdToMessagesMap.get(recordId);
-      if (existingMessages) {
-        existingMessages.push(message);
-      } else {
-        recordIdToMessagesMap.set(recordId, [message]);
-      }
-    }
+    const recordIdToMessagesMap = StorageController.groupMessagesByRecordId(childMessages);
 
     for (const childRecordId of recordIdToMessagesMap.keys()) {
       await StorageController.purgeRecordDescendants(tenant, childRecordId, messageStore, dataStore);

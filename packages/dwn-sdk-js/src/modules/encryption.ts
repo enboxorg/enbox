@@ -8,11 +8,11 @@ import type { RecordsWriteMessage } from '../types/records-types.js';
 import type { ValidationStateReader } from '../types/validation-state-reader.js';
 import type { ContentEncryptionAlgorithm, X25519KeyEncryptionBase } from '../utils/encryption.js';
 
+import { constructModuleTaggedMessageFilter } from '../core/core-module.js';
 import { DwnConstant } from '../core/dwn-constant.js';
 import { Encoder } from '../utils/encoder.js';
-import { FilterUtility } from '../utils/filter.js';
+import { GrantAuthorization } from '../core/grant-authorization.js';
 import { Message } from '../core/message.js';
-import { Records } from '../utils/records.js';
 import { validateJsonSchema } from '../schema-validator.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import {
@@ -142,7 +142,12 @@ export class EncryptionModule implements CoreModule {
     EncryptionModule.getRequiredStringTag(message, 'keyId');
 
     const grant = await validationStateReader.fetchGrant(tenant, grantId);
-    await EncryptionModule.verifyGrantActive(tenant, message, grant, validationStateReader);
+    await GrantAuthorization.verifyGrantActive(
+      tenant,
+      message.descriptor.messageTimestamp,
+      grant,
+      validationStateReader,
+    );
     EncryptionModule.verifyGrantKeyAuthor(message, grant);
     EncryptionModule.verifyGrantKeyRecipient(message, grant);
     await EncryptionModule.verifyGrantKeyScope({
@@ -235,36 +240,6 @@ export class EncryptionModule implements CoreModule {
     return value;
   }
 
-  private static async verifyGrantActive(
-    tenant: string,
-    message: RecordsWriteMessage,
-    grant: PermissionGrant,
-    validationStateReader: ValidationStateReader,
-  ): Promise<void> {
-    const timestamp = message.descriptor.messageTimestamp;
-    if (timestamp < grant.dateGranted) {
-      throw new DwnError(
-        DwnErrorCode.GrantAuthorizationGrantNotYetActive,
-        'grantKey references a permission grant that is not active yet.'
-      );
-    }
-
-    if (timestamp >= grant.dateExpires) {
-      throw new DwnError(
-        DwnErrorCode.GrantAuthorizationGrantExpired,
-        'grantKey references an expired permission grant.'
-      );
-    }
-
-    const oldestRevocation = await validationStateReader.fetchOldestGrantRevocation(tenant, grant.id);
-    if (oldestRevocation !== undefined && oldestRevocation.descriptor.messageTimestamp <= timestamp) {
-      throw new DwnError(
-        DwnErrorCode.GrantAuthorizationGrantRevoked,
-        `grantKey references revoked permission grant ${grant.id}.`
-      );
-    }
-  }
-
   private static verifyGrantKeyAuthor(message: RecordsWriteMessage, grant: PermissionGrant): void {
     if (Message.getAuthor(message) === grant.grantor) {
       return;
@@ -353,23 +328,6 @@ export class EncryptionModule implements CoreModule {
   }
 
   public constructAdditionalMessageFilter(filter: MessagesFilter): Filter | undefined {
-    const { module, messageTimestamp } = filter;
-    if (module === undefined) {
-      return undefined;
-    }
-
-    const taggedFilter = {
-      module: EncryptionModule.uri,
-      ...Records.convertTagsFilter({ module }),
-    } as Filter;
-
-    if (messageTimestamp !== undefined) {
-      const messageTimestampFilter = FilterUtility.convertRangeCriterion(messageTimestamp);
-      if (messageTimestampFilter) {
-        taggedFilter.messageTimestamp = messageTimestampFilter;
-      }
-    }
-
-    return taggedFilter;
+    return constructModuleTaggedMessageFilter(EncryptionModule.uri, filter);
   }
 }

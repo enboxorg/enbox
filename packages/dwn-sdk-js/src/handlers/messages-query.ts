@@ -1,17 +1,17 @@
-import type { EventLogEntry, ProgressGapInfo } from '../types/subscriptions.js';
+import type { EventLogEntry } from '../types/subscriptions.js';
 import type { Filter, KeyValues } from '../types/query-types.js';
 import type { HandlerDependencies, MethodHandler } from '../types/method-handler.js';
 import type { MessagesFilter, MessagesQueryMessage, MessagesQueryReply, MessagesQueryReplyEntry } from '../types/messages-types.js';
 
 import { authenticate } from '../core/auth.js';
+import { DwnErrorCode } from '../core/dwn-error.js';
 import { Message } from '../core/message.js';
-import { messageReplyFromError } from '../core/message-reply.js';
 import { Messages } from '../utils/messages.js';
 import { MessagesGrantAuthorization } from '../core/messages-grant-authorization.js';
 import { MessagesQuery } from '../interfaces/messages-query.js';
 import { MessagesRoleAuthorization } from '../core/messages-role-authorization.js';
-import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
+import { mapProgressGapErrorToReply, messageReplyFromError } from '../core/message-reply.js';
 
 type MessagesQueryAuthorization = {
   includeDeleteInitialWrite: boolean;
@@ -76,15 +76,7 @@ export class MessagesQueryHandler implements MethodHandler {
 
       return reply;
     } catch (e) {
-      if (e instanceof DwnError && e.code === DwnErrorCode.EventLogProgressGap) {
-        const gapInfo = MessagesQueryHandler.getProgressGapInfo(e);
-        return {
-          status : { code: 410, detail: 'Progress token gap' },
-          error  : gapInfo === undefined ? undefined : { code: 'ProgressGap', ...gapInfo },
-        };
-      }
-
-      return messageReplyFromError(e, 500);
+      return mapProgressGapErrorToReply(e);
     }
   }
 
@@ -220,10 +212,5 @@ export class MessagesQueryHandler implements MethodHandler {
 
   private static isLatestBaseState(indexes: KeyValues): boolean {
     return indexes.isLatestBaseState === true || indexes.isLatestBaseState === 'true';
-  }
-
-  private static getProgressGapInfo(error: DwnError): ProgressGapInfo | undefined {
-    const gapInfo = (error as DwnError & { gapInfo?: ProgressGapInfo }).gapInfo;
-    return gapInfo;
   }
 }

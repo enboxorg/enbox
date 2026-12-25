@@ -17,10 +17,10 @@ import { GrantAuthorization } from './grant-authorization.js';
 import { Jws } from '../utils/jws.js';
 import { lexicographicalCompare } from '../utils/string.js';
 import { Message } from './message.js';
-import { PermissionConditionPublication } from '../types/permission-types.js';
 import { PermissionGrant } from '../modules/permission-grant.js';
 import { PermissionScopeMatcher } from '../utils/permission-scope.js';
 import { Records } from '../utils/records.js';
+import { RecordsGrantAuthorization } from './records-grant-authorization.js';
 import { resolveModuleGraph } from './module-graph.js';
 import { selectOccupantRecordIds } from '../utils/record-limit-occupancy.js';
 import { SortDirection } from '../types/query-types.js';
@@ -718,7 +718,7 @@ export class EncryptionControl {
       permissionGrant : grant,
       validationStateReader,
     });
-    EncryptionControl.verifyGrantConditions(recordsWrite.message, grant);
+    RecordsGrantAuthorization.verifyConditions(recordsWrite.message, grant.conditions);
     return { did: recordsWrite.author, grant };
   }
 
@@ -738,7 +738,7 @@ export class EncryptionControl {
       permissionGrant : delegatedGrant,
       validationStateReader,
     });
-    EncryptionControl.verifyGrantConditions(message, delegatedGrant);
+    RecordsGrantAuthorization.verifyConditions(message, delegatedGrant.conditions);
     if (!EncryptionControl.grantCoversRoleCreate(delegatedGrant, tags)) {
       throw new DwnError(
         DwnErrorCode.EncryptionControlValidateAudienceWriterUnauthorized,
@@ -1086,22 +1086,6 @@ export class EncryptionControl {
     }
     EncryptionControl.verifyRoleAudienceContext(node, tags.contextId);
     return { graph, node, moduleDefinition: graph.definitionsByUri.get(tags.module)!, ruleSet: node.ruleSet };
-  }
-
-  private static verifyGrantConditions(message: RecordsWriteMessage, grant: PermissionGrant): void {
-    if (grant.conditions?.publication === PermissionConditionPublication.Required && message.descriptor.published !== true) {
-      throw new DwnError(
-        DwnErrorCode.RecordsGrantAuthorizationConditionPublicationRequired,
-        'Permission grant requires message to be published'
-      );
-    }
-
-    if (grant.conditions?.publication === PermissionConditionPublication.Prohibited && message.descriptor.published === true) {
-      throw new DwnError(
-        DwnErrorCode.RecordsGrantAuthorizationConditionPublicationProhibited,
-        'Permission grant prohibits message from being published'
-      );
-    }
   }
 
   private static async constructRoleParentChain(input: {

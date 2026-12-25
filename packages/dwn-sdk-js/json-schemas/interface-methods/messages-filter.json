@@ -40,17 +40,7 @@
       "type": "string"
     },
     "messageTimestamp": {
-      "type": "object",
-      "minProperties": 1,
-      "additionalProperties": false,
-      "properties": {
-        "from": {
-          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/date-time"
-        },
-        "to": {
-          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/date-time"
-        }
-      }
+      "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/date-range"
     }
   }
 }

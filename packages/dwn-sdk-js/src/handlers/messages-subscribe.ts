@@ -4,12 +4,11 @@ import type { MessagesRoleAuthorizationState } from '../core/messages-role-autho
 import type { PermissionGrant } from '../modules/permission-grant.js';
 import type { HandlerDependencies, MethodHandler } from '../types/method-handler.js';
 import type { MessagesFilter, MessagesSubscribeMessage, MessagesSubscribeReply } from '../types/messages-types.js';
-import type { ProgressGapInfo, ProgressToken, ReplicationFeedReader, SubscriptionEvent, SubscriptionListener } from '../types/subscriptions.js';
+import type { ProgressToken, ReplicationFeedReader, SubscriptionEvent, SubscriptionListener } from '../types/subscriptions.js';
 
 import { authenticate } from '../core/auth.js';
 import { createGuardedSubscriptionHandler } from './guarded-subscription.js';
 import { Message } from '../core/message.js';
-import { messageReplyFromError } from '../core/message-reply.js';
 import { Messages } from '../utils/messages.js';
 import { MessagesGrantAuthorization } from '../core/messages-grant-authorization.js';
 import { MessagesRoleAuthorization } from '../core/messages-role-authorization.js';
@@ -17,6 +16,7 @@ import { MessagesSubscribe } from '../interfaces/messages-subscribe.js';
 import { Replication } from '../utils/replication.js';
 import { Time } from '../utils/time.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
+import { mapProgressGapErrorToReply, messageReplyFromError } from '../core/message-reply.js';
 
 type MessagesSubscribeAuthorization =
   | { kind: 'owner' }
@@ -105,14 +105,7 @@ export class MessagesSubscribeHandler implements MethodHandler {
 
       return reply;
     } catch (error) {
-      if (error instanceof DwnError && error.code === DwnErrorCode.EventLogProgressGap) {
-        const gapInfo = (error as any).gapInfo as ProgressGapInfo | undefined;
-        return {
-          status : { code: 410, detail: 'Progress token gap' },
-          error  : gapInfo === undefined ? undefined : { code: 'ProgressGap' as const, ...gapInfo },
-        };
-      }
-      return messageReplyFromError(error, 500);
+      return mapProgressGapErrorToReply(error);
     }
   }
 

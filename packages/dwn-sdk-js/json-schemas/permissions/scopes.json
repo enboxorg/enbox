@@ -61,7 +61,7 @@
         }
       ]
     },
-    "modules-configure-scope": {
+    "modules-scope": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -73,33 +73,17 @@
           "const": "Modules"
         },
         "method": {
-          "const": "Configure"
+          "enum": [
+            "Configure",
+            "Query"
+          ]
         },
         "module": {
           "type": "string"
         }
       }
     },
-    "modules-query-scope": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "interface",
-        "method"
-      ],
-      "properties": {
-        "interface": {
-          "const": "Modules"
-        },
-        "method": {
-          "const": "Query"
-        },
-        "module": {
-          "type": "string"
-        }
-      }
-    },
-    "records-delete-scope": {
+    "records-scope": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -112,63 +96,11 @@
           "const": "Records"
         },
         "method": {
-          "const": "Delete"
-        },
-        "module": {
-          "type": "string"
-        },
-        "contextId": {
-          "type": "string",
-          "maxLength": 600
-        },
-        "modulePath": {
-          "type": "string",
-          "maxLength": 600
-        }
-      }
-    },
-    "records-read-scope": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "interface",
-        "method",
-        "module"
-      ],
-      "properties": {
-        "interface": {
-          "const": "Records"
-        },
-        "method": {
-          "const": "Read"
-        },
-        "module": {
-          "type": "string"
-        },
-        "contextId": {
-          "type": "string",
-          "maxLength": 600
-        },
-        "modulePath": {
-          "type": "string",
-          "maxLength": 600
-        }
-      }
-    },
-    "records-write-scope": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "interface",
-        "method",
-        "module"
-      ],
-      "properties": {
-        "interface": {
-          "const": "Records"
-        },
-        "method": {
-          "const": "Write"
+          "enum": [
+            "Delete",
+            "Read",
+            "Write"
+          ]
         },
         "module": {
           "type": "string"

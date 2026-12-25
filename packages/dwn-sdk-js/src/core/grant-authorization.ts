@@ -86,7 +86,7 @@ export class GrantAuthorization {
    * @param validationStateReader Used to check if the grant has been revoked.
    * @throws {DwnError} if the authorization time is outside the grant's active lifetime.
    */
-  private static async verifyGrantActive(
+  public static async verifyGrantActive(
     grantedFor: string,
     authorizationTimestamp: string,
     permissionGrant: PermissionGrant,
