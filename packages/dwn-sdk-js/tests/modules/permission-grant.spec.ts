@@ -1,5 +1,6 @@
-import type { DataEncodedRecordsWriteMessage } from '../../src/types/records-types.js';
+import type { Persona } from '../utils/test-data-generator.js';
 import type { ConnectSessionMetadata, RecordsPermissionScope } from '../../src/types/permission-types.js';
+import type { DataEncodedRecordsWriteMessage, RecordsWriteDescriptor } from '../../src/types/records-types.js';
 
 import sinon from 'sinon';
 import { afterEach, beforeAll, describe, expect, it } from 'bun:test';
@@ -104,11 +105,12 @@ describe('PermissionGrant', () => {
   });
 
   describe('parse() validation', () => {
+    let bob: Persona;
     let validGrant: Awaited<ReturnType<typeof PermissionsModule.createGrant>>;
 
     beforeAll(async () => {
       const alice = await TestDataGenerator.generateDidKeyPersona();
-      const bob = await TestDataGenerator.generateDidKeyPersona();
+      bob = await TestDataGenerator.generateDidKeyPersona();
       validGrant = await PermissionsModule.createGrant({
         signer      : Jws.createSigner(alice),
         grantedTo   : bob.did,
@@ -127,8 +129,32 @@ describe('PermissionGrant', () => {
       };
     };
 
-    it('should reject missing or invalid envelope fields', async () => {
-      const bob = await TestDataGenerator.generateDidKeyPersona();
+    const descriptorCases: Array<[string, Partial<RecordsWriteDescriptor>, DwnErrorCode]> = [
+      ['missing recipient', { recipient: undefined }, DwnErrorCode.PermissionGrantParseMissingRecipient],
+      ['wrong module', { module: 'https://example.com/other' }, DwnErrorCode.PermissionGrantParseInvalidModule],
+      ['wrong modulePath', { modulePath: PermissionsModule.requestPath }, DwnErrorCode.PermissionGrantParseInvalidModulePath],
+      ['wrong dataFormat', { dataFormat: 'text/plain' }, DwnErrorCode.PermissionGrantParseInvalidDataFormat],
+      ['non-root parentId', { parentId: 'parent-record-id' }, DwnErrorCode.PermissionGrantParseParentIdNotAllowed],
+    ];
+
+    for (const [label, descriptorOverrides, expectedCode] of descriptorCases) {
+      it(`should reject ${label}`, () => {
+        const message = {
+          ...validGrant.dataEncodedMessage,
+          descriptor: { ...validGrant.dataEncodedMessage.descriptor, ...descriptorOverrides },
+        };
+        expect(() => PermissionGrant.parse(message)).toThrow(expectedCode);
+      });
+    }
+
+    it('should reject missing encodedData, missing authorization, and nested authorDelegatedGrant', async () => {
+      const missingEncoded = { ...validGrant.dataEncodedMessage, encodedData: undefined as any };
+      expect(() => PermissionGrant.parse(missingEncoded)).toThrow(DwnErrorCode.PermissionGrantParseMissingEncodedData);
+
+      const missingAuth = structuredClone(validGrant.dataEncodedMessage);
+      delete (missingAuth as any).authorization;
+      expect(() => PermissionGrant.parse(missingAuth)).toThrow(DwnErrorCode.PermissionGrantParseMissingAuthorization);
+
       const carol = await TestDataGenerator.generateDidKeyPersona();
       const nestedWrite = await RecordsWrite.create({
         signer         : Jws.createSigner(bob),
@@ -140,25 +166,8 @@ describe('PermissionGrant', () => {
         data           : validGrant.permissionGrantBytes,
         tags           : { module: 'https://example.com/module/test' },
       });
-
-      const cases: Array<[string, () => DataEncodedRecordsWriteMessage, DwnErrorCode]> = [
-        ['missing encodedData', (): DataEncodedRecordsWriteMessage => ({ ...validGrant.dataEncodedMessage, encodedData: undefined as any }), DwnErrorCode.PermissionGrantParseMissingEncodedData],
-        ['missing authorization', (): DataEncodedRecordsWriteMessage => {
-          const message = structuredClone(validGrant.dataEncodedMessage);
-          delete (message as any).authorization;
-          return message;
-        }, DwnErrorCode.PermissionGrantParseMissingAuthorization],
-        ['missing recipient', (): DataEncodedRecordsWriteMessage => ({ ...validGrant.dataEncodedMessage, descriptor: { ...validGrant.dataEncodedMessage.descriptor, recipient: undefined } }), DwnErrorCode.PermissionGrantParseMissingRecipient],
-        ['wrong module', (): DataEncodedRecordsWriteMessage => ({ ...validGrant.dataEncodedMessage, descriptor: { ...validGrant.dataEncodedMessage.descriptor, module: 'https://example.com/other' } }), DwnErrorCode.PermissionGrantParseInvalidModule],
-        ['wrong modulePath', (): DataEncodedRecordsWriteMessage => ({ ...validGrant.dataEncodedMessage, descriptor: { ...validGrant.dataEncodedMessage.descriptor, modulePath: PermissionsModule.requestPath } }), DwnErrorCode.PermissionGrantParseInvalidModulePath],
-        ['wrong dataFormat', (): DataEncodedRecordsWriteMessage => ({ ...validGrant.dataEncodedMessage, descriptor: { ...validGrant.dataEncodedMessage.descriptor, dataFormat: 'text/plain' } }), DwnErrorCode.PermissionGrantParseInvalidDataFormat],
-        ['non-root parentId', (): DataEncodedRecordsWriteMessage => ({ ...validGrant.dataEncodedMessage, descriptor: { ...validGrant.dataEncodedMessage.descriptor, parentId: 'parent-record-id' } }), DwnErrorCode.PermissionGrantParseParentIdNotAllowed],
-        ['nested authorDelegatedGrant', (): DataEncodedRecordsWriteMessage => ({ ...nestedWrite.message, encodedData: validGrant.dataEncodedMessage.encodedData }), DwnErrorCode.PermissionGrantParseNestedAuthorDelegatedGrant],
-      ];
-
-      for (const [, buildMessage, expectedCode] of cases) {
-        expect(() => PermissionGrant.parse(buildMessage())).toThrow(expectedCode);
-      }
+      const nestedGrant = { ...nestedWrite.message, encodedData: validGrant.dataEncodedMessage.encodedData };
+      expect(() => PermissionGrant.parse(nestedGrant)).toThrow(DwnErrorCode.PermissionGrantParseNestedAuthorDelegatedGrant);
     });
 
     it('should reject missing required grant payload properties and malformed payloads', () => {

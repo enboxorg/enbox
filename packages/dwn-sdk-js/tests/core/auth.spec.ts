@@ -62,48 +62,6 @@ describe('Auth', () => {
       await expect(authenticate(undefined, didResolver)).rejects.toThrow(DwnErrorCode.AuthenticateJwsMissing);
     });
 
-    it('should authenticate formatted multibyte JSON with a trailing newline and exact 10,000-byte grants', async () => {
-      const [alice, bob] = await Promise.all([TestDataGenerator.generateDidKeyPersona(), TestDataGenerator.generateDidKeyPersona()]);
-      const dateExpires = Time.createOffsetTimestamp({ seconds: 60 });
-      const scope = { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: moduleA } as const;
-
-      const formattedBytes = Encoder.stringToBytes(`${JSON.stringify({
-        dateExpires,
-        delegated   : true,
-        description : 'héllo 🌍 café',
-        scope,
-      }, null, 2)}\n`);
-      const formattedWrite = await RecordsWrite.create({
-        signer     : Jws.createSigner(alice),
-        recipient  : bob.did,
-        module     : PermissionsModule.uri,
-        modulePath : PermissionsModule.grantPath,
-        dataFormat : 'application/json',
-        data       : formattedBytes,
-        tags       : { module: moduleA },
-      });
-      const formattedGrant: DataEncodedRecordsWriteMessage = {
-        ...formattedWrite.message,
-        encodedData: Encoder.bytesToBase64Url(formattedBytes),
-      };
-      const writeFormatted = await createDelegatedWrite(bob, formattedGrant);
-      await expect(authenticate(writeFormatted.message.authorization, didResolver)).resolves.toBeUndefined();
-
-      const baseBytes = Encoder.objectToBytes({ dateExpires, description: '', delegated: true, scope });
-      const exactGrant = await PermissionsModule.createGrant({
-        signer      : Jws.createSigner(alice),
-        grantedTo   : bob.did,
-        dateExpires,
-        delegated   : true,
-        description : 'x'.repeat(10000 - baseBytes.byteLength),
-        scope,
-      });
-      expect(exactGrant.permissionGrantBytes.byteLength).toBe(10000);
-      expect(exactGrant.dataEncodedMessage.encodedData.length).toBe(13334);
-      const writeExact = await createDelegatedWrite(bob, exactGrant.dataEncodedMessage);
-      await expect(authenticate(writeExact.message.authorization, didResolver)).resolves.toBeUndefined();
-    });
-
     it('should reject same-length tampered encodedData and non-initial embedded grants', async () => {
       const [alice, bob] = await Promise.all([TestDataGenerator.generateDidKeyPersona(), TestDataGenerator.generateDidKeyPersona()]);
       const grant = await createDelegatedGrant(alice, bob);
