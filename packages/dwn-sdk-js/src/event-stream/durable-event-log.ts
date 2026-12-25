@@ -8,7 +8,6 @@ import type {
   EventLogReadResult,
   EventLogSubscribeOptions,
   MessageEvent,
-  ProgressGapInfo,
   ProgressToken,
   ReplicationFeedReader,
   SubscriptionEvent,
@@ -20,6 +19,7 @@ import type { GenericMessage, MessageSubscription } from '../types/message-types
 
 import { canonicalJsonStringify } from '@enbox/common';
 import { executeUnlessAborted } from '../utils/abort.js';
+import { getProgressGapInfo } from '../core/message-reply.js';
 import { Messages } from '../utils/messages.js';
 import { Records } from '../utils/records.js';
 import { RecordsWrite } from '../interfaces/records-write.js';
@@ -288,7 +288,7 @@ export class DurableEventLog implements EventLog {
     }
 
     if (error instanceof DwnError && error.code === DwnErrorCode.EventLogProgressGap) {
-      const gapInfo = DurableEventLog.getProgressGapInfo(error);
+      const gapInfo = getProgressGapInfo(error);
       const cursor = gapInfo?.requested ?? subscription.cursor;
 
       this.closeSubscription(subscription);
@@ -658,15 +658,6 @@ export class DurableEventLog implements EventLog {
 
   private static getEntryPosition(entry: EventLogEntry): string {
     return entry.position ?? entry.seq;
-  }
-
-  private static getProgressGapInfo(error: DwnError): ProgressGapInfo | undefined {
-    const gapInfo = (error as DwnError & { gapInfo?: ProgressGapInfo }).gapInfo;
-    if (gapInfo === undefined) {
-      return undefined;
-    }
-
-    return gapInfo;
   }
 
   private static isCatchUpComplete(

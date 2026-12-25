@@ -20,7 +20,7 @@ import { validateModuleDefinitionSchema } from '../schema-validator.js';
 import { validateModuleTagSchemaDefinition } from '../utils/module-tags.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
-import { getRuleSetAtPath, getTypeName, isCrossModuleRef, parseCrossModuleRef } from '../utils/modules.js';
+import { getRuleSetAtPath, getTypeName, isCrossModuleRef, parseCrossModuleRef, walkModuleRuleSets } from '../utils/modules.js';
 import { ModuleAction, ModuleActor } from '../types/modules-types.js';
 import { normalizeModuleUrl, normalizeSchemaUrl, validateModuleUrlNormalized, validateSchemaUrlNormalized } from '../utils/url.js';
 
@@ -254,19 +254,11 @@ export class ModulesConfigure extends AbstractMessage<ModulesConfigureMessage> {
     const rolePaths = ModulesConfigure.collectRolePaths('', definition.structure as ModuleRuleSet, []);
 
     const localTypeNames = new Set<string>();
-    const collectLocalTypes = (structure: ModuleRuleSet): void => {
-      for (const [name, value] of Object.entries(structure)) {
-        if (name.startsWith('$')) {
-          continue;
-        }
-        const node = value as ModuleRuleSet;
-        if (node.$ref === undefined) {
-          localTypeNames.add(name);
-        }
-        collectLocalTypes(node);
+    walkModuleRuleSets(definition.structure as ModuleRuleSet, (modulePath, node): void => {
+      if (node.$ref === undefined) {
+        localTypeNames.add(getTypeName(modulePath));
       }
-    };
-    collectLocalTypes(definition.structure);
+    });
     for (const [name, node] of Object.entries(definition.structure)) {
       if (node.$ref !== undefined && Object.hasOwn(definition.types, name) && !localTypeNames.has(name)) {
         throw new DwnError(

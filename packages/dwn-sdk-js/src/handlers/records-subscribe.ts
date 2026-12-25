@@ -5,7 +5,7 @@ import type { RecordsCollectionVisibility } from './records-collection.js';
 import type { ResolvedModuleRole } from '../core/module-authorization-action.js';
 import type { ControlledGuardedSubscriptionHandler, GuardedSubscriptionSetupMode } from './guarded-subscription.js';
 import type { HandlerDependencies, MethodHandler } from '../types/method-handler.js';
-import type { ProgressGapInfo, ProgressToken, SubscriptionEvent, SubscriptionListener } from '../types/subscriptions.js';
+import type { ProgressToken, SubscriptionEvent, SubscriptionListener } from '../types/subscriptions.js';
 import type {
   RecordsDeleteMessage,
   RecordsSubscribeMessage,
@@ -20,7 +20,6 @@ import { executeUnlessAborted } from '../utils/abort.js';
 import { GrantAuthorization } from '../core/grant-authorization.js';
 import { isRecordLimitOccupant } from '../utils/record-limit-occupancy.js';
 import { Message } from '../core/message.js';
-import { messageReplyFromError } from '../core/message-reply.js';
 import { Messages } from '../utils/messages.js';
 import { PermissionGrant } from '../modules/permission-grant.js';
 import { Records } from '../utils/records.js';
@@ -41,6 +40,7 @@ import {
 } from '../core/public-audience.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
+import { mapProgressGapErrorToReply, messageReplyFromError } from '../core/message-reply.js';
 
 type RecordsSubscribeEmbeddedGrantAuthorization = {
   expectedGrantee: string;
@@ -290,7 +290,7 @@ export class RecordsSubscribeHandler implements MethodHandler {
         subscription,
       };
     } catch (error) {
-      return RecordsSubscribeHandler.mapCursorSubscribeErrorToReply(error);
+      return mapProgressGapErrorToReply(error);
     }
   }
 
@@ -332,7 +332,7 @@ export class RecordsSubscribeHandler implements MethodHandler {
       };
     } catch (error) {
       await guardedSubscriptionHandler.abortSetup();
-      return RecordsSubscribeHandler.mapCursorSubscribeErrorToReply(error);
+      return mapProgressGapErrorToReply(error);
     }
   }
 
@@ -344,10 +344,10 @@ export class RecordsSubscribeHandler implements MethodHandler {
   ): Promise<RecordsSubscribeReply | undefined> {
     const abortOrListenerError = (): RecordsSubscribeReply | undefined => {
       if (subscriptionSignal?.aborted) {
-        return RecordsSubscribeHandler.mapCursorSubscribeErrorToReply(subscriptionSignal.reason);
+        return mapProgressGapErrorToReply(subscriptionSignal.reason);
       }
       if (guarded.listenerFailure !== undefined) {
-        return RecordsSubscribeHandler.mapCursorSubscribeErrorToReply(guarded.listenerFailure.error);
+        return mapProgressGapErrorToReply(guarded.listenerFailure.error);
       }
       return undefined;
     };
@@ -385,17 +385,6 @@ export class RecordsSubscribeHandler implements MethodHandler {
 
     guarded.openDelivery();
     return undefined;
-  }
-
-  private static mapCursorSubscribeErrorToReply(error: unknown): RecordsSubscribeReply {
-    if (error instanceof DwnError && error.code === DwnErrorCode.EventLogProgressGap) {
-      const gapInfo = (error as any).gapInfo as ProgressGapInfo | undefined;
-      return {
-        status : { code: 410, detail: 'Progress token gap' },
-        error  : gapInfo === undefined ? undefined : { code: 'ProgressGap' as const, ...gapInfo },
-      };
-    }
-    return messageReplyFromError(error, 500);
   }
 
   /**

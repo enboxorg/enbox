@@ -8,6 +8,34 @@ import type { RecordsWriteMessage } from '../types/records-types.js';
 import type { ValidationStateReader } from '../types/validation-state-reader.js';
 
 import { DwnErrorCode } from './dwn-error.js';
+import { FilterUtility } from '../utils/filter.js';
+import { Records } from '../utils/records.js';
+
+/**
+ * Constructs an additional message filter for a core module whose records are tagged
+ * with a target `module` (e.g. permissions and encryption support records), carrying
+ * over any `messageTimestamp` range constraint from the caller's filter.
+ */
+export function constructModuleTaggedMessageFilter(coreModuleUri: string, filter: MessagesFilter): Filter | undefined {
+  const { module, messageTimestamp } = filter;
+  if (module === undefined) {
+    return undefined;
+  }
+
+  const taggedFilter = {
+    module: coreModuleUri,
+    ...Records.convertTagsFilter({ module }),
+  } as Filter;
+
+  if (messageTimestamp !== undefined) {
+    const messageTimestampFilter = FilterUtility.convertRangeCriterion(messageTimestamp);
+    if (messageTimestampFilter) {
+      taggedFilter.messageTimestamp = messageTimestampFilter;
+    }
+  }
+
+  return taggedFilter;
+}
 
 /**
  * Bundled store references passed to core module post-processing hooks.

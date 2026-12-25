@@ -37,6 +37,28 @@ type AuthorDelegableMessage =
   | RecordsSubscribeMessage
   | RecordsWriteMessage;
 
+type DelegatedGrantRole = 'author' | 'owner';
+
+const DELEGATED_GRANT_ERROR_CODES: Record<DelegatedGrantRole, {
+  existenceMismatch: DwnErrorCode;
+  notADelegatedGrant: DwnErrorCode;
+  signerMismatch: DwnErrorCode;
+  cidMismatch: DwnErrorCode;
+}> = {
+  author: {
+    existenceMismatch  : DwnErrorCode.RecordsAuthorDelegatedGrantAndIdExistenceMismatch,
+    notADelegatedGrant : DwnErrorCode.RecordsAuthorDelegatedGrantNotADelegatedGrant,
+    signerMismatch     : DwnErrorCode.RecordsAuthorDelegatedGrantGrantedToAndOwnerSignatureMismatch,
+    cidMismatch        : DwnErrorCode.RecordsAuthorDelegatedGrantCidMismatch,
+  },
+  owner: {
+    existenceMismatch  : DwnErrorCode.RecordsOwnerDelegatedGrantAndIdExistenceMismatch,
+    notADelegatedGrant : DwnErrorCode.RecordsOwnerDelegatedGrantNotADelegatedGrant,
+    signerMismatch     : DwnErrorCode.RecordsOwnerDelegatedGrantGrantedToAndOwnerSignatureMismatch,
+    cidMismatch        : DwnErrorCode.RecordsOwnerDelegatedGrantCidMismatch,
+  },
+};
+
 /**
  * Class containing useful utilities related to the Records interface.
  */
@@ -590,114 +612,67 @@ export class Records {
     authorSignaturePayload: GenericSignaturePayload | undefined,
     ownerSignaturePayload?: GenericSignaturePayload | undefined
   ): Promise<void> {
-    await Records.validateAuthorDelegatedGrantReferentialIntegrity(message, authorSignaturePayload);
+    await Records.validateSingleDelegatedGrantReferentialIntegrity('author', message, authorSignaturePayload);
 
     // repeat the same checks for the owner signature below
-    await Records.validateOwnerDelegatedGrantReferentialIntegrity(message, ownerSignaturePayload);
+    await Records.validateSingleDelegatedGrantReferentialIntegrity('owner', message, ownerSignaturePayload);
   }
 
   /**
-   * Validates the referential integrity of the author-delegated grant, if any.
-   * Extracted from `validateDelegatedGrantReferentialIntegrity()` to keep its cognitive complexity low.
+   * Validates the referential integrity of an author- or owner-delegated grant, if any.
    */
-  private static async validateAuthorDelegatedGrantReferentialIntegrity(
+  private static async validateSingleDelegatedGrantReferentialIntegrity(
+    role: DelegatedGrantRole,
     message: AuthorDelegableMessage,
-    authorSignaturePayload: GenericSignaturePayload | undefined,
+    signaturePayload: GenericSignaturePayload | undefined,
   ): Promise<void> {
-    // `deletedGrantId` in the payload of the message signature and `authorDelegatedGrant` in `authorization` must both exist or be both undefined
-    const authorDelegatedGrantIdDefined = authorSignaturePayload?.delegatedGrantId !== undefined;
-    const authorDelegatedGrantDefined = message.authorization?.authorDelegatedGrant !== undefined;
-    if (authorDelegatedGrantIdDefined !== authorDelegatedGrantDefined) {
+    const errorCodes = DELEGATED_GRANT_ERROR_CODES[role];
+    const grantPropertyName = role === 'author' ? 'authorDelegatedGrant' : 'ownerDelegatedGrant';
+    const delegatedGrant = message.authorization?.[grantPropertyName];
+
+    // `delegatedGrantId` in the signature payload and the delegated grant in `authorization` must both exist or be both undefined
+    const delegatedGrantIdDefined = signaturePayload?.delegatedGrantId !== undefined;
+    const delegatedGrantDefined = delegatedGrant !== undefined;
+    if (delegatedGrantIdDefined !== delegatedGrantDefined) {
+      const existenceSignatureName = role === 'author' ? 'message (author) signature' : 'owner signature';
       throw new DwnError(
-        DwnErrorCode.RecordsAuthorDelegatedGrantAndIdExistenceMismatch,
-        `delegatedGrantId in message (author) signature and authorDelegatedGrant must both exist or be undefined. \
-         delegatedGrantId in message (author) signature defined: ${authorDelegatedGrantIdDefined}, \
-         authorDelegatedGrant defined: ${authorDelegatedGrantDefined}`
+        errorCodes.existenceMismatch,
+        `delegatedGrantId in ${existenceSignatureName} and ${grantPropertyName} must both exist or be undefined. ` +
+        `delegatedGrantId in ${existenceSignatureName} defined: ${delegatedGrantIdDefined}, ` +
+        `${grantPropertyName} defined: ${delegatedGrantDefined}`
       );
     }
 
-    if (!authorDelegatedGrantDefined) {
+    if (!delegatedGrantDefined) {
       return;
     }
-
-    const delegatedGrant = message.authorization!.authorDelegatedGrant!;
 
     const permissionGrant = PermissionGrant.parse(delegatedGrant);
     if (permissionGrant.delegated !== true) {
       throw new DwnError(
-        DwnErrorCode.RecordsAuthorDelegatedGrantNotADelegatedGrant,
-        `The owner delegated grant given is not a delegated grant.`
+        errorCodes.notADelegatedGrant,
+        `The ${role} delegated grant given is not a delegated grant.`
       );
     }
 
+    const signatureName = role === 'author' ? 'message signature' : 'owner signature';
     const grantedTo = delegatedGrant.descriptor.recipient;
-    const signer = Message.getSigner(message);
+    const signer = role === 'author'
+      ? Message.getSigner(message)
+      : Jws.getSignerDid(message.authorization!.ownerSignature!.signatures[0]);
     if (grantedTo !== signer) {
       throw new DwnError(
-        DwnErrorCode.RecordsAuthorDelegatedGrantGrantedToAndOwnerSignatureMismatch,
-        `grantedTo ${grantedTo} in author delegated grant must be the same as the signer ${signer} of the message signature.`
+        errorCodes.signerMismatch,
+        `grantedTo ${grantedTo} in ${role} delegated grant must be the same as the signer ${signer} of the ${signatureName}.`
       );
     }
 
     const delegateGrantCid = await Message.getCid(delegatedGrant);
-    if (delegateGrantCid !== authorSignaturePayload!.delegatedGrantId) {
+    if (delegateGrantCid !== signaturePayload!.delegatedGrantId) {
       throw new DwnError(
-        DwnErrorCode.RecordsAuthorDelegatedGrantCidMismatch,
-        `CID of the author delegated grant ${delegateGrantCid} must be the same as \
-        the delegatedGrantId ${authorSignaturePayload!.delegatedGrantId} in the message signature.`
-      );
-    }
-  }
-
-  /**
-   * Validates the referential integrity of the owner-delegated grant, if any.
-   * Extracted from `validateDelegatedGrantReferentialIntegrity()` to keep its cognitive complexity low.
-   */
-  private static async validateOwnerDelegatedGrantReferentialIntegrity(
-    message: AuthorDelegableMessage,
-    ownerSignaturePayload: GenericSignaturePayload | undefined,
-  ): Promise<void> {
-    // `deletedGrantId` in the payload of the owner signature and `ownerDelegatedGrant` in `authorization` must both exist or be both undefined
-    const ownerDelegatedGrantIdDefined = ownerSignaturePayload?.delegatedGrantId !== undefined;
-    const ownerDelegatedGrantDefined = message.authorization?.ownerDelegatedGrant !== undefined;
-    if (ownerDelegatedGrantIdDefined !== ownerDelegatedGrantDefined) {
-      throw new DwnError(
-        DwnErrorCode.RecordsOwnerDelegatedGrantAndIdExistenceMismatch,
-        `delegatedGrantId in owner signature and ownerDelegatedGrant must both exist or be undefined. \
-         delegatedGrantId in owner signature defined: ${ownerDelegatedGrantIdDefined}, \
-         ownerDelegatedGrant defined: ${ownerDelegatedGrantDefined}`
-      );
-    }
-
-    if (!ownerDelegatedGrantDefined) {
-      return;
-    }
-
-    const delegatedGrant = message.authorization!.ownerDelegatedGrant!;
-    const permissionGrant = PermissionGrant.parse(delegatedGrant);
-
-    if (permissionGrant.delegated !== true) {
-      throw new DwnError(
-        DwnErrorCode.RecordsOwnerDelegatedGrantNotADelegatedGrant,
-        `The owner delegated grant given is not a delegated grant.`
-      );
-    }
-
-    const grantedTo = delegatedGrant.descriptor.recipient;
-    const signer = Jws.getSignerDid(message.authorization!.ownerSignature!.signatures[0]);
-    if (grantedTo !== signer) {
-      throw new DwnError(
-        DwnErrorCode.RecordsOwnerDelegatedGrantGrantedToAndOwnerSignatureMismatch,
-        `grantedTo ${grantedTo} in owner delegated grant must be the same as the signer ${signer} of the owner signature.`
-      );
-    }
-
-    const delegateGrantCid = await Message.getCid(delegatedGrant);
-    if (delegateGrantCid !== ownerSignaturePayload!.delegatedGrantId) {
-      throw new DwnError(
-        DwnErrorCode.RecordsOwnerDelegatedGrantCidMismatch,
-        `CID of the owner delegated grant ${delegateGrantCid} must be the same as \
-        the delegatedGrantId ${ownerSignaturePayload!.delegatedGrantId} in the owner signature.`
+        errorCodes.cidMismatch,
+        `CID of the ${role} delegated grant ${delegateGrantCid} must be the same as ` +
+        `the delegatedGrantId ${signaturePayload!.delegatedGrantId} in the ${signatureName}.`
       );
     }
   }

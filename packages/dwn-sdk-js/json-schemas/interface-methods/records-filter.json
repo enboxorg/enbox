@@ -102,43 +102,13 @@
       "type": "string"
     },
     "dateCreated": {
-      "type": "object",
-      "minProperties": 1,
-      "additionalProperties": false,
-      "properties": {
-        "from": {
-          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/date-time"
-        },
-        "to": {
-          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/date-time"
-        }
-      }
+      "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/date-range"
     },
     "datePublished": {
-      "type": "object",
-      "minProperties": 1,
-      "additionalProperties": false,
-      "properties": {
-        "from": {
-          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/date-time"
-        },
-        "to": {
-          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/date-time"
-        }
-      }
+      "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/date-range"
     },
     "dateUpdated": {
-      "type": "object",
-      "minProperties": 1,
-      "additionalProperties": false,
-      "properties": {
-        "from": {
-          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/date-time"
-        },
-        "to": {
-          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/date-time"
-        }
-      }
+      "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/date-range"
     }
   },
   "dependencies": {

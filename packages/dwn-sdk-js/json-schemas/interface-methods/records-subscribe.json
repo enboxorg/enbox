@@ -45,28 +45,10 @@
           "const": true
         },
         "pagination": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "limit": {
-              "type": "number",
-              "minimum": 1
-            },
-            "cursor": {
-              "$ref": "https://identity.foundation/dwn/json-schemas/pagination-cursor.json"
-            }
-          }
+          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/pagination"
         },
         "dateSort": {
-          "enum": [
-            "createdAscending",
-            "createdDescending",
-            "publishedAscending",
-            "publishedDescending",
-            "updatedAscending",
-            "updatedDescending"
-          ],
-          "type": "string"
+          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/dateSort"
         },
         "cursor": {
           "$ref": "https://identity.foundation/dwn/json-schemas/progress-token.json"

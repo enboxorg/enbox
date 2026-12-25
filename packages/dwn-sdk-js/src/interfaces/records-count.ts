@@ -4,7 +4,6 @@ import type { DataEncodedRecordsWriteMessage, RecordsCountDescriptor, RecordsCou
 
 import { AbstractMessage } from '../core/abstract-message.js';
 import { Message } from '../core/message.js';
-import { PermissionGrant } from '../modules/permission-grant.js';
 import { Records } from '../utils/records.js';
 import { RecordsGrantAuthorization } from '../core/records-grant-authorization.js';
 import { removeUndefinedProperties } from '@enbox/common';
@@ -116,13 +115,11 @@ export class RecordsCount extends AbstractMessage<RecordsCountMessage> {
    * @param validationStateReader Used to check if the grant has been revoked.
    */
   public async authorizeDelegate(validationStateReader: ValidationStateReader): Promise<void> {
-    const delegatedGrant = PermissionGrant.parse(this.message.authorization!.authorDelegatedGrant!);
-    await RecordsGrantAuthorization.authorizeQueryOrSubscribe({
+    await RecordsGrantAuthorization.authorizeDelegateQueryOrSubscribe({
       incomingMessage : this.message,
       expectedGrantor : this.author!,
       expectedGrantee : this.signer!,
-      permissionGrant : delegatedGrant,
-      validationStateReader
+      validationStateReader,
     });
   }
 }

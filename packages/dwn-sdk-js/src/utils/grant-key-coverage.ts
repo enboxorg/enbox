@@ -5,7 +5,7 @@ import { FilterUtility } from './filter.js';
 import { KeyDerivationScheme } from './hd-key.js';
 import { ModuleAction } from '../types/modules-types.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
-import { getRuleSetAtPath, parseCrossModuleRef } from './modules.js';
+import { getRuleSetAtPath, parseCrossModuleRef, walkModuleRuleSets } from './modules.js';
 
 type GrantKeyRecordsScopeBase = RecordsPermissionScope & {
   interface: typeof DwnInterfaceName.Records;
@@ -233,50 +233,39 @@ function grantKeyReadScopeReferencesRolePath(
 
 function collectReadRolePaths(moduleDefinition: ModuleDefinition, ruleSet: ModuleRuleSet): Set<string> {
   const rolePaths = new Set<string>();
+  const addReadRolePathsFromActions = (node: ModuleRuleSet): void => {
+    for (const actionRule of node.$actions ?? []) {
+      if (!actionRule.can.includes(ModuleAction.Read) || actionRule.role === undefined || parseCrossModuleRef(actionRule.role) !== undefined) {
+        continue;
+      }
 
-  for (const actionRule of ruleSet.$actions ?? []) {
-    if (!actionRule.can.includes(ModuleAction.Read) || actionRule.role === undefined || parseCrossModuleRef(actionRule.role) !== undefined) {
-      continue;
+      if (isGrantKeyLocalRolePath(moduleDefinition, actionRule.role)) {
+        rolePaths.add(actionRule.role);
+      }
     }
+  };
 
-    if (isGrantKeyLocalRolePath(moduleDefinition, actionRule.role)) {
-      rolePaths.add(actionRule.role);
-    }
-  }
-
-  for (const [key, value] of Object.entries(ruleSet)) {
-    if (key.startsWith('$')) {
-      continue;
-    }
-    for (const rolePath of collectReadRolePaths(moduleDefinition, value as ModuleRuleSet)) {
-      rolePaths.add(rolePath);
-    }
-  }
+  addReadRolePathsFromActions(ruleSet);
+  walkModuleRuleSets(ruleSet, (_modulePath, childRuleSet): void => {
+    addReadRolePathsFromActions(childRuleSet);
+  });
 
   return rolePaths;
 }
 
 function getGrantKeyRolePathsCoveredByScope(moduleDefinition: ModuleDefinition, scopeModulePath?: string): string[] {
-  return collectRolePaths(moduleDefinition, moduleDefinition.structure as ModuleRuleSet)
+  return collectRolePaths(moduleDefinition.structure as ModuleRuleSet)
     .filter((rolePath) => scopeModulePath === undefined || FilterUtility.matchesSubtree(scopeModulePath, rolePath));
 }
 
-function collectRolePaths(moduleDefinition: ModuleDefinition, ruleSet: ModuleRuleSet, parentPath: string[] = []): string[] {
+function collectRolePaths(ruleSet: ModuleRuleSet): string[] {
   const rolePaths: string[] = [];
 
-  for (const [key, value] of Object.entries(ruleSet)) {
-    if (key.startsWith('$')) {
-      continue;
-    }
-
-    const path = [...parentPath, key];
-    const modulePath = path.join('/');
-    const childRuleSet = value as ModuleRuleSet;
-    if (isGrantKeyLocalRolePath(moduleDefinition, modulePath)) {
+  walkModuleRuleSets(ruleSet, (modulePath, childRuleSet): void => {
+    if (childRuleSet.$role === true && childRuleSet.$keyAgreement !== undefined) {
       rolePaths.push(modulePath);
     }
-    rolePaths.push(...collectRolePaths(moduleDefinition, childRuleSet, path));
-  }
+  });
 
   return rolePaths;
 }

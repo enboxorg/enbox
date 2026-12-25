@@ -1,11 +1,11 @@
 import type { ModuleScope } from '../utils/permission-scope.js';
-import type { PermissionGrant } from '../modules/permission-grant.js';
 import type { ValidationStateReader } from '../types/validation-state-reader.js';
 import type { PermissionConditions, RecordsPermissionScope } from '../types/permission-types.js';
 import type { RecordsCountMessage, RecordsDeleteMessage, RecordsQueryMessage, RecordsReadMessage, RecordsSubscribeMessage, RecordsWriteMessage } from '../types/records-types.js';
 
 import { GrantAuthorization } from './grant-authorization.js';
 import { PermissionConditionPublication } from '../types/permission-types.js';
+import { PermissionGrant } from '../modules/permission-grant.js';
 import { PermissionScopeMatcher } from '../utils/permission-scope.js';
 import { DwnError, DwnErrorCode } from './dwn-error.js';
 
@@ -103,6 +103,27 @@ export class RecordsGrantAuthorization {
         `Grant scope does not match Records ${incomingMessage.descriptor.method} filter`
       );
     }
+  }
+
+  /**
+   * Authorizes the author-delegate who signed a `RecordsCount`, `RecordsQuery`, or `RecordsSubscribe` message.
+   * @param validationStateReader Used to check if the grant has been revoked.
+   */
+  public static async authorizeDelegateQueryOrSubscribe(input: {
+    incomingMessage: RecordsCountMessage | RecordsQueryMessage | RecordsSubscribeMessage,
+    expectedGrantor: string,
+    expectedGrantee: string,
+    validationStateReader: ValidationStateReader,
+  }): Promise<void> {
+    const { incomingMessage, expectedGrantor, expectedGrantee, validationStateReader } = input;
+    const delegatedGrant = PermissionGrant.parse(incomingMessage.authorization!.authorDelegatedGrant!);
+    await RecordsGrantAuthorization.authorizeQueryOrSubscribe({
+      incomingMessage,
+      expectedGrantor,
+      expectedGrantee,
+      permissionGrant: delegatedGrant,
+      validationStateReader,
+    });
   }
 
   /**
@@ -217,7 +238,7 @@ export class RecordsGrantAuthorization {
    * Verifies grant `conditions`.
    * Currently the only condition is `published` which only applies to RecordsWrites
    */
-  private static verifyConditions(recordsWriteMessage: RecordsWriteMessage, conditions: PermissionConditions | undefined): void {
+  public static verifyConditions(recordsWriteMessage: RecordsWriteMessage, conditions: PermissionConditions | undefined): void {
 
     // If conditions require publication, RecordsWrite must have `published` === true
     if (conditions?.publication === PermissionConditionPublication.Required && !recordsWriteMessage.descriptor.published) {

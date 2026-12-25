@@ -7,13 +7,12 @@ import type { ConnectSessionMetadata, PermissionConditions, PermissionGrantData,
 import type { CoreModule, CoreModuleStores } from '../core/core-module.js';
 import type { DataEncodedRecordsWriteMessage, RecordsWriteMessage } from '../types/records-types.js';
 
+import { constructModuleTaggedMessageFilter } from '../core/core-module.js';
 import { DwnConstant } from '../core/dwn-constant.js';
 import { Encoder } from '../utils/encoder.js';
-import { FilterUtility } from '../utils/filter.js';
 import { Message } from '../core/message.js';
 import { PermissionGrant } from './permission-grant.js';
 import { PermissionRequest } from './permission-request.js';
-import { Records } from '../utils/records.js';
 import { RecordsWrite } from '../interfaces/records-write.js';
 import { Time } from '../utils/time.js';
 import { validateJsonSchema } from '../schema-validator.js';
@@ -305,24 +304,7 @@ export class PermissionsModule implements CoreModule {
    * module appear alongside that module's own records in sync/subscribe/read results.
    */
   public constructAdditionalMessageFilter(filter: MessagesFilter): Filter | undefined {
-    const { module, messageTimestamp } = filter;
-    if (module === undefined) {
-      return undefined;
-    }
-
-    const taggedFilter = {
-      module: PermissionsModule.uri,
-      ...Records.convertTagsFilter({ module }),
-    } as Filter;
-
-    if (messageTimestamp !== undefined) {
-      const messageTimestampFilter = FilterUtility.convertRangeCriterion(messageTimestamp);
-      if (messageTimestampFilter) {
-        taggedFilter.messageTimestamp = messageTimestampFilter;
-      }
-    }
-
-    return taggedFilter;
+    return constructModuleTaggedMessageFilter(PermissionsModule.uri, filter);
   }
 
   // ---------- Static utility methods ----------

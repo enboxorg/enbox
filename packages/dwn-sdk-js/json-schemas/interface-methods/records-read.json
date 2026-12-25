@@ -48,15 +48,7 @@
           "const": true
         },
         "dateSort": {
-          "enum": [
-            "createdAscending",
-            "createdDescending",
-            "publishedAscending",
-            "publishedDescending",
-            "updatedAscending",
-            "updatedDescending"
-          ],
-          "type": "string"
+          "$ref": "https://identity.foundation/dwn/json-schemas/defs.json#/$defs/dateSort"
         }
       }
     }
