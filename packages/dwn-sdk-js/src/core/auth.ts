@@ -29,12 +29,12 @@ async function verifyDelegatedGrant(
   }
 
   const actualDataCid = await Cid.computeDagPbCidFromBytes(dataBytes);
-  if (actualDataCid !== parsedGrant.message.descriptor.dataCid) {
-    throw new DwnError(
-      DwnErrorCode.AuthenticateDelegatedGrantDataCidMismatch,
-      `delegated grant data CID ${actualDataCid} does not match descriptor.dataCid ${parsedGrant.message.descriptor.dataCid}`
-    );
-  }
+  RecordsWrite.validateDataIntegrity(
+    parsedGrant.message.descriptor.dataCid,
+    parsedGrant.message.descriptor.dataSize,
+    actualDataCid,
+    dataBytes.byteLength,
+  );
 
   await GeneralJwsVerifier.verifySignatures(parsedGrant.message.authorization.signature, didResolver);
 }

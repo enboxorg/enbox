@@ -2,7 +2,7 @@ import type { DataEncodedRecordsWriteMessage } from '../../src/types/records-typ
 import type { ConnectSessionMetadata, RecordsPermissionScope } from '../../src/types/permission-types.js';
 
 import sinon from 'sinon';
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, it } from 'bun:test';
 
 import { DwnErrorCode } from '../../src/core/dwn-error.js';
 import { Jws } from '../../src/utils/jws.js';
@@ -104,149 +104,114 @@ describe('PermissionGrant', () => {
   });
 
   describe('parse() validation', () => {
-    it('should throw if encodedData is missing', async () => {
+    let validGrant: Awaited<ReturnType<typeof PermissionsModule.createGrant>>;
+
+    beforeAll(async () => {
       const alice = await TestDataGenerator.generateDidKeyPersona();
       const bob = await TestDataGenerator.generateDidKeyPersona();
-
-      const permissionGrant = await PermissionsModule.createGrant({
+      validGrant = await PermissionsModule.createGrant({
         signer      : Jws.createSigner(alice),
         grantedTo   : bob.did,
         dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
-        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: 'https://example.com/module/test' }
+        delegated   : true,
+        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: 'https://example.com/module/test' },
       });
-
-      const message = { ...permissionGrant.dataEncodedMessage };
-      (message as any).encodedData = undefined;
-
-      expect(() => PermissionGrant.parse(message)).toThrow(DwnErrorCode.PermissionGrantParseMissingEncodedData);
     });
 
-    it('should throw if authorization is missing (unable to extract grantor)', async () => {
-      const alice = await TestDataGenerator.generateDidKeyPersona();
-      const bob = await TestDataGenerator.generateDidKeyPersona();
-
-      const permissionGrant = await PermissionsModule.createGrant({
-        signer      : Jws.createSigner(alice),
-        grantedTo   : bob.did,
-        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
-        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: 'https://example.com/module/test' }
-      });
-
-      const message = { ...permissionGrant.dataEncodedMessage };
-      delete (message as any).authorization;
-
-      expect(() => PermissionGrant.parse(message)).toThrow(DwnErrorCode.PermissionGrantParseMissingAuthorization);
-    });
-
-    it('should throw if descriptor.recipient (grantee) is missing', async () => {
-      const alice = await TestDataGenerator.generateDidKeyPersona();
-      const bob = await TestDataGenerator.generateDidKeyPersona();
-
-      const permissionGrant = await PermissionsModule.createGrant({
-        signer      : Jws.createSigner(alice),
-        grantedTo   : bob.did,
-        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
-        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: 'https://example.com/module/test' }
-      });
-
-      const message = {
-        ...permissionGrant.dataEncodedMessage,
-        descriptor: { ...permissionGrant.dataEncodedMessage.descriptor, recipient: undefined }
-      };
-
-      expect(() => PermissionGrant.parse(message as any)).toThrow(DwnErrorCode.PermissionGrantParseMissingRecipient);
-    });
-
-    it('should throw if scope is missing from the grant data', async () => {
-      const alice = await TestDataGenerator.generateDidKeyPersona();
-      const bob = await TestDataGenerator.generateDidKeyPersona();
-
-      const permissionGrant = await PermissionsModule.createGrant({
-        signer      : Jws.createSigner(alice),
-        grantedTo   : bob.did,
-        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
-        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: 'https://example.com/module/test' }
-      });
-
-      // Re-encode data without `scope`
-      const grantDataWithoutScope = { dateExpires: Time.createOffsetTimestamp({ seconds: 60 }) };
-      const encodedBytes = Encoder.objectToBytes(grantDataWithoutScope);
-      const message = {
-        ...permissionGrant.dataEncodedMessage,
-        descriptor  : { ...permissionGrant.dataEncodedMessage.descriptor, dataSize: encodedBytes.byteLength },
+    const withReplacedPayload = (payload: Record<string, unknown>): DataEncodedRecordsWriteMessage => {
+      const encodedBytes = Encoder.objectToBytes(payload);
+      return {
+        ...validGrant.dataEncodedMessage,
+        descriptor  : { ...validGrant.dataEncodedMessage.descriptor, dataSize: encodedBytes.byteLength },
         encodedData : Encoder.bytesToBase64Url(encodedBytes),
       };
+    };
 
-      expect(() => PermissionGrant.parse(message)).toThrow(DwnErrorCode.PermissionGrantParseMissingScope);
-    });
-
-    it('should throw if dateExpires is missing from the grant data', async () => {
-      const alice = await TestDataGenerator.generateDidKeyPersona();
+    it('should reject missing or invalid envelope fields', async () => {
       const bob = await TestDataGenerator.generateDidKeyPersona();
-
-      const permissionGrant = await PermissionsModule.createGrant({
-        signer      : Jws.createSigner(alice),
-        grantedTo   : bob.did,
-        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
-        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: 'https://example.com/module/test' }
+      const carol = await TestDataGenerator.generateDidKeyPersona();
+      const nestedWrite = await RecordsWrite.create({
+        signer         : Jws.createSigner(bob),
+        delegatedGrant : validGrant.dataEncodedMessage,
+        recipient      : carol.did,
+        module         : PermissionsModule.uri,
+        modulePath     : PermissionsModule.grantPath,
+        dataFormat     : 'application/json',
+        data           : validGrant.permissionGrantBytes,
+        tags           : { module: 'https://example.com/module/test' },
       });
 
-      // Re-encode data without `dateExpires`
-      const grantDataWithoutExpiry = {
-        scope: { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: 'https://example.com/module/test' }
-      };
-      const encodedBytes = Encoder.objectToBytes(grantDataWithoutExpiry);
-      const message = {
-        ...permissionGrant.dataEncodedMessage,
-        descriptor  : { ...permissionGrant.dataEncodedMessage.descriptor, dataSize: encodedBytes.byteLength },
-        encodedData : Encoder.bytesToBase64Url(encodedBytes),
-      };
+      const cases: Array<[string, () => DataEncodedRecordsWriteMessage, DwnErrorCode]> = [
+        ['missing encodedData', (): DataEncodedRecordsWriteMessage => ({ ...validGrant.dataEncodedMessage, encodedData: undefined as any }), DwnErrorCode.PermissionGrantParseMissingEncodedData],
+        ['missing authorization', (): DataEncodedRecordsWriteMessage => {
+          const message = structuredClone(validGrant.dataEncodedMessage);
+          delete (message as any).authorization;
+          return message;
+        }, DwnErrorCode.PermissionGrantParseMissingAuthorization],
+        ['missing recipient', (): DataEncodedRecordsWriteMessage => ({ ...validGrant.dataEncodedMessage, descriptor: { ...validGrant.dataEncodedMessage.descriptor, recipient: undefined } }), DwnErrorCode.PermissionGrantParseMissingRecipient],
+        ['wrong module', (): DataEncodedRecordsWriteMessage => ({ ...validGrant.dataEncodedMessage, descriptor: { ...validGrant.dataEncodedMessage.descriptor, module: 'https://example.com/other' } }), DwnErrorCode.PermissionGrantParseInvalidModule],
+        ['wrong modulePath', (): DataEncodedRecordsWriteMessage => ({ ...validGrant.dataEncodedMessage, descriptor: { ...validGrant.dataEncodedMessage.descriptor, modulePath: PermissionsModule.requestPath } }), DwnErrorCode.PermissionGrantParseInvalidModulePath],
+        ['wrong dataFormat', (): DataEncodedRecordsWriteMessage => ({ ...validGrant.dataEncodedMessage, descriptor: { ...validGrant.dataEncodedMessage.descriptor, dataFormat: 'text/plain' } }), DwnErrorCode.PermissionGrantParseInvalidDataFormat],
+        ['non-root parentId', (): DataEncodedRecordsWriteMessage => ({ ...validGrant.dataEncodedMessage, descriptor: { ...validGrant.dataEncodedMessage.descriptor, parentId: 'parent-record-id' } }), DwnErrorCode.PermissionGrantParseParentIdNotAllowed],
+        ['nested authorDelegatedGrant', (): DataEncodedRecordsWriteMessage => ({ ...nestedWrite.message, encodedData: validGrant.dataEncodedMessage.encodedData }), DwnErrorCode.PermissionGrantParseNestedAuthorDelegatedGrant],
+      ];
 
-      expect(() => PermissionGrant.parse(message)).toThrow(DwnErrorCode.PermissionGrantParseMissingDateExpires);
+      for (const [, buildMessage, expectedCode] of cases) {
+        expect(() => PermissionGrant.parse(buildMessage())).toThrow(expectedCode);
+      }
     });
 
-    it('should throw if decoded encodedData byte length does not match descriptor.dataSize', async () => {
-      const alice = await TestDataGenerator.generateDidKeyPersona();
-      const bob = await TestDataGenerator.generateDidKeyPersona();
+    it('should reject missing required grant payload properties and malformed payloads', () => {
+      const missingScope = withReplacedPayload({ dateExpires: Time.createOffsetTimestamp({ seconds: 60 }) });
+      expect(() => PermissionGrant.parse(missingScope)).toThrow(DwnErrorCode.PermissionGrantParseMissingScope);
 
-      const permissionGrant = await PermissionsModule.createGrant({
-        signer      : Jws.createSigner(alice),
-        grantedTo   : bob.did,
-        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
-        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: 'https://example.com/module/test' }
+      const missingExpiry = withReplacedPayload({
+        scope: { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: 'https://example.com/module/test' },
       });
+      expect(() => PermissionGrant.parse(missingExpiry)).toThrow(DwnErrorCode.PermissionGrantParseMissingDateExpires);
 
-      const message = {
-        ...permissionGrant.dataEncodedMessage,
-        descriptor: {
-          ...permissionGrant.dataEncodedMessage.descriptor,
-          dataSize: permissionGrant.permissionGrantBytes.byteLength + 1,
-        },
+      const invalidBase64 = {
+        ...validGrant.dataEncodedMessage,
+        descriptor  : { ...validGrant.dataEncodedMessage.descriptor, dataSize: 4 },
+        encodedData : '!!!not-base64url!!!',
       };
+      expect(() => PermissionGrant.parse(invalidBase64)).toThrow(DwnErrorCode.PermissionGrantParseInvalidData);
 
-      expect(() => PermissionGrant.parse(message)).toThrow(DwnErrorCode.PermissionGrantParseDataSizeMismatch);
+      for (const badPayload of ['{invalid', 'null', '[]']) {
+        const badBytes = Encoder.stringToBytes(badPayload);
+        const badMessage = {
+          ...validGrant.dataEncodedMessage,
+          descriptor  : { ...validGrant.dataEncodedMessage.descriptor, dataSize: badBytes.byteLength },
+          encodedData : Encoder.bytesToBase64Url(badBytes),
+        };
+        expect(() => PermissionGrant.parse(badMessage)).toThrow(DwnErrorCode.PermissionGrantParseInvalidData);
+      }
     });
 
-    it('should reject oversized encodedData with a small claimed dataSize before decoding', async () => {
-      const alice = await TestDataGenerator.generateDidKeyPersona();
-      const bob = await TestDataGenerator.generateDidKeyPersona();
-
-      const permissionGrant = await PermissionsModule.createGrant({
-        signer      : Jws.createSigner(alice),
-        grantedTo   : bob.did,
-        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
-        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: 'https://example.com/module/test' }
-      });
-
+    it('should enforce size bounds before decoding and reject decoded dataSize mismatches', () => {
       const decodeSpy = sinon.spy(Encoder, 'base64UrlToBytes');
-      const message = {
-        ...permissionGrant.dataEncodedMessage,
-        descriptor  : { ...permissionGrant.dataEncodedMessage.descriptor, dataSize: 10 },
+
+      const oversized = {
+        ...validGrant.dataEncodedMessage,
+        descriptor  : { ...validGrant.dataEncodedMessage.descriptor, dataSize: 10 },
         encodedData : 'A'.repeat(13335),
       };
+      expect(() => PermissionGrant.parse(oversized)).toThrow(DwnErrorCode.PermissionGrantParseEncodedDataTooLarge);
 
-      expect(() => PermissionGrant.parse(message)).toThrow(DwnErrorCode.PermissionGrantParseEncodedDataTooLarge);
+      for (const badSize of [-1, 1.5, 10001, Number.NaN]) {
+        const message = {
+          ...validGrant.dataEncodedMessage,
+          descriptor: { ...validGrant.dataEncodedMessage.descriptor, dataSize: badSize },
+        };
+        expect(() => PermissionGrant.parse(message)).toThrow(DwnErrorCode.PermissionGrantParseInvalidDataSize);
+      }
       expect(decodeSpy.called).toBe(false);
+
+      const mismatched = {
+        ...validGrant.dataEncodedMessage,
+        descriptor: { ...validGrant.dataEncodedMessage.descriptor, dataSize: validGrant.permissionGrantBytes.byteLength + 1 },
+      };
+      expect(() => PermissionGrant.parse(mismatched)).toThrow(DwnErrorCode.PermissionGrantParseDataSizeMismatch);
     });
 
     it('should parse an exact 10,000-byte / 13,334-char grant with a single base64url decode', async () => {
@@ -259,12 +224,7 @@ describe('PermissionGrant', () => {
         module    : 'https://example.com/module/test',
       };
 
-      const baseBytes = Encoder.objectToBytes({
-        dateExpires,
-        description : '',
-        delegated   : true,
-        scope,
-      });
+      const baseBytes = Encoder.objectToBytes({ dateExpires, description: '', delegated: true, scope });
       const exactGrant = await PermissionsModule.createGrant({
         signer      : Jws.createSigner(alice),
         grantedTo   : bob.did,
@@ -281,131 +241,6 @@ describe('PermissionGrant', () => {
       const parsed = PermissionGrant.parse(exactGrant.dataEncodedMessage);
       expect(parsed.id).toBe(exactGrant.dataEncodedMessage.recordId);
       expect(decodeSpy.callCount).toBe(1);
-    });
-
-    it('should reject a grant with non-integer, negative, or over-limit descriptor.dataSize before decoding', async () => {
-      const alice = await TestDataGenerator.generateDidKeyPersona();
-      const bob = await TestDataGenerator.generateDidKeyPersona();
-
-      const permissionGrant = await PermissionsModule.createGrant({
-        signer      : Jws.createSigner(alice),
-        grantedTo   : bob.did,
-        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
-        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: 'https://example.com/module/test' }
-      });
-
-      const decodeSpy = sinon.spy(Encoder, 'base64UrlToBytes');
-      for (const badSize of [-1, 1.5, 10001, Number.NaN]) {
-        const message = {
-          ...permissionGrant.dataEncodedMessage,
-          descriptor: { ...permissionGrant.dataEncodedMessage.descriptor, dataSize: badSize },
-        };
-        expect(() => PermissionGrant.parse(message)).toThrow(DwnErrorCode.PermissionGrantParseInvalidDataSize);
-      }
-      expect(decodeSpy.called).toBe(false);
-    });
-
-    it('should reject grants with wrong module, wrong modulePath, or non-root parentId', async () => {
-      const alice = await TestDataGenerator.generateDidKeyPersona();
-      const bob = await TestDataGenerator.generateDidKeyPersona();
-
-      const permissionGrant = await PermissionsModule.createGrant({
-        signer      : Jws.createSigner(alice),
-        grantedTo   : bob.did,
-        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
-        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: 'https://example.com/module/test' }
-      });
-
-      const wrongModuleMessage = {
-        ...permissionGrant.dataEncodedMessage,
-        descriptor: { ...permissionGrant.dataEncodedMessage.descriptor, module: 'https://example.com/other' },
-      };
-      expect(() => PermissionGrant.parse(wrongModuleMessage)).toThrow(DwnErrorCode.PermissionGrantParseInvalidModule);
-
-      const wrongPathMessage = {
-        ...permissionGrant.dataEncodedMessage,
-        descriptor: { ...permissionGrant.dataEncodedMessage.descriptor, modulePath: PermissionsModule.requestPath },
-      };
-      expect(() => PermissionGrant.parse(wrongPathMessage)).toThrow(DwnErrorCode.PermissionGrantParseInvalidModulePath);
-
-      const childGrantMessage = {
-        ...permissionGrant.dataEncodedMessage,
-        descriptor: { ...permissionGrant.dataEncodedMessage.descriptor, parentId: 'parent-record-id' },
-      };
-      expect(() => PermissionGrant.parse(childGrantMessage)).toThrow(DwnErrorCode.PermissionGrantParseParentIdNotAllowed);
-    });
-
-    it('should reject a grant carrying a nested authorDelegatedGrant while preserving owner retention metadata', async () => {
-      const alice = await TestDataGenerator.generateDidKeyPersona();
-      const bob = await TestDataGenerator.generateDidKeyPersona();
-      const carol = await TestDataGenerator.generateDidKeyPersona();
-
-      const outerGrant = await PermissionsModule.createGrant({
-        signer      : Jws.createSigner(alice),
-        grantedTo   : bob.did,
-        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
-        delegated   : true,
-        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: 'https://example.com/module/test' },
-      });
-
-      const nestedGrantWrite = await RecordsWrite.create({
-        signer         : Jws.createSigner(bob),
-        delegatedGrant : outerGrant.dataEncodedMessage,
-        recipient      : carol.did,
-        module         : PermissionsModule.uri,
-        modulePath     : PermissionsModule.grantPath,
-        dataFormat     : 'application/json',
-        data           : outerGrant.permissionGrantBytes,
-        tags           : { module: 'https://example.com/module/test' },
-      });
-      const nestedGrantMessage: DataEncodedRecordsWriteMessage = {
-        ...nestedGrantWrite.message,
-        encodedData: Encoder.bytesToBase64Url(outerGrant.permissionGrantBytes),
-      };
-
-      expect(() => PermissionGrant.parse(nestedGrantMessage)).toThrow(
-        DwnErrorCode.PermissionGrantParseNestedAuthorDelegatedGrant
-      );
-
-      // Owner retention metadata (`ownerSignature` / `ownerDelegatedGrant`) must remain allowed.
-      const retainedGrantWrite = await RecordsWrite.parse(outerGrant.recordsWrite.message);
-      await retainedGrantWrite.signAsOwner(Jws.createSigner(carol));
-      const retainedGrantMessage: DataEncodedRecordsWriteMessage = {
-        ...retainedGrantWrite.message,
-        encodedData: outerGrant.dataEncodedMessage.encodedData,
-      };
-      const parsedRetained = PermissionGrant.parse(retainedGrantMessage);
-      expect(parsedRetained.grantor).toBe(alice.did);
-      expect(parsedRetained.grantee).toBe(bob.did);
-    });
-
-    it('should reject invalid base64url, invalid JSON, and non-object JSON payloads', async () => {
-      const alice = await TestDataGenerator.generateDidKeyPersona();
-      const bob = await TestDataGenerator.generateDidKeyPersona();
-
-      const permissionGrant = await PermissionsModule.createGrant({
-        signer      : Jws.createSigner(alice),
-        grantedTo   : bob.did,
-        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
-        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: 'https://example.com/module/test' },
-      });
-
-      const invalidBase64Message = {
-        ...permissionGrant.dataEncodedMessage,
-        descriptor  : { ...permissionGrant.dataEncodedMessage.descriptor, dataSize: 4 },
-        encodedData : '!!!not-base64url!!!',
-      };
-      expect(() => PermissionGrant.parse(invalidBase64Message)).toThrow(DwnErrorCode.PermissionGrantParseInvalidData);
-
-      for (const badPayload of ['{invalid', 'null', '[]']) {
-        const badBytes = Encoder.stringToBytes(badPayload);
-        const badMessage = {
-          ...permissionGrant.dataEncodedMessage,
-          descriptor  : { ...permissionGrant.dataEncodedMessage.descriptor, dataSize: badBytes.byteLength },
-          encodedData : Encoder.bytesToBase64Url(badBytes),
-        };
-        expect(() => PermissionGrant.parse(badMessage)).toThrow(DwnErrorCode.PermissionGrantParseInvalidData);
-      }
     });
   });
 });

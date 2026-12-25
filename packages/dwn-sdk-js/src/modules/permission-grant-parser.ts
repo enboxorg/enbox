@@ -8,9 +8,9 @@ import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { PERMISSIONS_GRANT_MAX_DATA_SIZE, PERMISSIONS_GRANT_PATH, PERMISSIONS_MODULE_URI } from '../core/constants.js';
 
 /**
- * Unpadded base64url character-length ceiling for `PERMISSIONS_GRANT_MAX_DATA_SIZE` (10,000 bytes).
+ * Unpadded base64url character-length ceiling for `PERMISSIONS_GRANT_MAX_DATA_SIZE`.
  */
-const PERMISSIONS_GRANT_MAX_ENCODED_DATA_LENGTH = 13334;
+const PERMISSIONS_GRANT_MAX_ENCODED_DATA_LENGTH = Math.ceil(PERMISSIONS_GRANT_MAX_DATA_SIZE * 4 / 3);
 
 export type ParsedPermissionGrantPayload = {
   data: PermissionGrantData;
@@ -61,6 +61,13 @@ function validateGrantEnvelope(message: DataEncodedRecordsWriteMessage): void {
     throw new DwnError(
       DwnErrorCode.PermissionGrantParseInvalidModulePath,
       `permission grant descriptor.modulePath must be ${PERMISSIONS_GRANT_PATH}`
+    );
+  }
+
+  if (message.descriptor.dataFormat !== 'application/json') {
+    throw new DwnError(
+      DwnErrorCode.PermissionGrantParseInvalidDataFormat,
+      'permission grant descriptor.dataFormat must be application/json'
     );
   }
 

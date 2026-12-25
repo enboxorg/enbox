@@ -1,7 +1,6 @@
 import type { DidResolver } from '@enbox/dids';
 import type { EventLog } from '../../src/types/subscriptions.js';
-import type { PermissionScope } from '../../src/index.js';
-import type { DataStore, MessageStore, ResumableTaskStore } from '../../src/index.js';
+import type { DataStore, MessageStore, ModuleDefinition, PermissionScope, ResumableTaskStore } from '../../src/index.js';
 
 import minimalModuleDefinition from '../vectors/module-definitions/minimal.json' with { type: 'json' };
 import sinon from 'sinon';
@@ -1687,37 +1686,70 @@ export function testPermissions(): void {
     });
 
     describe('module isolation for grants and revocations', () => {
-      it('should reject an app-module root grant record in fetchGrant() and grant authorization', async () => {
-        const alice = await TestDataGenerator.generateDidKeyPersona();
-        const bob = await TestDataGenerator.generateDidKeyPersona();
+      const targetModule = 'https://example.com/module/target';
+      const targetModuleDef = {
+        module    : targetModule,
+        published : false,
+        types     : { note: { dataFormats: ['text/plain'] } },
+        structure : { note: {} },
+      };
 
-        // Install a target app module and a second app module that defines its own root `grant` type.
-        const targetModule = 'https://example.com/module/target';
-        const targetModuleDef = {
-          module    : targetModule,
-          published : false,
-          types     : { note: { dataFormats: ['text/plain'] } },
-          structure : { note: {} },
-        };
+      const installModule = async (
+        owner: Awaited<ReturnType<typeof TestDataGenerator.generateDidKeyPersona>>,
+        moduleDefinition: ModuleDefinition,
+      ): Promise<void> => {
+        const config = await TestDataGenerator.generateModulesConfigure({ author: owner, moduleDefinition });
+        expect((await dwn.processMessage(owner.did, config.message)).status.code).toBe(202);
+      };
+
+      const createAndStoreGrant = async (
+        grantor: Awaited<ReturnType<typeof TestDataGenerator.generateDidKeyPersona>>,
+        grantee: Awaited<ReturnType<typeof TestDataGenerator.generateDidKeyPersona>>,
+        delegated: boolean,
+      ): Promise<Awaited<ReturnType<typeof PermissionsModule.createGrant>>> => {
+        const grant = await PermissionsModule.createGrant({
+          signer      : Jws.createSigner(grantor),
+          grantedTo   : grantee.did,
+          dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),
+          delegated,
+          scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: targetModule },
+        });
+        expect((await dwn.processMessage(
+          grantor.did,
+          grant.recordsWrite.message,
+          { dataStream: DataStream.fromBytes(grant.permissionGrantBytes) },
+        )).status.code).toBe(202);
+        return grant;
+      };
+
+      const writeNoteWithGrant = async (
+        tenant: Awaited<ReturnType<typeof TestDataGenerator.generateDidKeyPersona>>,
+        writer: Awaited<ReturnType<typeof TestDataGenerator.generateDidKeyPersona>>,
+        auth: { permissionGrantId?: string; delegatedGrant?: Awaited<ReturnType<typeof PermissionsModule.createGrant>>['dataEncodedMessage'] },
+      ): Promise<Awaited<ReturnType<Dwn['processMessage']>>> => {
+        const noteBytes = Encoder.stringToBytes('note');
+        const write = await RecordsWrite.create({
+          signer     : Jws.createSigner(writer),
+          module     : targetModule,
+          modulePath : 'note',
+          dataFormat : 'text/plain',
+          data       : noteBytes,
+          ...auth,
+        });
+        return dwn.processMessage(tenant.did, write.message, { dataStream: DataStream.fromBytes(noteBytes) });
+      };
+
+      it('should reject an app-module root grant record in fetchGrant() and grant authorization', async () => {
+        const [alice, bob] = await Promise.all([TestDataGenerator.generateDidKeyPersona(), TestDataGenerator.generateDidKeyPersona()]);
         const spoofAppModule = 'https://example.com/module/custom-grants';
-        const spoofAppModuleDef = {
+        await installModule(alice, targetModuleDef);
+        await installModule(alice, {
           module    : spoofAppModule,
           published : false,
           types     : { grant: { dataFormats: ['application/json'] } },
           structure : { grant: {} },
-        };
+        });
 
-        expect((await dwn.processMessage(
-          alice.did,
-          (await TestDataGenerator.generateModulesConfigure({ author: alice, moduleDefinition: targetModuleDef })).message,
-        )).status.code).toBe(202);
-        expect((await dwn.processMessage(
-          alice.did,
-          (await TestDataGenerator.generateModulesConfigure({ author: alice, moduleDefinition: spoofAppModuleDef })).message,
-        )).status.code).toBe(202);
-
-        // Alice writes a record at `modulePath: 'grant'` in the non-permissions app module
-        // whose body happens to match PermissionGrantData JSON.
         const spoofGrantBytes = Encoder.objectToBytes({
           dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),
           scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: targetModule },
@@ -1736,47 +1768,25 @@ export function testPermissions(): void {
           { dataStream: DataStream.fromBytes(spoofGrantBytes) },
         )).status.code).toBe(202);
 
-        // StoreValidationStateReader.fetchGrant() must reject the non-PermissionsModule record.
         const reader = new StoreValidationStateReader({ messageStore, dataStore });
         await expect(reader.fetchGrant(alice.did, spoofGrantWrite.message.recordId)).rejects.toThrow(
           DwnErrorCode.GrantAuthorizationGrantMissing
         );
 
-        // End-to-end: Bob cannot invoke the app-module `grant` record as a permissionGrantId.
-        const noteBytes = Encoder.stringToBytes('unauthorized');
-        const bobWrite = await RecordsWrite.create({
-          signer            : Jws.createSigner(bob),
-          permissionGrantId : spoofGrantWrite.message.recordId,
-          module            : targetModule,
-          modulePath        : 'note',
-          dataFormat        : 'text/plain',
-          data              : noteBytes,
-        });
-        const bobWriteReply = await dwn.processMessage(
-          alice.did,
-          bobWrite.message,
-          { dataStream: DataStream.fromBytes(noteBytes) },
-        );
-        expect(bobWriteReply.status.code).toBe(401);
-        expect(bobWriteReply.status.detail).toContain(DwnErrorCode.GrantAuthorizationGrantMissing);
+        const reply = await writeNoteWithGrant(alice, bob, { permissionGrantId: spoofGrantWrite.message.recordId });
+        expect(reply.status.code).toBe(401);
+        expect(reply.status.detail).toContain(DwnErrorCode.GrantAuthorizationGrantMissing);
       });
 
-      it('should ignore composing-module grant/revocation records when checking revocation for stored and embedded grants', async () => {
-        const alice = await TestDataGenerator.generateDidKeyPersona();
-        const bob = await TestDataGenerator.generateDidKeyPersona();
-        const carol = await TestDataGenerator.generateDidKeyPersona();
-
-        // Install a target module and a composing module that attaches its own `grant/revocation` child
-        // under PermissionsModule's `grant` via `$ref`.
-        const targetModule = 'https://example.com/module/target';
-        const targetModuleDef = {
-          module    : targetModule,
-          published : false,
-          types     : { note: { dataFormats: ['text/plain'] } },
-          structure : { note: {} },
-        };
+      it('should ignore composing-module grant/revocation records for both stored and embedded grants', async () => {
+        const [alice, bob, carol] = await Promise.all([
+          TestDataGenerator.generateDidKeyPersona(),
+          TestDataGenerator.generateDidKeyPersona(),
+          TestDataGenerator.generateDidKeyPersona(),
+        ]);
         const composingModule = 'https://example.com/module/composing-revoker';
-        const composingModuleDef = {
+        await installModule(alice, targetModuleDef);
+        await installModule(alice, {
           module    : composingModule,
           published : true,
           uses      : { perms: PermissionsModule.uri },
@@ -1784,278 +1794,80 @@ export function testPermissions(): void {
           structure : {
             grant: {
               $ref       : 'perms:grant',
-              revocation : {
-                $actions: [{ who: 'anyone', can: ['create'] }],
-              },
+              revocation : { $actions: [{ who: 'anyone', can: ['create'] }] },
             },
           },
-        };
-
-        expect((await dwn.processMessage(
-          alice.did,
-          (await TestDataGenerator.generateModulesConfigure({ author: alice, moduleDefinition: targetModuleDef })).message,
-        )).status.code).toBe(202);
-        expect((await dwn.processMessage(
-          alice.did,
-          (await TestDataGenerator.generateModulesConfigure({ author: alice, moduleDefinition: composingModuleDef })).message,
-        )).status.code).toBe(202);
-
-        // Alice creates both a direct stored grant and a delegated grant for Bob.
-        const directGrant = await PermissionsModule.createGrant({
-          signer      : Jws.createSigner(alice),
-          grantedTo   : bob.did,
-          dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),
-          scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: targetModule },
         });
-        expect((await dwn.processMessage(
-          alice.did,
-          directGrant.recordsWrite.message,
-          { dataStream: DataStream.fromBytes(directGrant.permissionGrantBytes) },
-        )).status.code).toBe(202);
 
-        const delegatedGrant = await PermissionsModule.createGrant({
-          signer      : Jws.createSigner(alice),
-          grantedTo   : bob.did,
-          dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),
-          delegated   : true,
-          scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: targetModule },
-        });
-        expect((await dwn.processMessage(
-          alice.did,
-          delegatedGrant.recordsWrite.message,
-          { dataStream: DataStream.fromBytes(delegatedGrant.permissionGrantBytes) },
-        )).status.code).toBe(202);
+        const grants = [
+          { grant: await createAndStoreGrant(alice, bob, false), delegated: false },
+          { grant: await createAndStoreGrant(alice, bob, true), delegated: true },
+        ];
 
-        // Carol writes `grant/revocation` records in the composing module under both grant IDs.
-        const spoofRevocationBytes = Encoder.objectToBytes({ description: 'spoofed' });
-        for (const grantId of [directGrant.recordsWrite.message.recordId, delegatedGrant.recordsWrite.message.recordId]) {
+        const spoofBytes = Encoder.objectToBytes({ description: 'spoofed' });
+        for (const { grant, delegated } of grants) {
           const spoofRevocation = await RecordsWrite.create({
             signer          : Jws.createSigner(carol),
-            parentContextId : grantId,
+            parentContextId : grant.recordsWrite.message.recordId,
             module          : composingModule,
             modulePath      : PermissionsModule.revocationPath,
             dataFormat      : 'application/json',
-            data            : spoofRevocationBytes,
+            data            : spoofBytes,
           });
           expect((await dwn.processMessage(
             alice.did,
             spoofRevocation.message,
-            { dataStream: DataStream.fromBytes(spoofRevocationBytes) },
+            { dataStream: DataStream.fromBytes(spoofBytes) },
           )).status.code).toBe(202);
+
+          const auth = delegated
+            ? { delegatedGrant: grant.dataEncodedMessage }
+            : { permissionGrantId: grant.recordsWrite.message.recordId };
+          expect((await writeNoteWithGrant(alice, bob, auth)).status.code).toBe(202);
+
+          const realRevoke = await PermissionsModule.createRevocation({
+            signer : Jws.createSigner(alice),
+            grant  : PermissionGrant.parse(grant.dataEncodedMessage),
+          });
+          expect((await dwn.processMessage(
+            alice.did,
+            realRevoke.recordsWrite.message,
+            { dataStream: DataStream.fromBytes(realRevoke.permissionRevocationBytes) },
+          )).status.code).toBe(202);
+
+          const denied = await writeNoteWithGrant(alice, bob, auth);
+          expect(denied.status.code).toBe(401);
+          expect(denied.status.detail).toContain(DwnErrorCode.GrantAuthorizationGrantRevoked);
         }
-
-        // Both grants must remain active despite the composing-module `grant/revocation` records.
-        const noteBytes = Encoder.stringToBytes('still allowed');
-        const directWrite = await RecordsWrite.create({
-          signer            : Jws.createSigner(bob),
-          permissionGrantId : directGrant.recordsWrite.message.recordId,
-          module            : targetModule,
-          modulePath        : 'note',
-          dataFormat        : 'text/plain',
-          data              : noteBytes,
-        });
-        expect((await dwn.processMessage(
-          alice.did,
-          directWrite.message,
-          { dataStream: DataStream.fromBytes(noteBytes) },
-        )).status.code).toBe(202);
-
-        const delegatedWrite = await RecordsWrite.create({
-          signer         : Jws.createSigner(bob),
-          delegatedGrant : delegatedGrant.dataEncodedMessage,
-          module         : targetModule,
-          modulePath     : 'note',
-          dataFormat     : 'text/plain',
-          data           : noteBytes,
-        });
-        expect((await dwn.processMessage(
-          alice.did,
-          delegatedWrite.message,
-          { dataStream: DataStream.fromBytes(noteBytes) },
-        )).status.code).toBe(202);
-
-        // Legitimate PermissionsModule revocations still revoke both grants.
-        const realDirectRevoke = await PermissionsModule.createRevocation({
-          signer : Jws.createSigner(alice),
-          grant  : PermissionGrant.parse(directGrant.dataEncodedMessage),
-        });
-        expect((await dwn.processMessage(
-          alice.did,
-          realDirectRevoke.recordsWrite.message,
-          { dataStream: DataStream.fromBytes(realDirectRevoke.permissionRevocationBytes) },
-        )).status.code).toBe(202);
-
-        const realDelegatedRevoke = await PermissionsModule.createRevocation({
-          signer : Jws.createSigner(alice),
-          grant  : PermissionGrant.parse(delegatedGrant.dataEncodedMessage),
-        });
-        expect((await dwn.processMessage(
-          alice.did,
-          realDelegatedRevoke.recordsWrite.message,
-          { dataStream: DataStream.fromBytes(realDelegatedRevoke.permissionRevocationBytes) },
-        )).status.code).toBe(202);
-
-        const deniedDirect = await RecordsWrite.create({
-          signer            : Jws.createSigner(bob),
-          permissionGrantId : directGrant.recordsWrite.message.recordId,
-          module            : targetModule,
-          modulePath        : 'note',
-          dataFormat        : 'text/plain',
-          data              : noteBytes,
-        });
-        const deniedDirectReply = await dwn.processMessage(
-          alice.did,
-          deniedDirect.message,
-          { dataStream: DataStream.fromBytes(noteBytes) },
-        );
-        expect(deniedDirectReply.status.code).toBe(401);
-        expect(deniedDirectReply.status.detail).toContain(DwnErrorCode.GrantAuthorizationGrantRevoked);
-
-        const deniedDelegated = await RecordsWrite.create({
-          signer         : Jws.createSigner(bob),
-          delegatedGrant : delegatedGrant.dataEncodedMessage,
-          module         : targetModule,
-          modulePath     : 'note',
-          dataFormat     : 'text/plain',
-          data           : noteBytes,
-        });
-        const deniedDelegatedReply = await dwn.processMessage(
-          alice.did,
-          deniedDelegated.message,
-          { dataStream: DataStream.fromBytes(noteBytes) },
-        );
-        expect(deniedDelegatedReply.status.code).toBe(401);
-        expect(deniedDelegatedReply.status.detail).toContain(DwnErrorCode.GrantAuthorizationGrantRevoked);
       });
 
       it('should keep direct and embedded grants active after a 204 bodyless revocation until its data arrives', async () => {
-        const alice = await TestDataGenerator.generateDidKeyPersona();
-        const bob = await TestDataGenerator.generateDidKeyPersona();
+        const [alice, bob] = await Promise.all([TestDataGenerator.generateDidKeyPersona(), TestDataGenerator.generateDidKeyPersona()]);
+        await installModule(alice, targetModuleDef);
 
-        const targetModule = 'https://example.com/module/target';
-        const targetModuleDef = {
-          module    : targetModule,
-          published : false,
-          types     : { note: { dataFormats: ['text/plain'] } },
-          structure : { note: {} },
-        };
-        expect((await dwn.processMessage(
-          alice.did,
-          (await TestDataGenerator.generateModulesConfigure({ author: alice, moduleDefinition: targetModuleDef })).message,
-        )).status.code).toBe(202);
+        for (const delegated of [false, true]) {
+          const grant = await createAndStoreGrant(alice, bob, delegated);
+          const auth = delegated
+            ? { delegatedGrant: grant.dataEncodedMessage }
+            : { permissionGrantId: grant.recordsWrite.message.recordId };
 
-        const directGrant = await PermissionsModule.createGrant({
-          signer      : Jws.createSigner(alice),
-          grantedTo   : bob.did,
-          dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),
-          scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: targetModule },
-        });
-        expect((await dwn.processMessage(
-          alice.did,
-          directGrant.recordsWrite.message,
-          { dataStream: DataStream.fromBytes(directGrant.permissionGrantBytes) },
-        )).status.code).toBe(202);
+          const revocation = await PermissionsModule.createRevocation({
+            signer : Jws.createSigner(alice),
+            grant  : PermissionGrant.parse(grant.dataEncodedMessage),
+          });
+          expect((await dwn.processMessage(alice.did, revocation.recordsWrite.message)).status.code).toBe(204);
+          expect((await writeNoteWithGrant(alice, bob, auth)).status.code).toBe(202);
 
-        const delegatedGrant = await PermissionsModule.createGrant({
-          signer      : Jws.createSigner(alice),
-          grantedTo   : bob.did,
-          dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),
-          delegated   : true,
-          scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: targetModule },
-        });
-        expect((await dwn.processMessage(
-          alice.did,
-          delegatedGrant.recordsWrite.message,
-          { dataStream: DataStream.fromBytes(delegatedGrant.permissionGrantBytes) },
-        )).status.code).toBe(202);
+          expect((await dwn.processMessage(
+            alice.did,
+            revocation.recordsWrite.message,
+            { dataStream: DataStream.fromBytes(revocation.permissionRevocationBytes) },
+          )).status.code).toBe(202);
 
-        // Admit both revocations without a dataStream -> 204 bodyless stub (`isLatestBaseState: false`).
-        const directRevocation = await PermissionsModule.createRevocation({
-          signer : Jws.createSigner(alice),
-          grant  : PermissionGrant.parse(directGrant.dataEncodedMessage),
-        });
-        expect((await dwn.processMessage(alice.did, directRevocation.recordsWrite.message)).status.code).toBe(204);
-
-        const delegatedRevocation = await PermissionsModule.createRevocation({
-          signer : Jws.createSigner(alice),
-          grant  : PermissionGrant.parse(delegatedGrant.dataEncodedMessage),
-        });
-        expect((await dwn.processMessage(alice.did, delegatedRevocation.recordsWrite.message)).status.code).toBe(204);
-
-        // Both grants remain active until the revocation data completes.
-        const noteBytes = Encoder.stringToBytes('before completion');
-        const directBefore = await RecordsWrite.create({
-          signer            : Jws.createSigner(bob),
-          permissionGrantId : directGrant.recordsWrite.message.recordId,
-          module            : targetModule,
-          modulePath        : 'note',
-          dataFormat        : 'text/plain',
-          data              : noteBytes,
-        });
-        expect((await dwn.processMessage(
-          alice.did,
-          directBefore.message,
-          { dataStream: DataStream.fromBytes(noteBytes) },
-        )).status.code).toBe(202);
-
-        const delegatedBefore = await RecordsWrite.create({
-          signer         : Jws.createSigner(bob),
-          delegatedGrant : delegatedGrant.dataEncodedMessage,
-          module         : targetModule,
-          modulePath     : 'note',
-          dataFormat     : 'text/plain',
-          data           : noteBytes,
-        });
-        expect((await dwn.processMessage(
-          alice.did,
-          delegatedBefore.message,
-          { dataStream: DataStream.fromBytes(noteBytes) },
-        )).status.code).toBe(202);
-
-        // Complete both revocations by delivering their data -> 202.
-        expect((await dwn.processMessage(
-          alice.did,
-          directRevocation.recordsWrite.message,
-          { dataStream: DataStream.fromBytes(directRevocation.permissionRevocationBytes) },
-        )).status.code).toBe(202);
-        expect((await dwn.processMessage(
-          alice.did,
-          delegatedRevocation.recordsWrite.message,
-          { dataStream: DataStream.fromBytes(delegatedRevocation.permissionRevocationBytes) },
-        )).status.code).toBe(202);
-
-        // Now both grants are denied with GrantAuthorizationGrantRevoked.
-        const directAfter = await RecordsWrite.create({
-          signer            : Jws.createSigner(bob),
-          permissionGrantId : directGrant.recordsWrite.message.recordId,
-          module            : targetModule,
-          modulePath        : 'note',
-          dataFormat        : 'text/plain',
-          data              : noteBytes,
-        });
-        const directAfterReply = await dwn.processMessage(
-          alice.did,
-          directAfter.message,
-          { dataStream: DataStream.fromBytes(noteBytes) },
-        );
-        expect(directAfterReply.status.code).toBe(401);
-        expect(directAfterReply.status.detail).toContain(DwnErrorCode.GrantAuthorizationGrantRevoked);
-
-        const delegatedAfter = await RecordsWrite.create({
-          signer         : Jws.createSigner(bob),
-          delegatedGrant : delegatedGrant.dataEncodedMessage,
-          module         : targetModule,
-          modulePath     : 'note',
-          dataFormat     : 'text/plain',
-          data           : noteBytes,
-        });
-        const delegatedAfterReply = await dwn.processMessage(
-          alice.did,
-          delegatedAfter.message,
-          { dataStream: DataStream.fromBytes(noteBytes) },
-        );
-        expect(delegatedAfterReply.status.code).toBe(401);
-        expect(delegatedAfterReply.status.detail).toContain(DwnErrorCode.GrantAuthorizationGrantRevoked);
+          const denied = await writeNoteWithGrant(alice, bob, auth);
+          expect(denied.status.code).toBe(401);
+          expect(denied.status.detail).toContain(DwnErrorCode.GrantAuthorizationGrantRevoked);
+        }
       });
     });
   });

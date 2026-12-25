@@ -33,7 +33,6 @@ export enum GeneralJwsVerifierPublicKeyFailure {
  * DWN SDK error codes.
  */
 export enum DwnErrorCode {
-  AuthenticateDelegatedGrantDataCidMismatch = 'AuthenticateDelegatedGrantDataCidMismatch',
   AuthenticateDelegatedGrantNotInitialWrite = 'AuthenticateDelegatedGrantNotInitialWrite',
   AuthenticateJwsMissing = 'AuthenticateJwsMissing',
   AuthenticateDescriptorCidMismatch = 'AuthenticateDescriptorCidMismatch',
@@ -141,6 +140,7 @@ export enum DwnErrorCode {
   PermissionGrantParseDataSizeMismatch = 'PermissionGrantParseDataSizeMismatch',
   PermissionGrantParseEncodedDataTooLarge = 'PermissionGrantParseEncodedDataTooLarge',
   PermissionGrantParseInvalidData = 'PermissionGrantParseInvalidData',
+  PermissionGrantParseInvalidDataFormat = 'PermissionGrantParseInvalidDataFormat',
   PermissionGrantParseInvalidDataSize = 'PermissionGrantParseInvalidDataSize',
   PermissionGrantParseInvalidModule = 'PermissionGrantParseInvalidModule',
   PermissionGrantParseInvalidModulePath = 'PermissionGrantParseInvalidModulePath',
