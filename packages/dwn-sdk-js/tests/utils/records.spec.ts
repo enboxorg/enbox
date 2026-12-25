@@ -4,7 +4,7 @@ import { describe, expect, it } from 'bun:test';
 
 import { DateSort } from '../../src/types/records-types.js';
 import { DwnErrorCode } from '../../src/core/dwn-error.js';
-import { ed25519 } from '../../src/jose/algorithms/signing/ed25519.js';
+import { signatureAlgorithms } from '../../src/jose/algorithms/signing/signature-algorithms.js';
 import { SortDirection } from '../../src/types/query-types.js';
 import { DwnInterfaceName, DwnMethodName, KeyDerivationScheme, Records } from '../../src/index.js';
 
@@ -14,7 +14,7 @@ describe('Records', () => {
       const derivedKey: DerivedPrivateJwk = {
         rootKeyId         : 'unused',
         derivationScheme  : KeyDerivationScheme.ModulePath,
-        derivedPrivateKey : (await ed25519.generateKeyPair()).privateJwk
+        derivedPrivateKey : (await signatureAlgorithms.Ed25519.generateKeyPair()).privateJwk
       };
       await expect(Records.derivePrivateKey(derivedKey, ['a'])).rejects.toThrow(DwnErrorCode.RecordsDerivePrivateKeyUnSupportedCurve);
     });

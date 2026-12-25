@@ -62,13 +62,6 @@ export default defineConfig({
       'ipfs-unixfs-importer',
       'ipfs-unixfs-exporter',
 
-      // --- Dual-format packages (CJS default, ESM via exports) ---
-      // Pre-bundling these avoids edge cases where Vite picks the CJS entry.
-      '@noble/curves/ed25519.js',
-      '@noble/curves/nist.js',
-      '@noble/curves/secp256k1.js',
-      '@noble/curves/utils.js',
-
       // --- Vitest coverage provider (loaded in-browser by the test runner) ---
       '@vitest/coverage-istanbul',
     ],
@@ -94,7 +87,6 @@ export default defineConfig({
       'tests/utils/filters.spec.ts',
       'tests/utils/hd-key.spec.ts',
       'tests/utils/jws.spec.ts',
-      'tests/utils/memory-cache.spec.ts',
       'tests/utils/messages.spec.ts',
       'tests/utils/module-role-scope.spec.ts',
       // object.spec.ts removed: `@enbox/common` now owns these helpers
@@ -103,8 +95,6 @@ export default defineConfig({
       // `tests/fuzz/object.fuzz.spec.ts`.
       'tests/utils/private-key-signer.spec.ts',
       'tests/utils/records.spec.ts',
-      'tests/utils/secp256k1.spec.ts',
-      'tests/utils/secp256r1.spec.ts',
       'tests/utils/time.spec.ts',
       'tests/utils/url.spec.ts',
       'tests/validation/**/*.spec.ts',
@@ -113,6 +103,7 @@ export default defineConfig({
       'tests/core/message.spec.ts',
       'tests/core/module-authorization.spec.ts',
       'tests/core/module-role-records.spec.ts',
+      'tests/jose/algorithms/signing/signature-algorithms.spec.ts',
       'tests/jose/jws/general.spec.ts',
       'tests/store/blockstore-mock.spec.ts',
       'tests/store/message-store-cross-context.spec.ts',

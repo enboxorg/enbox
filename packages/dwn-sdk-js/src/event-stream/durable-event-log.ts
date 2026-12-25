@@ -19,6 +19,7 @@ import type {
   WakeSubscriber,
 } from '../types/subscriptions.js';
 
+import { canonicalJsonStringify } from '@enbox/common';
 import { executeUnlessAborted } from '../utils/abort.js';
 import { Messages } from '../utils/messages.js';
 import { Records } from '../utils/records.js';
@@ -487,22 +488,7 @@ export class DurableEventLog implements EventLog {
     if (filters === undefined || filters.length === 0) {
       return '';
     }
-    return DurableEventLog.canonicalizeJson(filters);
-  }
-
-  private static canonicalizeJson(value: unknown): string {
-    if (Array.isArray(value)) {
-      const items = value.map((item): string => DurableEventLog.canonicalizeJson(item));
-      return '[' + items.join(',') + ']';
-    }
-    if (value !== null && typeof value === 'object') {
-      const pairs = Object.entries(value as Record<string, unknown>)
-        .filter(([, entryValue]): boolean => entryValue !== undefined)
-        .sort(([a], [b]): number => a.localeCompare(b))
-        .map(([k, v]): string => JSON.stringify(k) + ':' + DurableEventLog.canonicalizeJson(v));
-      return '{' + pairs.join(',') + '}';
-    }
-    return JSON.stringify(value);
+    return canonicalJsonStringify(filters);
   }
 
   /**

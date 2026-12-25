@@ -28,7 +28,6 @@ import * as cbor from '@ipld/dag-cbor';
 import { CID } from 'multiformats/cid';
 import { DataStream } from '../../src/utils/data-stream.js';
 import { DidKey } from '@enbox/dids';
-import { ed25519 } from '../../src/jose/algorithms/signing/ed25519.js';
 import { Encoder } from '../../src/utils/encoder.js';
 import { Jws } from '../../src/utils/jws.js';
 import { MessagesQuery } from '../../src/interfaces/messages-query.js';
@@ -45,8 +44,8 @@ import { RecordsQuery } from '../../src/interfaces/records-query.js';
 import { RecordsSubscribe } from '../../src/interfaces/records-subscribe.js';
 import { RecordsWrite } from '../../src/interfaces/records-write.js';
 import { removeUndefinedProperties } from '@enbox/common';
-import { Secp256k1 } from '../../src/utils/secp256k1.js';
 import { sha256 } from 'multiformats/hashes/sha2';
+import { signatureAlgorithms } from '../../src/jose/algorithms/signing/signature-algorithms.js';
 import { Time } from '../../src/utils/time.js';
 import { X25519 } from '@enbox/crypto';
 import { ContentEncryptionAlgorithm, Encryption, KeyAgreementAlgorithm } from '../../src/utils/encryption.js';
@@ -329,7 +328,7 @@ export class TestDataGenerator {
     const keyId = input?.keyId ?? `${did}#${keyIdSuffix}`;
 
     // generate persona signing key pair if not given (secp256k1 for ES256K signatures)
-    const keyPair = input?.keyPair ?? await Secp256k1.generateKeyPair();
+    const keyPair = input?.keyPair ?? await signatureAlgorithms.secp256k1.generateKeyPair();
 
     // generate persona encryption key pair if not given (X25519 for DWN encryption)
     let encryptionKeyPair = input?.encryptionKeyPair;
@@ -967,8 +966,8 @@ export class TestDataGenerator {
    * Generates a random but well-formed signature string in Base64Url format.
    */
   public static async randomSignatureString(): Promise<string> {
-    const keyPair = await ed25519.generateKeyPair();
-    const signatureBytes = await ed25519.sign(TestDataGenerator.randomBytes(32), keyPair.privateJwk);
+    const keyPair = await signatureAlgorithms.Ed25519.generateKeyPair();
+    const signatureBytes = await signatureAlgorithms.Ed25519.sign(TestDataGenerator.randomBytes(32), keyPair.privateJwk);
     const signatureString = Encoder.bytesToBase64Url(signatureBytes);
     return signatureString;
   }

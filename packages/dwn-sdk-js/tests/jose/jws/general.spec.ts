@@ -3,7 +3,6 @@ import { DidResolutionErrorCause, UniversalResolver } from '@enbox/dids';
 
 import type { JwkParamsOkpPublic } from '@enbox/crypto';
 
-import { ed25519 } from '../../../src/jose/algorithms/signing/ed25519.js';
 import { Encoder } from '../../../src/utils/encoder.js';
 import { GeneralJwsBuilder } from '../../../src/jose/jws/general/builder.js';
 import { GeneralJwsVerifier } from '../../../src/jose/jws/general/verifier.js';
@@ -136,7 +135,7 @@ describe('General JWS Sign/Verify', () => {
     const content = new TextEncoder().encode('anyPayloadValue');
 
     try {
-      await ed25519.sign(content, invalidJwk as any);
+      await Ed25519.sign(content, invalidJwk as any);
       throw new Error('Expected an error to be thrown');
     } catch (error) {
       expect(error).toBeInstanceOf(DwnError);
@@ -146,10 +145,10 @@ describe('General JWS Sign/Verify', () => {
   });
 
   it('should convert public key bytes to JWK', async () => {
-    const { publicJwk } = await ed25519.generateKeyPair();
+    const { publicJwk } = await Ed25519.generateKeyPair();
     const publicKeyBytes = Encoder.base64UrlToBytes((publicJwk as JwkParamsOkpPublic).x);
 
-    const convertedJwk = await ed25519.publicKeyToJwk(publicKeyBytes);
+    const convertedJwk = await Ed25519.publicKeyToJwk(publicKeyBytes);
 
     expect(convertedJwk).toEqual(publicJwk);
   });

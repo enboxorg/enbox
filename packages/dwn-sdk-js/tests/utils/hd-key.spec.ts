@@ -1,13 +1,13 @@
 import { ArrayUtility } from '../../src/utils/array.js';
 import { DwnErrorCode } from '../../src/core/dwn-error.js';
 import { HdKey } from '../../src/utils/hd-key.js';
-import { Secp256k1 } from '../../src/utils/secp256k1.js';
+import { TestDataGenerator } from './test-data-generator.js';
 import { describe, expect, it } from 'bun:test';
 
 describe('HdKey', () => {
   describe('derivePrivateKeyBytes()', () => {
     it('should be able to derive same key using different ancestor along the chain path', async () => {
-      const { privateKey } = await Secp256k1.generateKeyPairRaw();
+      const privateKey = TestDataGenerator.randomBytes(32);
 
       const fullPathToG = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
       const fullPathToD = ['a', 'b', 'c', 'd'];
@@ -21,7 +21,7 @@ describe('HdKey', () => {
     });
 
     it('should throw if derivation path is invalid', async () => {
-      const { privateKey } = await Secp256k1.generateKeyPairRaw();
+      const privateKey = TestDataGenerator.randomBytes(32);
 
       const invalidPath = ['should not have segment with empty string', ''];
 
