@@ -1955,6 +1955,7 @@ export function testRecordsWriteHandler(): void {
 
           // Non-tenant broad signed query (no exact tuple tags, no recordId) must still enumerate
           // the existing audience after parent prune via canEnumerateAudience -> actor chain.
+          // Current-audience projection canonically picks the oldest same-tuple audience (`beforeDeleteAudience`).
           const broadQuery = await RecordsQuery.create({
             filter : { module: moduleDefinition.module, modulePath: ENCRYPTION_CONTROL_AUDIENCE_PATH },
             signer : Jws.createSigner(bob),

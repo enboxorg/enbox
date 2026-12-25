@@ -1116,6 +1116,7 @@ export class EncryptionControl {
       return [];
     }
 
+    // Callers validate non-empty `tags.contextId` via `verifyRoleAudienceContext()` before calling this helper.
     const parentRecordId = tags.contextId.split('/').at(-1)!;
     const recordChain = await validationStateReader.constructRecordChain(tenant, parentRecordId);
     if (recordChain.length !== node.physicalAncestors.length || recordChain.at(-1)!.contextId !== tags.contextId) {
