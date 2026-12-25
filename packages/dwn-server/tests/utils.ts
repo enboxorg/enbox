@@ -1,5 +1,6 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
-import type { GenericMessage, Persona, ReplicationApplyResult, UnionMessageReply } from '@enbox/dwn-sdk-js';
+import type { Persona } from '@enbox/dwn-sdk-js/testing';
+import type { GenericMessage, ReplicationApplyResult, UnionMessageReply } from '@enbox/dwn-sdk-js';
 import type { JsonRpcRequest, JsonRpcResponse } from '@enbox/dwn-clients';
 
 import { expect } from 'bun:test';

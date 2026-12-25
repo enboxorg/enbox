@@ -3,7 +3,7 @@ import type { Dwn } from '@enbox/dwn-sdk-js';
 import type { EventBus } from '../src/event-bus.js';
 
 import { join } from 'node:path';
-import { TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { tmpdir } from 'node:os';
 import { WebSocket } from 'ws';
 

@@ -10,9 +10,10 @@ import { syncNextLinkIdentity } from '../src/sync-next/progress-key.js';
 import { SyncNextProgressStore } from '../src/sync-next/progress-store.js';
 import { SyncNextPushPage } from '../src/sync-next/push-page.js';
 import { SyncWorkInterruptedError } from '../src/sync-messages.js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
 import { DwnRpcError, JsonRpcErrorCodes } from '@enbox/dwn-clients';
-import { Encoder, Jws, Message, RecordsWrite, TestDataGenerator, Time } from '@enbox/dwn-sdk-js';
+import { Encoder, Jws, Message, RecordsWrite, Time } from '@enbox/dwn-sdk-js';
 
 function target(): SyncTarget {
   return {

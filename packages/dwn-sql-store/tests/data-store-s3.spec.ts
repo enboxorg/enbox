@@ -5,8 +5,9 @@ import { DataStoreS3 } from '../src/data-store-s3.js';
 import { getTestSqliteDialect } from './test-dialects.js';
 import { Kysely } from 'kysely';
 import { runDwnStoreMigrations } from '../src/migration-runner.js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
-import { Cid, DataStream, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { Cid, DataStream } from '@enbox/dwn-sdk-js';
 import { CreateBucketCommand, ListBucketsCommand, S3Client } from '@aws-sdk/client-s3';
 
 // ---------------------------------------------------------------------------

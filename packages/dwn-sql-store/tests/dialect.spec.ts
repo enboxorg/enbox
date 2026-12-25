@@ -4,7 +4,7 @@ import type { Transaction } from 'kysely';
 import { createBunSqliteDatabase } from '../src/dialect/bun-sqlite-adapter.js';
 import { join } from 'node:path';
 import { Kysely } from 'kysely';
-import { TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { tmpdir } from 'node:os';
 import { describe, expect, it } from 'bun:test';
 import { executeWithTransaction, isRetryableTransactionError, retryDelayMs } from '../src/utils/transaction.js';

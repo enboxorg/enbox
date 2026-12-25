@@ -10,9 +10,10 @@ import { getTestDwn } from '../test-dwn.js';
 import { RateLimiter } from '../../src/rate-limiter.js';
 import { setImmediate } from 'node:timers/promises';
 import { SocketConnection } from '../../src/connection/socket-connection.js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { createGate, openSocket } from './socket-test-utils.js';
 import { createJsonRpcAck, createJsonRpcSubscriptionRequest } from '@enbox/dwn-clients';
-import { executeUnlessAborted, MessagesSubscribe, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { executeUnlessAborted, MessagesSubscribe } from '@enbox/dwn-sdk-js';
 import { MAX_BUFFER_SIZE, MAX_BUFFER_WAIT_MS } from '../../src/connection/flow-controller.js';
 
 function createMockSocket(): ServerWebSocket<WsData> {

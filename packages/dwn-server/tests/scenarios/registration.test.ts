@@ -1,5 +1,5 @@
 import type { DwnServerConfig } from '../../src/config.js';
-import type { Persona } from '@enbox/dwn-sdk-js';
+import type { Persona } from '@enbox/dwn-sdk-js/testing';
 import type { RegistrationManager } from '../../src/registration/registration-manager.js';
 import type { JsonRpcResponse, ProofOfWorkChallengeModel, RegistrationData, RegistrationRequest } from '@enbox/dwn-clients';
 
@@ -11,11 +11,12 @@ import { ProofOfWork } from '../../src/registration/proof-of-work.js';
 import { ProofOfWorkManager } from '../../src/registration/proof-of-work-manager.js';
 import { randomBytes } from 'crypto';
 import { readFileSync } from 'fs';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { useFakeTimers } from 'sinon';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { DidDht, DidKey, UniversalResolver } from '@enbox/dids';
 import { dwnRpcRequestInit, generateRecordsWriteJsonRpcRequest } from '../utils.js';
-import { Jws, ModulesConfigure, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { Jws, ModulesConfigure } from '@enbox/dwn-sdk-js';
 
 describe('Registration scenarios', () => {
   let dwnMessageEndpoint: string;

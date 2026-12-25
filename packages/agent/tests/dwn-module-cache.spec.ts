@@ -2,9 +2,10 @@ import type { ModuleDefinition, ModulesQueryReply } from '@enbox/dwn-sdk-js';
 
 import sinon from 'sinon';
 
+import { Message } from '@enbox/dwn-sdk-js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { TtlCache } from '@enbox/common';
 import { afterEach, describe, expect, it } from 'bun:test';
-import { Message, TestDataGenerator } from '@enbox/dwn-sdk-js';
 
 import {
   fetchRemoteModuleDefinition,
@@ -35,7 +36,7 @@ describe('dwn-module-cache', () => {
      * dwnMessageConstructors[...].create() succeeds.
      */
     async function createRealSigner(): Promise<sinon.SinonStub> {
-      const { TestDataGenerator } = await import('@enbox/dwn-sdk-js');
+      const { TestDataGenerator } = await import('@enbox/dwn-sdk-js/testing');
       const persona = await TestDataGenerator.generatePersona();
       return sinon.stub().resolves(persona.signer);
     }

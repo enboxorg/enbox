@@ -5,8 +5,9 @@ import type { Wake, WakePublisher } from '@enbox/dwn-sdk-js';
 import { Kysely } from 'kysely';
 import { MessageStoreSql } from '../src/message-store-sql.js';
 import { runDwnStoreMigrations } from '../src/migration-runner.js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { DwnErrorCode, Message, Replication, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { DwnErrorCode, Message, Replication } from '@enbox/dwn-sdk-js';
 import { testMysqlDialect, testPostgresDialect, testSqliteDialect } from './test-dialects.js';
 
 const ZERO_FINGERPRINT = '0'.repeat(64);

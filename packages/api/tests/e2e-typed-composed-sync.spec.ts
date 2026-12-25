@@ -1,10 +1,11 @@
 import type { RecordSubscription } from '../src/typed-enbox.js';
 import type { RecordView, RecordViewState } from '../src/record-view.js';
 
+import { Message } from '@enbox/dwn-sdk-js';
 import { PlatformAgentTestHarness } from '@enbox/agent/test';
+import { Poller } from '@enbox/dwn-sdk-js/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { DwnInterface, EnboxUserAgent } from '@enbox/agent';
-import { Message, Poller } from '@enbox/dwn-sdk-js';
 
 import { defineApplicationManifest } from '../src/application-manifest.js';
 import { defineModule } from '../src/define-module.js';

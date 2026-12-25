@@ -4,7 +4,8 @@ import type { ModuleDefinition, RecordsWriteMessage, SubscriptionMessage } from 
 import { Convert } from '@enbox/common';
 import sinon from 'sinon';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
-import { DataStream, Encoder, Poller, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { DataStream, Encoder } from '@enbox/dwn-sdk-js';
+import { Poller, TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 
 import { DwnInterface } from '../src/types/dwn.js';
 import { PlatformAgentTestHarness } from '../src/test-harness.js';

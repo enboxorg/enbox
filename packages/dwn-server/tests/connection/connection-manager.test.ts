@@ -51,10 +51,10 @@ describe('InMemoryConnectionManager', () => {
 
   it('returns the total subscription count across all connections', async () => {
     // Connect a client and subscribe to something.
-    const alice = await (await import('@enbox/dwn-sdk-js')).TestDataGenerator.generateDidKeyPersona();
-    await (await import('@enbox/dwn-sdk-js')).TestDataGenerator.installDefaultTestModule(dwn, alice);
+    const alice = await (await import('@enbox/dwn-sdk-js/testing')).TestDataGenerator.generateDidKeyPersona();
+    await (await import('@enbox/dwn-sdk-js/testing')).TestDataGenerator.installDefaultTestModule(dwn, alice);
 
-    const { message } = await (await import('@enbox/dwn-sdk-js')).TestDataGenerator.generateRecordsSubscribe({
+    const { message } = await (await import('@enbox/dwn-sdk-js/testing')).TestDataGenerator.generateRecordsSubscribe({
       author : alice,
       filter : { schema: 'foo/bar' },
     });

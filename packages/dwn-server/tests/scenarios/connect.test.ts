@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { config } from '../../src/config.js';
 import { ConnectServer } from '../../src/connect/connect-server.js';
 import { DwnServer } from '../../src/dwn-server.js';
-import { Poller } from '@enbox/dwn-sdk-js';
+import { Poller } from '@enbox/dwn-sdk-js/testing';
 import sinon from 'sinon';
 import { useFakeTimers } from 'sinon';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';

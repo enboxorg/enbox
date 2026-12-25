@@ -65,6 +65,10 @@
       "import": "./dist/esm/src/store/level.js",
       "types": "./dist/types/src/store/level.d.ts"
     },
+    "./testing": {
+      "import": "./dist/esm/tests/testing.js",
+      "types": "./dist/types/tests/testing.d.ts"
+    },
     "./tests": {
       "import": "./dist/esm/tests/test-suite.js",
       "types": "./dist/types/tests/test-suite.d.ts"

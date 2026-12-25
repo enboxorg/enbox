@@ -6,9 +6,10 @@ import type { SyncTarget } from '../src/sync-target-resolver.js';
 
 import { Level } from 'level';
 import sinon from 'sinon';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
 import { DwnRpcError, JsonRpcErrorCodes } from '@enbox/dwn-clients';
-import { Jws, Message, Records, RecordsWrite, TestDataGenerator, Time } from '@enbox/dwn-sdk-js';
+import { Jws, Message, Records, RecordsWrite, Time } from '@enbox/dwn-sdk-js';
 
 import { retryOneDeliveryObligation } from '../src/sync-next/delivery-retry.js';
 import { SyncNextProgressStore } from '../src/sync-next/progress-store.js';

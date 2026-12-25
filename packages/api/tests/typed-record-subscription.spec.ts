@@ -7,8 +7,9 @@ import type { DwnApi, RecordsQueryRequest, RecordsQueryResponse } from '../src/d
 import sinon from 'sinon';
 import { describe, expect, it } from 'bun:test';
 
+import { DateSort } from '@enbox/dwn-sdk-js';
 import { DwnInterface } from '@enbox/agent';
-import { DateSort, Poller } from '@enbox/dwn-sdk-js';
+import { Poller } from '@enbox/dwn-sdk-js/testing';
 
 import { createEnboxTestContext } from '../src/testing.js';
 import { defineApplicationManifest } from '../src/application-manifest.js';

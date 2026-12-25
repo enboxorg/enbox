@@ -4,9 +4,10 @@ import type { DidResolutionResult, DidResolver } from '@enbox/dids';
 import type { Dwn, GenericMessage } from '@enbox/dwn-sdk-js';
 
 import sinon from 'sinon';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
 import { createJsonRpcRequest, HTTP_DWN_RPC_MEDIA_TYPE, parseHttpDwnRpcRequestBody } from '@enbox/dwn-clients';
-import { DataStream, DwnConstant, DwnInterfaceName, DwnMethodName, RecordsRead, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { DataStream, DwnConstant, DwnInterfaceName, DwnMethodName, RecordsRead } from '@enbox/dwn-sdk-js';
 import { DidKey, UniversalResolver } from '@enbox/dids';
 
 import { config } from '../src/config.js';

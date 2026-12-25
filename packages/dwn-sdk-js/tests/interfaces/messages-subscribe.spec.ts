@@ -1,5 +1,6 @@
 import { MessagesSubscribe } from '../../src/interfaces/messages-subscribe.js';
-import { DwnErrorCode, DwnInterfaceName, DwnMethodName, Jws, TestDataGenerator, Time } from '../../src/index.js';
+import { TestDataGenerator } from '../utils/test-data-generator.js';
+import { DwnErrorCode, DwnInterfaceName, DwnMethodName, Jws, Time } from '../../src/index.js';
 
 import { describe, expect, it } from 'bun:test';
 

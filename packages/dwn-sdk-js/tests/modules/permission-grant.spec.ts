@@ -7,8 +7,9 @@ import { afterEach, beforeAll, describe, expect, it } from 'bun:test';
 
 import { DwnErrorCode } from '../../src/core/dwn-error.js';
 import { Jws } from '../../src/utils/jws.js';
+import { TestDataGenerator } from '../utils/test-data-generator.js';
 import { Time } from '../../src/utils/time.js';
-import { DwnInterfaceName, DwnMethodName, Encoder, PermissionGrant, PermissionsModule, RecordsWrite, TestDataGenerator } from '../../src/index.js';
+import { DwnInterfaceName, DwnMethodName, Encoder, PermissionGrant, PermissionsModule, RecordsWrite } from '../../src/index.js';
 
 describe('PermissionGrant', () => {
   afterEach(() => {

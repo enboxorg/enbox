@@ -11,7 +11,8 @@ import sinon from 'sinon';
 
 import { DidResolutionErrorCause } from '@enbox/dids';
 import { Level } from 'level';
-import { DwnErrorCode, Message, resolveModuleGraph, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
+import { DwnErrorCode, Message, resolveModuleGraph } from '@enbox/dwn-sdk-js';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
 

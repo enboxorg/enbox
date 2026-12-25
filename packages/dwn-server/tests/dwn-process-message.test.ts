@@ -1,4 +1,5 @@
-import { DataStream, Jws, Message, MessagesRead, RecordsRead, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
+import { DataStream, Jws, Message, MessagesRead, RecordsRead } from '@enbox/dwn-sdk-js';
 import { describe, expect, it, mock, spyOn } from 'bun:test';
 
 import type { AdminStore } from '../src/admin/admin-store.js';

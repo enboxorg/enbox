@@ -2,9 +2,10 @@ import type { DwnServerConfig } from '../src/config.js';
 import type { DidDocument, DidResolutionResult, DidResolver } from '@enbox/dids';
 import type { Dwn, GenericMessage, ModuleDefinition, RecordsQueryMessage } from '@enbox/dwn-sdk-js';
 
+import { Poller } from '@enbox/dwn-sdk-js/testing';
 import sinon from 'sinon';
 import { afterEach, describe, expect, it } from 'bun:test';
-import { DataStream, DwnConstant, DwnInterfaceName, DwnMethodName, Encoder, Message, Poller } from '@enbox/dwn-sdk-js';
+import { DataStream, DwnConstant, DwnInterfaceName, DwnMethodName, Encoder, Message } from '@enbox/dwn-sdk-js';
 import { HTTP_DWN_RPC_MEDIA_TYPE, parseHttpDwnRpcRequestBody } from '@enbox/dwn-clients';
 
 import { config } from '../src/config.js';

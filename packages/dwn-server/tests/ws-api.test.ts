@@ -3,10 +3,11 @@ import type { SinonFakeTimers } from 'sinon';
 import type { Dwn, MessageEvent, ProgressToken, SubscriptionMessage } from '@enbox/dwn-sdk-js';
 
 import { base64url } from 'multiformats/bases/base64';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { useFakeTimers } from 'sinon';
 import { WebSocket } from 'ws';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
-import { DataStream, Message, RecordsRead, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { DataStream, Message, RecordsRead } from '@enbox/dwn-sdk-js';
 
 import { config } from '../src/config.js';
 import { getTestDwn } from './test-dwn.js';

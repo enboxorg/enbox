@@ -4,9 +4,10 @@ import type { EnboxPlatformAgent } from '../src/types/agent.js';
 import type { FollowedModuleScope, FollowedSyncSource } from '../src/followed-sync-source.js';
 
 import { Level } from 'level';
+import { resolveModuleGraph } from '@enbox/dwn-sdk-js';
 import sinon from 'sinon';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { resolveModuleGraph, TestDataGenerator } from '@enbox/dwn-sdk-js';
 
 import { deferred } from './utils/deferred.js';
 import { DwnInterface } from '../src/types/dwn.js';

@@ -2,8 +2,9 @@ import type { GenericMessage, MessagesQueryReplyEntry, ProgressToken } from '@en
 
 import { Level } from 'level';
 import sinon from 'sinon';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
-import { DataStream, DwnConstant, Encoder, Message, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { DataStream, DwnConstant, Encoder, Message } from '@enbox/dwn-sdk-js';
 import { DwnRpcError, JsonRpcErrorCodes } from '@enbox/dwn-clients';
 
 import type { EnboxPlatformAgent } from '../src/types/agent.js';

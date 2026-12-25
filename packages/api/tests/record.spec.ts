@@ -8,11 +8,12 @@ import { utils as didUtils } from '@enbox/dids';
 import { PlatformAgentTestHarness } from '@enbox/agent/test';
 import { Stream } from '@enbox/common';
 
+import { Poller } from '@enbox/dwn-sdk-js/testing';
 import {
   createPermissionGrants, DwnConstant, DwnContentEncryptionAlgorithm, DwnInterface, DwnKeyAgreementAlgorithm,
   DwnKeyDerivationScheme, dwnMessageConstructors, EnboxUserAgent, getRecordAuthor, getRecordModuleRole,
 } from '@enbox/agent';
-import { Jws, Poller, Time } from '@enbox/dwn-sdk-js';
+import { Jws, Time } from '@enbox/dwn-sdk-js';
 import { processConnectedGrants, WalletConnect } from '@enbox/auth';
 
 import emailModuleDefinition from './fixtures/module-definitions/email.json' with { type: 'json' };

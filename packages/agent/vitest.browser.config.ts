@@ -43,6 +43,7 @@ export default defineConfig({
       // --- CJS packages reachable from agent browser test imports ---
       '@enbox/dwn-sdk-js',
       '@enbox/dwn-sdk-js/stores/level',
+      '@enbox/dwn-sdk-js/testing',
       'abstract-level',
       'level',
     ],

@@ -10,6 +10,7 @@ import { DwnInterface } from '../src/types/dwn.js';
 import { PlatformAgentTestHarness } from '../src/test-harness.js';
 import { TestAgent } from './utils/test-agent.js';
 
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import {
   AudienceDecryptError,
   buildEncryptionInput,
@@ -43,7 +44,6 @@ import {
   KeyDerivationScheme,
   Records,
   ROLE_AUDIENCE_DERIVATION_SCHEME,
-  TestDataGenerator,
   Time,
   WRAPPED_GRANT_KEY_FORMAT,
 } from '@enbox/dwn-sdk-js';

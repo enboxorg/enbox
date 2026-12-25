@@ -4,8 +4,9 @@ import { createConnection } from 'net';
 import { Kysely } from 'kysely';
 import NatsEventBus from '../src/plugins/event-bus-nats.js';
 
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { Cid, DurableEventLog, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { Cid, DurableEventLog } from '@enbox/dwn-sdk-js';
 import {
   createBunSqliteDatabase,
   MessageStoreSql,
