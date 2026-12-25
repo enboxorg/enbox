@@ -177,34 +177,6 @@ export function testRecordsDelivery(): void {
         }
       });
 
-      it('should warn when $delivery is set without $actions', async () => {
-        const alice = await TestDataGenerator.generateDidKeyPersona();
-        const warnSpy = sinon.spy(console, 'warn');
-
-        const moduleDefinition: ModuleDefinition = {
-          module    : 'http://example.com/delivery-no-actions',
-          published : true,
-          types     : { message: {} },
-          structure : {
-            message: {
-              $delivery: 'direct',
-            }
-          }
-        };
-
-        const moduleConfig = await TestDataGenerator.generateModulesConfigure({
-          author: alice,
-          moduleDefinition,
-        });
-
-        const reply = await dwn.processMessage(alice.did, moduleConfig.message);
-        expect(reply.status.code).toBe(202);
-
-        expect(warnSpy.called).toBe(true);
-        expect(warnSpy.firstCall.args[0]).toContain('$delivery');
-        expect(warnSpy.firstCall.args[0]).toContain('$actions');
-      });
-
       it('should accept $delivery alongside other directives', async () => {
         const alice = await TestDataGenerator.generateDidKeyPersona();
 

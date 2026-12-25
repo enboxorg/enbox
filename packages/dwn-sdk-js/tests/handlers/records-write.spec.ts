@@ -24,9 +24,10 @@ import threadRoleModuleDefinition from '../vectors/module-definitions/thread-rol
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 
-import { ArrayUtility } from '../../src/utils/array.js';
+import { ArrayUtility } from '../utils/array.js';
 import { base64url } from 'multiformats/bases/base64';
 import { Cid } from '../../src/utils/cid.js';
+import { CoreModuleRegistry } from '../../src/core/core-module.js';
 import { DataStream } from '../../src/utils/data-stream.js';
 import { Dwn } from '../../src/dwn.js';
 import { Encoder } from '../../src/utils/encoder.js';
@@ -46,10 +47,10 @@ import { TestStores } from '../test-stores.js';
 import { TestStubGenerator } from '../utils/test-stub-generator.js';
 import { Time } from '../../src/utils/time.js';
 import { ContentEncryptionAlgorithm, Encryption, KeyAgreementAlgorithm, ROLE_AUDIENCE_DERIVATION_SCHEME } from '../../src/utils/encryption.js';
-import { CoreModuleRegistry, DwnConstant, DwnInterfaceName, DwnMethodName, EncryptionModule, KeyDerivationScheme, Modules, PermissionGrant, PermissionsModule, RecordsDelete, RecordsQuery } from '../../src/index.js';
 import { DataStoreLevel, MessageStoreLevel } from '../../src/store/level.js';
 import { defaultTestModuleDefinition, TestDataGenerator } from '../utils/test-data-generator.js';
 import { DidKey, UniversalResolver } from '@enbox/dids';
+import { DwnConstant, DwnInterfaceName, DwnMethodName, EncryptionModule, KeyDerivationScheme, Modules, PermissionGrant, PermissionsModule, RecordsDelete, RecordsQuery } from '../../src/index.js';
 import { DwnError, DwnErrorCode } from '../../src/core/dwn-error.js';
 
 import { createTestValidationStateReader } from '../utils/test-validation-state-reader.js';
@@ -7508,28 +7509,37 @@ export function testRecordsWriteHandler(): void {
       });
 
       describe('encodedData threshold', () => {
-        it('should call cloneAndAddEncodedData if dataSize is less than or equal to the threshold', async () => {
+        it('should store data inline as encodedData and omit dataStore if dataSize is less than or equal to the threshold', async () => {
           const alice = await TestDataGenerator.generateDidKeyPersona();
           await TestDataGenerator.installDefaultTestModule(dwn, alice);
           const dataBytes = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded);
           const { message, dataStream } = await TestDataGenerator.generateRecordsWrite({ author: alice, data: dataBytes });
-          const processEncoded = sinon.spy(RecordsWriteHandler.prototype as any, 'cloneAndAddEncodedData');
 
           const writeMessage = await dwn.processMessage(alice.did, message, { dataStream });
           expect(writeMessage.status.code).toBe(202);
-          sinon.assert.calledOnce(processEncoded);
+
+          const messageCid = await Message.getCid(message);
+          const storedMessage = await messageStore.get(alice.did, messageCid);
+          expect((storedMessage as RecordsQueryReplyEntry).encodedData).toBe(Encoder.bytesToBase64Url(dataBytes));
+          expect(await dataStore.get(alice.did, message.recordId, message.descriptor.dataCid)).toBeUndefined();
         });
 
-        it('should not call cloneAndAddEncodedData if dataSize is greater than the threshold', async () => {
+        it('should store data in dataStore and omit encodedData if dataSize is greater than the threshold', async () => {
           const alice = await TestDataGenerator.generateDidKeyPersona();
           await TestDataGenerator.installDefaultTestModule(dwn, alice);
           const dataBytes = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 1);
           const { message, dataStream } = await TestDataGenerator.generateRecordsWrite({ author: alice, data: dataBytes });
-          const processEncoded = sinon.spy(RecordsWriteHandler.prototype as any, 'cloneAndAddEncodedData');
 
           const writeMessage = await dwn.processMessage(alice.did, message, { dataStream });
           expect(writeMessage.status.code).toBe(202);
-          sinon.assert.notCalled(processEncoded);
+
+          const messageCid = await Message.getCid(message);
+          const storedMessage = await messageStore.get(alice.did, messageCid);
+          expect((storedMessage as RecordsQueryReplyEntry).encodedData).toBeUndefined();
+
+          const storedData = await dataStore.get(alice.did, message.recordId, message.descriptor.dataCid);
+          expect(storedData).toBeDefined();
+          expect(ArrayUtility.byteArraysEqual(await DataStream.toBytes(storedData!.dataStream), dataBytes)).toBe(true);
         });
 
         it('should have encodedData field if dataSize is less than or equal to the threshold', async () => {

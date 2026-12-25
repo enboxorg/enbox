@@ -204,7 +204,6 @@ export class Messages {
     const messageTimestampFilter = messageTimestamp ? FilterUtility.convertRangeCriterion(messageTimestamp) : undefined;
     if (messageTimestampFilter) {
       filterCopy.messageTimestamp = messageTimestampFilter;
-      delete filterCopy.dateUpdated;
     }
 
     // Convert modulePathPrefix into a segment-aware modulePath subtree filter.

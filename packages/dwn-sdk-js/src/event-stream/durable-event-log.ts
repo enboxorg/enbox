@@ -1,5 +1,4 @@
 import type { Filter } from '../types/query-types.js';
-import type { GenericMessage } from '../types/message-types.js';
 import type { MessageStore } from '../types/message-store.js';
 import type { RecordsWriteMessage } from '../types/records-types.js';
 import type {
@@ -8,7 +7,6 @@ import type {
   EventLogReadOptions,
   EventLogReadResult,
   EventLogSubscribeOptions,
-  EventSubscription,
   MessageEvent,
   ProgressGapInfo,
   ProgressToken,
@@ -18,6 +16,7 @@ import type {
   Wake,
   WakeSubscriber,
 } from '../types/subscriptions.js';
+import type { GenericMessage, MessageSubscription } from '../types/message-types.js';
 
 import { canonicalJsonStringify } from '@enbox/common';
 import { executeUnlessAborted } from '../utils/abort.js';
@@ -154,7 +153,7 @@ export class DurableEventLog implements EventLog {
     id: string,
     listener: SubscriptionListener,
     options: EventLogSubscribeOptions = {},
-  ): Promise<EventSubscription> {
+  ): Promise<MessageSubscription> {
     const { signal } = options;
     signal?.throwIfAborted();
     const closeGeneration = this.closeGeneration;

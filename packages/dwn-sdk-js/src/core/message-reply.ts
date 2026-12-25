@@ -2,7 +2,7 @@ import type { ModulesConfigureMessage } from '../types/modules-types.js';
 import type { PaginationCursor } from '../types/query-types.js';
 import type { ProgressToken } from '../types/subscriptions.js';
 import type { RecordsReadReplyEntry } from '../types/records-types.js';
-import type { GenericMessageReply, MessageSubscription, QueryResultEntry, Status } from '../types/message-types.js';
+import type { GenericMessage, GenericMessageReply, MessageSubscription, Status } from '../types/message-types.js';
 import type { MessagesQueryReplyEntry, MessagesReadReplyEntry } from '../types/messages-types.js';
 
 import { DwnError } from './dwn-error.js';
@@ -43,7 +43,7 @@ export type UnionMessageReply = GenericMessageReply & {
    * e.g. the resulting messages from a RecordsQuery or MessagesQuery.
    * Mutually exclusive with `record`.
    */
-  entries?: QueryResultEntry[] | ModulesConfigureMessage[] | MessagesQueryReplyEntry[] | string[];
+  entries?: GenericMessage[] | ModulesConfigureMessage[] | MessagesQueryReplyEntry[] | string[];
 
   /**
    * A cursor for pagination if applicable (e.g. RecordsQuery).

@@ -6,7 +6,7 @@ import sinon from 'sinon';
 import { X25519 } from '@enbox/crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 
-import { ArrayUtility } from '../../src/utils/array.js';
+import { ArrayUtility } from '../utils/array.js';
 import { DataStream } from '../../src/utils/data-stream.js';
 import { DwnConstant } from '../../src/core/dwn-constant.js';
 import { Encoder } from '../../src/utils/encoder.js';

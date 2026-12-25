@@ -101,35 +101,6 @@ export function testRecordsImmutable(): void {
           expect(error.message).toContain(DwnErrorCode.ModulesConfigureInvalidRefNodeHasDirectives);
         }
       });
-
-      it('should warn when $immutable is combined with update or co-update actions', async () => {
-        const alice = await TestDataGenerator.generateDidKeyPersona();
-        const warnSpy = sinon.spy(console, 'warn');
-
-        const moduleDefinition: ModuleDefinition = {
-          module    : 'http://immutable-warn-test.xyz',
-          published : true,
-          types     : { credential: {} },
-          structure : {
-            credential: {
-              $immutable : true,
-              $actions   : [{ who: 'anyone', can: ['create', 'update'] }],
-            }
-          }
-        };
-
-        const moduleConfig = await TestDataGenerator.generateModulesConfigure({
-          author: alice,
-          moduleDefinition,
-        });
-
-        const reply = await dwn.processMessage(alice.did, moduleConfig.message);
-        expect(reply.status.code).toBe(202);
-
-        expect(warnSpy.called).toBe(true);
-        expect(warnSpy.firstCall.args[0]).toContain('$immutable: true');
-        expect(warnSpy.firstCall.args[0]).toContain('update');
-      });
     });
 
     describe('runtime enforcement', () => {

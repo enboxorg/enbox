@@ -1,6 +1,6 @@
 import type { DwnErrorCode } from '../core/dwn-error.js';
+import type { MessageSubscription } from '../types/message-types.js';
 import type {
-  EventSubscription,
   ProgressToken,
   SubscriptionEose,
   SubscriptionEvent,
@@ -14,7 +14,7 @@ export type GuardedSubscriptionSetupMode = 'standard' | 'snapshot' | 'replay';
 
 export type GuardedSubscriptionHandler = {
   listener: SubscriptionListener;
-  setSubscription(subscription: EventSubscription): Promise<void>;
+  setSubscription(subscription: MessageSubscription): Promise<void>;
 };
 
 export type ControlledGuardedSubscriptionHandler = GuardedSubscriptionHandler & {
@@ -35,7 +35,7 @@ export function createGuardedSubscriptionHandler(input: {
 }): ControlledGuardedSubscriptionHandler {
   const setupMode = input.setupMode ?? 'standard';
   const rethrowSetupErrors = setupMode === 'replay';
-  let subscription: EventSubscription | undefined;
+  let subscription: MessageSubscription | undefined;
   let closeRequested = false;
   let closePromise: Promise<void> | undefined;
   let deliveryQueue: Promise<void> = Promise.resolve();

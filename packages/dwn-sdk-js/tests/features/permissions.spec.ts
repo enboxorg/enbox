@@ -1,6 +1,6 @@
 import type { DidResolver } from '@enbox/dids';
 import type { EventLog } from '../../src/types/subscriptions.js';
-import type { DataStore, MessageStore, ModuleDefinition, PermissionScope, ResumableTaskStore } from '../../src/index.js';
+import type { DataEncodedRecordsWriteMessage, DataStore, MessageStore, ModuleDefinition, PermissionScope, ResumableTaskStore } from '../../src/index.js';
 
 import minimalModuleDefinition from '../vectors/module-definitions/minimal.json' with { type: 'json' };
 import sinon from 'sinon';
@@ -9,6 +9,7 @@ import { DataStream } from '../../src/utils/data-stream.js';
 import { Dwn } from '../../src/dwn.js';
 import { Jws } from '../../src/utils/jws.js';
 import { PermissionGrant } from '../../src/modules/permission-grant.js';
+import { PermissionRequest } from '../../src/modules/permission-request.js';
 import { PermissionsModule } from '../../src/modules/permissions.js';
 import { RecordsRead } from '../../src/interfaces/records-read.js';
 import { RecordsWrite } from '../../src/interfaces/records-write.js';
@@ -248,7 +249,7 @@ export function testPermissions(): void {
       expect(requestFromBob.recordId).toBe(requestToAlice.recordsWrite.message.recordId);
 
       // 3. Verify a non-owner cannot create a grant for Bob in Alice's DWN
-      const decodedRequest = PermissionsModule.parseRequest(requestFromBob.encodedData!);
+      const decodedRequest = PermissionRequest.parse(requestFromBob as DataEncodedRecordsWriteMessage);
       const unauthorizedGrantWrite = await PermissionsModule.createGrant({
         signer      : Jws.createSigner(bob),
         dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),

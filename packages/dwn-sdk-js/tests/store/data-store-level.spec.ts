@@ -1,4 +1,4 @@
-import { ArrayUtility } from '../../src/utils/array.js';
+import { ArrayUtility } from '../utils/array.js';
 import { Cid } from '../../src/utils/cid.js';
 import { DataStoreLevel } from '../../src/store/data-store-level.js';
 import { DataStream } from '../../src/index.js';

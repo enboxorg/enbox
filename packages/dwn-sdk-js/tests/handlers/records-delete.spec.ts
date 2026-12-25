@@ -22,7 +22,7 @@ import friendRoleModuleDefinition from '../vectors/module-definitions/friend-rol
 import recipientCanModuleDefinition from '../vectors/module-definitions/recipient-can.json' with { type: 'json' };
 import threadRoleModuleDefinition from '../vectors/module-definitions/thread-role.json' with { type: 'json' };
 
-import { ArrayUtility } from '../../src/utils/array.js';
+import { ArrayUtility } from '../utils/array.js';
 import { DwnErrorCode } from '../../src/core/dwn-error.js';
 import { ENCRYPTION_CONTROL_AUDIENCE_PATH } from '../../src/core/constants.js';
 import { Message } from '../../src/core/message.js';

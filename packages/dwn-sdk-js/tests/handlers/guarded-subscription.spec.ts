@@ -1,4 +1,5 @@
-import type { EventSubscription, SubscriptionEvent, SubscriptionMessage } from '../../src/types/subscriptions.js';
+import type { MessageSubscription } from '../../src/types/message-types.js';
+import type { SubscriptionEvent, SubscriptionMessage } from '../../src/types/subscriptions.js';
 
 import { describe, expect, it } from 'bun:test';
 
@@ -42,7 +43,7 @@ describe('createGuardedSubscriptionHandler', () => {
     let signalListenerStarted!: () => void;
     const listenerBlocked = new Promise<void>((resolve) => { releaseListener = resolve; });
     const listenerStarted = new Promise<void>((resolve) => { signalListenerStarted = resolve; });
-    const subscription: EventSubscription = {
+    const subscription: MessageSubscription = {
       id    : 'subscription',
       close : async (): Promise<void> => { closeCount++; },
     };

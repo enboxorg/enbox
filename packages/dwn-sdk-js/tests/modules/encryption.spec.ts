@@ -5,11 +5,11 @@ import type { PermissionGrant } from '../../src/modules/permission-grant.js';
 import type { ValidationStateReader } from '../../src/types/validation-state-reader.js';
 import type { MessageSigner, PublicKeyJwk, RecordsWriteMessage } from '../../src/index.js';
 
+import { CoreModuleRegistry } from '../../src/core/core-module.js';
 import { TestDataGenerator } from '../utils/test-data-generator.js';
 import { describe, expect, it } from 'bun:test';
 
 import {
-  CoreModuleRegistry,
   DwnConstant,
   DwnErrorCode,
   DwnInterfaceName,

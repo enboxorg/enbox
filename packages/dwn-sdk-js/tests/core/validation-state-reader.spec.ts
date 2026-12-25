@@ -4,7 +4,6 @@ import type { Filter } from '../../src/types/query-types.js';
 import type { GenericMessage } from '../../src/types/message-types.js';
 import type { ModuleDefinition } from '../../src/types/modules-types.js';
 import type { RecordsWriteMessage } from '../../src/types/records-types.js';
-import type { ValidationStateReader } from '../../src/types/validation-state-reader.js';
 import type { DataStore, MessageStore, ResumableTaskStore } from '../../src/index.js';
 
 import friendRoleModuleDefinition from '../vectors/module-definitions/friend-role.json' with { type: 'json' };
@@ -15,7 +14,6 @@ import { Dwn } from '../../src/dwn.js';
 import { DwnErrorCode } from '../../src/core/dwn-error.js';
 import { ENCRYPTION_CONTROL_AUDIENCE_PATH } from '../../src/core/constants.js';
 import { Jws } from '../../src/utils/jws.js';
-import { RecordingValidationStateReader } from '../../src/core/recording-validation-state-reader.js';
 import { RecordsDelete } from '../../src/interfaces/records-delete.js';
 import { RecordsQuery } from '../../src/interfaces/records-query.js';
 import { RecordsRead } from '../../src/interfaces/records-read.js';
@@ -1110,31 +1108,6 @@ describe('StoreValidationStateReader', () => {
         caught = error;
       }
       expect(Object.is(caught, getError)).toBe(true);
-    });
-  });
-});
-
-describe('RecordingValidationStateReader', () => {
-  describe('queryAudienceRecords()', () => {
-    it('should record source-module audience reads before delegating', async () => {
-      const message = { recordId: 'audience1' } as RecordsWriteMessage;
-      const inner = {
-        queryAudienceRecords: async (): Promise<RecordsWriteMessage[]> => [message],
-      } as unknown as ValidationStateReader;
-      const reader = new RecordingValidationStateReader(inner);
-
-      const messages = await reader.queryAudienceRecords({
-        tenant    : 'did:example:alice',
-        module    : 'https://example.com/module/chat',
-        contextId : 'chat1',
-        rolePath  : 'chat/member',
-      });
-
-      expect(messages).toEqual([message]);
-      expect(reader.reads).toEqual([{ method: 'queryAudienceRecords' }]);
-
-      reader.clearRecordedReads();
-      expect(reader.reads).toEqual([]);
     });
   });
 });

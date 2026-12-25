@@ -14,7 +14,7 @@ import friendRoleModuleDefinition from '../vectors/module-definitions/friend-rol
 import nestedModule from '../vectors/module-definitions/nested.json' with { type: 'json' };
 import threadRoleModuleDefinition from '../vectors/module-definitions/thread-role.json' with { type: 'json' };
 
-import { ArrayUtility } from '../../src/utils/array.js';
+import { ArrayUtility } from '../utils/array.js';
 import { DataStream } from '../../src/utils/data-stream.js';
 import { DateSort } from '../../src/types/records-types.js';
 import { DwnConstant } from '../../src/core/dwn-constant.js';
@@ -28,15 +28,14 @@ import { PermissionsModule } from '../../src/modules/permissions.js';
 import { RecordsQuery } from '../../src/interfaces/records-query.js';
 import { RecordsQueryHandler } from '../../src/handlers/records-query.js';
 import { RecordsRead } from '../../src/interfaces/records-read.js';
-import { RecordsWriteHandler } from '../../src/handlers/records-write.js';
 import { TestEventLog } from '../test-event-stream.js';
 import { TestStores } from '../test-stores.js';
 import { TestStubGenerator } from '../utils/test-stub-generator.js';
-import { CoreModuleRegistry, Dwn, ModulesConfigure, RecordsWrite, Time } from '../../src/index.js';
 import { createAudienceControlWrite, createDeliveryControlWrite, grantModulePathWriteAccess, installEncryptedModule, processControlWrite } from '../utils/encryption-control-test-utils.js';
 import { DataStoreLevel, MessageStoreLevel } from '../../src/store/level.js';
 import { defaultTestModuleDefinition, TestDataGenerator } from '../utils/test-data-generator.js';
 import { DidKey, UniversalResolver } from '@enbox/dids';
+import { Dwn, ModulesConfigure, RecordsWrite, Time } from '../../src/index.js';
 import { DwnInterfaceName, DwnMethodName } from '../../src/enums/dwn-interface-method.js';
 import { ENCRYPTION_CONTROL_AUDIENCE_PATH, ENCRYPTION_CONTROL_DELIVERY_PATH } from '../../src/core/constants.js';
 
@@ -3559,15 +3558,13 @@ export function testRecordsQueryHandler(): void {
           ...aliceMessagesForBobPromise,
         ];
 
-        const recordsWriteHandler = new RecordsWriteHandler({
-          didResolver, messageStore, dataStore, coreModules           : new CoreModuleRegistry(), eventLog,
-          validationStateReader : createTestValidationStateReader({ messageStore, dataStore }),
-        });
-
         const messages: GenericMessage[] = [];
         for await (const { recordsWrite, message, dataBytes } of messagePromises) {
           const indexes = await recordsWrite.constructIndexes(true);
-          const processedMessage = await recordsWriteHandler.cloneAndAddEncodedData(message, dataBytes!);
+          const processedMessage: RecordsQueryReplyEntry = {
+            ...message,
+            encodedData: Encoder.bytesToBase64Url(dataBytes!),
+          };
           await messageStore.put(alice.did, processedMessage, indexes);
           messages.push(processedMessage);
         }

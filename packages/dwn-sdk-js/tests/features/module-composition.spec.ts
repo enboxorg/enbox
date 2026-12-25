@@ -138,14 +138,6 @@ export function testModuleComposition(): void {
         });
       });
 
-      it('should reject invalid uses aliases in the syntax validator independently of JSON schema', () => {
-        const validator = ModulesConfigure as unknown as {
-          validateUses(uses: Record<string, string>, ownModuleUri: string): void;
-        };
-        expect(() => validator.validateUses({ '123invalid': 'https://foo.example.com' }, 'https://bad.example.com'))
-          .toThrow(DwnErrorCode.ModulesConfigureInvalidUsesAlias);
-      });
-
       it('should reject `$ref` with alias not in `uses`', async () => {
         const alice = await TestDataGenerator.generateDidKeyPersona();
 

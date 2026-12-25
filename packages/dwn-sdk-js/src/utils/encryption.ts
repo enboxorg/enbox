@@ -25,19 +25,6 @@ const AES_CTR_COUNTER_LENGTH_BYTES = 16;
 const AES_CTR_COUNTER_LENGTH_BITS = 128;
 const KEK_INFO_PREFIX = KeyAgreementAlgorithm.X25519HkdfSha256A256Kw;
 
-function concatBytes(...arrays: Uint8Array[]): Uint8Array {
-  const byteLength = arrays.reduce((total, array): number => total + array.byteLength, 0);
-  const result = new Uint8Array(byteLength);
-  let offset = 0;
-
-  for (const array of arrays) {
-    result.set(array, offset);
-    offset += array.byteLength;
-  }
-
-  return result;
-}
-
 export type X25519KeyEncryptionBase = {
   algorithm: KeyAgreementAlgorithm.X25519HkdfSha256A256Kw;
   keyId: string;
@@ -218,17 +205,6 @@ export class Encryption {
       key     : Encryption.toA256CtrJwk(keyBytes),
       length  : AES_CTR_COUNTER_LENGTH_BITS,
     });
-  }
-
-  public static async encryptStream(
-    algorithm: ContentEncryptionAlgorithm,
-    keyBytes: Uint8Array,
-    initializationVector: Uint8Array,
-    plaintextStream: ReadableStream<Uint8Array>,
-  ): Promise<ReadableStream<Uint8Array>> {
-    const plaintext = await Encryption.readStream(plaintextStream);
-    const ciphertext = await Encryption.encrypt(algorithm, keyBytes, initializationVector, plaintext);
-    return Encryption.toStream(ciphertext);
   }
 
   public static async wrapKey(input: X25519KeyWrapInput): Promise<{ encryptedKey: Uint8Array; ephemeralPublicKey: PublicKeyJwk }> {
@@ -624,27 +600,5 @@ export class Encryption {
 
   private static toA256KwJwk(keyBytes: Uint8Array): Jwk {
     return { alg: 'A256KW', k: Encoder.bytesToBase64Url(keyBytes), kty: 'oct' };
-  }
-
-  private static async readStream(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
-    const reader = stream.getReader();
-    const chunks: Uint8Array[] = [];
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      chunks.push(value);
-    }
-    return concatBytes(...chunks);
-  }
-
-  private static toStream(data: Uint8Array): ReadableStream<Uint8Array> {
-    return new ReadableStream<Uint8Array>({
-      start(controller): void {
-        controller.enqueue(data);
-        controller.close();
-      }
-    });
   }
 }

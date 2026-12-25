@@ -1,4 +1,5 @@
-import type { MessageStore, RecordsReadMessage, RecordsWriteMessage, ValidationStateReader } from '../../src/index.js';
+import type { ValidationStateReader } from '../../src/types/validation-state-reader.js';
+import type { MessageStore, RecordsReadMessage, RecordsWriteMessage } from '../../src/index.js';
 
 import { describe, expect, it } from 'bun:test';
 

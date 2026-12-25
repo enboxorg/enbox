@@ -1,16 +1,15 @@
 import type { DurableEventLogStore } from '../src/event-stream/durable-event-log.js';
 import type { Filter } from '../src/types/query-types.js';
-import type { GenericMessage } from '../src/types/message-types.js';
 import type {
   EventLogEntry,
   EventLogReadOptions,
   EventLogReadResult,
-  EventSubscription,
   ProgressGapInfo,
   ProgressToken,
   Wake,
 } from '../src/types/subscriptions.js';
 import type { GenerateRecordsWriteOutput, Persona } from './utils/test-data-generator.js';
+import type { GenericMessage, MessageSubscription } from '../src/types/message-types.js';
 import type { RecordsWriteMessage, SubscriptionMessage } from '../src/index.js';
 
 import sinon from 'sinon';
@@ -302,7 +301,7 @@ describe('DurableEventLog', () => {
       if (message.type === 'event' && message.cursor.position === '3') {
         liveDelivered.resolve();
       }
-    }, { cursor: bounds!.oldest }).then((subscription): EventSubscription => {
+    }, { cursor: bounds!.oldest }).then((subscription): MessageSubscription => {
       opened = true;
       return subscription;
     });
@@ -347,7 +346,7 @@ describe('DurableEventLog', () => {
       if (message.type === 'event' && message.cursor.position === '2') {
         liveDelivered.resolve();
       }
-    }, { cursor: bounds!.oldest }).then((subscription): EventSubscription => {
+    }, { cursor: bounds!.oldest }).then((subscription): MessageSubscription => {
       opened = true;
       return subscription;
     });
@@ -1353,7 +1352,7 @@ describe('DurableEventLog', () => {
     const scriptedLog = new DurableEventLog(scriptedStore, localWakePublisher, { idleRedrainIntervalMs: 0 });
     await scriptedLog.open();
 
-    const subscriptions: EventSubscription[] = [];
+    const subscriptions: MessageSubscription[] = [];
     const postReceived: SubscriptionMessage[][] = [];
     const noteReceived: SubscriptionMessage[][] = [];
     const allReceived: SubscriptionMessage[][] = [];
@@ -1484,7 +1483,7 @@ describe('DurableEventLog', () => {
     const healthyEvents: SubscriptionMessage[] = [];
     const mismatchedEvents: SubscriptionMessage[] = [];
     const badFilterEvents: SubscriptionMessage[] = [];
-    const subscriptions: EventSubscription[] = [];
+    const subscriptions: MessageSubscription[] = [];
 
     try {
       // 1. Filtered subscriber that does not match entry1 must not copy entry1.messageCid into its cursor.
@@ -1609,7 +1608,7 @@ describe('DurableEventLog', () => {
 
     const pinnedEvents1: SubscriptionMessage[] = [];
     const pinnedEvents2: SubscriptionMessage[] = [];
-    const subs: EventSubscription[] = [];
+    const subs: MessageSubscription[] = [];
 
     try {
       subs.push(await log.subscribe(
@@ -1721,7 +1720,7 @@ describe('DurableEventLog', () => {
     const receivedA: SubscriptionMessage[] = [];
     const receivedB: SubscriptionMessage[] = [];
     const receivedC: SubscriptionMessage[] = [];
-    const subs: EventSubscription[] = [];
+    const subs: MessageSubscription[] = [];
 
     try {
       // 1. Subscribers A and B start at position 1 and begin a live read whose snapshot is captured
@@ -1766,7 +1765,7 @@ describe('DurableEventLog', () => {
 
     const receivedC: SubscriptionMessage[] = [];
     const receivedD: SubscriptionMessage[] = [];
-    const activeSubs: EventSubscription[] = [];
+    const activeSubs: MessageSubscription[] = [];
 
     try {
       // 1. A and B start a deferred live read at position 1.

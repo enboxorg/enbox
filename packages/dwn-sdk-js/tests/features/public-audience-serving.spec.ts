@@ -1,18 +1,20 @@
 import type { DidResolver } from '@enbox/dids';
 import type { Persona } from '../utils/test-data-generator.js';
+import type { StoreValidationStateReadRecorder } from '../utils/recording-validation-state-reader.js';
 import type {
   DataStore,
   MessageStore,
+  MessageSubscription,
   ModuleDefinition,
   RecordsDeleteMessage,
   RecordsWriteMessage,
   ResumableTaskStore,
 } from '../../src/index.js';
-import type { EventLog, EventSubscription, SubscriptionEvent, SubscriptionMessage } from '../../src/types/subscriptions.js';
+import type { EventLog, SubscriptionEvent, SubscriptionMessage } from '../../src/types/subscriptions.js';
 
 import sinon from 'sinon';
 
-import { ArrayUtility } from '../../src/utils/array.js';
+import { ArrayUtility } from '../utils/array.js';
 import { DataStream } from '../../src/utils/data-stream.js';
 import { DateSort } from '../../src/types/records-types.js';
 import { Dwn } from '../../src/dwn.js';
@@ -23,14 +25,15 @@ import { installEncryptedModule } from '../utils/encryption-control-test-utils.j
 import { Jws } from '../../src/utils/jws.js';
 import { Poller } from '../utils/poller.js';
 import { PUBLIC_AUDIENCE_DERIVATION_SCHEME } from '../../src/utils/encryption.js';
-import { RecordingValidationStateReader } from '../../src/core/recording-validation-state-reader.js';
 import { Records } from '../../src/utils/records.js';
 import { RecordsCount } from '../../src/interfaces/records-count.js';
 import { RecordsDelete } from '../../src/interfaces/records-delete.js';
 import { RecordsQuery } from '../../src/interfaces/records-query.js';
 import { RecordsRead } from '../../src/interfaces/records-read.js';
 import { RecordsSubscribe } from '../../src/interfaces/records-subscribe.js';
+import { recordStoreValidationStateReads } from '../utils/recording-validation-state-reader.js';
 import { RecordsWrite } from '../../src/interfaces/records-write.js';
+import { StoreValidationStateReader } from '../../src/core/validation-state-reader.js';
 import { TestDataGenerator } from '../utils/test-data-generator.js';
 import { TestEventLog } from '../test-event-stream.js';
 import { TestStores } from '../test-stores.js';
@@ -56,7 +59,7 @@ export function testPublicAudienceServing(): void {
     let resumableTaskStore: ResumableTaskStore;
     let eventLog: EventLog;
     let dwn: Dwn;
-    let recorder: RecordingValidationStateReader;
+    let recorder: StoreValidationStateReadRecorder;
     let admitPage: ReturnType<typeof createPublicAudienceDwnHelpers>['admitPage'];
     let admitMember: ReturnType<typeof createPublicAudienceDwnHelpers>['admitMember'];
     let publishPage: ReturnType<typeof createPublicAudienceDwnHelpers>['publishPage'];
@@ -71,11 +74,8 @@ export function testPublicAudienceServing(): void {
       eventLog = TestEventLog.get();
       dwn = await Dwn.create({
         didResolver, messageStore, dataStore, eventLog, resumableTaskStore,
-        instrumentValidationStateReader: (reader): RecordingValidationStateReader => {
-          recorder = new RecordingValidationStateReader(reader);
-          return recorder;
-        },
       });
+      recorder = recordStoreValidationStateReads();
       ({ admitMember, admitPage, publishPage, withdrawPage } = createPublicAudienceDwnHelpers(dwn));
     });
 
@@ -87,8 +87,12 @@ export function testPublicAudienceServing(): void {
     });
 
     afterAll(async () => {
-      sinon.restore();
-      await dwn.close();
+      try {
+        sinon.restore();
+      } finally {
+        recorder?.restore();
+        await dwn?.close();
+      }
     });
 
     function stubSubscribe(hooks?: {
@@ -98,7 +102,7 @@ export function testPublicAudienceServing(): void {
     }): { closeCalls: () => number } {
       const originalSubscribe = eventLog.subscribe.bind(eventLog);
       let closes = 0;
-      sinon.stub(eventLog, 'subscribe').callsFake(async (...args): Promise<EventSubscription> => {
+      sinon.stub(eventLog, 'subscribe').callsFake(async (...args): Promise<MessageSubscription> => {
         await hooks?.beforeSubscribe?.();
         const sub = await originalSubscribe(...args);
         const origClose = sub.close.bind(sub);
@@ -553,19 +557,25 @@ export function testPublicAudienceServing(): void {
       // 2b. Storage error during post-registration or post-snapshot eligibility check -> closes registered subscription once, 500, zero delivery.
       pageA = await publishPage(alice, pageA);
       for (const [label, failOnCall] of [['post-registration', 2], ['post-snapshot', 3]] as const) {
-        const origFetchLatest = recorder.fetchLatestRecordState.bind(recorder);
+        const origFetchLatest = StoreValidationStateReader.prototype.fetchLatestRecordState;
         let fetchCalls = 0;
         const delivered: SubscriptionMessage[] = [];
         const gatedDelta = await buildPublicAudienceMemberWrite({ ...deltaBase, parentPage: pageA });
         const subStub = stubSubscribe();
-        sinon.stub(recorder, 'fetchLatestRecordState').callsFake(async (tenant, recordId) => {
-          fetchCalls++;
-          if (fetchCalls === failOnCall) {
-            expect((await dwn.processMessage(alice.did, gatedDelta.message, { dataStream: gatedDelta.dataStream })).status.code).toBe(202);
-            throw new Error(`${label} storage failure`);
+        sinon.stub(StoreValidationStateReader.prototype, 'fetchLatestRecordState').callsFake(
+          async function (
+            this: StoreValidationStateReader,
+            tenant: string,
+            recordId: string,
+          ): Promise<RecordsWriteMessage | RecordsDeleteMessage | undefined> {
+            fetchCalls++;
+            if (fetchCalls === failOnCall) {
+              expect((await dwn.processMessage(alice.did, gatedDelta.message, { dataStream: gatedDelta.dataStream })).status.code).toBe(202);
+              throw new Error(`${label} storage failure`);
+            }
+            return origFetchLatest.call(this, tenant, recordId);
           }
-          return origFetchLatest(tenant, recordId);
-        });
+        );
         try {
           const errReply = await dwn.processMessage(alice.did, (await RecordsSubscribe.create({
             filter: deltaFilter, publicAudience: true,
@@ -732,7 +742,7 @@ export function testPublicAudienceServing(): void {
 
       const malformedPage = structuredClone(pageAFix.message);
       malformedPage.encryption!.disclosedAudienceKey = 'not-valid-key!';
-      const fetchStub = sinon.stub(recorder, 'fetchLatestRecordState').resolves(malformedPage);
+      const fetchStub = sinon.stub(StoreValidationStateReader.prototype, 'fetchLatestRecordState').resolves(malformedPage);
       expect((await dwn.processMessage(alice.did, (await RecordsQuery.create({ filter: base, publicAudience: true })).message)).status)
         .toEqual({ code: 404, detail: 'Not Found' });
       fetchStub.restore();

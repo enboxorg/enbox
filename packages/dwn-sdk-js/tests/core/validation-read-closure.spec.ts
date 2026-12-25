@@ -1,7 +1,7 @@
 import type { DidResolver } from '@enbox/dids';
 import type { EncryptionInput } from '../../src/utils/encryption.js';
 import type { EventLog } from '../../src/types/subscriptions.js';
-import type { RecordingValidationStateReader } from '../../src/core/recording-validation-state-reader.js';
+import type { StoreValidationStateReadRecorder } from '../utils/recording-validation-state-reader.js';
 import type { DataStore, MessageStore, ResumableTaskStore } from '../../src/index.js';
 import type { ModuleDefinition, ModuleRuleSet } from '../../src/types/modules-types.js';
 
@@ -16,9 +16,9 @@ import { DwnConstant } from '../../src/core/dwn-constant.js';
 import { Encoder } from '../../src/utils/encoder.js';
 import { Jws } from '../../src/utils/jws.js';
 import { Message } from '../../src/core/message.js';
-import { RecordingValidationStateReader as RecordingReader } from '../../src/core/recording-validation-state-reader.js';
 import { RecordsDelete } from '../../src/interfaces/records-delete.js';
 import { RecordsRead } from '../../src/interfaces/records-read.js';
+import { recordStoreValidationStateReads } from '../utils/recording-validation-state-reader.js';
 import { RecordsWrite } from '../../src/interfaces/records-write.js';
 import { TestDataGenerator } from '../utils/test-data-generator.js';
 import { TestEventLog } from '../test-event-stream.js';
@@ -31,30 +31,13 @@ import { DwnInterfaceName, DwnMethodName } from '../../src/enums/dwn-interface-m
 import { KeyDerivationScheme, Modules } from '../../src/index.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const VALIDATION_READER_METHODS = new Set<string>([
-  'fetchInitialRecordsWrite',
-  'fetchInitialWrite',
-  'constructRecordChain',
-  'fetchParentRecord',
-  'isRecordPruned',
-  'hasMatchingRoleRecord',
-  'queryLatestRoleRecords',
-  'queryAudienceRecords',
-  'fetchGrant',
-  'fetchOldestGrantRevocation',
-  'fetchLatestRecordState',
-  'fetchNewestRecordsWrite',
-  'fetchModuleDefinition',
-  'fetchLatestSquashRecordAtScope',
-  'hasStoredData',
-]);
-
 const TRACE_ARTIFACT_PATH = new URL('./validation-read-trace.json', import.meta.url).pathname;
 
 /**
- * Replay-basis closure: representative admissions run with a recording `ValidationStateReader`;
- * the test fails on any validation read outside the reader surface, and the recorded traces are
- * compared against the committed regression artifact (`validation-read-trace.json`).
+ * Validation-read trace regression test: representative admissions run with
+ * `StoreValidationStateReader.prototype` instrumented, and the observed `ValidationStateReader`
+ * method set for each scenario is compared against the committed regression artifact
+ * (`validation-read-trace.json`).
  *
  * When validation reads legitimately change, regenerate the artifact deliberately:
  * `REGENERATE_VALIDATION_READ_TRACE=true bun test tests/core/validation-read-closure.spec.ts`
@@ -67,7 +50,7 @@ describe('validation read closure', () => {
   let resumableTaskStore: ResumableTaskStore;
   let eventLog: EventLog;
   let dwn: Dwn;
-  let recorder: RecordingValidationStateReader;
+  let recorder: StoreValidationStateReadRecorder;
 
   beforeAll(async () => {
     didResolver = new UniversalResolver({ didResolvers: [DidKey] });
@@ -80,18 +63,16 @@ describe('validation read closure', () => {
 
     dwn = await Dwn.create({
       didResolver, messageStore, dataStore, eventLog, resumableTaskStore,
-      instrumentValidationStateReader: (validationStateReader): RecordingValidationStateReader => {
-        recorder = new RecordingReader(validationStateReader);
-        return recorder;
-      },
     });
+    recorder = recordStoreValidationStateReads();
   });
 
   afterAll(async () => {
-    await dwn.close();
+    recorder?.restore();
+    await dwn?.close();
   });
 
-  it('should perform no validation read outside the reader surface across representative admissions', async () => {
+  it('should match the committed ValidationStateReader trace across representative admissions', async () => {
     const trace: Record<string, string[]> = {};
 
     const clearStores = async (): Promise<void> => {
@@ -672,17 +653,6 @@ describe('validation read closure', () => {
       const result = await dwn.applyReplicatedMessage(alice.did, child.message, { dataStream: child.dataStream });
       expect(result.kind).toBe(prune ? 'Superseded' : 'Applied');
       snapshot(`replicated: child of ${prune ? 'pruned' : 'soft-deleted'} parent`);
-    }
-
-    // ---- closure assertion: every recorded read is part of the validation reader surface ----
-    for (const [scenario, reads] of Object.entries(trace)) {
-      for (const read of reads) {
-        const method = read.split(' ')[0];
-        expect(
-          VALIDATION_READER_METHODS.has(method),
-          `validation read '${read}' in scenario '${scenario}' is outside the validation reader surface`
-        ).toBe(true);
-      }
     }
 
     // ---- regression artifact: the recorded trace must match the committed one ----

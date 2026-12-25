@@ -239,20 +239,6 @@ export class Message {
   }
 
   /**
-   * @returns oldest message in the array. `undefined` if given array is empty.
-   */
-  public static async getOldestMessage(messages: GenericMessage[]): Promise<GenericMessage | undefined> {
-    let currentOldestMessage: GenericMessage | undefined = undefined;
-    for (const message of messages) {
-      if (currentOldestMessage === undefined || await Message.isOlder(message, currentOldestMessage)) {
-        currentOldestMessage = message;
-      }
-    }
-
-    return currentOldestMessage;
-  }
-
-  /**
    * Checks if first message is newer than second message.
    * @returns `true` if `a` is newer than `b`; `false` otherwise
    */
