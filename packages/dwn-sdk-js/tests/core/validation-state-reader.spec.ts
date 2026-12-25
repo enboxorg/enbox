@@ -1067,6 +1067,89 @@ describe('StoreValidationStateReader', () => {
       expect(capturedFilters?.[0]['tag.keyId']).toBeUndefined();
     });
   });
+
+  describe('hasStoredData()', () => {
+    it('should cancel the returned dataStream once when data exists', async () => {
+      let cancelCalls = 0;
+      const dataStream = new ReadableStream<Uint8Array>({
+        cancel: (): void => {
+          cancelCalls += 1;
+        },
+      });
+      const dataStore = {
+        get: async (): Promise<{ dataSize: number; dataStream: ReadableStream<Uint8Array> }> => ({
+          dataSize: 3,
+          dataStream,
+        }),
+      } as unknown as DataStore;
+      const reader = new StoreValidationStateReader({
+        dataStore,
+        messageStore: {} as MessageStore,
+      });
+
+      const result = await reader.hasStoredData('did:example:alice', 'rec-1', 'cid-1');
+      expect(result).toBe(true);
+      expect(cancelCalls).toBe(1);
+    });
+
+    it('should return false when dataStore.get() returns undefined', async () => {
+      const dataStore = {
+        get: async (): Promise<undefined> => undefined,
+      } as unknown as DataStore;
+      const reader = new StoreValidationStateReader({
+        dataStore,
+        messageStore: {} as MessageStore,
+      });
+
+      const result = await reader.hasStoredData('did:example:alice', 'rec-1', 'cid-1');
+      expect(result).toBe(false);
+    });
+
+    it('should still return true when dataStream.cancel() rejects', async () => {
+      let cancelCalls = 0;
+      const dataStream = {
+        cancel: async (): Promise<void> => {
+          cancelCalls += 1;
+          throw new Error('cancel failed');
+        },
+      } as unknown as ReadableStream<Uint8Array>;
+      const dataStore = {
+        get: async (): Promise<{ dataSize: number; dataStream: ReadableStream<Uint8Array> }> => ({
+          dataSize: 3,
+          dataStream,
+        }),
+      } as unknown as DataStore;
+      const reader = new StoreValidationStateReader({
+        dataStore,
+        messageStore: {} as MessageStore,
+      });
+
+      const result = await reader.hasStoredData('did:example:alice', 'rec-1', 'cid-1');
+      expect(result).toBe(true);
+      expect(cancelCalls).toBe(1);
+    });
+
+    it('should propagate errors thrown by dataStore.get() unchanged', async () => {
+      const getError = new Error('storage read failed');
+      const dataStore = {
+        get: async (): Promise<undefined> => {
+          throw getError;
+        },
+      } as unknown as DataStore;
+      const reader = new StoreValidationStateReader({
+        dataStore,
+        messageStore: {} as MessageStore,
+      });
+
+      let caught: unknown;
+      try {
+        await reader.hasStoredData('did:example:alice', 'rec-1', 'cid-1');
+      } catch (error) {
+        caught = error;
+      }
+      expect(Object.is(caught, getError)).toBe(true);
+    });
+  });
 });
 
 describe('RecordingValidationStateReader', () => {

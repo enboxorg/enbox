@@ -759,10 +759,16 @@ export class IndexLevel {
         await this.executeSingleFilterQuery(tenant, filter, sortProperty, matches, options);
       }
     } catch (error) {
-      if ((error as DwnError).code === DwnErrorCode.IndexInvalidSortPropertyInMemory) {
+      if (options?.signal?.aborted && Object.is(error, options.signal.reason)) {
+        throw error;
+      }
+
+      if (error instanceof DwnError && error.code === DwnErrorCode.IndexInvalidSortPropertyInMemory) {
         // return empty results if the sort property is invalid.
         return [];
       }
+
+      throw error;
     }
 
     const sortedValues = [...matches.values()].sort((a,b) => this.sortItems(a,b, sortProperty, sortDirection));
@@ -813,7 +819,7 @@ export class IndexLevel {
 
     // If the filter is empty, then we just iterate over one of the indexes that contains all the records and return all items.
     if (isEmptyObject(filter)) {
-      const allItems = await this.getAllItems(tenant, sortProperty);
+      const allItems = await this.getAllItems(tenant, sortProperty, levelOptions);
       processResults(allItems);
       return;
     }
@@ -853,10 +859,10 @@ export class IndexLevel {
     }
   }
 
-  private async getAllItems(tenant: string, sortProperty: string): Promise<IndexedItem[]> {
+  private async getAllItems(tenant: string, sortProperty: string, levelOptions?: IndexLevelOptions): Promise<IndexedItem[]> {
     const filterPartition = await this.getIndexPartition(tenant, sortProperty);
     const items: IndexedItem[] = [];
-    for await (const [ _key, value ] of filterPartition.iterator()) {
+    for await (const [ _key, value ] of filterPartition.iterator(undefined, levelOptions)) {
       items.push(JSON.parse(value) as IndexedItem);
     }
     return items;

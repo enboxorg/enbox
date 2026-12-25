@@ -593,6 +593,20 @@ export class EncryptionControl {
       );
     }
 
+    if (message.descriptor.squash !== undefined) {
+      throw new DwnError(
+        DwnErrorCode.EncryptionControlValidateUnexpectedRecord,
+        'encryption control records must not be squash records.'
+      );
+    }
+
+    if (message.descriptor.parentId !== undefined) {
+      throw new DwnError(
+        DwnErrorCode.EncryptionControlValidateUnexpectedRecord,
+        'encryption control records must not specify parentId.'
+      );
+    }
+
     if (message.descriptor.dataSize > DwnConstant.maxDataSizeAllowedToBeEncoded) {
       throw new DwnError(
         DwnErrorCode.EncryptionControlValidateUnexpectedRecord,
@@ -751,7 +765,8 @@ export class EncryptionControl {
       graph,
       node,
       validationStateReader,
-      invokedRole: signaturePayload.moduleRole,
+      invokedRole           : signaturePayload.moduleRole,
+      rejectPrunedAncestors : true,
     })) {
       return;
     }
@@ -770,8 +785,18 @@ export class EncryptionControl {
     node: ResolvedModuleNode;
     validationStateReader: ValidationStateReader;
     invokedRole: string | undefined;
+    rejectPrunedAncestors?: boolean;
   }): Promise<boolean> {
-    const { tenant, actor, tags, graph, node, validationStateReader, invokedRole } = input;
+    const {
+      tenant,
+      actor,
+      tags,
+      graph,
+      node,
+      validationStateReader,
+      invokedRole,
+      rejectPrunedAncestors = false,
+    } = input;
     if (actor.did === tenant) {
       return true;
     }
@@ -784,7 +809,16 @@ export class EncryptionControl {
       return true;
     }
 
-    const recordChain = await EncryptionControl.constructRoleParentChain(tenant, tags, validationStateReader);
+    const recordChain = await EncryptionControl.constructRoleParentChain({
+      tenant,
+      tags,
+      node,
+      validationStateReader,
+      rejectPrunedAncestors,
+    });
+    if (recordChain === undefined) {
+      return false;
+    }
     for (const action of node.actions) {
       const actionRule = action.rule;
       if (!actionRule.can.includes(ModuleAction.Create)) {
@@ -1070,21 +1104,46 @@ export class EncryptionControl {
     }
   }
 
-  private static async constructRoleParentChain(
-    tenant: string,
-    tags: RoleAudienceKeyId,
-    validationStateReader: ValidationStateReader,
-  ): Promise<RecordsWriteMessage[]> {
-    if (tags.contextId === '') {
-      return [];
+  private static async constructRoleParentChain(input: {
+    tenant: string;
+    tags: RoleAudienceKeyId;
+    node: ResolvedModuleNode;
+    validationStateReader: ValidationStateReader;
+    rejectPrunedAncestors: boolean;
+  }): Promise<RecordsWriteMessage[] | undefined> {
+    const { tenant, tags, node, validationStateReader, rejectPrunedAncestors } = input;
+    if (node.physicalAncestors.length === 0) {
+      return tags.contextId === '' ? [] : undefined;
     }
 
     const parentRecordId = tags.contextId.split('/').pop();
     if (parentRecordId === undefined || parentRecordId === '') {
-      return [];
+      return undefined;
     }
 
-    return validationStateReader.constructRecordChain(tenant, parentRecordId);
+    const recordChain = await validationStateReader.constructRecordChain(tenant, parentRecordId);
+    if (recordChain.length !== node.physicalAncestors.length) {
+      return undefined;
+    }
+
+    if (recordChain.at(-1)!.contextId !== tags.contextId) {
+      return undefined;
+    }
+
+    for (let i = 0; i < node.physicalAncestors.length; i += 1) {
+      const ancestor = node.physicalAncestors[i];
+      const record = recordChain[i];
+      if (record.descriptor.module !== ancestor.owningModuleUri ||
+          record.descriptor.modulePath !== ancestor.owningModulePath) {
+        return undefined;
+      }
+
+      if (rejectPrunedAncestors && await validationStateReader.isRecordPruned(tenant, record.recordId)) {
+        return undefined;
+      }
+    }
+
+    return recordChain;
   }
 
   private static async roleRuleAllowsActor(

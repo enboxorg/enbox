@@ -4,13 +4,13 @@ import type { IndexedItem } from '../../src/store/index-level.js';
 
 import { ArrayUtility } from '../../src/utils/array.js';
 import { createLevelDatabase } from '../../src/store/level-wrapper.js';
-import { DwnErrorCode } from '../../src/index.js';
 import { IndexLevel } from '../../src/store/index-level.js';
 import { lexicographicalCompare } from '../../src/utils/string.js';
 import { SortDirection } from '../../src/types/query-types.js';
 import { TestDataGenerator } from '../utils/test-data-generator.js';
 import { Time } from '../../src/utils/time.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { DwnError, DwnErrorCode } from '../../src/index.js';
 
 const uuid = (): string => crypto.randomUUID();
 
@@ -642,6 +642,97 @@ describe('IndexLevel', () => {
         // sort by invalid property returns no results
         const invalidResults = await testIndex.queryWithInMemoryPaging(tenant, filters, { sortProperty: 'invalid' });
         expect(invalidResults).toHaveLength(0);
+
+        // genuine invalid sort property still returns empty results when an unaborted signal is passed
+        const activeController = new AbortController();
+        const invalidWithSignal = await testIndex.queryWithInMemoryPaging(
+          tenant,
+          filters,
+          { sortProperty: 'invalid' },
+          { signal: activeController.signal },
+        );
+        expect(invalidWithSignal).toHaveLength(0);
+      });
+
+      it('propagates exact abort reasons under Object.is for concise and empty filters', async () => {
+        await testIndex.put(tenant, 'rec-1', { recordId: 'rec-1', val: 'a', schema: 'schema' });
+
+        const expectExactRejection = async (promise: Promise<unknown>, expectedReason: unknown): Promise<void> => {
+          let rejected = false;
+          let caught: unknown;
+          try {
+            await promise;
+          } catch (error) {
+            rejected = true;
+            caught = error;
+          }
+          expect(rejected).toBe(true);
+          expect(Object.is(caught, expectedReason)).toBe(true);
+        };
+
+        const reasons: unknown[] = [
+          null,
+          NaN,
+          new Error('aborted'),
+          { code: DwnErrorCode.IndexInvalidSortPropertyInMemory },
+          new DwnError(DwnErrorCode.IndexInvalidSortPropertyInMemory, 'aborted with sort error'),
+        ];
+
+        const filterCases: Filter[][] = [
+          [{ recordId: 'rec-1' }], // concise filter
+          [], // empty filter array -> [{}] -> getAllItems
+        ];
+
+        for (const reason of reasons) {
+          const controller = new AbortController();
+          controller.abort(reason);
+
+          for (const filters of filterCases) {
+            await expectExactRejection(
+              testIndex.query(tenant, filters, { sortProperty: 'val' }, { signal: controller.signal }),
+              reason,
+            );
+          }
+        }
+      });
+
+      it('propagates corrupt JSON index rows instead of returning empty results', async () => {
+        await testIndex.put(tenant, 'rec-1', { recordId: 'rec-1', val: 'a', schema: 'schema' });
+
+        const partition = await (await testIndex.db.partition(tenant)).partition('__recordId__');
+        let targetKey: string | undefined;
+        for await (const [key] of partition.iterator()) {
+          targetKey = key;
+        }
+        expect(targetKey).toBeDefined();
+        await partition.put(targetKey!, '{not-valid-json');
+
+        await expect(
+          testIndex.queryWithInMemoryPaging(tenant, [{ recordId: 'rec-1' }], { sortProperty: 'val' }),
+        ).rejects.toThrow(SyntaxError);
+      });
+
+      it('propagates failures on a later OR filter branch instead of returning partial matches', async () => {
+        await testIndex.put(tenant, 'rec-1', { recordId: 'rec-1', val: 'a' });
+        await testIndex.put(tenant, 'rec-2', { recordId: 'rec-2', val: 'b' });
+
+        const partition = await (await testIndex.db.partition(tenant)).partition('__recordId__');
+        let secondKey: string | undefined;
+        for await (const [key] of partition.iterator()) {
+          if (key.includes('rec-2')) {
+            secondKey = key;
+          }
+        }
+        expect(secondKey).toBeDefined();
+        await partition.put(secondKey!, '{corrupt-second-branch');
+
+        await expect(
+          testIndex.queryWithInMemoryPaging(
+            tenant,
+            [{ recordId: 'rec-1' }, { recordId: 'rec-2' }],
+            { sortProperty: 'val' },
+          ),
+        ).rejects.toThrow(SyntaxError);
       });
 
       it('cursor is valid but out of range of matched results', async () => {

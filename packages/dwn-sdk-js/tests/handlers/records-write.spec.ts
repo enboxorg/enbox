@@ -121,6 +121,7 @@ export function testRecordsWriteHandler(): void {
         contextId?: string;
         dateCreated?: string;
         delegatedGrant?: DataEncodedRecordsWriteMessage;
+        parentContextId?: string;
         payloadOverrides?: Record<string, unknown>;
         permissionGrantId?: string;
         module: string;
@@ -130,6 +131,7 @@ export function testRecordsWriteHandler(): void {
         roleRuleSet: ModuleRuleSet;
         sealKeyId?: string;
         signer?: Persona;
+        squash?: true;
         tags?: Record<string, string>;
       }): Promise<AudienceControlWrite> {
         const audiencePublicKeyJwk = input.author.encryptionKeyPair.publicJwk;
@@ -157,6 +159,7 @@ export function testRecordsWriteHandler(): void {
           dateCreated       : input.dateCreated,
           messageTimestamp  : input.dateCreated,
           delegatedGrant    : input.delegatedGrant,
+          parentContextId   : input.parentContextId,
           permissionGrantId : input.permissionGrantId,
           module            : input.module,
           modulePath        : ENCRYPTION_CONTROL_AUDIENCE_PATH,
@@ -164,6 +167,7 @@ export function testRecordsWriteHandler(): void {
           published         : input.published,
           schema            : 'https://identity.foundation/dwn/json-schemas/encryption/audience.json',
           signer            : Jws.createSigner(input.signer ?? input.author),
+          squash            : input.squash,
           tags              : {
             module    : input.module,
             rolePath  : input.rolePath,
@@ -187,12 +191,14 @@ export function testRecordsWriteHandler(): void {
         delegatedGrant?: DataEncodedRecordsWriteMessage;
         keyId: string;
         module: string;
+        parentContextId?: string;
         permissionGrantId?: string;
         recipient: string;
         recipientAuthority: string;
         rolePath: string;
         roleRuleSet: ModuleRuleSet;
         signer?: Persona;
+        squash?: true;
       }): Promise<{ dataBytes: Uint8Array; recordsWrite: RecordsWrite }> {
         const tags: Record<string, string> = {
           module             : input.module,
@@ -224,10 +230,12 @@ export function testRecordsWriteHandler(): void {
           },
           module            : input.module,
           modulePath        : ENCRYPTION_CONTROL_DELIVERY_PATH,
+          parentContextId   : input.parentContextId,
           permissionGrantId : input.permissionGrantId,
           recipient         : input.recipient,
           schema            : 'https://identity.foundation/dwn/json-schemas/encryption/delivery.json',
           signer            : Jws.createSigner(input.signer ?? input.author),
+          squash            : input.squash,
           tags,
         });
 
@@ -1659,6 +1667,498 @@ export function testRecordsWriteHandler(): void {
         expect(unauthorizedRoleHolderReply.status.code).toBe(400);
         expect(unauthorizedRoleHolderReply.status.detail).toContain(DwnErrorCode.EncryptionControlValidateDeliveryRecipientRoleRecordMissing);
 
+      });
+
+      it('should reject squash and parentId on encryption control records without disturbing existing control records', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const bob = await TestDataGenerator.generateDidKeyPersona();
+
+        const moduleDefinition: ModuleDefinition = {
+          module    : 'http://encryption-control-squash-parent-rejected.xyz',
+          published : false,
+          types     : {
+            room   : { schema: 'http://room-schema', dataFormats: ['application/json'] },
+            member : { schema: 'http://member-schema', dataFormats: ['application/json'] },
+          },
+          structure: {
+            room: {
+              member: { $role: true },
+            },
+          },
+        };
+        const encryptedModuleDefinition = await installEncryptedModule(alice, moduleDefinition);
+        const memberRuleSet = (encryptedModuleDefinition.structure.room as ModuleRuleSet).member as ModuleRuleSet;
+
+        const room = await TestDataGenerator.generateRecordsWrite({
+          author     : alice,
+          data       : Encoder.stringToBytes('{"name":"general"}'),
+          dataFormat : 'application/json',
+          module     : moduleDefinition.module,
+          modulePath : 'room',
+          schema     : 'http://room-schema',
+        });
+        expect((await dwn.processMessage(alice.did, room.message, { dataStream: room.dataStream })).status.code).toBe(202);
+
+        const existingAudience = await createAudienceControlWrite({
+          author      : alice,
+          contextId   : room.message.contextId,
+          module      : moduleDefinition.module,
+          rolePath    : 'room/member',
+          roleRuleSet : memberRuleSet,
+        });
+        expect((await dwn.processMessage(
+          alice.did,
+          existingAudience.recordsWrite.message,
+          { dataStream: DataStream.fromBytes(existingAudience.dataBytes) },
+        )).status.code).toBe(202);
+
+        const memberRole = await TestDataGenerator.generateRecordsWrite({
+          author          : alice,
+          data            : Encoder.stringToBytes('{"role":"member"}'),
+          dataFormat      : 'application/json',
+          module          : moduleDefinition.module,
+          modulePath      : 'room/member',
+          parentContextId : room.message.contextId,
+          recipient       : bob.did,
+          schema          : 'http://member-schema',
+        });
+        expect((await dwn.processMessage(alice.did, memberRole.message, { dataStream: memberRole.dataStream })).status.code).toBe(202);
+
+        const existingDelivery = await createDeliveryControlWrite({
+          author             : alice,
+          contextId          : room.message.contextId,
+          keyId              : existingAudience.keyId,
+          module             : moduleDefinition.module,
+          recipient          : bob.did,
+          recipientAuthority : EncryptionControlDeliveryRecipientAuthority.RoleHolder,
+          rolePath           : 'room/member',
+          roleRuleSet        : memberRuleSet,
+        });
+        expect((await dwn.processMessage(
+          alice.did,
+          existingDelivery.recordsWrite.message,
+          { dataStream: DataStream.fromBytes(existingDelivery.dataBytes) },
+        )).status.code).toBe(202);
+
+        const squashAudience = await createAudienceControlWrite({
+          author      : alice,
+          contextId   : room.message.contextId,
+          module      : moduleDefinition.module,
+          rolePath    : 'room/member',
+          roleRuleSet : memberRuleSet,
+          squash      : true,
+        });
+        const squashAudienceReply = await dwn.processMessage(
+          alice.did,
+          squashAudience.recordsWrite.message,
+          { dataStream: DataStream.fromBytes(squashAudience.dataBytes) },
+        );
+        expect(squashAudienceReply.status.code).toBe(400);
+        expect(squashAudienceReply.status.detail).toContain(DwnErrorCode.EncryptionControlValidateUnexpectedRecord);
+
+        const parentedAudience = await createAudienceControlWrite({
+          author          : alice,
+          contextId       : room.message.contextId,
+          module          : moduleDefinition.module,
+          parentContextId : room.message.contextId,
+          rolePath        : 'room/member',
+          roleRuleSet     : memberRuleSet,
+        });
+        const parentedAudienceReply = await dwn.processMessage(
+          alice.did,
+          parentedAudience.recordsWrite.message,
+          { dataStream: DataStream.fromBytes(parentedAudience.dataBytes) },
+        );
+        expect(parentedAudienceReply.status.code).toBe(400);
+        expect(parentedAudienceReply.status.detail).toContain(DwnErrorCode.EncryptionControlValidateUnexpectedRecord);
+
+        const squashDelivery = await createDeliveryControlWrite({
+          author             : alice,
+          contextId          : room.message.contextId,
+          keyId              : existingAudience.keyId,
+          module             : moduleDefinition.module,
+          recipient          : bob.did,
+          recipientAuthority : EncryptionControlDeliveryRecipientAuthority.RoleHolder,
+          rolePath           : 'room/member',
+          roleRuleSet        : memberRuleSet,
+          squash             : true,
+        });
+        const squashDeliveryReply = await dwn.processMessage(
+          alice.did,
+          squashDelivery.recordsWrite.message,
+          { dataStream: DataStream.fromBytes(squashDelivery.dataBytes) },
+        );
+        expect(squashDeliveryReply.status.code).toBe(400);
+        expect(squashDeliveryReply.status.detail).toContain(DwnErrorCode.EncryptionControlValidateUnexpectedRecord);
+
+        const parentedDelivery = await createDeliveryControlWrite({
+          author             : alice,
+          contextId          : room.message.contextId,
+          keyId              : existingAudience.keyId,
+          module             : moduleDefinition.module,
+          parentContextId    : room.message.contextId,
+          recipient          : bob.did,
+          recipientAuthority : EncryptionControlDeliveryRecipientAuthority.RoleHolder,
+          rolePath           : 'room/member',
+          roleRuleSet        : memberRuleSet,
+        });
+        const parentedDeliveryReply = await dwn.processMessage(
+          alice.did,
+          parentedDelivery.recordsWrite.message,
+          { dataStream: DataStream.fromBytes(parentedDelivery.dataBytes) },
+        );
+        expect(parentedDeliveryReply.status.code).toBe(400);
+        expect(parentedDeliveryReply.status.detail).toContain(DwnErrorCode.EncryptionControlValidateUnexpectedRecord);
+
+        // Existing audience and delivery records must remain intact.
+        const audienceQuery = await RecordsQuery.create({
+          filter : { module: moduleDefinition.module, modulePath: ENCRYPTION_CONTROL_AUDIENCE_PATH },
+          signer : Jws.createSigner(alice),
+        });
+        const audienceQueryReply = await dwn.processMessage(alice.did, audienceQuery.message);
+        expect(audienceQueryReply.status.code).toBe(200);
+        expect(audienceQueryReply.entries?.map((entry): string => entry.recordId)).toEqual([
+          existingAudience.recordsWrite.message.recordId,
+        ]);
+
+        const deliveryQuery = await RecordsQuery.create({
+          filter : { module: moduleDefinition.module, modulePath: ENCRYPTION_CONTROL_DELIVERY_PATH },
+          signer : Jws.createSigner(alice),
+        });
+        const deliveryQueryReply = await dwn.processMessage(alice.did, deliveryQuery.message);
+        expect(deliveryQueryReply.status.code).toBe(200);
+        expect(deliveryQueryReply.entries?.map((entry): string => entry.recordId)).toEqual([
+          existingDelivery.recordsWrite.message.recordId,
+        ]);
+      });
+
+      it('should validate the full physical parent chain for nested and cross-module $ref role control writes', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const bob = await TestDataGenerator.generateDidKeyPersona();
+
+        // 1. Local 2-parent chain: org -> project -> member (plus sibling org/archive)
+        const localModule: ModuleDefinition = {
+          module    : 'http://encryption-control-nested-chain.xyz',
+          published : false,
+          types     : {
+            org     : { schema: 'http://org-schema', dataFormats: ['application/json'] },
+            project : { schema: 'http://project-schema', dataFormats: ['application/json'] },
+            archive : { schema: 'http://archive-schema', dataFormats: ['application/json'] },
+            member  : { schema: 'http://member-schema', dataFormats: ['application/json'] },
+          },
+          structure: {
+            org: {
+              project: {
+                member: {
+                  $role    : true,
+                  $actions : [{ who: 'recipient', of: 'org', can: ['create'] }],
+                },
+              },
+              archive: {},
+            },
+          },
+        };
+        const encryptedLocal = await installEncryptedModule(alice, localModule);
+        const memberRuleSet = ((encryptedLocal.structure.org as ModuleRuleSet).project as ModuleRuleSet).member as ModuleRuleSet;
+
+        const orgA = await TestDataGenerator.generateRecordsWrite({
+          author     : alice,
+          data       : Encoder.stringToBytes('{}'),
+          dataFormat : 'application/json',
+          module     : localModule.module,
+          modulePath : 'org',
+          recipient  : bob.did,
+          schema     : 'http://org-schema',
+        });
+        expect((await dwn.processMessage(alice.did, orgA.message, { dataStream: orgA.dataStream })).status.code).toBe(202);
+
+        const orgB = await TestDataGenerator.generateRecordsWrite({
+          author     : alice,
+          data       : Encoder.stringToBytes('{}'),
+          dataFormat : 'application/json',
+          module     : localModule.module,
+          modulePath : 'org',
+          schema     : 'http://org-schema',
+        });
+        expect((await dwn.processMessage(alice.did, orgB.message, { dataStream: orgB.dataStream })).status.code).toBe(202);
+
+        const projectInOrgA = await TestDataGenerator.generateRecordsWrite({
+          author          : alice,
+          data            : Encoder.stringToBytes('{}'),
+          dataFormat      : 'application/json',
+          module          : localModule.module,
+          modulePath      : 'org/project',
+          parentContextId : orgA.message.contextId,
+          schema          : 'http://project-schema',
+        });
+        expect((await dwn.processMessage(alice.did, projectInOrgA.message, { dataStream: projectInOrgA.dataStream })).status.code).toBe(202);
+
+        const archiveInOrgA = await TestDataGenerator.generateRecordsWrite({
+          author          : alice,
+          data            : Encoder.stringToBytes('{}'),
+          dataFormat      : 'application/json',
+          module          : localModule.module,
+          modulePath      : 'org/archive',
+          parentContextId : orgA.message.contextId,
+          schema          : 'http://archive-schema',
+        });
+        expect((await dwn.processMessage(alice.did, archiveInOrgA.message, { dataStream: archiveInOrgA.dataStream })).status.code).toBe(202);
+
+        // Wrong prefix with a real 2-level leaf must be rejected.
+        const wrongPrefixAudience = await createAudienceControlWrite({
+          author      : bob,
+          contextId   : `${orgB.message.recordId}/${projectInOrgA.message.recordId}`,
+          module      : localModule.module,
+          rolePath    : 'org/project/member',
+          roleRuleSet : memberRuleSet,
+        });
+        const wrongPrefixReply = await dwn.processMessage(
+          alice.did,
+          wrongPrefixAudience.recordsWrite.message,
+          { dataStream: DataStream.fromBytes(wrongPrefixAudience.dataBytes) },
+        );
+        expect(wrongPrefixReply.status.code).toBe(401);
+        expect(wrongPrefixReply.status.detail).toContain(DwnErrorCode.EncryptionControlValidateAudienceWriterUnauthorized);
+
+        // Matching depth + contextId but wrong ancestor modulePath must be rejected.
+        const wrongPathAudience = await createAudienceControlWrite({
+          author      : bob,
+          contextId   : archiveInOrgA.message.contextId,
+          module      : localModule.module,
+          rolePath    : 'org/project/member',
+          roleRuleSet : memberRuleSet,
+        });
+        const wrongPathReply = await dwn.processMessage(
+          alice.did,
+          wrongPathAudience.recordsWrite.message,
+          { dataStream: DataStream.fromBytes(wrongPathAudience.dataBytes) },
+        );
+        expect(wrongPathReply.status.code).toBe(401);
+        expect(wrongPathReply.status.detail).toContain(DwnErrorCode.EncryptionControlValidateAudienceWriterUnauthorized);
+
+        // Genuine 2-parent chain passes.
+        const validLocalAudience = await createAudienceControlWrite({
+          author      : bob,
+          contextId   : projectInOrgA.message.contextId,
+          module      : localModule.module,
+          rolePath    : 'org/project/member',
+          roleRuleSet : memberRuleSet,
+        });
+        expect((await dwn.processMessage(
+          alice.did,
+          validLocalAudience.recordsWrite.message,
+          { dataStream: DataStream.fromBytes(validLocalAudience.dataBytes) },
+        )).status.code).toBe(202);
+
+        // 2. Cross-module $ref chain: base:workspace/board -> extension:board/moderator
+        const baseModule: ModuleDefinition = {
+          module    : 'http://encryption-control-ref-base.xyz',
+          published : false,
+          types     : {
+            workspace : { schema: 'http://workspace-schema', dataFormats: ['application/json'] },
+            board     : { schema: 'http://board-schema', dataFormats: ['application/json'] },
+          },
+          structure: {
+            workspace: {
+              board: {},
+            },
+          },
+        };
+        const extensionModule: ModuleDefinition = {
+          module    : 'http://encryption-control-ref-extension.xyz',
+          published : false,
+          uses      : { base: baseModule.module },
+          types     : {
+            moderator: { schema: 'http://moderator-schema', dataFormats: ['application/json'] },
+          },
+          structure: {
+            board: {
+              $ref      : 'base:workspace/board',
+              moderator : {
+                $role    : true,
+                $actions : [{ who: 'recipient', of: 'board', can: ['create'] }],
+              },
+            },
+          },
+        };
+        await installEncryptedModule(alice, baseModule);
+        const encryptedExtension = await installEncryptedModule(alice, extensionModule);
+        const moderatorRuleSet = (encryptedExtension.structure.board as ModuleRuleSet).moderator as ModuleRuleSet;
+
+        const workspaceA = await TestDataGenerator.generateRecordsWrite({
+          author     : alice,
+          data       : Encoder.stringToBytes('{}'),
+          dataFormat : 'application/json',
+          module     : baseModule.module,
+          modulePath : 'workspace',
+          schema     : 'http://workspace-schema',
+        });
+        expect((await dwn.processMessage(alice.did, workspaceA.message, { dataStream: workspaceA.dataStream })).status.code).toBe(202);
+
+        const workspaceB = await TestDataGenerator.generateRecordsWrite({
+          author     : alice,
+          data       : Encoder.stringToBytes('{}'),
+          dataFormat : 'application/json',
+          module     : baseModule.module,
+          modulePath : 'workspace',
+          schema     : 'http://workspace-schema',
+        });
+        expect((await dwn.processMessage(alice.did, workspaceB.message, { dataStream: workspaceB.dataStream })).status.code).toBe(202);
+
+        const boardInWorkspaceA = await TestDataGenerator.generateRecordsWrite({
+          author          : alice,
+          data            : Encoder.stringToBytes('{}'),
+          dataFormat      : 'application/json',
+          module          : baseModule.module,
+          modulePath      : 'workspace/board',
+          parentContextId : workspaceA.message.contextId,
+          recipient       : bob.did,
+          schema          : 'http://board-schema',
+        });
+        expect((await dwn.processMessage(
+          alice.did, boardInWorkspaceA.message, { dataStream: boardInWorkspaceA.dataStream }
+        )).status.code).toBe(202);
+
+        // Genuine cross-module $ref ancestor chain passes.
+        const validCrossModuleAudience = await createAudienceControlWrite({
+          author      : bob,
+          contextId   : boardInWorkspaceA.message.contextId,
+          module      : extensionModule.module,
+          rolePath    : 'board/moderator',
+          roleRuleSet : moderatorRuleSet,
+        });
+        expect((await dwn.processMessage(
+          alice.did,
+          validCrossModuleAudience.recordsWrite.message,
+          { dataStream: DataStream.fromBytes(validCrossModuleAudience.dataBytes) },
+        )).status.code).toBe(202);
+
+        // Cross-module $ref chain with forged prefix fails.
+        const forgedCrossModuleAudience = await createAudienceControlWrite({
+          author      : bob,
+          contextId   : `${workspaceB.message.recordId}/${boardInWorkspaceA.message.recordId}`,
+          module      : extensionModule.module,
+          rolePath    : 'board/moderator',
+          roleRuleSet : moderatorRuleSet,
+        });
+        const forgedCrossModuleReply = await dwn.processMessage(
+          alice.did,
+          forgedCrossModuleAudience.recordsWrite.message,
+          { dataStream: DataStream.fromBytes(forgedCrossModuleAudience.dataBytes) },
+        );
+        expect(forgedCrossModuleReply.status.code).toBe(401);
+        expect(forgedCrossModuleReply.status.detail).toContain(DwnErrorCode.EncryptionControlValidateAudienceWriterUnauthorized);
+      });
+
+      it('should allow actor-rule control writes after soft delete, reject after prune, and keep post-prune broad audience enumeration', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const bob = await TestDataGenerator.generateDidKeyPersona();
+
+        const moduleDefinition: ModuleDefinition = {
+          module    : 'http://encryption-control-prune-vs-soft-delete.xyz',
+          published : false,
+          types     : {
+            room   : { schema: 'http://room-schema', dataFormats: ['application/json'] },
+            member : { schema: 'http://member-schema', dataFormats: ['application/json'] },
+          },
+          structure: {
+            room: {
+              member: {
+                $role    : true,
+                $actions : [{ who: 'recipient', of: 'room', can: ['create'] }],
+              },
+            },
+          },
+        };
+        const encryptedModuleDefinition = await installEncryptedModule(alice, moduleDefinition);
+        const memberRuleSet = (encryptedModuleDefinition.structure.room as ModuleRuleSet).member as ModuleRuleSet;
+
+        const room = await TestDataGenerator.generateRecordsWrite({
+          author     : alice,
+          data       : Encoder.stringToBytes('{}'),
+          dataFormat : 'application/json',
+          module     : moduleDefinition.module,
+          modulePath : 'room',
+          recipient  : bob.did,
+          schema     : 'http://room-schema',
+        });
+        expect((await dwn.processMessage(alice.did, room.message, { dataStream: room.dataStream })).status.code).toBe(202);
+
+        // Before deletion: non-tenant room recipient can mint an audience record.
+        const beforeDeleteTimestamp = Time.getCurrentTimestamp();
+        const beforeDeleteAudience = await createAudienceControlWrite({
+          author      : bob,
+          contextId   : room.message.contextId,
+          dateCreated : beforeDeleteTimestamp,
+          module      : moduleDefinition.module,
+          rolePath    : 'room/member',
+          roleRuleSet : memberRuleSet,
+        });
+        expect((await dwn.processMessage(
+          alice.did,
+          beforeDeleteAudience.recordsWrite.message,
+          { dataStream: DataStream.fromBytes(beforeDeleteAudience.dataBytes) },
+        )).status.code).toBe(202);
+
+        // Soft-delete room: ancestry is preserved, so actor-rule control writes still pass.
+        await Time.minimalSleep();
+        const softDelete = await RecordsDelete.create({
+          recordId : room.message.recordId,
+          prune    : false,
+          signer   : Jws.createSigner(alice),
+        });
+        expect((await dwn.processMessage(alice.did, softDelete.message)).status.code).toBe(202);
+
+        await Time.minimalSleep();
+        const afterSoftDeleteAudience = await createAudienceControlWrite({
+          author      : bob,
+          contextId   : room.message.contextId,
+          module      : moduleDefinition.module,
+          rolePath    : 'room/member',
+          roleRuleSet : memberRuleSet,
+        });
+        expect((await dwn.processMessage(
+          alice.did,
+          afterSoftDeleteAudience.recordsWrite.message,
+          { dataStream: DataStream.fromBytes(afterSoftDeleteAudience.dataBytes) },
+        )).status.code).toBe(202);
+
+        // Prune room: actor-rule control writes are now rejected.
+        await Time.minimalSleep();
+        const pruneDelete = await RecordsDelete.create({
+          recordId : room.message.recordId,
+          prune    : true,
+          signer   : Jws.createSigner(alice),
+        });
+        expect((await dwn.processMessage(alice.did, pruneDelete.message)).status.code).toBe(202);
+
+        await Time.minimalSleep();
+        const afterPruneAudience = await createAudienceControlWrite({
+          author      : bob,
+          contextId   : room.message.contextId,
+          module      : moduleDefinition.module,
+          rolePath    : 'room/member',
+          roleRuleSet : memberRuleSet,
+        });
+        const afterPruneReply = await dwn.processMessage(
+          alice.did,
+          afterPruneAudience.recordsWrite.message,
+          { dataStream: DataStream.fromBytes(afterPruneAudience.dataBytes) },
+        );
+        expect(afterPruneReply.status.code).toBe(401);
+        expect(afterPruneReply.status.detail).toContain(DwnErrorCode.EncryptionControlValidateAudienceWriterUnauthorized);
+
+        // Non-tenant broad signed query (no exact tuple tags, no recordId) must still enumerate
+        // the existing audience after parent prune via canEnumerateAudience -> actor chain.
+        const broadQuery = await RecordsQuery.create({
+          filter : { module: moduleDefinition.module, modulePath: ENCRYPTION_CONTROL_AUDIENCE_PATH },
+          signer : Jws.createSigner(bob),
+        });
+        const broadReply = await dwn.processMessage(alice.did, broadQuery.message);
+        expect(broadReply.status.code).toBe(200);
+        expect(broadReply.entries?.map((entry): string => entry.recordId)).toEqual([
+          beforeDeleteAudience.recordsWrite.message.recordId,
+        ]);
       });
 
       it('should not treat lookalike encryption control paths as reserved paths', async () => {
