@@ -314,31 +314,13 @@ describe('RecordsWrite', () => {
       expect(recordsWrite.message.authorization!.signature.signatures[0].signature).toBe(Encoder.bytesToBase64Url(hardCodedSignature));
     });
 
-    it('should throw if delegated grant is given but signer is not given', async () => {
-      const alice = await TestDataGenerator.generatePersona();
-      const bob = await TestDataGenerator.generatePersona();
-
-      const scope: PermissionScope = {
-        interface : DwnInterfaceName.Records,
-        method    : DwnMethodName.Write,
-        module    : 'chat'
-      };
-      const grantToBob = await PermissionsModule.createGrant({
-        signer      : Jws.createSigner(alice),
-        delegated   : true, // this is a delegated grant
-        dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),
-        description : 'Allow Bob to write as me in chat module',
-        grantedTo   : bob.did,
-        scope
-      });
-
+    it('should throw if `signer` is omitted at runtime', async () => {
       const createPromise = RecordsWrite.create({
-        delegatedGrant : grantToBob.dataEncodedMessage,
-        module         : 'http://test-module.xyz',
-        modulePath     : 'testRecord',
-        dataFormat     : 'application/octet-stream',
-        data           : TestDataGenerator.randomBytes(10),
-      });
+        module     : 'http://test-module.xyz',
+        modulePath : 'testRecord',
+        dataFormat : 'application/octet-stream',
+        data       : TestDataGenerator.randomBytes(10),
+      } as unknown as RecordsWriteOptions);
 
       await expect(createPromise).rejects.toThrow(DwnErrorCode.RecordsWriteCreateMissingSigner);
     });
@@ -601,14 +583,16 @@ describe('RecordsWrite', () => {
   });
 
   describe('isSignedByAuthorDelegate()', () => {
-    it('should return false if the given RecordsWrite is not signed at all', async () => {
+    it('should return false if the given RecordsWrite is not signed by an author delegate', async () => {
+      const alice = await TestDataGenerator.generatePersona();
       const data = new TextEncoder().encode('any data');
       const recordsWrite = await RecordsWrite.create({
         module     : 'unused',
         modulePath : 'unused',
         schema     : 'unused',
         dataFormat : 'unused',
-        data
+        data,
+        signer     : Jws.createSigner(alice),
       });
 
       const isSignedByAuthorDelegate = recordsWrite.isSignedByAuthorDelegate;
@@ -617,14 +601,16 @@ describe('RecordsWrite', () => {
   });
 
   describe('isSignedByOwnerDelegate()', () => {
-    it('should return false if the given RecordsWrite is not signed at all', async () => {
+    it('should return false if the given RecordsWrite is not signed by an owner delegate', async () => {
+      const alice = await TestDataGenerator.generatePersona();
       const data = new TextEncoder().encode('any data');
       const recordsWrite = await RecordsWrite.create({
         module     : 'unused',
         modulePath : 'unused',
         schema     : 'unused',
         dataFormat : 'unused',
-        data
+        data,
+        signer     : Jws.createSigner(alice),
       });
 
       const isSignedByOwnerDelegate = recordsWrite.isSignedByOwnerDelegate;
@@ -674,10 +660,8 @@ describe('RecordsWrite', () => {
         signer           : Jws.createSigner(bob),
       };
 
-      const descriptor = await RecordsWrite.createDescriptor({
-        ...options,
-        signer: undefined,
-      });
+      const { signer: _signer, ...descriptorOptions } = options;
+      const descriptor = await RecordsWrite.createDescriptor(descriptorOptions);
       const signedWrite = await RecordsWrite.create(options);
       const descriptorEntryId = await RecordsWrite.getEntryId(alice.did, descriptor);
 
@@ -686,46 +670,46 @@ describe('RecordsWrite', () => {
   });
 
   describe('signAsOwner()', () => {
-    it('should throw if the RecordsWrite is not signed by an author yet', async () => {
-      const options = {
+    it('should attach owner signature metadata to a signed RecordsWrite', async () => {
+      const alice = await TestDataGenerator.generateDidKeyPersona();
+      const bob = await TestDataGenerator.generateDidKeyPersona();
+      const recordsWrite = await RecordsWrite.create({
         data        : TestDataGenerator.randomBytes(10),
         dataFormat  : 'application/json',
         dateCreated : '2023-07-27T10:20:30.405060Z',
         recordId    : await TestDataGenerator.randomCborSha256Cid(),
         module      : 'http://test-module.xyz',
         modulePath  : 'testRecord',
-      };
-      const recordsWrite = await RecordsWrite.create(options);
-
-      expect(recordsWrite.author).toBeUndefined();
-      expect(recordsWrite.signaturePayload).toBeUndefined();
-
-      const alice = await TestDataGenerator.generateDidKeyPersona();
-      await expect(recordsWrite.signAsOwner(Jws.createSigner(alice))).rejects.toThrow(DwnErrorCode.RecordsWriteSignAsOwnerUnknownAuthor);
+        signer      : Jws.createSigner(bob),
+      });
 
       expect(recordsWrite.owner).toBeUndefined();
       expect(recordsWrite.ownerSignaturePayload).toBeUndefined();
+
+      await recordsWrite.signAsOwner(Jws.createSigner(alice));
+
+      expect(recordsWrite.owner).toBe(alice.did);
+      expect(recordsWrite.ownerSignatureSigner).toBe(alice.did);
+      expect(recordsWrite.ownerSignaturePayload).toBeDefined();
+      expect(recordsWrite.isSignedByOwnerDelegate).toBe(false);
     });
   });
 
   describe('signAsOwnerDelegate()', () => {
-    it('should throw if the RecordsWrite is not signed by an author yet', async () => {
-      const options = {
+    it('should attach owner delegate signature metadata to a signed RecordsWrite', async () => {
+      const alice = await TestDataGenerator.generateDidKeyPersona();
+      const bob = await TestDataGenerator.generateDidKeyPersona();
+      const carol = await TestDataGenerator.generateDidKeyPersona();
+      const recordsWrite = await RecordsWrite.create({
         data        : TestDataGenerator.randomBytes(10),
         dataFormat  : 'application/json',
         dateCreated : '2023-07-27T10:20:30.405060Z',
         recordId    : await TestDataGenerator.randomCborSha256Cid(),
         module      : 'http://test-module.xyz',
         modulePath  : 'testRecord',
-      };
-      const recordsWrite = await RecordsWrite.create(options);
+        signer      : Jws.createSigner(carol),
+      });
 
-      expect(recordsWrite.author).toBeUndefined();
-      expect(recordsWrite.signaturePayload).toBeUndefined();
-
-      // create a delegated grant
-      const alice = await TestDataGenerator.generateDidKeyPersona();
-      const bob = await TestDataGenerator.generateDidKeyPersona();
       const scope: PermissionScope = {
         interface : DwnInterfaceName.Records,
         method    : DwnMethodName.Write,
@@ -739,46 +723,30 @@ describe('RecordsWrite', () => {
         scope
       });
 
-      await expect(recordsWrite.signAsOwnerDelegate(Jws.createSigner(bob), ownerDelegatedGrant.dataEncodedMessage))
-        .rejects.toThrow(DwnErrorCode.RecordsWriteSignAsOwnerDelegateUnknownAuthor);
+      await recordsWrite.signAsOwnerDelegate(Jws.createSigner(bob), ownerDelegatedGrant.dataEncodedMessage);
 
-      expect(recordsWrite.owner).toBeUndefined();
-      expect(recordsWrite.ownerSignaturePayload).toBeUndefined();
+      expect(recordsWrite.owner).toBe(alice.did);
+      expect(recordsWrite.ownerSignatureSigner).toBe(bob.did);
+      expect(recordsWrite.ownerSignaturePayload).toBeDefined();
+      expect(recordsWrite.isSignedByOwnerDelegate).toBe(true);
     });
   });
 
   describe('ownerSignatureSigner()', () => {
     it('should return `undefined` if owner signature is not present in the message', async () => {
-      const options = {
+      const alice = await TestDataGenerator.generatePersona();
+      const options: RecordsWriteOptions = {
         data        : TestDataGenerator.randomBytes(10),
         dataFormat  : 'application/json',
         dateCreated : '2023-07-27T10:20:30.405060Z',
         recordId    : await TestDataGenerator.randomCborSha256Cid(),
         module      : 'http://test-module.xyz',
         modulePath  : 'testRecord',
+        signer      : Jws.createSigner(alice),
       };
       const recordsWrite = await RecordsWrite.create(options);
 
       expect(recordsWrite.ownerSignatureSigner).toBeUndefined();
-    });
-  });
-
-  describe('message', () => {
-    it('should throw if attempting to access the message of a RecordsWrite that is not given authorization signature input', async () => {
-      const options = {
-        data        : TestDataGenerator.randomBytes(10),
-        dataFormat  : 'application/json',
-        dateCreated : '2023-07-27T10:20:30.405060Z',
-        recordId    : await TestDataGenerator.randomCborSha256Cid(),
-        module      : 'http://test-module.xyz',
-        modulePath  : 'testRecord',
-      };
-      const recordsWrite = await RecordsWrite.create(options);
-
-      expect(recordsWrite.author).toBeUndefined();
-      expect(recordsWrite.signaturePayload).toBeUndefined();
-
-      expect(() => recordsWrite.message).toThrow(DwnErrorCode.RecordsWriteMissingSigner);
     });
   });
 

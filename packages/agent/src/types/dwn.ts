@@ -131,7 +131,7 @@ export interface DwnMessageParams {
   [DwnInterface.RecordsQuery] : RecordsQueryOptions;
   [DwnInterface.RecordsRead] : RecordsReadOptions;
   [DwnInterface.RecordsSubscribe] : RecordsSubscribeOptions;
-  [DwnInterface.RecordsWrite] : RecordsWriteOptions;
+  [DwnInterface.RecordsWrite] : Omit<RecordsWriteOptions, 'signer'>;
 }
 
 export interface DwnMessageReply {

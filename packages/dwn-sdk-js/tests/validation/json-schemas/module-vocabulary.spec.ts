@@ -1,4 +1,5 @@
 import type { DataEncodedRecordsWriteMessage } from '../../../src/types/records-types.js';
+import type { MessageSigner } from '../../../src/types/signer.js';
 import type { PermissionScope } from '../../../src/types/permission-types.js';
 
 import { DwnErrorCode } from '../../../src/core/dwn-error.js';
@@ -101,12 +102,13 @@ function legacyField(input: WireObject, currentName: string, oldName: string, mi
 }
 
 describe('module wire vocabulary', () => {
+  let signer: MessageSigner;
   let signedGrant: DataEncodedRecordsWriteMessage;
   let signedRequest: DataEncodedRecordsWriteMessage;
 
   beforeAll(async () => {
     const author = await TestDataGenerator.generateDidKeyPersona();
-    const signer = Jws.createSigner(author);
+    signer = Jws.createSigner(author);
     const scope = { interface: DwnInterfaceName.Messages, method: DwnMethodName.Read, module: moduleUri } as const;
     signedGrant = (await PermissionsModule.createGrant({
       signer,
@@ -218,11 +220,12 @@ describe('module wire vocabulary', () => {
     it(`rejects ${form} Messages scope during grant and request creation`, async () => {
       const scope = legacyField({ interface: 'Messages', method: 'Read', module: moduleUri }, 'module', 'protocol', mixed);
       await expect(PermissionsModule.createGrant({
+        signer,
         grantedTo   : 'did:example:reader',
         dateExpires : '2099-01-01T00:00:00.000000Z',
         scope       : scope as PermissionScope,
       })).rejects.toThrow();
-      await expect(PermissionsModule.createRequest({ scope: scope as PermissionScope, delegated: false })).rejects.toThrow();
+      await expect(PermissionsModule.createRequest({ signer, scope: scope as PermissionScope, delegated: false })).rejects.toThrow();
     });
   }
 
