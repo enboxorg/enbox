@@ -143,8 +143,6 @@ export { RecordsRead } from './interfaces/records-read.js';
 export type { RecordsReadOptions } from './interfaces/records-read.js';
 export { RecordsSubscribe } from './interfaces/records-subscribe.js';
 export type { RecordsSubscribeOptions } from './interfaces/records-subscribe.js';
-export { Secp256k1 } from './utils/secp256k1.js';
-export { Secp256r1 } from './utils/secp256r1.js';
 export type { SupportedCurve } from './jose/algorithms/signing/signature-algorithms.js';
 export type { MessageSigner } from './types/signer.js';
 export { SortDirection } from './types/query-types.js';

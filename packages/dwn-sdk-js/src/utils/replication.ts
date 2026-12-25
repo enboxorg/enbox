@@ -1,6 +1,8 @@
 import type { GenericMessage } from '../types/message-types.js';
 import type { KeyValues } from '../types/query-types.js';
 
+import { Convert } from '@enbox/common';
+import { Encoder } from './encoder.js';
 import { EncryptionModule } from '../modules/encryption.js';
 import { PermissionsModule } from '../modules/permissions.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
@@ -45,10 +47,10 @@ export class Replication {
   }
 
   public static async deriveStreamId(tenant: string): Promise<string> {
-    const bytes = new TextEncoder().encode(tenant);
-    const hashBuffer = await crypto.subtle.digest('SHA-256', bytes);
+    const bytes = Encoder.stringToBytes(tenant);
+    const hashBuffer = await crypto.subtle.digest('SHA-256', bytes as BufferSource);
     const hashArray = new Uint8Array(hashBuffer);
-    return Array.from(hashArray.slice(0, 8), (b: number) => b.toString(16).padStart(2, '0')).join('');
+    return Convert.uint8Array(hashArray.subarray(0, 8)).toHex();
   }
 
   public static computeFingerprintScopes(message: GenericMessage, indexes: KeyValues): string[] {
@@ -106,8 +108,8 @@ export class Replication {
   }
 
   public static async hashMessageCid(messageCid: string): Promise<Uint8Array> {
-    const bytes = new TextEncoder().encode(messageCid);
-    const hashBuffer = await crypto.subtle.digest('SHA-256', bytes);
+    const bytes = Encoder.stringToBytes(messageCid);
+    const hashBuffer = await crypto.subtle.digest('SHA-256', bytes as BufferSource);
     return new Uint8Array(hashBuffer);
   }
 
@@ -124,15 +126,11 @@ export class Replication {
   }
 
   public static fingerprintToHex(fingerprint: Uint8Array): string {
-    return Array.from(fingerprint, (b: number) => b.toString(16).padStart(2, '0')).join('');
+    return Convert.uint8Array(fingerprint).toHex();
   }
 
   public static hexToFingerprint(hex: string): Uint8Array {
-    const bytes = new Uint8Array(32);
-    for (let i = 0; i < 32; i++) {
-      bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-    }
-    return bytes;
+    return Convert.hex(hex).toUint8Array();
   }
 
   public static encodePositionKey(position: bigint): string {

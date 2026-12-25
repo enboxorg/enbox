@@ -8,6 +8,7 @@ import { isArrayBufferSlice, isAsyncIterable, universalTypeOf } from './type-uti
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
+const byteToHex = Array.from({ length: 256 }, (_v, i): string => i.toString(16).padStart(2, '0'));
 
 export class Convert {
   data: any;
@@ -217,9 +218,6 @@ export class Convert {
   }
 
   toHex(): string {
-    // pre-calculating Hex values improves runtime by 6-10x.
-    const hexes = Array.from({ length: 256 }, (v, i) => i.toString(16).padStart(2, '0'));
-
     switch (this.format) {
 
       case 'ArrayBuffer':
@@ -231,7 +229,7 @@ export class Convert {
       case 'Uint8Array': {
         let hex = '';
         for (const byte of this.data) {
-          hex += hexes[byte];
+          hex += byteToHex[byte];
         }
         return hex;
       }

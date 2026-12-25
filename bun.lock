@@ -305,7 +305,6 @@
         "@enbox/crypto": "workspace:*",
         "@enbox/dids": "workspace:*",
         "@ipld/dag-cbor": "11.0.0",
-        "@noble/curves": "2.5.1",
         "ipfs-unixfs-importer": "17.1.1",
         "multiformats": "14.0.8",
       },
