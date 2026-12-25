@@ -15,6 +15,7 @@ import nestedModule from '../vectors/module-definitions/nested.json' with { type
 import threadRoleModuleDefinition from '../vectors/module-definitions/thread-role.json' with { type: 'json' };
 
 import { ArrayUtility } from '../utils/array.js';
+import { buildRecordsSnapshotFilters } from '../../src/handlers/records-collection.js';
 import { DataStream } from '../../src/utils/data-stream.js';
 import { DateSort } from '../../src/types/records-types.js';
 import { DwnConstant } from '../../src/core/dwn-constant.js';
@@ -4728,6 +4729,59 @@ export function testRecordsQueryHandler(): void {
             const daveNoRoleQueryReply = await dwn.processMessage(alice.did, daveNoRoleQuery.message) as RecordsQueryReply;
             expect(daveNoRoleQueryReply.status.code).toBe(200);
             expect(daveNoRoleQueryReply.entries).toHaveLength(0);
+          });
+
+          it('collapses grant visibility filters and returns only published posts for publication-date sorts', async () => {
+            const alice = await TestDataGenerator.generateDidKeyPersona();
+            const bob = await TestDataGenerator.generateDidKeyPersona();
+            const carol = await TestDataGenerator.generateDidKeyPersona();
+            const definition = freeForAll as ModuleDefinition;
+            const { module } = definition;
+            const configure = await TestDataGenerator.generateModulesConfigure({ author: alice, moduleDefinition: definition });
+            expect((await dwn.processMessage(alice.did, configure.message)).status.code).toBe(202);
+
+            const filter = { module, modulePath: 'post' };
+            const writePost = async (author: Persona, published: boolean, recipient?: string): Promise<string> => {
+              const { message, dataStream } = await TestDataGenerator.generateRecordsWrite({
+                ...filter,
+                author,
+                published,
+                recipient,
+                schema     : definition.types.post.schema,
+                dataFormat : definition.types.post.dataFormats![0],
+              });
+              expect((await dwn.processMessage(alice.did, message, { dataStream })).status.code).toBe(202);
+              return message.recordId;
+            };
+            const publishedId = await writePost(alice, true);
+            const draftIds = [await writePost(bob, false), await writePost(alice, false, bob.did), await writePost(carol, false)];
+
+            const grant = await TestDataGenerator.generateGrantCreate({
+              author    : alice,
+              grantedTo : bob,
+              scope     : { interface: DwnInterfaceName.Records, method: DwnMethodName.Read, module },
+            });
+            expect((await dwn.processMessage(alice.did, grant.message, { dataStream: grant.dataStream })).status.code).toBe(202);
+
+            const options = { filter, permissionGrantId: grant.message.recordId, signer: Jws.createSigner(bob) };
+            const queryIds = async (query: RecordsQuery): Promise<string[]> => {
+              const reply = await dwn.processMessage(alice.did, query.message) as RecordsQueryReply;
+              expect(reply.status.code).toBe(200);
+              return reply.entries!.map(entry => entry.recordId).sort();
+            };
+
+            const broad = await RecordsQuery.create(options);
+            expect(buildRecordsSnapshotFilters(broad, 'nonOwner')).toHaveLength(2);
+            expect(await queryIds(broad)).toEqual([publishedId, ...draftIds].sort());
+
+            const drafts = await RecordsQuery.create({ ...options, filter: { ...filter, published: false } });
+            expect(buildRecordsSnapshotFilters(drafts, 'nonOwner')).toHaveLength(1);
+            expect(await queryIds(drafts)).toEqual(draftIds.sort());
+
+            for (const dateSort of [DateSort.PublishedAscending, DateSort.PublishedDescending]) {
+              const sorted = await RecordsQuery.create({ ...options, dateSort });
+              expect(await queryIds(sorted)).toEqual([publishedId]);
+            }
           });
         });
       });

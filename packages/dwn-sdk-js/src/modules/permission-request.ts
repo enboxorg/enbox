@@ -51,15 +51,17 @@ export class PermissionRequest {
    * @throws {DwnError} if a required field is missing or the decoded request data is invalid.
    */
   public static parse(message: DataEncodedRecordsWriteMessage): PermissionRequest {
-    PermissionRequest.validateMessage(message);
-    const permissionRequest = new PermissionRequest(message);
-    return permissionRequest;
+    const { requester, requestData } = PermissionRequest.validateMessage(message);
+    return new PermissionRequest(message, requester, requestData);
   }
 
   /**
-   * Validates that the message has the required structural fields for a permission request.
+   * Validates that the message has the required structural fields for a permission request
+   * and returns the extracted requester and decoded request payload.
    */
-  private static validateMessage(message: DataEncodedRecordsWriteMessage): void {
+  private static validateMessage(
+    message: DataEncodedRecordsWriteMessage
+  ): { requester: string; requestData: PermissionRequestData } {
     if (message.encodedData === undefined || message.encodedData === null) {
       throw new DwnError(
         DwnErrorCode.PermissionRequestParseMissingEncodedData,
@@ -67,7 +69,8 @@ export class PermissionRequest {
       );
     }
 
-    if (Message.getSigner(message) === undefined) {
+    const requester = Message.getSigner(message);
+    if (requester === undefined) {
       throw new DwnError(
         DwnErrorCode.PermissionRequestParseMissingAuthorization,
         'permission request message is missing authorization (unable to extract requester)'
@@ -84,20 +87,24 @@ export class PermissionRequest {
     }
 
     validateJsonSchema('PermissionRequestData', requestData);
+
+    return { requester, requestData: requestData as PermissionRequestData };
   }
 
-  private constructor(message: DataEncodedRecordsWriteMessage) {
+  private constructor(
+    message: DataEncodedRecordsWriteMessage,
+    requester: string,
+    requestData: PermissionRequestData,
+  ) {
     // properties derived from the generic DWN message properties
     this.id = message.recordId;
-    this.requester = Message.getSigner(message)!;
+    this.requester = requester;
 
     // properties from the data payload itself.
-    const permissionRequestEncodedData = message.encodedData;
-    const permissionRequestData = Encoder.base64UrlToObject(permissionRequestEncodedData) as PermissionRequestData;
-    this.delegated = permissionRequestData.delegated;
-    this.description = permissionRequestData.description;
-    this.scope = permissionRequestData.scope;
-    this.conditions = permissionRequestData.conditions;
+    this.delegated = requestData.delegated;
+    this.description = requestData.description;
+    this.scope = requestData.scope;
+    this.conditions = requestData.conditions;
   }
 }
 

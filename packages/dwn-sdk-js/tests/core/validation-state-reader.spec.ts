@@ -14,6 +14,7 @@ import { Dwn } from '../../src/dwn.js';
 import { DwnErrorCode } from '../../src/core/dwn-error.js';
 import { ENCRYPTION_CONTROL_AUDIENCE_PATH } from '../../src/core/constants.js';
 import { Jws } from '../../src/utils/jws.js';
+import { MessageStoreLevel } from '../../src/store/level.js';
 import { RecordsDelete } from '../../src/interfaces/records-delete.js';
 import { RecordsQuery } from '../../src/interfaces/records-query.js';
 import { RecordsRead } from '../../src/interfaces/records-read.js';
@@ -1063,6 +1064,33 @@ describe('StoreValidationStateReader', () => {
       });
 
       expect(capturedFilters?.[0]['tag.keyId']).toBeUndefined();
+    });
+  });
+
+  describe('fetchInitialWrite()', () => {
+    it('should return undefined when a record has an update stored without an initial write', async () => {
+      const isolatedMessageStore = new MessageStoreLevel({ location: 'TEST-MESSAGESTORE-VALIDATION-STATE-READER' });
+      await isolatedMessageStore.open();
+      try {
+        await isolatedMessageStore.clear();
+
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const { recordsWrite: initialWrite } = await TestDataGenerator.generateRecordsWrite({ author: alice });
+        await Time.minimalSleep();
+        const { message: updateMessage, recordsWrite: updateWrite } = await TestDataGenerator.generateFromRecordsWrite({
+          author        : alice,
+          existingWrite : initialWrite,
+        });
+
+        // Simulate corrupt store state: only the non-initial update is stored for `recordId`.
+        await isolatedMessageStore.put(alice.did, updateMessage, await updateWrite.constructIndexes(true));
+
+        const reader = new StoreValidationStateReader({ dataStore: {} as DataStore, messageStore: isolatedMessageStore });
+        expect(await reader.fetchInitialWrite(alice.did, updateMessage.recordId)).toBeUndefined();
+      } finally {
+        await isolatedMessageStore.clear();
+        await isolatedMessageStore.close();
+      }
     });
   });
 

@@ -114,10 +114,27 @@ export class RecordsCountHandler implements MethodHandler {
       return this.countProjectedRecords(tenant, filters, recordLimit);
     }
 
-    const totalCount = await this.countProjectedRecords(tenant, filters, recordLimit);
-    const controlCount = await this.countProjectedRecords(tenant, controlFilters, recordLimit);
-    if (controlCount === 0) {
-      return totalCount;
+    const rawControlCount = await countRecordsWithRecordLimitOccupancy({
+      messageStore : this.deps.messageStore,
+      tenant,
+      filters      : controlFilters,
+      recordLimit,
+    });
+
+    let rawNonControlCount = 0;
+    if (!EncryptionControl.filterTargetsOnlyControlRecords(recordsCount.message.descriptor.filter)) {
+      const rawTotal = await countRecordsWithRecordLimitOccupancy({
+        messageStore: this.deps.messageStore,
+        tenant,
+        filters,
+        recordLimit,
+      });
+      if (rawControlCount === 0) {
+        return rawTotal;
+      }
+      rawNonControlCount = rawTotal - rawControlCount;
+    } else if (rawControlCount === 0) {
+      return 0;
     }
 
     const { messages } = await queryRecordsWithRecordLimitOccupancy({
@@ -139,6 +156,6 @@ export class RecordsCountHandler implements MethodHandler {
       recordsWriteMessages  : projectedMessages,
       validationStateReader : this.deps.validationStateReader,
     });
-    return totalCount - controlCount + visibleMessages.length;
+    return rawNonControlCount + visibleMessages.length;
   }
 }

@@ -17,7 +17,7 @@ export async function loadModuleGraph(
   messageTimestamp?: string,
 ): Promise<ResolvedModuleGraph> {
   const root = await reader.fetchModuleDefinition(tenant, moduleUri, messageTimestamp);
-  const definitions = await preloadModuleDefinitions(root, async (uri): Promise<ModuleDefinition | undefined> => {
+  const definitions = await preloadModuleDefinitionsWithoutCloning(root, async (uri): Promise<ModuleDefinition | undefined> => {
     try {
       return await reader.fetchModuleDefinition(tenant, uri, messageTimestamp);
     } catch (error) {
@@ -35,6 +35,25 @@ export async function preloadModuleDefinitions(
   root: ModuleDefinition,
   fetchDefinition: ModuleDefinitionFetcher,
 ): Promise<ReadonlyMap<string, ModuleDefinition>> {
+  return preloadModuleDefinitionsInternal(root, fetchDefinition, true);
+}
+
+/**
+ * Package-internal preload that skips cloning when the returned map is passed directly to
+ * `resolveModuleGraph`, which clones each definition into the resolved graph.
+ */
+export async function preloadModuleDefinitionsWithoutCloning(
+  root: ModuleDefinition,
+  fetchDefinition: ModuleDefinitionFetcher,
+): Promise<ReadonlyMap<string, ModuleDefinition>> {
+  return preloadModuleDefinitionsInternal(root, fetchDefinition, false);
+}
+
+async function preloadModuleDefinitionsInternal(
+  root: ModuleDefinition,
+  fetchDefinition: ModuleDefinitionFetcher,
+  clone: boolean,
+): Promise<ReadonlyMap<string, ModuleDefinition>> {
   const definitions = new Map<string, ModuleDefinition>();
   const loading = new Set<string>();
 
@@ -46,7 +65,7 @@ export async function preloadModuleDefinitions(
     if (definitions.has(definition.module)) {
       return;
     }
-    const snapshot = structuredClone(definition);
+    const snapshot = clone ? structuredClone(definition) : definition;
     definitions.set(snapshot.module, snapshot);
     loading.add(snapshot.module);
     for (const targetUri of [...new Set(Object.values(snapshot.uses ?? {}))].sort(lexicographicalCompare)) {

@@ -994,10 +994,12 @@ export class RecordsWrite extends AbstractMessage<RecordsWriteMessage, RecordsWr
     tenant: string,
     recordId: string
   ): Promise<RecordsWriteMessage | undefined> {
-    // `entryId === recordId` identifies the initial write. Do not also filter on
-    // `isLatestBaseState:false`: that mutable index is updated after a newer
-    // write is inserted, so it can still be `true` during the update transition.
-    const query = { entryId: recordId };
+    // `recordId` narrows the store scan via the concise `recordId` index, while
+    // `entryId: recordId` uniquely identifies the initial write without matching an
+    // update whose `entryId` happens to equal the queried ID. Do not also filter on
+    // `isLatestBaseState: false`: that mutable index is updated after a newer write
+    // is inserted, so it can still be `true` during the update transition.
+    const query = { recordId, entryId: recordId };
     const { messages } = await messageStore.query(tenant, [query]);
 
     if (messages.length === 0) {

@@ -6,7 +6,7 @@ import type { MessageStore, RecordLimitOccupancy } from '../types/message-store.
 import type { RecordsFilter, RecordsWriteMessage } from '../types/records-types.js';
 
 import { getRuleSetAtPath } from './modules.js';
-import { preloadModuleDefinitions } from '../core/module-graph-loader.js';
+import { preloadModuleDefinitionsWithoutCloning } from '../core/module-graph-loader.js';
 import { Records } from './records.js';
 import { resolveModuleGraph } from '../core/module-graph.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
@@ -198,7 +198,7 @@ async function getRecordLimit(input: {
   if (recordLimit === undefined) {
     return undefined;
   }
-  const definitions = await preloadModuleDefinitions(moduleDefinition,
+  const definitions = await preloadModuleDefinitionsWithoutCloning(moduleDefinition,
     uri => input.validationStateReader.fetchModuleDefinition(input.tenant, uri, input.messageTimestamp));
   const graph = resolveModuleGraph(moduleDefinition, uri => definitions.get(uri));
   const node = graph.nodesByDeclaredPath.get(input.modulePath)!;

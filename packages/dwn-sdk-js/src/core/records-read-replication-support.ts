@@ -306,12 +306,17 @@ export class RecordsReadReplicationSupport {
     const records = current === undefined ? [] : [current];
     const seen = new Set(records.map((record): string => record.recordId));
     const queried = new Set<string>();
+    const providerGraphs = new Map<string, ResolvedModuleGraph>([[input.graph.rootModuleUri, input.graph]]);
     for (const entry of rootAudienceEntries) {
       if (!('rolePath' in entry)) {
         continue;
       }
-      const providerDefinition = input.graph.definitionsByUri.get(entry.module)!;
-      const providerGraph = resolveModuleGraph(providerDefinition, uri => input.graph.definitionsByUri.get(uri));
+      let providerGraph = providerGraphs.get(entry.module);
+      if (providerGraph === undefined) {
+        const providerDefinition = input.graph.definitionsByUri.get(entry.module)!;
+        providerGraph = resolveModuleGraph(providerDefinition, uri => input.graph.definitionsByUri.get(uri));
+        providerGraphs.set(entry.module, providerGraph);
+      }
       const role = providerGraph.resolveInvokedRole(entry.rolePath);
       const audienceContextId = getRoleAudienceContextId(role, input.matchedRecordsWrite.contextId);
       if (audienceContextId === undefined) {
