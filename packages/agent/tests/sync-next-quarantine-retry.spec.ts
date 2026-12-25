@@ -589,7 +589,7 @@ describe('retryOneQuarantinedRoot', () => {
   });
 
   it('rotates a pending row behind a newer peer when the clock does not move', async () => {
-    const clock = sinon.useFakeTimers(new Date('2026-09-28T12:00:00.000Z'));
+    const clock = sinon.useFakeTimers({ now: Date.parse('2026-09-28T12:00:00.000Z'), toFake: ['Date'] });
     const fixture = fakeAgent();
     const first = await feedEntry(moduleMessage('first'), 1);
     const second = await feedEntry(moduleMessage('second'), 2);

@@ -1,4 +1,4 @@
-import type { SinonStub, SinonStubbedInstance } from 'sinon';
+import type { SinonFakeTimers, SinonStub, SinonStubbedInstance } from 'sinon';
 
 import type { ProgressToken } from '@enbox/dwn-sdk-js';
 
@@ -147,6 +147,14 @@ function runReconcile(fixture: RecoveryFixture, controller: SyncLinkController):
   return fixture.coordinator.resume(controller);
 }
 
+/** Fake only wall-clock and macrotask timers so Node IPC `process.nextTick` callbacks are never hijacked. */
+function useFakeTimers(now?: number | Date): SinonFakeTimers {
+  return sinon.useFakeTimers({
+    ...(now !== undefined ? { now } : {}),
+    toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+  });
+}
+
 describe('SyncLinkRecoveryCoordinator', () => {
   afterEach(() => {
     sinon.restore();
@@ -249,7 +257,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('pauses a link once and clears subscriptions, timers, caller work, and repair state', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const state = link();
     const controller = activate(fixture, state);
@@ -373,7 +381,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('repairs through durable feeds, restores subscriptions, and schedules retryable push work', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const state = link('repairing');
     state.pull.contiguousAppliedToken = token('4');
@@ -418,7 +426,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('repairs a role link with a pull pass and remote subscription only', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const state = link('repairing');
     state.authorization = {
@@ -449,7 +457,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('emits module-scoped repair-completion events without leaking runtime internals', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const module = 'https://modules.example/chat';
     const state = link('repairing');
@@ -486,7 +494,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('runs a pull pass requested while repair owns the link after repair completes', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const state = link('repairing');
     const controller = activate(fixture, state);
@@ -563,7 +571,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('rolls back a repair cancelled while its live status is being persisted', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const state = link('repairing');
     state.recovery = {
@@ -622,7 +630,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('keeps a repair retryable when persisting its live status fails', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const state = link('repairing');
     state.recovery = {
@@ -884,7 +892,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
 
   it('persists the bounded repair retry and clears it after recovery succeeds', async () => {
     const now = new Date('2026-09-11T12:00:00.000Z');
-    const clock = sinon.useFakeTimers({ now });
+    const clock = useFakeTimers(now);
     const fixture = createFixture({ repairBackoffMs: [1000] });
     const state = link('repairing');
     const controller = activate(fixture, state);
@@ -909,7 +917,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('guards the production repair-retry timer by runtime disposal and consumes it before starting work', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture({ repairBackoffMs: [1000] });
     const controller = activate(fixture, link('repairing'));
     fixture.operations.reconcileTarget.rejects(new Error('offline'));
@@ -940,7 +948,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('keeps the earliest reconcile timer and drives the production callback only for its captured runtime', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const controller = activate(fixture);
 
@@ -964,7 +972,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('turns a reconcile timer firing into a supervised executor mark before any I/O', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const controller = activate(fixture);
     fixture.taskRunner.callsFake(async (): Promise<void> => {});
@@ -978,7 +986,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('routes convergence, divergence, and retryable push work independently', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const state = link();
     const controller = activate(fixture, state);
@@ -1070,7 +1078,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('keeps the earliest verified reconciliation retry across durable failures', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const controller = activate(fixture);
     fixture.operations.reconcileTarget.onFirstCall().rejects(new Error('remote query failed'));
@@ -1169,7 +1177,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('keeps the durable push checkpoint unchanged and schedules verified retry after a push failure', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const state = link();
     state.push.contiguousAppliedToken = token('7');
@@ -1202,7 +1210,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('reports reconciliation failures, schedules retry, and suppresses both after staleness', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const controller = activate(fixture);
     fixture.operations.reconcileTarget.onFirstCall().rejects(new Error('offline'));
@@ -1240,7 +1248,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('retains a queued reconciliation behind the failed pass retry deadline', async () => {
-    const clock = sinon.useFakeTimers({ now: Date.parse('2026-09-11T11:00:00.000Z') });
+    const clock = useFakeTimers(Date.parse('2026-09-11T11:00:00.000Z'));
     const fixture = createFixture();
     const controller = activate(fixture);
     const firstStarted = deferred<void>();
@@ -1282,7 +1290,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('holds only the failed direction while another durable wake proceeds', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const controller = activate(fixture);
     const pushStarted = deferred<void>();
@@ -1316,7 +1324,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('does not let an earlier reconcile timer absorb an eligible direction', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const controller = activate(fixture);
     fixture.coordinator.scheduleReconcile(controller, 1_000);
@@ -1382,7 +1390,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('subsumes a reconciliation mark pending before the repair durable pass', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const controller = activate(fixture);
     const gateStarted = deferred<void>();
@@ -1510,7 +1518,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('runs exactly one verification pass when a reconcile timer expires during repair', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture({ reconcileDelayMs: 100 });
     const state = link('repairing');
     const controller = activate(fixture, state);
@@ -1540,7 +1548,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('delays a superseding repair even while its status write is pending', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const state = link('repairing');
     const controller = activate(fixture, state);
@@ -1622,7 +1630,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('hands a superseded pass failure to the trailing repair without burning the attempt budget', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture({ maxRepairAttempts: 1, repairBackoffMs: [1000] });
     const state = link('repairing');
     const controller = activate(fixture, state);
@@ -1662,7 +1670,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('runs one trailing repair when a transition lands mid-repair', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const state = link('repairing');
     const controller = activate(fixture, state);
@@ -1694,7 +1702,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('bounds sustained repair supersession without consuming the failure-attempt budget', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture({ repairBackoffMs: [1000] });
     const state = link('repairing');
     const controller = activate(fixture, state);
@@ -1738,7 +1746,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('does not let a superseded repair complete over a newer repair request', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture({ repairBackoffMs: [1000] });
     const state = link('repairing');
     const controller = activate(fixture, state);
@@ -1770,7 +1778,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('lets a successful trailing pass subsume the failed pass retry timer', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const controller = activate(fixture);
     const snapshotTaken = deferred<void>();
@@ -1797,7 +1805,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('cancels an armed reconcile retry after a successful full pass', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const controller = activate(fixture);
 
@@ -1810,7 +1818,7 @@ describe('SyncLinkRecoveryCoordinator', () => {
   });
 
   it('retains a reconcile deadline armed after the active pass starts', async () => {
-    const clock = sinon.useFakeTimers();
+    const clock = useFakeTimers();
     const fixture = createFixture();
     const controller = activate(fixture);
     const passStarted = deferred<void>();
