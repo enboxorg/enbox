@@ -9,6 +9,7 @@ import { RecordsWrite } from '../../src/interfaces/records-write.js';
 import { TestDataGenerator } from '../utils/test-data-generator.js';
 import { Time } from '../../src/utils/time.js';
 import { describe, expect, it } from 'bun:test';
+import { DwnError, DwnErrorCode } from '../../src/core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../../src/enums/dwn-interface-method.js';
 
 describe('Message', () => {
@@ -95,6 +96,23 @@ describe('Message', () => {
 
       const author = Message.getSigner(recordsRead.message);
       expect(author).toBeUndefined();
+    });
+
+    it('should throw MessageGetSignerMissingSignature when authorization has no signature entry', async () => {
+      const recordsRead = await RecordsRead.create({
+        filter: { recordId: await TestDataGenerator.randomCborSha256Cid() }
+      });
+
+      for (const authorization of [{}, { signature: { payload: 'abc', signatures: [] } }]) {
+        let caught: unknown;
+        try {
+          Message.getSigner({ ...recordsRead.message, authorization } as any);
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught).toBeInstanceOf(DwnError);
+        expect((caught as DwnError).code).toBe(DwnErrorCode.MessageGetSignerMissingSignature);
+      }
     });
   });
 

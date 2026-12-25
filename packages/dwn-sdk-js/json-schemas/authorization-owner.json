@@ -3,6 +3,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
+  "required": [
+    "signature"
+  ],
   "properties": {
     "signature": {
       "$ref": "https://identity.foundation/dwn/json-schemas/general-jws.json"
@@ -17,10 +20,10 @@
       "$ref": "https://identity.foundation/dwn/json-schemas/records-write-data-encoded.json"
     }
   },
-  "description": "`signature` can exist by itself. But if `ownerSignature` is present, then `signature` must also exist",
-  "dependencies": {
-    "ownerSignature": [
-      "signature"
+  "description": "`signature` is required. If `ownerDelegatedGrant` is present, `ownerSignature` must also exist.",
+  "dependentRequired": {
+    "ownerDelegatedGrant": [
+      "ownerSignature"
     ]
   }
 }

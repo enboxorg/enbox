@@ -3,6 +3,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
+  "required": [
+    "signature"
+  ],
   "properties": {
     "signature": {
       "$ref": "https://identity.foundation/dwn/json-schemas/general-jws.json"

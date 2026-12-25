@@ -4,8 +4,8 @@ import type { KeyMaterial, PublicKeyJwk } from '../types/jose-types.js';
 
 import { Encoder } from './encoder.js';
 import { PrivateKeySigner } from './private-key-signer.js';
+import { verifyJwsSignature } from '../jose/algorithms/signing/signature-algorithms.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
-import { signatureAlgorithms, type SupportedCurve } from '../jose/algorithms/signing/signature-algorithms.js';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) {
@@ -21,10 +21,37 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  */
 export class Jws {
   /**
+   * Decodes the protected header of a general JWS signature entry as a plain object
+   * and verifies that it includes a non-empty string `kid`.
+   */
+  public static decodeProtectedHeader(signatureEntry: SignatureEntry): Record<string, unknown> & { kid: string } {
+    if (signatureEntry === undefined || signatureEntry === null || typeof signatureEntry.protected !== 'string') {
+      throw new DwnError(DwnErrorCode.JwsDecodeProtectedHeaderInvalid, 'protected header must be a base64url string');
+    }
+
+    let protectedHeader: unknown;
+    try {
+      protectedHeader = Encoder.base64UrlToObject(signatureEntry.protected);
+    } catch {
+      throw new DwnError(DwnErrorCode.JwsDecodeProtectedHeaderInvalid, 'protected header is not a valid JSON object');
+    }
+
+    if (!isPlainObject(protectedHeader)) {
+      throw new DwnError(DwnErrorCode.JwsDecodeProtectedHeaderInvalid, 'protected header must be a plain object');
+    }
+
+    if (typeof protectedHeader.kid !== 'string' || protectedHeader.kid.length === 0) {
+      throw new DwnError(DwnErrorCode.GeneralJwsVerifierMissingKid, `JWS protected header is missing required 'kid' property`);
+    }
+
+    return protectedHeader as Record<string, unknown> & { kid: string };
+  }
+
+  /**
    * Gets the `kid` from a general JWS signature entry.
    */
   public static getKid(signatureEntry: SignatureEntry): string {
-    const { kid } = Encoder.base64UrlToObject(signatureEntry.protected);
+    const { kid } = Jws.decodeProtectedHeader(signatureEntry);
     return kid;
   }
 
@@ -32,7 +59,7 @@ export class Jws {
    * Gets the signer DID from a general JWS signature entry.
    */
   public static getSignerDid(signatureEntry: SignatureEntry): string {
-    const kid = Jws.getKid(signatureEntry);
+    const { kid } = Jws.decodeProtectedHeader(signatureEntry);
     const did = Jws.extractDid(kid);
     return did;
   }
@@ -42,16 +69,8 @@ export class Jws {
    * @returns `true` if signature is valid; `false` otherwise
    */
   public static async verifySignature(base64UrlPayload: string, signatureEntry: SignatureEntry, jwkPublic: PublicKeyJwk): Promise<boolean> {
-    const signatureAlgorithm = signatureAlgorithms[('crv' in jwkPublic ? jwkPublic.crv : undefined) as SupportedCurve];
-
-    if (!signatureAlgorithm) {
-      throw new DwnError(DwnErrorCode.JwsVerifySignatureUnsupportedCrv, `unsupported crv. crv must be one of ${Object.keys(signatureAlgorithms)}`);
-    }
-
-    const payload = Encoder.stringToBytes(`${signatureEntry.protected}.${base64UrlPayload}`);
-    const signatureBytes = Encoder.base64UrlToBytes(signatureEntry.signature);
-
-    return await signatureAlgorithm.verify(payload, signatureBytes, jwkPublic);
+    const { alg } = Jws.decodeProtectedHeader(signatureEntry);
+    return await verifyJwsSignature(base64UrlPayload, signatureEntry, jwkPublic, alg);
   }
 
   /**

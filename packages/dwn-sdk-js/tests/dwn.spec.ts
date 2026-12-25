@@ -19,9 +19,11 @@ import {
   DwnConstant,
   DwnErrorCode,
   DwnMethodName,
+  Encoder,
   Jws,
   Message,
   RecordsDelete,
+  RecordsQuery,
   RecordsRead,
   RecordsWrite,
   Time
@@ -109,6 +111,54 @@ export function testDwnClass(): void {
       it('should return a 400 if message is invalid', async () => {
         const reply = await dwn.processMessage('did:example:alice', { } as any);
         expect(reply.status.code).toBe(400);
+      });
+
+      it('should return typed 400 errors for incomplete authorization and malformed protected headers', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const { message: baseQuery } = await TestDataGenerator.generateRecordsQuery({ author: alice });
+
+        for (const authorization of [{}, { signature: {} }, { signature: { payload: 'abc', signatures: [{}] } }]) {
+          const reply = await dwn.processMessage(alice.did, { ...baseQuery, authorization } as any);
+          expect(reply.status.code).toBe(400);
+          expect(reply.status.errorCode).toBe(DwnErrorCode.SchemaValidatorFailure);
+        }
+
+        const malformedQuery = structuredClone(baseQuery);
+        malformedQuery.authorization!.signature.signatures[0].protected = Encoder.stringToBase64Url('{not-json');
+        const malformedReply = await dwn.processMessage(alice.did, malformedQuery);
+        expect(malformedReply.status.code).toBe(400);
+        expect(malformedReply.status.errorCode).toBe(DwnErrorCode.JwsDecodeProtectedHeaderInvalid);
+      });
+
+      it('should accept anonymous queries, valid ownerSignature, and single attestation', async () => {
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        const bob = await TestDataGenerator.generateDidKeyPersona();
+        await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+        const { recordsWrite, dataStream } = await TestDataGenerator.generateRecordsWrite({
+          author    : bob,
+          attesters : [alice],
+          published : true,
+        });
+        await recordsWrite.signAsOwner(Jws.createSigner(alice));
+        expect((await dwn.processMessage(alice.did, recordsWrite.message, { dataStream })).status.code).toBe(202);
+
+        const filter = { recordId: recordsWrite.message.recordId };
+        const anonymousQuery = await RecordsQuery.create({ filter });
+        const queryReply = await dwn.processMessage(alice.did, anonymousQuery.message);
+        expect(queryReply.status.code).toBe(200);
+        expect(queryReply.entries).toHaveLength(1);
+
+        const anonymousRead = await RecordsRead.create({ filter });
+        expect((await dwn.processMessage(alice.did, anonymousRead.message)).status.code).toBe(200);
+
+        const signedQuery = await RecordsQuery.create({ filter, signer: Jws.createSigner(alice) });
+        const signedQueryReply = await dwn.processMessage(alice.did, signedQuery.message);
+        expect(signedQueryReply.status.code).toBe(200);
+        expect(signedQueryReply.entries).toHaveLength(1);
+
+        const signedRead = await RecordsRead.create({ filter, signer: Jws.createSigner(alice) });
+        expect((await dwn.processMessage(alice.did, signedRead.message)).status.code).toBe(200);
       });
 
       it('should return a 401 if tenant gate blocks the message', async () => {
