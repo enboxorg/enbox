@@ -1,7 +1,6 @@
 import type { DataEncodedRecordsWriteMessage } from '../types/records-types.js';
 import type { ConnectSessionMetadata, PermissionConditions, PermissionGrantData, PermissionScope } from '../types/permission-types.js';
 
-import { Message } from '../core/message.js';
 import { parsePermissionGrantWithBytes } from './permission-grant-parser.js';
 
 
@@ -73,14 +72,14 @@ export class PermissionGrant {
    * @throws {DwnError} if a required field is missing or the decoded grant data is invalid.
    */
   public static parse(message: DataEncodedRecordsWriteMessage): PermissionGrant {
-    const { data } = parsePermissionGrantWithBytes(message);
-    return new PermissionGrant(message, data);
+    const { data, grantor } = parsePermissionGrantWithBytes(message);
+    return new PermissionGrant(message, data, grantor);
   }
 
-  private constructor(message: DataEncodedRecordsWriteMessage, permissionGrant: PermissionGrantData) {
+  private constructor(message: DataEncodedRecordsWriteMessage, permissionGrant: PermissionGrantData, grantor: string) {
     // properties derived from the generic DWN message properties
     this.id = message.recordId;
-    this.grantor = Message.getSigner(message)!;
+    this.grantor = grantor;
     this.grantee = message.descriptor.recipient!;
     this.dateGranted = message.descriptor.dateCreated;
 

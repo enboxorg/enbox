@@ -13,15 +13,16 @@ import { PERMISSIONS_GRANT_MAX_DATA_SIZE, PERMISSIONS_GRANT_PATH, PERMISSIONS_MO
 const PERMISSIONS_GRANT_MAX_ENCODED_DATA_LENGTH = Math.ceil(PERMISSIONS_GRANT_MAX_DATA_SIZE * 4 / 3);
 
 export type ParsedPermissionGrantPayload = {
+  grantor: string;
   data: PermissionGrantData;
   dataBytes: Uint8Array;
 };
 
 /**
  * Validates the structural envelope and size bounds of a permission grant message
- * before decoding `encodedData`.
+ * before decoding `encodedData`, returning the extracted grantor DID.
  */
-function validateGrantEnvelope(message: DataEncodedRecordsWriteMessage): void {
+function validateGrantEnvelope(message: DataEncodedRecordsWriteMessage): string {
   if (typeof message.encodedData !== 'string') {
     throw new DwnError(
       DwnErrorCode.PermissionGrantParseMissingEncodedData,
@@ -29,7 +30,8 @@ function validateGrantEnvelope(message: DataEncodedRecordsWriteMessage): void {
     );
   }
 
-  if (Message.getSigner(message) === undefined) {
+  const grantor = Message.getSigner(message);
+  if (grantor === undefined) {
     throw new DwnError(
       DwnErrorCode.PermissionGrantParseMissingAuthorization,
       'permission grant message is missing authorization (unable to extract grantor)'
@@ -92,13 +94,18 @@ function validateGrantEnvelope(message: DataEncodedRecordsWriteMessage): void {
       `permission grant encodedData length ${message.encodedData.length} exceeds maximum allowed length ${PERMISSIONS_GRANT_MAX_ENCODED_DATA_LENGTH}`
     );
   }
+
+  return grantor;
 }
 
 /**
  * Decodes `encodedData` once, verifies its byte length matches `expectedDataSize`,
  * and validates the JSON payload against the `PermissionGrantData` schema.
  */
-function decodeAndValidateGrantData(encodedData: string, expectedDataSize: number): ParsedPermissionGrantPayload {
+function decodeAndValidateGrantData(
+  encodedData: string,
+  expectedDataSize: number,
+): { data: PermissionGrantData; dataBytes: Uint8Array } {
   let dataBytes: Uint8Array;
   try {
     dataBytes = Encoder.base64UrlToBytes(encodedData);
@@ -167,6 +174,7 @@ function decodeAndValidateGrantData(encodedData: string, expectedDataSize: numbe
 export function parsePermissionGrantWithBytes(
   message: DataEncodedRecordsWriteMessage,
 ): ParsedPermissionGrantPayload {
-  validateGrantEnvelope(message);
-  return decodeAndValidateGrantData(message.encodedData, message.descriptor.dataSize);
+  const grantor = validateGrantEnvelope(message);
+  const { data, dataBytes } = decodeAndValidateGrantData(message.encodedData, message.descriptor.dataSize);
+  return { grantor, data, dataBytes };
 }

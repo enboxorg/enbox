@@ -21,7 +21,7 @@ import { validatePermissionScope } from '../utils/permission-scope.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
 import { normalizeModuleUrl, validateModuleUrlNormalized } from '../utils/url.js';
-import { PERMISSIONS_GRANT_MAX_DATA_SIZE, PERMISSIONS_GRANT_PATH, PERMISSIONS_MODULE_URI } from '../core/constants.js';
+import { PERMISSIONS_GRANT_MAX_DATA_SIZE, PERMISSIONS_GRANT_PATH, PERMISSIONS_MODULE_URI, PERMISSIONS_REVOCATION_PATH } from '../core/constants.js';
 
 /**
  * Options for creating a permission request.
@@ -112,7 +112,7 @@ export class PermissionsModule implements CoreModule {
   /**
    * The module path of the `revocation` record.
    */
-  public static readonly revocationPath = 'grant/revocation';
+  public static readonly revocationPath = PERMISSIONS_REVOCATION_PATH;
 
   /**
    * Canonical store predicate for the latest revocation of a permission grant.
