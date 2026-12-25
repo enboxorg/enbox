@@ -91,19 +91,20 @@ function createTestManager(agent: EnboxUserAgent, options: {
 }
 
 function createCoveringGrantMessage(): any {
+  const grantBytes = Convert.object({
+    dateExpires : '2040-01-01T00:00:00.000000Z',
+    delegated   : true,
+    scope       : {
+      interface : 'Records',
+      method    : 'Write',
+      module    : 'https://example.com/notes',
+    },
+  }).toUint8Array();
   return {
     recordId    : 'refresh-grant-1',
     contextId   : 'refresh-grant-1',
-    encodedData : Convert.object({
-      dateExpires : '2040-01-01T00:00:00.000000Z',
-      delegated   : true,
-      scope       : {
-        interface : 'Records',
-        method    : 'Write',
-        module    : 'https://example.com/notes',
-      },
-    }).toBase64Url(),
-    descriptor: {
+    encodedData : Convert.uint8Array(grantBytes).toBase64Url(),
+    descriptor  : {
       interface   : 'Records',
       method      : 'Write',
       module      : 'https://identity.foundation/dwn/permissions',
@@ -112,7 +113,7 @@ function createCoveringGrantMessage(): any {
       dateCreated : '2026-07-13T00:00:00.000000Z',
       dataFormat  : 'application/json',
       dataCid     : 'bafytest',
-      dataSize    : 100,
+      dataSize    : grantBytes.byteLength,
     },
     authorization: {
       signature: {

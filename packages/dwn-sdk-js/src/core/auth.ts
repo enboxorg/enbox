@@ -1,10 +1,43 @@
-import type { AuthorizationModel } from '../types/message-types.js';
 import type { DidResolver } from '@enbox/dids';
 import type { GeneralJws } from '../types/jws-types.js';
+import type { AuthorizationModel, DelegatedGrantRecordsWriteMessage } from '../types/message-types.js';
 
+import { Cid } from '../utils/cid.js';
 import { GeneralJwsVerifier } from '../jose/jws/general/verifier.js';
+import { parsePermissionGrantWithBytes } from '../modules/permission-grant-parser.js';
 import { RecordsWrite } from '../interfaces/records-write.js';
 import { DwnError, DwnErrorCode } from './dwn-error.js';
+
+/**
+ * Verifies an embedded delegated permission grant: validates its grant envelope
+ * and payload bounds, verifies RecordsWrite structure and initial-write identity,
+ * binds the exact decoded `encodedData` bytes to `descriptor.dataCid`, and
+ * cryptographically verifies the grantor's signature.
+ */
+async function verifyDelegatedGrant(
+  grantMessage: DelegatedGrantRecordsWriteMessage,
+  didResolver: DidResolver,
+): Promise<void> {
+  const { dataBytes } = parsePermissionGrantWithBytes(grantMessage);
+  const parsedGrant = await RecordsWrite.parse(grantMessage);
+
+  if (!await RecordsWrite.isInitialWrite(parsedGrant.message)) {
+    throw new DwnError(
+      DwnErrorCode.AuthenticateDelegatedGrantNotInitialWrite,
+      'delegated grant must be an initial RecordsWrite'
+    );
+  }
+
+  const actualDataCid = await Cid.computeDagPbCidFromBytes(dataBytes);
+  if (actualDataCid !== parsedGrant.message.descriptor.dataCid) {
+    throw new DwnError(
+      DwnErrorCode.AuthenticateDelegatedGrantDataCidMismatch,
+      `delegated grant data CID ${actualDataCid} does not match descriptor.dataCid ${parsedGrant.message.descriptor.dataCid}`
+    );
+  }
+
+  await GeneralJwsVerifier.verifySignatures(parsedGrant.message.authorization.signature, didResolver);
+}
 
 /**
  * Verifies all the signature(s) within the authorization property.
@@ -29,15 +62,11 @@ export async function authenticate(
   }
 
   if (authorizationModel.authorDelegatedGrant !== undefined) {
-    // verify the signature of the grantor of the author-delegated grant
-    const authorDelegatedGrant = await RecordsWrite.parse(authorizationModel.authorDelegatedGrant);
-    await GeneralJwsVerifier.verifySignatures(authorDelegatedGrant.message.authorization.signature, didResolver);
+    await verifyDelegatedGrant(authorizationModel.authorDelegatedGrant, didResolver);
   }
 
   if (authorizationModel.ownerDelegatedGrant !== undefined) {
-    // verify the signature of the grantor of the owner-delegated grant
-    const ownerDelegatedGrant = await RecordsWrite.parse(authorizationModel.ownerDelegatedGrant);
-    await GeneralJwsVerifier.verifySignatures(ownerDelegatedGrant.message.authorization.signature, didResolver);
+    await verifyDelegatedGrant(authorizationModel.ownerDelegatedGrant, didResolver);
   }
 
   // cryptographically verify attestation signature(s) if present

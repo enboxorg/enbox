@@ -26,6 +26,7 @@ function buildUnscopedGrantMessage(
     scope     : { interface: scopeInterface, method: scopeMethod },
     delegated : true,
   });
+  const grantBytes = new TextEncoder().encode(grantData);
   const encoded = btoa(grantData).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   return {
     recordId    : grantId,
@@ -40,7 +41,7 @@ function buildUnscopedGrantMessage(
       dateCreated : '2025-01-01T00:00:00.000000Z',
       dataFormat  : 'application/json',
       dataCid     : 'bafytest',
-      dataSize    : 100,
+      dataSize    : grantBytes.byteLength,
     },
     authorization: {
       signature: {
@@ -57,6 +58,7 @@ function buildGrantMessage(module: string, grantId: string): any {
     scope       : { interface: 'Messages', method: 'Read', module },
     delegated   : true,
   });
+  const grantBytes = new TextEncoder().encode(grantData);
   const encoded = btoa(grantData).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   return {
     recordId    : grantId,
@@ -71,7 +73,7 @@ function buildGrantMessage(module: string, grantId: string): any {
       dateCreated : '2025-01-01T00:00:00.000000Z',
       dataFormat  : 'application/json',
       dataCid     : 'bafytest',
-      dataSize    : 100,
+      dataSize    : grantBytes.byteLength,
     },
     authorization: {
       signature: {

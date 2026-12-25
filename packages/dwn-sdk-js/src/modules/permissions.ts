@@ -8,20 +8,20 @@ import type { CoreModule, CoreModuleStores } from '../core/core-module.js';
 import type { DataEncodedRecordsWriteMessage, RecordsWriteMessage } from '../types/records-types.js';
 
 import { DwnConstant } from '../core/dwn-constant.js';
-import { DwnMethodName } from '../enums/dwn-interface-method.js';
 import { Encoder } from '../utils/encoder.js';
 import { FilterUtility } from '../utils/filter.js';
 import { Message } from '../core/message.js';
 import { PermissionGrant } from './permission-grant.js';
 import { PermissionRequest } from './permission-request.js';
-import { PERMISSIONS_MODULE_URI } from '../core/constants.js';
 import { Records } from '../utils/records.js';
 import { RecordsWrite } from '../interfaces/records-write.js';
 import { Time } from '../utils/time.js';
 import { validateJsonSchema } from '../schema-validator.js';
 import { validatePermissionScope } from '../utils/permission-scope.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
+import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
 import { normalizeModuleUrl, validateModuleUrlNormalized } from '../utils/url.js';
+import { PERMISSIONS_GRANT_MAX_DATA_SIZE, PERMISSIONS_GRANT_PATH, PERMISSIONS_MODULE_URI } from '../core/constants.js';
 
 /**
  * Options for creating a permission request.
@@ -107,7 +107,7 @@ export class PermissionsModule implements CoreModule {
   /**
    * The module path of the `grant` record.
    */
-  public static readonly grantPath = 'grant';
+  public static readonly grantPath = PERMISSIONS_GRANT_PATH;
 
   /**
    * The module path of the `revocation` record.
@@ -119,6 +119,8 @@ export class PermissionsModule implements CoreModule {
    */
   public static grantRevocationFilter(grantId: string): Filter {
     return {
+      interface         : DwnInterfaceName.Records,
+      module            : PermissionsModule.uri,
       isLatestBaseState : true,
       parentId          : grantId,
       modulePath        : PermissionsModule.revocationPath,
@@ -164,7 +166,7 @@ export class PermissionsModule implements CoreModule {
       grant: {
         $immutable : true,
         $size      : {
-          max: 10000
+          max: PERMISSIONS_GRANT_MAX_DATA_SIZE
         },
         $actions: [
           {

@@ -786,6 +786,7 @@ describe('restoreSession', () => {
         scope       : { interface: 'Messages', method: 'Read', module: 'https://modules.example/chat' },
         delegated   : true,
       });
+      const grantBytes = new TextEncoder().encode(grantData);
       const encoded = btoa(grantData).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
       const grantEntry = {
         recordId    : 'grant-1',
@@ -800,7 +801,7 @@ describe('restoreSession', () => {
           dateCreated : '2025-01-01T00:00:00.000000Z',
           dataFormat  : 'application/json',
           dataCid     : 'bafytest',
-          dataSize    : 100,
+          dataSize    : grantBytes.byteLength,
         },
         authorization: { signature: { signatures: [{ protected: btoa(JSON.stringify({ kid: 'did:dht:owner1#sig' })) }] } },
       };
@@ -1094,6 +1095,7 @@ function buildMockGrantEntry(module: string): any {
     scope       : { interface: 'Messages', method: 'Read', module },
     delegated   : true,
   });
+  const grantBytes = new TextEncoder().encode(grantData);
   const encoded = btoa(grantData).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   return {
     recordId    : `grant-${module}`,
@@ -1108,7 +1110,7 @@ function buildMockGrantEntry(module: string): any {
       dateCreated : '2025-01-01T00:00:00.000000Z',
       dataFormat  : 'application/json',
       dataCid     : 'bafytest',
-      dataSize    : 100,
+      dataSize    : grantBytes.byteLength,
     },
     authorization: {
       signature: {
@@ -1125,6 +1127,7 @@ function buildUnscopedMockGrantEntry(grantId: string): any {
     scope       : { interface: 'Messages', method: 'Read' },
     delegated   : true,
   });
+  const grantBytes = new TextEncoder().encode(grantData);
   const encoded = btoa(grantData).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   return {
     recordId    : grantId,
@@ -1139,7 +1142,7 @@ function buildUnscopedMockGrantEntry(grantId: string): any {
       dateCreated : '2025-01-01T00:00:00.000000Z',
       dataFormat  : 'application/json',
       dataCid     : 'bafytest',
-      dataSize    : 100,
+      dataSize    : grantBytes.byteLength,
     },
     authorization: {
       signature: {
@@ -1153,15 +1156,17 @@ function buildUnscopedMockGrantEntry(grantId: string): any {
  * Build a mock grant record for RecordsRead (used by retryOrphanedRevocations).
  */
 function buildMockGrantRecord(grantId: string): any {
+  const grantData = JSON.stringify({
+    dateExpires : '2040-06-25T16:09:16.693356Z',
+    scope       : { interface: 'Messages', method: 'Read', module: 'https://test.xyz' },
+    delegated   : true,
+  });
+  const grantBytes = new TextEncoder().encode(grantData);
   return {
     recordId    : grantId,
     contextId   : grantId,
-    encodedData : btoa(JSON.stringify({
-      dateExpires : '2040-06-25T16:09:16.693356Z',
-      scope       : { interface: 'Messages', method: 'Read', module: 'https://test.xyz' },
-      delegated   : true,
-    })),
-    descriptor: {
+    encodedData : btoa(grantData),
+    descriptor  : {
       interface   : 'Records',
       method      : 'Write',
       module      : 'https://identity.foundation/dwn/permissions',
@@ -1170,7 +1175,7 @@ function buildMockGrantRecord(grantId: string): any {
       dateCreated : '2025-01-01T00:00:00.000000Z',
       dataFormat  : 'application/json',
       dataCid     : 'bafytest',
-      dataSize    : 100,
+      dataSize    : grantBytes.byteLength,
     },
     authorization: {
       signature: {

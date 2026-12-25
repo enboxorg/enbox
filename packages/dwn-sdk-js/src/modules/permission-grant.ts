@@ -1,10 +1,8 @@
 import type { DataEncodedRecordsWriteMessage } from '../types/records-types.js';
 import type { ConnectSessionMetadata, PermissionConditions, PermissionGrantData, PermissionScope } from '../types/permission-types.js';
 
-import { Encoder } from '../utils/encoder.js';
 import { Message } from '../core/message.js';
-import { validateJsonSchema } from '../schema-validator.js';
-import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
+import { parsePermissionGrantWithBytes } from './permission-grant-parser.js';
 
 
 /**
@@ -75,56 +73,11 @@ export class PermissionGrant {
    * @throws {DwnError} if a required field is missing or the decoded grant data is invalid.
    */
   public static parse(message: DataEncodedRecordsWriteMessage): PermissionGrant {
-    PermissionGrant.validateMessage(message);
-    const permissionGrant = new PermissionGrant(message);
-    return permissionGrant;
+    const { data } = parsePermissionGrantWithBytes(message);
+    return new PermissionGrant(message, data);
   }
 
-  /**
-   * Validates that the message has the required structural fields for a permission grant.
-   */
-  private static validateMessage(message: DataEncodedRecordsWriteMessage): void {
-    if (message.encodedData === undefined || message.encodedData === null) {
-      throw new DwnError(
-        DwnErrorCode.PermissionGrantParseMissingEncodedData,
-        'permission grant message is missing encodedData'
-      );
-    }
-
-    if (Message.getSigner(message) === undefined) {
-      throw new DwnError(
-        DwnErrorCode.PermissionGrantParseMissingAuthorization,
-        'permission grant message is missing authorization (unable to extract grantor)'
-      );
-    }
-
-    if (message.descriptor.recipient === undefined) {
-      throw new DwnError(
-        DwnErrorCode.PermissionGrantParseMissingRecipient,
-        'permission grant message is missing descriptor.recipient (grantee)'
-      );
-    }
-
-    const grantData = Encoder.base64UrlToObject(message.encodedData) as Partial<PermissionGrantData>;
-
-    if (grantData.scope === undefined) {
-      throw new DwnError(
-        DwnErrorCode.PermissionGrantParseMissingScope,
-        'permission grant data is missing required property `scope`'
-      );
-    }
-
-    if (grantData.dateExpires === undefined) {
-      throw new DwnError(
-        DwnErrorCode.PermissionGrantParseMissingDateExpires,
-        'permission grant data is missing required property `dateExpires`'
-      );
-    }
-
-    validateJsonSchema('PermissionGrantData', grantData);
-  }
-
-  private constructor(message: DataEncodedRecordsWriteMessage) {
+  private constructor(message: DataEncodedRecordsWriteMessage, permissionGrant: PermissionGrantData) {
     // properties derived from the generic DWN message properties
     this.id = message.recordId;
     this.grantor = Message.getSigner(message)!;
@@ -132,8 +85,6 @@ export class PermissionGrant {
     this.dateGranted = message.descriptor.dateCreated;
 
     // properties from the data payload itself.
-    const permissionGrantEncoded = message.encodedData;
-    const permissionGrant = Encoder.base64UrlToObject(permissionGrantEncoded) as PermissionGrantData;
     this.dateExpires = permissionGrant.dateExpires;
     this.delegated = permissionGrant.delegated;
     this.description = permissionGrant.description;

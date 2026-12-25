@@ -38,15 +38,16 @@ function createGrantMessage({
   grantee: string;
   scope: Record<string, unknown>;
 }): any {
+  const grantBytes = Convert.object({
+    dateExpires : '2040-01-01T00:00:00.000000Z',
+    delegated   : true,
+    scope,
+  }).toUint8Array();
   return {
     recordId    : grantId,
     contextId   : grantId,
-    encodedData : Convert.object({
-      dateExpires : '2040-01-01T00:00:00.000000Z',
-      delegated   : true,
-      scope,
-    }).toBase64Url(),
-    descriptor: {
+    encodedData : Convert.uint8Array(grantBytes).toBase64Url(),
+    descriptor  : {
       interface   : 'Records',
       method      : 'Write',
       module      : 'https://identity.foundation/dwn/permissions',
@@ -55,7 +56,7 @@ function createGrantMessage({
       dateCreated : '2026-01-01T00:00:00.000000Z',
       dataFormat  : 'application/json',
       dataCid     : 'bafytest',
-      dataSize    : 100,
+      dataSize    : grantBytes.byteLength,
     },
     authorization: {
       signature: {
@@ -1736,18 +1737,20 @@ describe('AuthManager', () => {
         // Return an unscoped grant (no module in scope).
         processDwnRequest      : async (params: any) => {
           if (params?.messageType === 'RecordsQuery') {
+            const unrestrictedGrantData = JSON.stringify({
+              dateExpires : '2040-01-01T00:00:00.000000Z',
+              scope       : { interface: 'Messages', method: 'Read' },
+              delegated   : true,
+            });
+            const unrestrictedGrantBytes = new TextEncoder().encode(unrestrictedGrantData);
             return {
               reply: {
                 status  : { code: 200, detail: 'OK' },
                 entries : [{
                   recordId    : 'grant-unrestricted',
                   contextId   : 'grant-unrestricted',
-                  encodedData : btoa(JSON.stringify({
-                    dateExpires : '2040-01-01T00:00:00.000000Z',
-                    scope       : { interface: 'Messages', method: 'Read' },
-                    delegated   : true,
-                  })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
-                  descriptor: {
+                  encodedData : btoa(unrestrictedGrantData).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+                  descriptor  : {
                     interface   : 'Records',
                     method      : 'Write',
                     module      : 'https://identity.foundation/dwn/permissions',
@@ -1756,7 +1759,7 @@ describe('AuthManager', () => {
                     dateCreated : '2025-01-01T00:00:00.000000Z',
                     dataFormat  : 'application/json',
                     dataCid     : 'bafytest',
-                    dataSize    : 100,
+                    dataSize    : unrestrictedGrantBytes.byteLength,
                   },
                   authorization: {
                     signature: {

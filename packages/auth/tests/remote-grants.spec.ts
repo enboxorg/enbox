@@ -86,11 +86,12 @@ function createGrantMessage(params: {
     scope,
   } = params;
 
-  const encodedData = params.encodedData ?? Convert.object({
+  const grantBytes = Convert.object({
     dateExpires,
     delegated: true,
     scope,
-  }).toBase64Url();
+  }).toUint8Array();
+  const encodedData = params.encodedData ?? Convert.uint8Array(grantBytes).toBase64Url();
 
   return {
     recordId   : id,
@@ -105,7 +106,7 @@ function createGrantMessage(params: {
       dateCreated : '2026-07-13T00:00:00.000000Z',
       dataFormat  : 'application/json',
       dataCid     : `bafy-${id}`,
-      dataSize    : 100,
+      dataSize    : grantBytes.byteLength,
     },
     authorization: {
       signature: {
