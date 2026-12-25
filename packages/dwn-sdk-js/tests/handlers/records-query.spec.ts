@@ -1,7 +1,8 @@
 import type { AudienceControlWrite } from '../utils/encryption-control-test-utils.js';
 import type { DidResolver } from '@enbox/dids';
 import type { Filter } from '../../src/types/query-types.js';
-import type { DataEncodedRecordsWriteMessage, DataStore, EventLog, GenericMessage, MessageStore, ModuleDefinition, ModuleRuleSet, Persona, RecordsWriteMessage, ResumableTaskStore } from '../../src/index.js';
+import type { Persona } from '../utils/test-data-generator.js';
+import type { DataEncodedRecordsWriteMessage, DataStore, EventLog, GenericMessage, MessageStore, ModuleDefinition, ModuleRuleSet, RecordsWriteMessage, ResumableTaskStore } from '../../src/index.js';
 import type { RecordsFilter, RecordsQueryReply, RecordsQueryReplyEntry, RecordsWriteDescriptor } from '../../src/types/records-types.js';
 
 import sinon from 'sinon';

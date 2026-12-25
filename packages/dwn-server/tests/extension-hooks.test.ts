@@ -2,7 +2,7 @@ import type { Dwn } from '@enbox/dwn-sdk-js';
 import type { WritePolicyContext, WritePolicyDecision } from '../src/extension-hooks.js';
 
 import { request as httpRequest } from 'node:http';
-import { TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { WebSocket } from 'ws';
 
 import { config } from '../src/config.js';

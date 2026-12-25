@@ -3,8 +3,9 @@ import type { ModuleDefinition, ReplicationApplyResult } from '@enbox/dwn-sdk-js
 import { deepStrictEqual } from 'node:assert';
 import sinon from 'sinon';
 
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { afterEach, describe, expect, it } from 'bun:test';
-import { DwnError, DwnErrorCode, Encoder, ENCRYPTION_CONTROL_AUDIENCE_PATH, Message, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { DwnError, DwnErrorCode, Encoder, ENCRYPTION_CONTROL_AUDIENCE_PATH, Message } from '@enbox/dwn-sdk-js';
 import { DwnRpcError, JsonRpcErrorCodes } from '@enbox/dwn-clients';
 
 import { DwnInterface } from '../src/types/dwn.js';

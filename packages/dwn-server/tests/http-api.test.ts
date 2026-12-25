@@ -1,6 +1,7 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
 import type { DwnServerConfig } from '../src/config.js';
-import type { Dwn, GenericMessage, ModulesConfigureMessage, Persona, RecordsQueryReply } from '@enbox/dwn-sdk-js';
+import type { Persona } from '@enbox/dwn-sdk-js/testing';
+import type { Dwn, GenericMessage, ModulesConfigureMessage, RecordsQueryReply } from '@enbox/dwn-sdk-js';
 import type { JsonRpcErrorResponse, JsonRpcRequest, JsonRpcResponse, ServerInfo } from '@enbox/dwn-clients';
 
 import { connect } from 'net';
@@ -8,11 +9,11 @@ import { Convert } from '@enbox/common';
 import log from 'loglevel';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import {
   DataStream,
   ModulesConfigure,
   RecordsQuery,
-  TestDataGenerator,
   Time,
 } from '@enbox/dwn-sdk-js';
 import sinon, { useFakeTimers } from 'sinon';

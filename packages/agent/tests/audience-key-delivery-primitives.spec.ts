@@ -5,6 +5,7 @@ import type { AudienceKeyDeliveryOutcome } from '../src/types/dwn.js';
 import type { AudienceKeyDeliveryState } from '../src/audience-key-delivery.js';
 import type { BearerIdentity } from '../src/bearer-identity.js';
 
+import { Poller } from '@enbox/dwn-sdk-js/testing';
 import sinon from 'sinon';
 import { X25519 } from '@enbox/crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
@@ -17,7 +18,6 @@ import {
   ENCRYPTION_CONTROL_DELIVERY_PATH,
   EncryptionControlDeliveryRecipientAuthority,
   getRuleSetAtPath,
-  Poller,
   Time,
 } from '@enbox/dwn-sdk-js';
 

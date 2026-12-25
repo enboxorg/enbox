@@ -7,8 +7,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 
 import { PlatformAgentTestHarness } from '@enbox/agent/test';
 
+import { Poller } from '@enbox/dwn-sdk-js/testing';
 import { DwnInterface, EnboxUserAgent } from '@enbox/agent';
-import { DwnInterfaceName, DwnMethodName, Poller } from '@enbox/dwn-sdk-js';
+import { DwnInterfaceName, DwnMethodName } from '@enbox/dwn-sdk-js';
 
 import { DwnApi } from '../src/dwn-api.js';
 import { TestDataGenerator } from './utils/test-data-generator.js';

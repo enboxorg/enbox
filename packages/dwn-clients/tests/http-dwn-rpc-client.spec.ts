@@ -1,5 +1,6 @@
+import type { ModuleDefinition } from '@enbox/dwn-sdk-js';
+import type { Persona } from '@enbox/dwn-sdk-js/testing';
 import type { ServerInfo } from '../src/server-info-types.js';
-import type { ModuleDefinition, Persona } from '@enbox/dwn-sdk-js';
 
 import { DwnRpcError } from '../src/dwn-rpc-error.js';
 import { DwnServerInfoCacheMemory } from '../src/dwn-server-info-cache-memory.js';
@@ -8,8 +9,9 @@ import { JsonRpcErrorCodes } from '../src/json-rpc.js';
 import { normalizeReadableStream } from '../src/readable-stream.js';
 import sinon from 'sinon';
 
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { afterAll, beforeEach, describe, expect, it } from 'bun:test';
-import { DataStream, DwnErrorCode, Jws, ModulesConfigure, RecordsRead, TestDataGenerator, Time } from '@enbox/dwn-sdk-js';
+import { DataStream, DwnErrorCode, Jws, ModulesConfigure, RecordsRead, Time } from '@enbox/dwn-sdk-js';
 import {
   HTTP_DWN_RPC_MEDIA_TYPE,
   parseHttpDwnRpcRequestBody,

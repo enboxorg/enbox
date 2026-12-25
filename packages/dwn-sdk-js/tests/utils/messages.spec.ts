@@ -5,7 +5,8 @@ import { CoreModuleRegistry } from '../../src/core/core-module.js';
 import { FilterUtility } from '../../src/utils/filter.js';
 import { Messages } from '../../src/utils/messages.js';
 import { PermissionsModule } from '../../src/modules/permissions.js';
-import { DwnInterfaceName, DwnMethodName, TestDataGenerator } from '../../src/index.js';
+import { TestDataGenerator } from '../utils/test-data-generator.js';
+import { DwnInterfaceName, DwnMethodName } from '../../src/index.js';
 
 import sinon from 'sinon';
 

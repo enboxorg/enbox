@@ -1,7 +1,7 @@
 import type { DwnSubscriptionHandler, DwnSubscriptionMessage } from '../src/dwn-rpc-types.js';
 import type { GenericMessage, ProgressToken } from '@enbox/dwn-sdk-js';
 
-import { TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { afterEach, describe, expect, it } from 'bun:test';
 
 import { JsonRpcSocket } from '../src/json-rpc-socket.js';

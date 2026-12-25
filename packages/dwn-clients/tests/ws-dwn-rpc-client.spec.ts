@@ -1,16 +1,18 @@
+import type { Persona } from '@enbox/dwn-sdk-js/testing';
 import type { ServerInfo } from '../src/server-info-types.js';
 import type { DwnSubscriptionHandler, DwnSubscriptionMessage, ResubscribeFactory } from '../src/dwn-rpc-types.js';
-import type { GenericMessage, ModuleDefinition, Persona, ProgressToken, RecordsWriteMessage } from '@enbox/dwn-sdk-js';
+import type { GenericMessage, ModuleDefinition, ProgressToken, RecordsWriteMessage } from '@enbox/dwn-sdk-js';
 
 import sinon from 'sinon';
 
 import { HttpDwnRpcClient } from '../src/http-dwn-rpc-client.js';
 import { JsonRpcSocket } from '../src/json-rpc-socket.js';
 import { RateLimitError } from '../src/rate-limit-error.js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { WebSocketDwnRpcClient } from '../src/web-socket-clients.js';
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { createJsonRpcErrorResponse, createJsonRpcRequest, JsonRpcErrorCodes } from '../src/json-rpc.js';
-import { DwnErrorCode, DwnInterfaceName, DwnMethodName, Encoder, Jws, Message, MessagesRead, ModulesConfigure, RecordsRead, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { DwnErrorCode, DwnInterfaceName, DwnMethodName, Encoder, Jws, Message, MessagesRead, ModulesConfigure, RecordsRead } from '@enbox/dwn-sdk-js';
 import { DwnRpcError, SocketUnavailableError, SubscriptionHandlerTerminalError } from '../src/dwn-rpc-error.js';
 
 /**

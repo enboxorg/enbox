@@ -10,8 +10,9 @@ import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test';
 import { DwnServerErrorCode } from '../../src/dwn-error.js';
 import { getTestDwn } from '../test-dwn.js';
 import { SocketConnection } from '../../src/connection/socket-connection.js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { createGate, openSocket } from './socket-test-utils.js';
-import { executeUnlessAborted, ModulesConfigure, RecordsSubscribe, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { executeUnlessAborted, ModulesConfigure, RecordsSubscribe } from '@enbox/dwn-sdk-js';
 
 /** Creates a minimal mock of Bun's ServerWebSocket for unit testing. */
 function createMockSocket(): ServerWebSocket<WsData> {

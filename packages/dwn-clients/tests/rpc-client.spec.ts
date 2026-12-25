@@ -1,9 +1,10 @@
 import type { EnboxRpc } from '../src/rpc-client.js';
-import type { Persona } from '@enbox/dwn-sdk-js';
+import type { Persona } from '@enbox/dwn-sdk-js/testing';
 
 import sinon from 'sinon';
 
 import { CryptoUtils } from '@enbox/crypto';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import {
   createJsonRpcErrorResponse, createJsonRpcRequest, createJsonRpcSuccessResponse,
@@ -12,7 +13,7 @@ import {
   WS_JSON_RPC_ENVELOPE_BYTES,
 } from '../src/index.js';
 import { DidRpcMethod, EnboxRpcClient, HttpEnboxRpcClient, WebSocketEnboxRpcClient } from '../src/rpc-client.js';
-import { Jws, RecordsWrite, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { Jws, RecordsWrite } from '@enbox/dwn-sdk-js';
 
 const testDwnUrl = process.env.TEST_DWN_URL || 'http://localhost:3000';
 

@@ -6,10 +6,11 @@ import { describe, expect, it } from 'bun:test';
 
 import { getTestDwn } from '../test-dwn.js';
 import type { JsonRpcSocket } from '../../../dwn-clients/src/json-rpc-socket.js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { WebSocketDwnRpcClient } from '../../../dwn-clients/src/web-socket-clients.js';
 import { createGate, startSocketServer } from './socket-test-utils.js';
 import { DEFAULT_MAX_IN_FLIGHT, MAX_BUFFER_SIZE, MAX_BUFFER_WAIT_MS } from '../../src/connection/flow-controller.js';
-import { executeUnlessAborted, MessagesQuery, MessagesSubscribe, ModulesConfigure, RecordsSubscribe, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { executeUnlessAborted, MessagesQuery, MessagesSubscribe, ModulesConfigure, RecordsSubscribe } from '@enbox/dwn-sdk-js';
 
 type ClientConnection = { socket: JsonRpcSocket; subscriptions: Map<string, { lastCursor?: ProgressToken; closed: boolean }> };
 

@@ -10,7 +10,8 @@ import {
   mapConcurrentSettled,
 } from '../src/utils.js';
 
-import { DateSort, DwnInterfaceName, DwnMethodName, Jws, Message, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
+import { DateSort, DwnInterfaceName, DwnMethodName, Jws, Message } from '@enbox/dwn-sdk-js';
 
 describe('Utils', () => {
   beforeEach(() => {

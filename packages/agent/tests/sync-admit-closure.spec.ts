@@ -4,8 +4,9 @@ import type { AdmitOutcome } from '../src/sync-admit-closure.js';
 
 import sinon from 'sinon';
 
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { afterEach, describe, expect, it } from 'bun:test';
-import { DwnErrorCode, Encoder, ENCRYPTION_CONTROL_AUDIENCE_PATH, Message, TestDataGenerator, Time } from '@enbox/dwn-sdk-js';
+import { DwnErrorCode, Encoder, ENCRYPTION_CONTROL_AUDIENCE_PATH, Message, Time } from '@enbox/dwn-sdk-js';
 
 import { admitClosure } from '../src/sync-admit-closure.js';
 import { DwnInterface } from '../src/types/dwn.js';

@@ -1,9 +1,10 @@
 import type { EnboxPlatformAgent } from '../src/types/agent.js';
 import type { GenericMessage, ReplicationApplyResult } from '@enbox/dwn-sdk-js';
 
+import { Message } from '@enbox/dwn-sdk-js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { describe, expect, it } from 'bun:test';
 import { HttpDwnRpcClient, parseHttpDwnRpcRequestBody } from '@enbox/dwn-clients';
-import { Message, TestDataGenerator } from '@enbox/dwn-sdk-js';
 
 import { admitClosure } from '../src/sync-admit-closure.js';
 import { fetchRemoteMessages } from '../src/sync-messages.js';

@@ -1,12 +1,12 @@
 import type { JsonRpcResponse } from '../src/json-rpc.js';
-import type { Persona } from '@enbox/dwn-sdk-js';
+import type { Persona } from '@enbox/dwn-sdk-js/testing';
 
 import sinon from 'sinon';
 
 import { CryptoUtils } from '@enbox/crypto';
 import { JsonRpcSocket } from '../src/json-rpc-socket.js';
 import { SocketUnavailableError } from '../src/dwn-rpc-error.js';
-import { TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { afterAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import {
   createJsonRpcErrorResponse, createJsonRpcRequest, createJsonRpcSubscriptionRequest,

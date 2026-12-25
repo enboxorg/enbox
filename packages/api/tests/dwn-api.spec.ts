@@ -12,11 +12,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 
 import { PlatformAgentTestHarness } from '@enbox/agent/test';
 
+import { Poller } from '@enbox/dwn-sdk-js/testing';
 import {
   AgentPermissionsApi, createPermissionGrants, DwnDateSort, DwnInterface,
   EnboxUserAgent, PermissionGrantNotFoundError,
 } from '@enbox/agent';
-import { DwnConstant, DwnInterfaceName, DwnMethodName, Jws, Poller, Time } from '@enbox/dwn-sdk-js';
+import { DwnConstant, DwnInterfaceName, DwnMethodName, Jws, Time } from '@enbox/dwn-sdk-js';
 import { processConnectedGrants, WalletConnect } from '@enbox/auth';
 
 import emailModuleDefinition from './fixtures/module-definitions/email.json' with { type: 'json' };

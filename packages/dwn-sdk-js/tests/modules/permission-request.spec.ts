@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it } from 'bun:test';
 
 import { DwnErrorCode } from '../../src/core/dwn-error.js';
 import { Jws } from '../../src/utils/jws.js';
-import { DwnInterfaceName, DwnMethodName, Encoder, PermissionRequest, PermissionsModule, TestDataGenerator } from '../../src/index.js';
+import { TestDataGenerator } from '../utils/test-data-generator.js';
+import { DwnInterfaceName, DwnMethodName, Encoder, PermissionRequest, PermissionsModule } from '../../src/index.js';
 
 describe('PermissionRequest', () => {
   afterEach(() => {

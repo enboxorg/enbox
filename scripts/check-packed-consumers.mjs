@@ -114,15 +114,42 @@ async function consumer(directory, name, targets, packages, devDependencies = {}
 
 async function checkClient(directory, packages) {
   const api = packages.get('@enbox/api');
-  const cwd = await consumer(directory, 'client', ['@enbox/api', '@enbox/browser', '@enbox/modules'], packages, {
+  const cwd = await consumer(directory, 'client', ['@enbox/api', '@enbox/browser', '@enbox/dwn-sdk-js', '@enbox/modules'], packages, {
     typescript    : api.devDependencies.typescript,
     '@types/node' : api.devDependencies['@types/node'],
   });
   await copyFile(new URL('./fixtures/packed-client.mjs', import.meta.url), join(cwd, 'smoke.mjs'));
   await run(['node', 'smoke.mjs'], cwd);
   await run([process.execPath, 'smoke.mjs'], cwd);
+  await writeFile(join(cwd, 'dwn-sdk-testing.mjs'), `
+import assert from 'node:assert/strict';
+import * as root from '@enbox/dwn-sdk-js';
+import { defaultTestModuleDefinition, Poller, TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
+
+assert.equal('TestDataGenerator' in root, false);
+assert.equal('Poller' in root, false);
+assert.equal('defaultTestModuleDefinition' in root, false);
+assert.equal(typeof TestDataGenerator.generatePersona, 'function');
+assert.equal(typeof Poller.pollUntilSuccessOrTimeout, 'function');
+assert.equal(typeof defaultTestModuleDefinition.module, 'string');
+const persona = await TestDataGenerator.generatePersona();
+assert(persona.did.startsWith('did:'));
+`);
+  await run(['node', 'dwn-sdk-testing.mjs'], cwd);
+  await run([process.execPath, 'dwn-sdk-testing.mjs'], cwd);
   const typeTests = join(cwd, 'type-tests');
   await mkdir(typeTests);
+  await writeFile(join(typeTests, 'dwn-sdk-testing.ts'), `
+import type { GenerateRecordsWriteInput, Persona } from '@enbox/dwn-sdk-js/testing';
+import { defaultTestModuleDefinition, Poller, TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
+// @ts-expect-error TestDataGenerator is not exported from the root entrypoint.
+import type { TestDataGenerator as RootTestDataGenerator } from '@enbox/dwn-sdk-js';
+
+const personaPromise: Promise<Persona> = TestDataGenerator.generatePersona();
+const writeInput: GenerateRecordsWriteInput = {};
+export type CheckedRootAbsence = RootTestDataGenerator;
+export { defaultTestModuleDefinition, personaPromise, Poller, writeInput };
+`);
   for (const file of await readdir(join(root, 'packages/api/type-tests'))) {
     if (file.endsWith('.ts')) {
       await copyFile(join(root, 'packages/api/type-tests', file), join(typeTests, file));

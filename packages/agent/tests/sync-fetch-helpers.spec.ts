@@ -1,4 +1,4 @@
-import { TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { describe, expect, it } from 'bun:test';
 
 import {

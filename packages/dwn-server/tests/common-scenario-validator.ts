@@ -1,9 +1,10 @@
 import type { JsonRpcSuccessResponse } from '@enbox/dwn-clients';
-import type { Persona } from '@enbox/dwn-sdk-js';
+import type { Persona } from '@enbox/dwn-sdk-js/testing';
 
 import { createJsonRpcRequest } from '@enbox/dwn-clients';
 import { expect } from 'bun:test';
-import { Cid, DwnConstant, Jws, ModulesConfigure, RecordsRead, RecordsWrite, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
+import { Cid, DwnConstant, Jws, ModulesConfigure, RecordsRead, RecordsWrite } from '@enbox/dwn-sdk-js';
 import { dwnRpcRequestInit, getFileAsReadStream } from './utils.js';
 
 /**

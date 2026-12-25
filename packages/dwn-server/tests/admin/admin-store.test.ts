@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 
 import { join } from 'path';
 import { Kysely } from 'kysely';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { tmpdir } from 'os';
 import {
   DataStoreSql,
@@ -11,7 +12,7 @@ import {
   ResumableTaskStoreSql,
   runDwnStoreMigrations,
 } from '@enbox/dwn-sql-store';
-import { DataStream, Dwn, Jws, RecordsDelete, RecordsWrite, TestDataGenerator, Time } from '@enbox/dwn-sdk-js';
+import { DataStream, Dwn, Jws, RecordsDelete, RecordsWrite, Time } from '@enbox/dwn-sdk-js';
 import { DidKey, UniversalResolver } from '@enbox/dids';
 import { mkdtempSync, rmSync } from 'fs';
 

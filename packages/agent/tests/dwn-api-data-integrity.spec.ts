@@ -1,6 +1,7 @@
 import type { Dwn } from '@enbox/dwn-sdk-js';
 import type { SinonStub } from 'sinon';
 
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import {
   ContentEncryptionAlgorithm,
   DataStream,
@@ -8,7 +9,6 @@ import {
   Encryption,
   KeyAgreementAlgorithm,
   KeyDerivationScheme,
-  TestDataGenerator,
 } from '@enbox/dwn-sdk-js';
 
 import sinon from 'sinon';

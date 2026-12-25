@@ -13,11 +13,10 @@ import {
   ENCRYPTION_CONTROL_DELIVERY_PATH,
   KeyDerivationScheme,
   Message,
-  Poller,
   RecordsWrite,
-  TestDataGenerator,
   Time
 } from '@enbox/dwn-sdk-js';
+import { Poller, TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 
 import sinon from 'sinon';
 

@@ -2,7 +2,8 @@ import type { RecordsWriteMessage } from '@enbox/dwn-sdk-js';
 
 import { HttpDwnRpcClient } from '../src/http-dwn-rpc-client.js';
 import { parseHttpDwnRpcRequestBody } from '../src/http-dwn-rpc-framing.js';
-import { RecordsRead, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { RecordsRead } from '@enbox/dwn-sdk-js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 
 import { describe, expect, it } from 'bun:test';
 

@@ -1,6 +1,6 @@
 import type { Dwn } from '@enbox/dwn-sdk-js';
 
-import { Poller } from '@enbox/dwn-sdk-js';
+import { Poller } from '@enbox/dwn-sdk-js/testing';
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 
 import { config } from '../src/config.js';

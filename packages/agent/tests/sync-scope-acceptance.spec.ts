@@ -1,7 +1,8 @@
 import type { GenericMessage, RecordsWriteMessage } from '@enbox/dwn-sdk-js';
 
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { describe, expect, it } from 'bun:test';
-import { DwnInterfaceName, DwnMethodName, EncryptionModule, PermissionsModule, TestDataGenerator } from '@enbox/dwn-sdk-js';
+import { DwnInterfaceName, DwnMethodName, EncryptionModule, PermissionsModule } from '@enbox/dwn-sdk-js';
 
 import type { SyncScope } from '../src/types/sync.js';
 
