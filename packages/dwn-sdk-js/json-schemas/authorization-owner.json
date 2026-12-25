@@ -20,13 +20,10 @@
       "$ref": "https://identity.foundation/dwn/json-schemas/records-write-data-encoded.json"
     }
   },
-  "description": "`signature` is required. If `ownerSignature` is present, `signature` must also exist. If `ownerDelegatedGrant` is present, `ownerSignature` must also exist.",
+  "description": "`signature` is required. If `ownerDelegatedGrant` is present, `ownerSignature` must also exist.",
   "dependentRequired": {
     "ownerDelegatedGrant": [
       "ownerSignature"
-    ],
-    "ownerSignature": [
-      "signature"
     ]
   }
 }

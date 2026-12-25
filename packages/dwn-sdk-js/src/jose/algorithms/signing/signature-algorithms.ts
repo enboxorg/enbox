@@ -1,8 +1,11 @@
-import type { SignatureAlgorithm } from '../../../types/jose-types.js';
+import type { SignatureEntry } from '../../../types/jws-types.js';
+import type { PublicKeyJwk, SignatureAlgorithm } from '../../../types/jose-types.js';
 
 import { ed25519 } from './ed25519.js';
+import { Encoder } from '../../../utils/encoder.js';
 import { Secp256k1 } from '../../../utils/secp256k1.js';
 import { Secp256r1 } from '../../../utils/secp256r1.js';
+import { DwnError, DwnErrorCode } from '../../../core/dwn-error.js';
 
 /**
  * Curves supported by the DWN for signing and verification.
@@ -46,3 +49,44 @@ export const signatureAlgorithms: Record<SupportedCurve, SignatureAlgorithm> = {
     publicKeyToJwk  : Secp256r1.publicKeyToJwk,
   },
 };
+
+/**
+ * Resolves the supported curve (`crv`) of a public JWK or throws `JwsVerifySignatureUnsupportedCrv`.
+ */
+export function getSupportedCurve(jwkPublic: PublicKeyJwk): SupportedCurve {
+  const crv = 'crv' in jwkPublic && typeof jwkPublic.crv === 'string' ? jwkPublic.crv : undefined;
+  if (crv === undefined || !Object.hasOwn(signatureAlgorithms, crv)) {
+    throw new DwnError(
+      DwnErrorCode.JwsVerifySignatureUnsupportedCrv,
+      `unsupported crv. crv must be one of ${Object.keys(signatureAlgorithms)}`,
+    );
+  }
+
+  return crv as SupportedCurve;
+}
+
+/**
+ * Verifies a JWS signature entry against a public JWK using an already-decoded protected header `alg`.
+ * Enforces strict `alg`↔`crv` matching.
+ */
+export async function verifyJwsSignature(
+  base64UrlPayload: string,
+  signatureEntry: SignatureEntry,
+  jwkPublic: PublicKeyJwk,
+  alg: unknown,
+): Promise<boolean> {
+  const supportedCurve = getSupportedCurve(jwkPublic);
+  const expectedAlg = curveToSignatureAlgorithm[supportedCurve];
+
+  if (alg !== expectedAlg) {
+    throw new DwnError(
+      DwnErrorCode.JwsVerifySignatureAlgMismatch,
+      `protected header 'alg' '${String(alg)}' does not match public key curve '${supportedCurve}' (expected '${expectedAlg}')`,
+    );
+  }
+
+  const payload = Encoder.stringToBytes(`${signatureEntry.protected}.${base64UrlPayload}`);
+  const signatureBytes = Encoder.base64UrlToBytes(signatureEntry.signature);
+
+  return await signatureAlgorithms[supportedCurve].verify(payload, signatureBytes, jwkPublic);
+}

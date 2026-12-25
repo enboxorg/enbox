@@ -220,59 +220,61 @@ describe('General JWS Sign/Verify', () => {
     expect(verificationResult.signers).toContain(bob.did);
   });
 
+  const createSingleKeyResolver = (
+    resolvedDid: string,
+    methodId: string,
+    publicKeyJwk?: unknown,
+    controller: string = resolvedDid,
+  ): UniversalResolver => {
+    const verificationMethod = publicKeyJwk === undefined
+      ? []
+      : [{ id: methodId, type: 'JsonWebKey2020', controller, publicKeyJwk }];
+    return sinon.createStubInstance(UniversalResolver, {
+      // @ts-ignore
+      resolve: sinon.stub().withArgs(resolvedDid).resolves({
+        didResolutionMetadata : {},
+        didDocument           : { verificationMethod },
+        didDocumentMetadata   : {},
+      }),
+    });
+  };
+
   describe('per-call didResolver isolation', () => {
     it('should honor resolver key changes in both directions under the same kid', async () => {
       const keyA = await Ed25519.generateKeyPair();
       const keyB = await Ed25519.generateKeyPair();
-      const payloadBytes = new TextEncoder().encode('anyPayloadValue');
-      const keyId = 'did:jank:alice#key1';
-
-      const buildResolver = (publicKeyJwk?: typeof keyA.publicJwk): UniversalResolver => {
-        const verificationMethod = publicKeyJwk === undefined ? [] : [{
-          id         : keyId,
-          type       : 'JsonWebKey2020',
-          controller : 'did:jank:alice',
-          publicKeyJwk,
-        }];
-        return sinon.createStubInstance(UniversalResolver, {
-          // @ts-ignore
-          resolve: sinon.stub().withArgs('did:jank:alice').resolves({
-            didResolutionMetadata : {},
-            didDocument           : { verificationMethod },
-            didDocumentMetadata   : {},
-          }),
-        });
-      };
+      const did = 'did:jank:alice';
+      const keyId = `${did}#key1`;
 
       const jwsForward = (await GeneralJwsBuilder.create(
-        payloadBytes,
+        new TextEncoder().encode('anyPayloadValue'),
         [new PrivateKeySigner({ privateJwk: keyA.privateJwk, keyId })],
       )).getJws();
 
-      // Direction 1: valid key -> different valid key under same kid -> missing key
-      const validResult = await GeneralJwsVerifier.verifySignatures(jwsForward, buildResolver(keyA.publicJwk));
-      expect(validResult.signers).toEqual(['did:jank:alice']);
+      // Valid key -> different valid key under same kid -> missing key
+      const validResult = await GeneralJwsVerifier.verifySignatures(jwsForward, createSingleKeyResolver(did, keyId, keyA.publicJwk));
+      expect(validResult.signers).toEqual([did]);
 
       await expect(
-        GeneralJwsVerifier.verifySignatures(jwsForward, buildResolver(keyB.publicJwk)),
+        GeneralJwsVerifier.verifySignatures(jwsForward, createSingleKeyResolver(did, keyId, keyB.publicJwk)),
       ).rejects.toThrow(DwnErrorCode.GeneralJwsVerifierInvalidSignature);
 
       await expect(
-        GeneralJwsVerifier.verifySignatures(jwsForward, buildResolver(undefined)),
+        GeneralJwsVerifier.verifySignatures(jwsForward, createSingleKeyResolver(did, keyId, undefined)),
       ).rejects.toThrow(DwnErrorCode.GeneralJwsVerifierGetPublicKeyNotFound);
 
-      // Direction 2: wrong valid key under same kid -> correct valid key
+      // Wrong valid key under same kid -> correct valid key
       const jwsReverse = (await GeneralJwsBuilder.create(
         new TextEncoder().encode('anotherPayloadValue'),
         [new PrivateKeySigner({ privateJwk: keyA.privateJwk, keyId })],
       )).getJws();
 
       await expect(
-        GeneralJwsVerifier.verifySignatures(jwsReverse, buildResolver(keyB.publicJwk)),
+        GeneralJwsVerifier.verifySignatures(jwsReverse, createSingleKeyResolver(did, keyId, keyB.publicJwk)),
       ).rejects.toThrow(DwnErrorCode.GeneralJwsVerifierInvalidSignature);
 
-      const recoveredResult = await GeneralJwsVerifier.verifySignatures(jwsReverse, buildResolver(keyA.publicJwk));
-      expect(recoveredResult.signers).toEqual(['did:jank:alice']);
+      const recoveredResult = await GeneralJwsVerifier.verifySignatures(jwsReverse, createSingleKeyResolver(did, keyId, keyA.publicJwk));
+      expect(recoveredResult.signers).toEqual([did]);
     });
   });
 
@@ -287,52 +289,32 @@ describe('General JWS Sign/Verify', () => {
       { label: 'P-256 with ES256K', generateKeyPair: secp256r1.generateKeyPair, wrongAlg: 'ES256K' },
     ];
 
-    for (const testCase of mismatchedCases) {
-      it(`should reject a signed JWS with mismatched alg (${testCase.label})`, async () => {
-        const { privateJwk, publicJwk } = await testCase.generateKeyPair();
-        const keyId = 'did:jank:alice#key1';
-        const payloadBytes = new TextEncoder().encode('anyPayloadValue');
+    for (const { label, generateKeyPair, wrongAlg } of mismatchedCases) {
+      it(`should reject a signed JWS with mismatched alg (${label})`, async () => {
+        const { privateJwk, publicJwk } = await generateKeyPair();
+        const did = 'did:jank:alice';
+        const keyId = `${did}#key1`;
         const jws = (await GeneralJwsBuilder.create(
-          payloadBytes,
-          [new PrivateKeySigner({ privateJwk, keyId, algorithm: testCase.wrongAlg })],
+          new TextEncoder().encode('anyPayloadValue'),
+          [new PrivateKeySigner({ privateJwk, keyId, algorithm: wrongAlg })],
         )).getJws();
 
-        const resolverStub = sinon.createStubInstance(UniversalResolver, {
-          // @ts-ignore
-          resolve: sinon.stub().withArgs('did:jank:alice').resolves({
-            didResolutionMetadata : {},
-            didDocument           : {
-              verificationMethod: [{
-                id           : keyId,
-                type         : 'JsonWebKey2020',
-                controller   : 'did:jank:alice',
-                publicKeyJwk : publicJwk,
-              }],
-            },
-            didDocumentMetadata: {},
-          }),
-        });
-
         await expect(
-          GeneralJwsVerifier.verifySignatures(jws, resolverStub),
+          GeneralJwsVerifier.verifySignatures(jws, createSingleKeyResolver(did, keyId, publicJwk)),
         ).rejects.toThrow(DwnErrorCode.JwsVerifySignatureAlgMismatch);
       });
     }
 
     it('should reject alg "none" without resolving the DID', async () => {
       const { privateJwk } = await Ed25519.generateKeyPair();
-      const keyId = 'did:jank:alice#key1';
-      const payloadBytes = new TextEncoder().encode('anyPayloadValue');
       const jws = (await GeneralJwsBuilder.create(
-        payloadBytes,
-        [new PrivateKeySigner({ privateJwk, keyId, algorithm: 'none' })],
+        new TextEncoder().encode('anyPayloadValue'),
+        [new PrivateKeySigner({ privateJwk, keyId: 'did:jank:alice#key1', algorithm: 'none' })],
       )).getJws();
 
       const resolveStub = sinon.stub();
-      const resolverStub = sinon.createStubInstance(UniversalResolver, {
-        // @ts-ignore
-        resolve: resolveStub,
-      });
+      // @ts-ignore
+      const resolverStub = sinon.createStubInstance(UniversalResolver, { resolve: resolveStub });
 
       await expect(
         GeneralJwsVerifier.verifySignatures(jws, resolverStub),
@@ -346,10 +328,7 @@ describe('General JWS Sign/Verify', () => {
       for (const header of [{ kid: 'did:jank:alice#key1' }, { kid: 'did:jank:alice#key1', alg: 123 }]) {
         const jws = {
           payload    : Encoder.stringToBase64Url('payload'),
-          signatures : [{
-            protected : Encoder.stringToBase64Url(JSON.stringify(header)),
-            signature : 'abc',
-          }],
+          signatures : [{ protected: Encoder.stringToBase64Url(JSON.stringify(header)), signature: 'abc' }],
         };
 
         await expect(
@@ -364,30 +343,13 @@ describe('General JWS Sign/Verify', () => {
       const { privateJwk, publicJwk } = await Ed25519.generateKeyPair();
       const did = 'did:example:alice';
       const kid = `${did}#key-1`;
-      const payloadBytes = new TextEncoder().encode('anyPayloadValue');
       const jws = (await GeneralJwsBuilder.create(
-        payloadBytes,
+        new TextEncoder().encode('anyPayloadValue'),
         [new PrivateKeySigner({ privateJwk, keyId: kid })],
       )).getJws();
 
       for (const methodId of [kid, '#key-1']) {
-        const resolverStub = sinon.createStubInstance(UniversalResolver, {
-          // @ts-ignore
-          resolve: sinon.stub().withArgs(did).resolves({
-            didResolutionMetadata : {},
-            didDocument           : {
-              verificationMethod: [{
-                id           : methodId,
-                type         : 'JsonWebKey2020',
-                controller   : did,
-                publicKeyJwk : publicJwk,
-              }],
-            },
-            didDocumentMetadata: {},
-          }),
-        });
-
-        const result = await GeneralJwsVerifier.verifySignatures(jws, resolverStub);
+        const result = await GeneralJwsVerifier.verifySignatures(jws, createSingleKeyResolver(did, methodId, publicJwk));
         expect(result.signers).toEqual([did]);
       }
     });
@@ -409,25 +371,9 @@ describe('General JWS Sign/Verify', () => {
           [new PrivateKeySigner({ privateJwk, keyId: kid })],
         )).getJws();
 
-        const resolverStub = sinon.createStubInstance(UniversalResolver, {
-          // @ts-ignore
-          resolve: sinon.stub().withArgs(resolvedDid).resolves({
-            didResolutionMetadata : {},
-            didDocument           : {
-              verificationMethod: [{
-                id           : methodId,
-                type         : 'JsonWebKey2020',
-                controller   : did,
-                publicKeyJwk : publicJwk,
-              }],
-            },
-            didDocumentMetadata: {},
-          }),
-        });
-
         let caught: DwnError | undefined;
         try {
-          await GeneralJwsVerifier.verifySignatures(jws, resolverStub);
+          await GeneralJwsVerifier.verifySignatures(jws, createSingleKeyResolver(resolvedDid, methodId, publicJwk, did));
         } catch (error) {
           caught = error as DwnError;
         }
@@ -435,36 +381,6 @@ describe('General JWS Sign/Verify', () => {
         expect(caught).toBeInstanceOf(DwnError);
         expect(caught!.code).toBe(DwnErrorCode.GeneralJwsVerifierGetPublicKeyNotFound);
         expect(caught!.info).toEqual({ publicKeyFailure: GeneralJwsVerifierPublicKeyFailure.VerificationMethodNotFound });
-      }
-    });
-  });
-
-  describe('malformed protected headers', () => {
-    it('should reject malformed JSON, null, arrays, and non-string kid with typed DwnErrors', async () => {
-      const resolverStub = sinon.createStubInstance(UniversalResolver);
-      const invalidCases = [
-        { protectedHeader: Encoder.stringToBase64Url('{not-json'), code: DwnErrorCode.JwsDecodeProtectedHeaderInvalid },
-        { protectedHeader: Encoder.stringToBase64Url('null'), code: DwnErrorCode.JwsDecodeProtectedHeaderInvalid },
-        { protectedHeader: Encoder.stringToBase64Url('["kid"]'), code: DwnErrorCode.JwsDecodeProtectedHeaderInvalid },
-        { protectedHeader: Encoder.stringToBase64Url(JSON.stringify({ alg: 'EdDSA' })), code: DwnErrorCode.GeneralJwsVerifierMissingKid },
-        { protectedHeader: Encoder.stringToBase64Url(JSON.stringify({ kid: 42, alg: 'EdDSA' })), code: DwnErrorCode.GeneralJwsVerifierMissingKid },
-      ];
-
-      for (const { protectedHeader, code } of invalidCases) {
-        const jws = {
-          payload    : Encoder.stringToBase64Url('payload'),
-          signatures : [{ protected: protectedHeader, signature: 'abc' }],
-        };
-
-        let caught: unknown;
-        try {
-          await GeneralJwsVerifier.verifySignatures(jws, resolverStub);
-        } catch (error) {
-          caught = error;
-        }
-
-        expect(caught).toBeInstanceOf(DwnError);
-        expect((caught as DwnError).code).toBe(code);
       }
     });
   });

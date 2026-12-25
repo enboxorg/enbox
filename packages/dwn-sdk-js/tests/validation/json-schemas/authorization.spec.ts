@@ -12,23 +12,25 @@ describe('Authorization and GeneralJws schema validation', () => {
     }
   });
 
-  it('should require `payload`, `signatures`, and item `protected` and `signature` on GeneralJws', () => {
-    expect(() => validateJsonSchema('GeneralJws', {})).toThrow(DwnErrorCode.SchemaValidatorFailure);
-    expect(() => validateJsonSchema('GeneralJws', { payload: 'abc', signatures: [{}] })).toThrow(DwnErrorCode.SchemaValidatorFailure);
-    expect(() => validateJsonSchema('GeneralJws', { payload: 'abc', signatures: [{ protected: 'abc' }] }))
-      .toThrow(DwnErrorCode.SchemaValidatorFailure);
-    expect(() => validateJsonSchema('GeneralJws', { payload: 'abc', signatures: [{ signature: 'def' }] }))
-      .toThrow(DwnErrorCode.SchemaValidatorFailure);
+  it('should independently require `payload`, `signatures`, and item `protected` and `signature` on GeneralJws', () => {
+    const validEntry = { protected: 'abc', signature: 'def' };
+    const invalidCases = [
+      { signatures: [validEntry] },
+      { payload: 'abc' },
+      { payload: 'abc', signatures: [] },
+      { payload: 'abc', signatures: [{ protected: 'abc' }] },
+      { payload: 'abc', signatures: [{ signature: 'def' }] },
+    ];
+
+    for (const invalidJws of invalidCases) {
+      expect(() => validateJsonSchema('GeneralJws', invalidJws)).toThrow(DwnErrorCode.SchemaValidatorFailure);
+    }
   });
 
   it('should allow RFC 7515 unprotected `header` on GeneralJws signature entries', () => {
     const jwsWithUnprotectedHeader = {
       payload    : 'abc',
-      signatures : [{
-        protected : 'abc',
-        signature : 'def',
-        header    : { cty: 'application/json' },
-      }],
+      signatures : [{ protected: 'abc', signature: 'def', header: { cty: 'application/json' } }],
     };
 
     expect(() => validateJsonSchema('GeneralJws', jwsWithUnprotectedHeader)).not.toThrow();
@@ -43,20 +45,14 @@ describe('Authorization and GeneralJws schema validation', () => {
       delegated : true,
     });
 
-    const invalidAuthorization = {
+    expect(() => validateJsonSchema('AuthorizationOwner', {
       signature           : TestDataGenerator.generateAuthorizationSignature(),
       ownerDelegatedGrant : grant,
-    };
+    })).toThrow(DwnErrorCode.SchemaValidatorFailure);
 
-    expect(() => validateJsonSchema('AuthorizationOwner', invalidAuthorization)).toThrow(DwnErrorCode.SchemaValidatorFailure);
-  });
-
-  it('should allow `ownerSignature` without `ownerDelegatedGrant` on AuthorizationOwner', () => {
-    const validAuthorization = {
+    expect(() => validateJsonSchema('AuthorizationOwner', {
       signature      : TestDataGenerator.generateAuthorizationSignature(),
       ownerSignature : TestDataGenerator.generateAuthorizationSignature(),
-    };
-
-    expect(() => validateJsonSchema('AuthorizationOwner', validAuthorization)).not.toThrow();
+    })).not.toThrow();
   });
 });

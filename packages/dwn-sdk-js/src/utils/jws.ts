@@ -1,12 +1,11 @@
 import type { MessageSigner } from '../types/signer.js';
-import type { SupportedCurve } from '../jose/algorithms/signing/signature-algorithms.js';
 import type { GeneralJws, SignatureEntry } from '../types/jws-types.js';
 import type { KeyMaterial, PublicKeyJwk } from '../types/jose-types.js';
 
 import { Encoder } from './encoder.js';
 import { PrivateKeySigner } from './private-key-signer.js';
-import { curveToSignatureAlgorithm, signatureAlgorithms } from '../jose/algorithms/signing/signature-algorithms.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
+import { getSupportedCurve, verifyJwsSignature } from '../jose/algorithms/signing/signature-algorithms.js';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) {
@@ -70,27 +69,9 @@ export class Jws {
    * @returns `true` if signature is valid; `false` otherwise
    */
   public static async verifySignature(base64UrlPayload: string, signatureEntry: SignatureEntry, jwkPublic: PublicKeyJwk): Promise<boolean> {
-    const crv = 'crv' in jwkPublic && typeof jwkPublic.crv === 'string' ? jwkPublic.crv : undefined;
-    if (crv === undefined || !Object.hasOwn(signatureAlgorithms, crv)) {
-      throw new DwnError(DwnErrorCode.JwsVerifySignatureUnsupportedCrv, `unsupported crv. crv must be one of ${Object.keys(signatureAlgorithms)}`);
-    }
-
-    const supportedCurve = crv as SupportedCurve;
-    const signatureAlgorithm = signatureAlgorithms[supportedCurve];
+    getSupportedCurve(jwkPublic);
     const { alg } = Jws.decodeProtectedHeader(signatureEntry);
-    const expectedAlg = curveToSignatureAlgorithm[supportedCurve];
-
-    if (alg !== expectedAlg) {
-      throw new DwnError(
-        DwnErrorCode.JwsVerifySignatureAlgMismatch,
-        `protected header 'alg' '${String(alg)}' does not match public key curve '${supportedCurve}' (expected '${expectedAlg}')`,
-      );
-    }
-
-    const payload = Encoder.stringToBytes(`${signatureEntry.protected}.${base64UrlPayload}`);
-    const signatureBytes = Encoder.base64UrlToBytes(signatureEntry.signature);
-
-    return await signatureAlgorithm.verify(payload, signatureBytes, jwkPublic);
+    return await verifyJwsSignature(base64UrlPayload, signatureEntry, jwkPublic, alg);
   }
 
   /**

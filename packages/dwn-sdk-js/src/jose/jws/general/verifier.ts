@@ -4,9 +4,9 @@ import type { PublicKeyJwk } from '../../../types/jose-types.js';
 import type { DidResolutionResult, DidResolver, DidVerificationMethod } from '@enbox/dids';
 
 import { Jws } from '../../../utils/jws.js';
-import { supportedSignatureAlgorithms } from '../../algorithms/signing/signature-algorithms.js';
 import { validateJsonSchema } from '../../../schema-validator.js';
 import { DwnError, DwnErrorCode, GeneralJwsVerifierPublicKeyFailure } from '../../../core/dwn-error.js';
+import { supportedSignatureAlgorithms, verifyJwsSignature } from '../../algorithms/signing/signature-algorithms.js';
 
 type VerificationResult = {
   /** DIDs of all signers */
@@ -40,7 +40,7 @@ export class GeneralJwsVerifier {
       }
 
       const publicJwk = await GeneralJwsVerifier.getPublicKey(kid, didResolver);
-      const isVerified = await Jws.verifySignature(jws.payload, signatureEntry, publicJwk);
+      const isVerified = await verifyJwsSignature(jws.payload, signatureEntry, publicJwk, alg);
 
       const did = Jws.extractDid(kid);
 

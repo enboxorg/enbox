@@ -8,6 +8,17 @@ import { signatureAlgorithms } from '../../src/jose/algorithms/signing/signature
 import { DwnError, DwnErrorCode } from '../../src/core/dwn-error.js';
 
 describe('Jws', () => {
+  const expectDwnError = (fn: () => unknown, code: DwnErrorCode): void => {
+    let caught: unknown;
+    try {
+      fn();
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(DwnError);
+    expect((caught as DwnError).code).toBe(code);
+  };
+
   describe('decodeProtectedHeader', () => {
     it('decodes a valid protected header with kid', () => {
       const header = { kid: 'did:example:alice#key-1', alg: 'EdDSA' };
@@ -21,7 +32,7 @@ describe('Jws', () => {
       expect(Jws.getSignerDid(signatureEntry)).toBe('did:example:alice');
     });
 
-    it('throws DwnError for malformed base64url, invalid JSON, null, arrays, and primitives', () => {
+    it('rejects malformed base64url, invalid JSON, null, arrays, and primitives', () => {
       const invalidProtectedValues = [
         '!!!invalid-base64url!!!',
         Encoder.stringToBase64Url('{not-json'),
@@ -32,38 +43,19 @@ describe('Jws', () => {
       ];
 
       for (const protectedValue of invalidProtectedValues) {
-        let caught: unknown;
-        try {
-          Jws.decodeProtectedHeader({ protected: protectedValue, signature: 'abc' });
-        } catch (error) {
-          caught = error;
-        }
-        expect(caught).toBeInstanceOf(DwnError);
-        expect((caught as DwnError).code).toBe(DwnErrorCode.JwsDecodeProtectedHeaderInvalid);
+        expectDwnError(
+          () => Jws.decodeProtectedHeader({ protected: protectedValue, signature: 'abc' }),
+          DwnErrorCode.JwsDecodeProtectedHeaderInvalid,
+        );
       }
     });
 
-    it('throws GeneralJwsVerifierMissingKid for missing, empty, or non-string kid', () => {
-      const invalidHeaders = [
-        {},
-        { alg: 'EdDSA' },
-        { kid: '' },
-        { kid: 123 },
-        { kid: null },
-      ];
-
-      for (const header of invalidHeaders) {
-        let caught: unknown;
-        try {
-          Jws.decodeProtectedHeader({
-            protected : Encoder.stringToBase64Url(JSON.stringify(header)),
-            signature : 'abc',
-          });
-        } catch (error) {
-          caught = error;
-        }
-        expect(caught).toBeInstanceOf(DwnError);
-        expect((caught as DwnError).code).toBe(DwnErrorCode.GeneralJwsVerifierMissingKid);
+    it('rejects missing, empty, or non-string kid', () => {
+      for (const header of [{}, { alg: 'EdDSA' }, { kid: '' }, { kid: 123 }, { kid: null }]) {
+        expectDwnError(
+          () => Jws.decodeProtectedHeader({ protected: Encoder.stringToBase64Url(JSON.stringify(header)), signature: 'abc' }),
+          DwnErrorCode.GeneralJwsVerifierMissingKid,
+        );
       }
     });
   });
