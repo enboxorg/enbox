@@ -402,7 +402,7 @@ export async function verifyPublishedPublicAudienceRootReadReply({
       );
     }
 
-    return await verifyAuthenticatedPublishedPublicAudienceRoot({
+    return verifyAuthenticatedPublishedPublicAudienceRoot({
       allowedMemberPaths : members.map((name): string => `${rootPath}/${name}`),
       expectedModule     : moduleDefinition.module,
       expectedRecordId   : message.descriptor.filter.recordId!,
