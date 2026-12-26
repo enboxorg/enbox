@@ -2759,8 +2759,8 @@ describe('AgentDwnApi', () => {
     });
 
     it('throws an error when DwnRequest fails validation', async () => {
-      try {
-        await testHarness.agent.dwn.sendRequest({
+      await expect(
+        testHarness.agent.dwn.sendRequest({
           author        : alice.did.uri,
           target        : alice.did.uri,
           messageType   : DwnInterface.RecordsQuery,
@@ -2768,10 +2768,8 @@ describe('AgentDwnApi', () => {
             // @ts-expect-error - because the filter is an incorrect type.
             filter: true
           }
-        });
-      } catch (error: any) {
-        expect(error.message).toContain('/descriptor/filter: must NOT have fewer than 1 properties');
-      }
+        })
+      ).rejects.toThrow('/descriptor/filter: must NOT have fewer than 1 properties');
     });
   });
 });

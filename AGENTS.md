@@ -116,7 +116,7 @@ Code style in this repo is **strictly enforced** and routinely corrects drift. A
 
 Bun workspace monorepo for decentralized web infrastructure. Runtime is **Bun** (>=1.4.5). The repo root pins a **`packageManager`** field (see root `package.json`) so local Bun matches CI and lockfile expectations.
 
-**Task orchestration:** `bun run build`, `bun run lint`, and `bun run test:node` at the repo root invoke **Turbo** (`turbo.json`, pinned to `turbo@2.8.13` in root `devDependencies`):
+**Task orchestration:** `bun run build`, `bun run lint`, and `bun run test:node` at the repo root invoke **Turbo** (`turbo.json`, pinned to `turbo@2.11.17` in root `devDependencies`):
 
 - **`build`:** `dependsOn: ["^build"]`, `outputs: ["dist/**"]` — each package builds after its workspace dependencies.
 - **`test:node`:** `dependsOn: ["^build"]`, `cache: false` — tests run after upstream packages in the graph have built (matches CI type-check expectations).
@@ -146,7 +146,7 @@ Published / primary packages live under `packages/`. Root `package.json` lists a
 | `@enbox/auth` | `AuthManager`, sessions, password/connect flows, storage adapters |
 | `@enbox/api` | App-facing SDK; composes agent + auth |
 | `@enbox/browser` | Browser connect handlers, popup postMessage transports, DWeb wiring (builds on agent, api, auth, connect) |
-| `@enbox/cli` | Terminal connect handlers and CLI entrypoint helpers (builds on agent, api, auth) |
+| `@enbox/cli` | Terminal connect handlers and CLI entrypoint helpers (builds on api, auth, connect) |
 | `@enbox/modules` | Reusable module definitions for the ecosystem |
 | `@enbox/module-codegen` | CLI to generate TS from schemas / modules |
 | `@enbox/dwn-server-admin-ui` | Bundled Preact admin UI assets for the server |
@@ -172,16 +172,16 @@ Core stack (simplified — follow `workspace:*` in each `package.json` for exact
               @enbox/api (high-level app SDK — uses agent + auth + dwn-clients)
                 @enbox/modules (published module definitions — uses api + dwn-sdk-js)
                 @enbox/browser (BrowserConnectHandler, popup postMessage transports — uses agent + api + auth + connect + dids)
-                @enbox/cli (CliConnectHandler, terminal helpers — uses agent + api + auth)
+                @enbox/cli (CliConnectHandler, terminal helpers — uses api + auth + connect)
 ```
 
 Notes on the graph:
 
 - `@enbox/agent` does **not** depend on `@enbox/dwn-sql-store`; only `@enbox/dwn-server` does. The agent talks to a DWN over `@enbox/dwn-clients`.
-- `@enbox/auth` depends directly on `@enbox/agent`, `@enbox/connect`, `@enbox/dwn-sdk-js`, and `@enbox/dwn-clients` (plus `common`/`crypto`/`dids`).
+- `@enbox/auth` depends directly on `@enbox/agent`, `@enbox/connect`, `@enbox/dwn-sdk-js`, and `@enbox/dwn-clients` (plus `common`/`dids`; `@enbox/crypto` is a `devDependency` only).
 - `@enbox/connect` is the isomorphic connect-handshake kernel: ONE JWE envelope (ECDH-ES/X25519 + XC20P via `@enbox/crypto`, with pre-approval ECDH SAS verification bound via `apv` on relay channels) and payload schema over per-channel transports. The relay transport lives in the kernel; the popup postMessage transports live in `@enbox/browser`; the wallet-side approval ceremony (`executeConnectApproval` — grants, revocations, grantKey delivery) lives in `@enbox/agent` because it needs agent internals. The relay endpoints on `dwn-server` store opaque ciphertext only.
 - `@enbox/browser` composes `agent` + `api` + `auth` + `connect` + `dids`; it does not pull in `dwn-server` or `dwn-sql-store`.
-- `@enbox/cli` composes `agent` + `api` + `auth` with Node/Bun-only terminal dependencies; it does not expose a browser bundle.
+- `@enbox/cli` composes `api` + `auth` + `connect` with Node/Bun-only terminal dependencies; it does not expose a browser bundle.
 - `@enbox/local-node` composes `agent` discovery helpers with `dwn-server`; it is shell-agnostic local-node runtime code, not browser code.
 
 Build from the bottom up. If you change `dwn-sdk-js`, rebuild it before building `agent`:
@@ -191,12 +191,11 @@ bun run --filter @enbox/dwn-sdk-js build
 bun run --filter @enbox/agent build
 ```
 
-Most packages expose a `build:browser` script, but it means different things:
+Only browser-bundled packages expose a `build:browser` script:
 
 - **`@enbox/agent`**, **`@enbox/api`**, **`@enbox/auth`**, and **`@enbox/browser`** emit bundled `dist/browser.mjs` artifacts via `build/browser-bundle.js` (esbuild). `agent`, `api`, and `browser` expose those artifacts from their browser-conditioned root exports; `auth` exposes its browser-safe surface from `@enbox/auth/browser` and from the root browser condition.
-- **`@enbox/common`**, **`@enbox/crypto`**, and **`@enbox/dids`** expose `build:browser` for their browser bundle artifacts.
 - **`@enbox/dwn-sdk-js`** emits `dist/browser.mjs` via its `bundle` script, not a `build:browser` script.
-- **`@enbox/cli`**, **`@enbox/connect`**, **`@enbox/dwn-clients`**, **`@enbox/dwn-server`**, **`@enbox/dwn-sql-store`**, **`@enbox/local-node`**, **`@enbox/modules`**, and **`@enbox/module-codegen`** do not define `build:browser`.
+- **`@enbox/cli`**, **`@enbox/common`**, **`@enbox/connect`**, **`@enbox/crypto`**, **`@enbox/dids`**, **`@enbox/dwn-clients`**, **`@enbox/dwn-server`**, **`@enbox/dwn-sql-store`**, **`@enbox/local-node`**, **`@enbox/modules`**, and **`@enbox/module-codegen`** do not define `build:browser` (their standard ESM builds in `dist/esm/` are consumed directly).
 
 Browser application rules are centralized under [Application architecture](#application-architecture) below. Do not infer a new scaffold from older downstream app configuration.
 

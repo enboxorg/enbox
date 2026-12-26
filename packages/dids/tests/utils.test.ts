@@ -555,12 +555,8 @@ describe('DID Utils', () => {
       expect(multicodecName).toBe('x25519-pub');
     });
 
-    it('throws an error for an invalid multibase identifier', async () => {
-      try {
-        multibaseIdToKeyBytes({ multibaseKeyId: 'z6Mkiz' });
-      } catch (error: any) {
-        expect(error.message).toContain('Invalid multibase identifier');
-      }
+    it('throws an error for an invalid multibase identifier', () => {
+      expect(() => multibaseIdToKeyBytes({ multibaseKeyId: 'z6Mkiz' })).toThrow('Invalid multibase identifier');
     });
   });
 

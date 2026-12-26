@@ -8,7 +8,7 @@ description: Shared utilities used across the Enbox SDK — TTL cache, LevelStor
 ## What it provides
 
 - **TTL cache** — A time-to-live cache implementation used for DID resolution caching, deduplication, and session state management.
-- **LevelStore** — A key-value store abstraction backed by LevelDB (Node.js) or IndexedDB (browser). Used by the agent for identity vaults, key storage, and local DWN data.
+- **LevelStore** (`@enbox/common/level-store`) — A key-value store abstraction backed by LevelDB (Node.js) or IndexedDB (browser), exposed on a dedicated subpath so default `@enbox/common` imports do not require LevelDB. Used by the agent for identity vaults, key storage, and local DWN data.
 - **Common helpers** — Shared utility functions for encoding, type checking, and data manipulation used across SDK packages.
 
 ## When to use it
@@ -21,8 +21,9 @@ This package is primarily an internal dependency. You might import from it if yo
 
 ## Key exports
 
-| Export | Description |
-|---|---|
-| `TtlCache` | Generic time-to-live cache |
-| `LevelStore` | Key-value store backed by LevelDB/IndexedDB |
-| Utility functions | Encoding, type checking, and data helpers |
+| Export | Entrypoint | Description |
+|---|---|---|
+| `TtlCache` | `@enbox/common` | Generic time-to-live cache |
+| `MemoryStore` | `@enbox/common` | In-memory `KeyValueStore` implementation |
+| `LevelStore` | `@enbox/common/level-store` | Key-value store backed by LevelDB/IndexedDB |
+| Utility functions | `@enbox/common` | Encoding, type checking, and data helpers |
