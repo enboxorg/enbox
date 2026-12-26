@@ -1,6 +1,6 @@
-import type { ActivatePolyfillsOptions, CacheCheckCallback, DrlFetchEvent } from '@enbox/browser';
+import type { ActivatePolyfillsOptions, CacheCheckCallback, CacheCheckResult, DrlFetchEvent } from '@enbox/browser';
 
-import { activatePolyfills, fetchResource, handleEvent } from '@enbox/browser';
+import { activatePolyfills, clearDrlCache, deactivatePolyfills } from '@enbox/browser';
 
 // A page application must not need the conflicting WebWorker ambient library.
 // @ts-expect-error FetchEvent is intentionally unavailable in this DOM-only project
@@ -20,9 +20,13 @@ const onCacheCheck: CacheCheckCallback = (event, drl) => {
 };
 const options: ActivatePolyfillsOptions = { onCacheCheck };
 activatePolyfills(options);
+deactivatePolyfills();
+const cleared: Promise<boolean> = clearDrlCache();
+void cleared;
 
 declare const event: DrlFetchEvent;
-const handled: Promise<Response> = handleEvent(event, 'did:example:alice', 'record', options);
-const fetched: Promise<Response> = fetchResource(event, 'did:example:alice', 'drl:test', 'record', undefined, options);
-void handled;
-void fetched;
+const decision: CacheCheckResult | undefined | null | Promise<CacheCheckResult | undefined | null> =
+  onCacheCheck(event, 'drl:test');
+const preload: Promise<Response | undefined> = event.preloadResponse;
+void decision;
+void preload;

@@ -1,6 +1,6 @@
 import type { AddressInfo } from 'node:net';
-import type { DwnPermissionScope } from '@enbox/agent';
 import type { Jwk } from '@enbox/crypto';
+import type { PermissionScope } from '@enbox/dwn-sdk-js';
 import type { PortableDid } from '@enbox/dids';
 import type { Writable } from 'node:stream';
 import type { ConnectPermissionRequest, ConnectVerificationSymbol } from '@enbox/connect';
@@ -35,7 +35,7 @@ import {
 
 const delegateDid = 'did:jwk:delegate';
 const connectedDid = 'did:dht:owner';
-const requestedScope: DwnPermissionScope = {
+const requestedScope: PermissionScope = {
   interface : DwnInterfaceName.Records,
   method    : DwnMethodName.Write,
   module    : 'https://example.com/modules/notes',
@@ -914,7 +914,7 @@ function createGrant({
 }: {
   grantId?: string;
   grantee?: string;
-  scope: DwnPermissionScope;
+  scope: PermissionScope;
 }): ConnectResult['delegateGrants'][number] {
   return {
     recordId    : grantId,

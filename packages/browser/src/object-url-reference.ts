@@ -1,3 +1,5 @@
+import { MAX_TIMER_DELAY_MS } from '@enbox/common';
+
 export type ObjectUrlLease = Readonly<{
   url: string;
   /** Release immediately, cancelling any deferred release. Idempotent. */
@@ -5,8 +7,6 @@ export type ObjectUrlLease = Readonly<{
   /** Release after a grace period. The first deferred release wins. */
   releaseAfter(delayMs: number): void;
 }>;
-
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 function assertReleaseDelay(delayMs: number): void {
   if (!Number.isSafeInteger(delayMs) || delayMs < 0 || delayMs > MAX_TIMER_DELAY_MS) {
