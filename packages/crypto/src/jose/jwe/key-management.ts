@@ -6,8 +6,8 @@ import { Convert } from '@enbox/common';
 import { AesGcm } from '../../primitives/aes-gcm.js';
 import { AesKw } from '../../primitives/aes-kw.js';
 import { ConcatKdf } from '../../primitives/concat-kdf.js';
-import { CryptoUtils } from '../../utils.js';
 import { Hkdf } from '../../primitives/hkdf.js';
+import { isAllZeroBytes } from '../../primitives/bytes.js';
 import { Pbkdf2 } from '../../primitives/pbkdf2.js';
 import { X25519 } from '../../primitives/x25519.js';
 import { XChaCha20Poly1305 } from '../../primitives/xchacha20-poly1305.js';
@@ -598,7 +598,7 @@ export class JweKeyManagement {
   }): Promise<Jwk> {
     // Reject an all-zero shared secret, which results from an X25519 exchange with a low-order
     // public key and would yield an attacker-predictable CEK.
-    if (CryptoUtils.isAllZeroBytes(sharedSecret)) {
+    if (isAllZeroBytes(sharedSecret)) {
       throw new CryptoError(CryptoErrorCode.InvalidJwe, 'ECDH-ES shared secret must not be all zeros.');
     }
 
@@ -609,7 +609,7 @@ export class JweKeyManagement {
           `ECDH-ES "secret" must be a ${ECDH_ES_SECRET_BYTE_LENGTH}-byte Uint8Array.`,
         );
       }
-      if (CryptoUtils.isAllZeroBytes(secret)) {
+      if (isAllZeroBytes(secret)) {
         throw new CryptoError(CryptoErrorCode.InvalidJwe, 'ECDH-ES "secret" must not be all zeros.');
       }
     }

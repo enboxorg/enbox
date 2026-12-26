@@ -24,41 +24,9 @@ import { EMPTY_DID_RESOLUTION_RESULT } from '../types/did-resolution.js';
 import { extractDidFragment } from '../utils.js';
 import { DidError, DidErrorCode } from '../did-error.js';
 
-// Re-export types and standalone helpers from the focused did:dht modules.
+// Re-export public types and the identity-key identifier helper from the did:dht modules.
 export * from './did-dht-types.js';
-
-export {
-  BEP44_MESSAGE_OVERHEAD_BYTES,
-  BEP44_VALUE_MAX_BYTES,
-  pkarrGet,
-  pkarrPut,
-  createBep44PutMessage,
-  parseBep44GetMessage,
-} from './did-dht-pkarr.js';
-
-export {
-  AlgorithmToKeyTypeMap,
-  chunkDataIfNeeded,
-  createTxtRecord,
-  DID_DHT_SPECIFICATION_VERSION,
-  DNS_RECORD_TTL,
-  fromDnsPacket,
-  KeyTypeToDefaultAlgorithmMap,
-  parseTxtDataToObject,
-  parseTxtDataToString,
-  PROPERTY_SEPARATOR,
-  toDnsPacket,
-  TXT_SEGMENT_MAX_BYTES,
-  VALUE_SEPARATOR,
-} from './did-dht-dns.js';
-
-export {
-  identifierToIdentityKey,
-  identifierToIdentityKeyBytes,
-  identityKeyToIdentifier,
-  keyConverter,
-  validatePreviousDidProof,
-} from './did-dht-utils.js';
+export { identityKeyToIdentifier } from './did-dht-utils.js';
 
 // Import from extracted modules for use within this file.
 import type { Bep44Message, DidDhtCreateOptions, DidDhtNetworkConfig, PreviousDidProof } from './did-dht-types.js';

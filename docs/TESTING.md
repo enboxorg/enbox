@@ -181,7 +181,7 @@ Production bundles (`dist/browser.mjs`) target:
 |:---:|:---:|:---:|
 | 101+ | 108+ | 16+ |
 
-Packages with browser bundles: `api`, `agent`, `common`, `crypto`, `dids`, `dwn-sdk-js`.
+Packages with browser bundles: `agent`, `api`, `auth`, `browser`, `dwn-sdk-js`.
 
 ### CI Browser Matrix
 

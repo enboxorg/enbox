@@ -66,7 +66,7 @@ Multicodec-prefixed binary data utilities. Pre-registers Ed25519, X25519, and se
 ### Type Utilities
 
 - `universalTypeOf()` — Cross-context type detection
-- `isDefined()` / `isAsyncIterable()` / `isArrayBufferSlice()` — Type guards
+- `isAsyncIterable()` / `isArrayBufferSlice()` — Type guards
 - `isEmptyObject()` / `removeEmptyObjects()` / `removeUndefinedProperties()` — Object helpers
 
 ## Development
