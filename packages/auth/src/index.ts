@@ -29,6 +29,10 @@
 
 export * from './shared.js';
 
+// Node-only storage adapter and environment-aware default storage factory
+export { LevelStorage } from './storage/level-storage.js';
+export { createDefaultStorage } from './storage/default-storage.js';
+
 // Password providers
 export { PasswordProvider } from './password-provider.js';
 export type { PasswordContext } from './password-provider.js';

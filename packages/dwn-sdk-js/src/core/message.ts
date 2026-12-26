@@ -3,13 +3,13 @@ import type { GeneralJws } from '../types/jws-types.js';
 import type { MessageSigner } from '../types/signer.js';
 import type { AuthorizationModel, Descriptor, GenericMessage, GenericSignaturePayload } from '../types/message-types.js';
 
-import { Cid } from '../utils/cid.js';
 import { Encoder } from '../utils/encoder.js';
 import { GeneralJwsBuilder } from '../jose/jws/general/builder.js';
 import { Jws } from '../utils/jws.js';
 import { lexicographicalCompare } from '../utils/string.js';
 import { removeUndefinedProperties } from '@enbox/common';
 import { validateJsonSchema } from '../schema-validator.js';
+import { Cid, computeMessageCid } from '../utils/cid.js';
 import { DwnError, DwnErrorCode } from './dwn-error.js';
 
 type PermissionGrantInvocation = {
@@ -91,10 +91,7 @@ export class Message {
    * contribute to message identity, including when it represents an empty body.
    */
   public static async getCid(message: GenericMessage): Promise<string> {
-    const rawMessage = { ...message };
-    delete rawMessage.encodedData;
-
-    return Cid.computeCid(rawMessage);
+    return computeMessageCid(message);
   }
 
   /**

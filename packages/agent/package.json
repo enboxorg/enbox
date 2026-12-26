@@ -10,7 +10,7 @@
   "scripts": {
     "clean": "rm -rf dist",
     "build:esm": "rm -rf dist/esm dist/types && bun tsc -p tsconfig.json",
-    "build:browser": "rm -rf dist/browser.mjs && bun ../../build/browser-bundle.js --alias ./dwn-discovery-file-fs.js:./src/dwn-discovery-file-fs.browser.ts --external @enbox/common --external @enbox/crypto --external @enbox/dids --external @enbox/dwn-clients --external @enbox/dwn-sdk-js",
+    "build:browser": "rm -rf dist/browser.mjs && bun ../../build/browser-bundle.js --alias ./dwn-discovery-file-fs.js:./src/dwn-discovery-file-fs.browser.ts --external @enbox/common --external @enbox/connect --external @enbox/crypto --external @enbox/dids --external @enbox/dwn-clients --external @enbox/dwn-sdk-js",
     "build": "bun run clean && bun run build:esm && bun run build:browser",
     "lint": "eslint . --max-warnings 0",
     "lint:fix": "eslint . --fix",
@@ -88,8 +88,6 @@
     "@enbox/common": "workspace:*",
     "@enbox/crypto": "workspace:*",
     "@enbox/dids": "workspace:*",
-    "@noble/curves": "2.5.1",
-    "@noble/hashes": "2.5.1",
     "abstract-level": "3.1.1",
     "interface-blockstore": "7.0.1",
     "interface-store": "8.0.0",
@@ -99,14 +97,10 @@
   "devDependencies": {
     "@types/node": "26.6.12",
     "@types/sinon": "22.0.2",
-    "@typescript-eslint/eslint-plugin": "8.76.0",
-    "@typescript-eslint/parser": "8.76.0",
     "@vitest/browser-playwright": "5.1.2",
     "@vitest/coverage-istanbul": "5.1.2",
     "bun-types": "1.4.5",
-    "eslint": "10.17.0",
     "sinon": "22.1.0",
-    "typescript": "6.0.3",
     "vitest": "5.1.2"
   }
 }

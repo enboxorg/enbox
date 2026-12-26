@@ -910,11 +910,11 @@ export class HdIdentityVault implements IdentityVault<{ InitializeResult: string
     const paths = VAULT_DERIVATION_PATHS[derivationVersion];
 
     const rootSeed = await mnemonicToSeed(resolvedRecoveryPhrase);
-    const rootHdKey = Ed25519HdKey.fromMasterSeed(rootSeed);
+    const rootHdKey = await Ed25519HdKey.fromMasterSeed(rootSeed);
 
     // The vault key is deterministic so the same phrase can re-derive both the CEK and unlock salt.
     // HKDF inputs are identical across derivation versions; only the path differs.
-    const vaultHdKey = rootHdKey.derive(paths.vault);
+    const vaultHdKey = await rootHdKey.derive(paths.vault);
     const contentEncryptionKey = await this.crypto.deriveKey({
       algorithm           : 'HKDF-512',
       baseKeyBytes        : vaultHdKey.privateKey,
@@ -924,7 +924,7 @@ export class HdIdentityVault implements IdentityVault<{ InitializeResult: string
     });
     const saltInput = await this.crypto.deriveKeyBytes({
       algorithm    : 'HKDF-512',
-      baseKeyBytes : vaultHdKey.publicKey,
+      baseKeyBytes : await vaultHdKey.getPublicKey(),
       salt         : '',
       info         : 'vault_unlock_salt',
       length       : 256,
@@ -1017,19 +1017,19 @@ export class HdIdentityVault implements IdentityVault<{ InitializeResult: string
     dwnEndpoints?: string[];
     paths: VaultDerivationPaths;
   }): Promise<PortableDid> {
-    const identityHdKey = rootHdKey.derive(paths.identity);
+    const identityHdKey = await rootHdKey.derive(paths.identity);
     const identityPrivateKey = await this.crypto.bytesToPrivateKey({
       algorithm       : 'Ed25519',
       privateKeyBytes : identityHdKey.privateKey,
     });
 
-    const signingHdKey = rootHdKey.derive(paths.signing);
+    const signingHdKey = await rootHdKey.derive(paths.signing);
     const signingPrivateKey = await this.crypto.bytesToPrivateKey({
       algorithm       : 'Ed25519',
       privateKeyBytes : signingHdKey.privateKey,
     });
 
-    const encryptionHdKey = rootHdKey.derive(paths.encryption);
+    const encryptionHdKey = await rootHdKey.derive(paths.encryption);
     const encryptionPrivateKey = await this.crypto.bytesToPrivateKey({
       algorithm       : 'X25519',
       privateKeyBytes : encryptionHdKey.privateKey,

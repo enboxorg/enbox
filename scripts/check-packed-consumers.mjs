@@ -114,7 +114,7 @@ async function consumer(directory, name, targets, packages, devDependencies = {}
 
 async function checkClient(directory, packages) {
   const api = packages.get('@enbox/api');
-  const cwd = await consumer(directory, 'client', ['@enbox/api', '@enbox/browser', '@enbox/dwn-sdk-js', '@enbox/modules'], packages, {
+  const cwd = await consumer(directory, 'client', ['@enbox/api', '@enbox/auth', '@enbox/browser', '@enbox/dwn-sdk-js', '@enbox/modules'], packages, {
     typescript    : api.devDependencies.typescript,
     '@types/node' : api.devDependencies['@types/node'],
   });
@@ -150,6 +150,11 @@ const writeInput: GenerateRecordsWriteInput = {};
 export type CheckedRootAbsence = RootTestDataGenerator;
 export { defaultTestModuleDefinition, personaPromise, Poller, writeInput };
 `);
+  await writeFile(join(typeTests, 'auth-node.ts'), `
+import { AuthManager, LevelStorage, PasswordProvider } from '@enbox/auth';
+
+export { AuthManager, LevelStorage, PasswordProvider };
+`);
   for (const file of await readdir(join(root, 'packages/api/type-tests'))) {
     if (file.endsWith('.ts')) {
       await copyFile(join(root, 'packages/api/type-tests', file), join(typeTests, file));
@@ -172,6 +177,33 @@ export { defaultTestModuleDefinition, personaPromise, Poller, writeInput };
   }));
   for (const exact of ['false', 'true']) {
     await run(['node', 'node_modules/typescript/bin/tsc', '-p', 'tsconfig.json', '--exactOptionalPropertyTypes', exact], cwd);
+  }
+  const browserTypeTests = join(cwd, 'browser-type-tests');
+  await mkdir(browserTypeTests);
+  await writeFile(join(browserTypeTests, 'auth-browser.ts'), `
+import { AuthManager, BrowserStorage } from '@enbox/auth';
+// @ts-expect-error LevelStorage is only exported from the Node entrypoint of @enbox/auth.
+import { LevelStorage } from '@enbox/auth';
+
+export { AuthManager, BrowserStorage, LevelStorage };
+`);
+  await writeFile(join(cwd, 'tsconfig.browser.json'), JSON.stringify({
+    compilerOptions: {
+      target           : 'ES2022',
+      module           : 'ESNext',
+      moduleResolution : 'bundler',
+      customConditions : ['browser'],
+      lib              : ['DOM', 'ES2022'],
+      types            : ['node'],
+      strict           : true,
+      skipLibCheck     : false,
+      noEmit           : true,
+      esModuleInterop  : true,
+    },
+    include: ['browser-type-tests/*.ts'],
+  }));
+  for (const exact of ['false', 'true']) {
+    await run(['node', 'node_modules/typescript/bin/tsc', '-p', 'tsconfig.browser.json', '--exactOptionalPropertyTypes', exact], cwd);
   }
   await copyFile(new URL('./fixtures/packed-browser.mjs', import.meta.url), join(cwd, 'browser.mjs'));
   await build({ absWorkingDir: cwd, entryPoints: ['browser.mjs'], bundle: true, platform: 'browser', format: 'esm', outfile: 'bundle.mjs' });

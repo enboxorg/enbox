@@ -1,3 +1,5 @@
+import type { GenericMessage } from '../types/message-types.js';
+
 import * as cbor from '@ipld/dag-cbor';
 
 import { BlockstoreMock } from '../store/blockstore-mock.js';
@@ -97,4 +99,14 @@ export class Cid {
 
     return block ? block.cid.toString() : '';
   }
+}
+
+/**
+ * Computes the CID of a DWN message while excluding inline `encodedData` storage metadata.
+ */
+export async function computeMessageCid(message: GenericMessage): Promise<string> {
+  const rawMessage = { ...message };
+  delete rawMessage.encodedData;
+
+  return Cid.computeCid(rawMessage);
 }
