@@ -7,7 +7,7 @@ import type {
   FollowedSyncSourceStore,
   FollowedSyncSourceStoreEntry,
 } from '../src/followed-sync-source.js';
-import type { SyncIdentityStore, SyncIdentityStoreEntry } from '../src/sync-identity-store.js';
+import type { SyncIdentityStore, SyncIdentityStoreEntry } from '../src/sync-identity-store-level.js';
 
 import sinon from 'sinon';
 

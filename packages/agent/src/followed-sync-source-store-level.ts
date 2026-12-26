@@ -5,10 +5,10 @@ import type {
   FollowedSyncSourceStore,
   FollowedSyncSourceStoreEntry,
 } from './followed-sync-source.js';
+import type { LevelKey, LevelStringSublevel } from './level-store-helpers.js';
 
+import { getLevelString } from './level-store-helpers.js';
 import { normalizeFollowedSyncSource } from './followed-sync-source.js';
-
-type LevelKey = string | Buffer | Uint8Array;
 
 /** Level-backed persistence for accepted foreign context sources. */
 export class FollowedSyncSourceStoreLevel implements FollowedSyncSourceStore {
@@ -18,7 +18,7 @@ export class FollowedSyncSourceStoreLevel implements FollowedSyncSourceStore {
     this._db = db;
   }
 
-  private get sources(): AbstractLevel<LevelKey, string, string> {
+  private get sources(): LevelStringSublevel {
     return this._db.sublevel('followedSyncSources');
   }
 
@@ -27,16 +27,7 @@ export class FollowedSyncSourceStoreLevel implements FollowedSyncSourceStore {
   }
 
   public async get(id: string): Promise<FollowedSyncSource | undefined> {
-    let value: string | undefined;
-    try {
-      value = await this.sources.get(id);
-    } catch (error: unknown) {
-      if ((error as { code?: string }).code === 'LEVEL_NOT_FOUND') {
-        return undefined;
-      }
-      throw error;
-    }
-
+    const value = await getLevelString(this.sources, id);
     if (value === undefined) {
       return undefined;
     }

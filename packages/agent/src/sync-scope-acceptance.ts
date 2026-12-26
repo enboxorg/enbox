@@ -1,5 +1,6 @@
 import type { GenericMessage, RecordsWriteMessage } from '@enbox/dwn-sdk-js';
 
+import { isPlainObject } from '@enbox/common';
 import { DwnInterfaceName, DwnMethodName, EncryptionModule, PermissionsModule } from '@enbox/dwn-sdk-js';
 
 import type { SyncScope } from './types/sync.js';
@@ -88,7 +89,7 @@ function classifyTaggedCoreModuleRecord(
 ): SyncScopeClassification | undefined {
   if (
     (descriptor.module !== PermissionsModule.uri && descriptor.module !== EncryptionModule.uri) ||
-    !isRecordObject(descriptor.tags)
+    !isPlainObject(descriptor.tags)
   ) {
     return undefined;
   }
@@ -114,7 +115,7 @@ function classifyModulesConfigureDescriptor(
   if (
     descriptor.interface === DwnInterfaceName.Modules &&
     descriptor.method === DwnMethodName.Configure &&
-    isRecordObject(descriptor.definition)
+    isPlainObject(descriptor.definition)
   ) {
     const definitionModule = descriptor.definition.module;
     return typeof definitionModule === 'string' && modules.includes(definitionModule)
@@ -138,8 +139,4 @@ function getScopedMessageDescriptor(
   }
 
   return descriptor;
-}
-
-function isRecordObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
 }

@@ -39,7 +39,7 @@ import { AgentPermissionsApi } from './permissions-api.js';
 import { createGrantKeyRecordsForGrants } from './dwn-encryption.js';
 import { mapConcurrent } from './utils.js';
 import { assertVerifiedConnectRequesterOrigin, prepareConnectAuthenticationProof } from './connect-authentication.js';
-import { isMessagesPermissionScope, isRecordPermissionScope } from './dwn-api.js';
+import { isMessagesPermissionScope, isRecordPermissionScope } from './dwn-type-guards.js';
 import { prepareModule, resolveConnectModulePreparationPlan } from './connect-module-preparation.js';
 import { resolveConnectDelegateEncryptionKeyInfo, resolveConnectDwnEndpointUrls } from './connect-network.js';
 

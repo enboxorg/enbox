@@ -12,8 +12,9 @@ import type {
 import { DwnInterfaceName, DwnMethodName, Message } from '@enbox/dwn-sdk-js';
 
 import { buildLinkKey } from './sync-link-key.js';
+import { earliestTimestamp, latestTimestamp } from './sync-status-reporter.js';
 import { isInitialWriteForRecord, isRecordsWriteForRecord, recordIdForRecordsMessage } from './sync-messages.js';
-import { isQuotaBlockedPushFailure, isTerminalPushFailure, lexicographicalCompare, modulesForSyncScope } from './types/sync.js';
+import { isQuotaBlockedPushFailure, isTerminalPushFailure, modulesForSyncScope } from './types/sync.js';
 
 /** One quota row paired with the CID used by feed policy. */
 export type SyncQuotaBlockEntry = {
@@ -262,14 +263,14 @@ export class SyncQuotaManager {
       if (block.state.source === 'permission-grant') {
         // A delegated target's grants form one authorization bundle. Wait for
         // every blocked grant so a past-due sibling cannot schedule a busy loop.
-        grantBundleProbeAt = SyncQuotaManager.latestTimestamp(grantBundleProbeAt, block.state.nextProbeAt);
+        grantBundleProbeAt = latestTimestamp(grantBundleProbeAt, block.state.nextProbeAt);
       } else {
-        nextFeedProbeAt = SyncQuotaManager.earliestTimestamp(nextFeedProbeAt, block.state.nextProbeAt);
+        nextFeedProbeAt = earliestTimestamp(nextFeedProbeAt, block.state.nextProbeAt);
       }
     }
     if (grantBundleProbeAt === undefined) { return nextFeedProbeAt; }
     if (nextFeedProbeAt === undefined) { return grantBundleProbeAt; }
-    return SyncQuotaManager.earliestTimestamp(nextFeedProbeAt, grantBundleProbeAt);
+    return earliestTimestamp(nextFeedProbeAt, grantBundleProbeAt);
   }
 
   /**
@@ -476,7 +477,7 @@ export class SyncQuotaManager {
     state: SyncQuotaBlockState,
   ): void {
     outcome.quotaBlocked = true;
-    outcome.nextQuotaProbeAt = SyncQuotaManager.earliestTimestamp(
+    outcome.nextQuotaProbeAt = earliestTimestamp(
       outcome.nextQuotaProbeAt,
       state.nextProbeAt,
     );
@@ -628,14 +629,6 @@ export class SyncQuotaManager {
     }
 
     return entry.dataStream === undefined && entry.bufferedData === undefined;
-  }
-
-  private static earliestTimestamp(current: string | undefined, candidate: string): string {
-    return current === undefined || lexicographicalCompare(candidate, current) < 0 ? candidate : current;
-  }
-
-  private static latestTimestamp(current: string | undefined, candidate: string): string {
-    return current === undefined || lexicographicalCompare(candidate, current) > 0 ? candidate : current;
   }
 
   private static shouldAbort(shouldContinue?: () => boolean): boolean {

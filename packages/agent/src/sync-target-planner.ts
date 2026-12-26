@@ -1,5 +1,5 @@
 import type { SyncIdentityOptions } from './types/sync.js';
-import type { SyncIdentityStore } from './sync-identity-store.js';
+import type { SyncIdentityStore } from './sync-identity-store-level.js';
 import type { FollowedSyncSource, FollowedSyncSourceStore, FollowedSyncSourceStoreEntry } from './followed-sync-source.js';
 import type { SyncTarget, SyncTargetResolution } from './sync-target-resolver.js';
 

@@ -25,6 +25,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn
 import type { BearerIdentity } from '../src/bearer-identity.js';
 import type { DwnPermissionScope } from '../src/types/dwn.js';
 
+import { AgentDwnApi } from '../src/dwn-api.js';
 import { DEFAULT_LOCAL_DWN_STRATEGY } from '../src/local-dwn.js';
 import { DwnInterface } from '../src/types/dwn.js';
 import emailModuleDefinition from './fixtures/module-definitions/email.json' with { type: 'json' };
@@ -34,7 +35,7 @@ import { PlatformAgentTestHarness } from '../src/test-harness.js';
 import { RemoteModuleDefinitionError } from '../src/dwn-module-cache.js';
 import { TestAgent } from './utils/test-agent.js';
 import { testDwnUrl } from './utils/test-config.js';
-import { AgentDwnApi, isDwnMessage, isMessagesPermissionScope, isRecordPermissionScope } from '../src/dwn-api.js';
+import { isDwnMessage, isMessagesPermissionScope, isRecordPermissionScope } from '../src/dwn-type-guards.js';
 
 const testDwnUrls: string[] = [testDwnUrl];
 

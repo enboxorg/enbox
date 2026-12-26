@@ -3,7 +3,7 @@ import type { SinonStub } from 'sinon';
 import type { FollowedSyncSource } from '../src/followed-sync-source.js';
 import type { ReplicationLinkState } from '../src/types/sync.js';
 import type { SyncEndpointDiscovery } from '../src/sync-target-resolver.js';
-import type { SyncEndpointStore } from '../src/sync-endpoint-store.js';
+import type { SyncEndpointStore } from '../src/sync-endpoint-store-level.js';
 import type { PermissionGrantEntry, PermissionsApi } from '../src/types/permissions.js';
 
 import sinon from 'sinon';

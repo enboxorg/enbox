@@ -1,8 +1,17 @@
 import type { AbstractLevel } from 'abstract-level';
 
+import type { LevelKey, LevelStringSublevel } from './level-store-helpers.js';
 import type { SyncQuotaBlockState, SyncQuotaStore } from './sync-quota-store.js';
 
-type LevelKey = string | Buffer | Uint8Array;
+import {
+  clearTenantPipeEntries,
+  deleteExistingLevelKey,
+  getLevelJson,
+  putLevelJson,
+  readLevelJsonEntries,
+  tenantPipeKeyRange,
+} from './level-store-helpers.js';
+
 type DeleteBatchEntry = { type: 'del'; key: string };
 
 /** Level-backed persistence for durable per-link quota blocks. */
@@ -13,7 +22,7 @@ export class SyncQuotaStoreLevel implements SyncQuotaStore {
     this._db = db;
   }
 
-  private get blocks(): AbstractLevel<LevelKey, string, string> {
+  private get blocks(): LevelStringSublevel {
     return this._db.sublevel('quotaBlocks');
   }
 
@@ -22,27 +31,10 @@ export class SyncQuotaStoreLevel implements SyncQuotaStore {
   }
 
   public async delete(tenantDid: string, linkKey: string, messageCid: string): Promise<boolean> {
-    const key = SyncQuotaStoreLevel.buildKey(tenantDid, linkKey, messageCid);
-    try {
-      const existing = await this.blocks.get(key);
-      if (existing === undefined) {
-        return false;
-      }
-    } catch (error: unknown) {
-      if (SyncQuotaStoreLevel.isNotFound(error)) {
-        return false;
-      }
-      throw error;
-    }
-
-    try {
-      await this.blocks.del(key);
-    } catch (error: unknown) {
-      if (!SyncQuotaStoreLevel.isNotFound(error)) {
-        throw error;
-      }
-    }
-    return true;
+    return deleteExistingLevelKey(
+      this.blocks,
+      SyncQuotaStoreLevel.buildKey(tenantDid, linkKey, messageCid),
+    );
   }
 
   public async deleteMany(states: SyncQuotaBlockState[]): Promise<void> {
@@ -56,13 +48,7 @@ export class SyncQuotaStoreLevel implements SyncQuotaStore {
   }
 
   public async deleteForTenant(tenantDid: string): Promise<void> {
-    const batch: DeleteBatchEntry[] = [];
-    for await (const [key] of this.blocks.iterator(SyncQuotaStoreLevel.tenantKeyRange(tenantDid))) {
-      batch.push({ type: 'del', key });
-    }
-    if (batch.length > 0) {
-      await this.blocks.batch(batch);
-    }
+    await clearTenantPipeEntries(this.blocks, tenantDid);
   }
 
   public async get(
@@ -70,57 +56,28 @@ export class SyncQuotaStoreLevel implements SyncQuotaStore {
     linkKey: string,
     messageCid: string,
   ): Promise<SyncQuotaBlockState | undefined> {
-    const key = SyncQuotaStoreLevel.buildKey(tenantDid, linkKey, messageCid);
-    try {
-      const raw = await this.blocks.get(key);
-      if (raw === undefined) {
-        return undefined;
-      }
-      return JSON.parse(raw) as SyncQuotaBlockState;
-    } catch (error: unknown) {
-      if (SyncQuotaStoreLevel.isNotFound(error)) {
-        return undefined;
-      }
-      throw error;
-    }
+    return getLevelJson<SyncQuotaBlockState>(
+      this.blocks,
+      SyncQuotaStoreLevel.buildKey(tenantDid, linkKey, messageCid),
+    );
   }
 
   public async getAll(): Promise<SyncQuotaBlockState[]> {
-    return this.readStates(this.blocks.iterator());
+    return readLevelJsonEntries<SyncQuotaBlockState>(this.blocks.iterator());
   }
 
   public async getForTenant(tenantDid: string): Promise<SyncQuotaBlockState[]> {
-    return this.readStates(this.blocks.iterator(SyncQuotaStoreLevel.tenantKeyRange(tenantDid)));
+    return readLevelJsonEntries<SyncQuotaBlockState>(
+      this.blocks.iterator(tenantPipeKeyRange(tenantDid)),
+    );
   }
 
   public async put(state: SyncQuotaBlockState): Promise<void> {
     const key = SyncQuotaStoreLevel.buildKey(state.tenantDid, state.linkKey, state.messageCid);
-    await this.blocks.put(key, JSON.stringify(state));
+    await putLevelJson(this.blocks, key, state);
   }
 
   private static buildKey(tenantDid: string, linkKey: string, messageCid: string): string {
     return `${tenantDid}|${messageCid}|${encodeURIComponent(linkKey)}`;
-  }
-
-  /** Tenant DIDs and CIDs cannot contain `|`, making this prefix range exact. */
-  private static tenantKeyRange(tenantDid: string): { gte: string; lte: string } {
-    return {
-      gte : `${tenantDid}|`,
-      lte : `${tenantDid}|\xff`,
-    };
-  }
-
-  private static isNotFound(error: unknown): boolean {
-    return (error as { code?: string }).code === 'LEVEL_NOT_FOUND';
-  }
-
-  private async readStates(
-    entries: AsyncIterable<[string, string]>,
-  ): Promise<SyncQuotaBlockState[]> {
-    const states: SyncQuotaBlockState[] = [];
-    for await (const [, value] of entries) {
-      states.push(JSON.parse(value) as SyncQuotaBlockState);
-    }
-    return states;
   }
 }

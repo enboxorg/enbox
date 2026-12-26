@@ -1,5 +1,7 @@
+import type { DataEncodedRecordsWriteMessage } from '@enbox/dwn-sdk-js';
+
+import type { EnboxPlatformAgent } from './types/agent.js';
 import type {
-  DwnInterface,
   DwnMessageReply,
   DwnResponse,
   ProcessDwnRequest,
@@ -7,6 +9,10 @@ import type {
 } from './types/dwn.js';
 
 import { logger } from '@enbox/common';
+import { DataStream, Encoder, ENCRYPTION_CONTROL_AUDIENCE_PATH } from '@enbox/dwn-sdk-js';
+
+import { DwnInterface } from './types/dwn.js';
+import { syncErrorMessage } from './sync-runtime-errors.js';
 
 export type DwnReadThroughExecutor = {
   process<T extends DwnInterface>(request: ProcessDwnRequest<T>): Promise<DwnResponse<T>>;
@@ -24,6 +30,24 @@ export type DwnReadThroughExecutor = {
  *   usable, or the tenant advertises no remote DWN endpoint to consult.
  */
 export type RemoteReadOutcome = 'failed' | 'ok' | 'skipped';
+
+/** Creates a read-through executor bound to an agent's local/remote DWN methods. */
+export function createAgentReadThroughExecutor(agent: EnboxPlatformAgent): DwnReadThroughExecutor {
+  return {
+    process : agent.processDwnRequest.bind(agent),
+    send    : agent.sendDwnRequest.bind(agent),
+  };
+}
+
+/** Whether a `RecordsQuery` reply succeeded with at least one matching entry. */
+export function hasRecordsQueryEntries(reply: DwnMessageReply[DwnInterface.RecordsQuery]): boolean {
+  return reply.status.code === 200 && reply.entries !== undefined && reply.entries.length > 0;
+}
+
+/** Whether a `RecordsRead` reply succeeded with a readable payload stream. */
+export function hasRecordsReadData(reply: DwnMessageReply[DwnInterface.RecordsRead]): boolean {
+  return reply.status.code === 200 && reply.entry?.data !== undefined;
+}
 
 /**
  * Reads from the local DWN first, then falls through to the remote DWN when the
@@ -47,7 +71,7 @@ export async function processDwnRequestWithRemoteFallbackDetailed<T extends DwnI
     const authoritative = hasUsableReply(remoteResponse.reply) || remoteResponse.reply.status.code === 200;
     return { remote: authoritative ? 'ok' : 'failed', response: remoteResponse };
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
+    const detail = syncErrorMessage(error);
     logger.log(`AgentDwnApi: remote fallback for ${request.messageType} to '${request.target}' failed: ${detail}`);
     // A tenant with no DWN service endpoint has no remote to consult — expected local-only shape, not a transport failure.
     const noRemoteEndpoint = detail.includes('DID Service is missing or malformed');
@@ -65,4 +89,75 @@ export async function processDwnRequestWithRemoteFallback<T extends DwnInterface
   hasUsableReply: (reply: DwnMessageReply[T]) => boolean,
 ): Promise<DwnResponse<T>> {
   return (await processDwnRequestWithRemoteFallbackDetailed(executor, request, hasUsableReply)).response;
+}
+
+/**
+ * Queries `$encryption/audience` records for one `(module, rolePath, contextId)` tuple
+ * (and optional `keyId`), falling through to the remote DWN when absent locally.
+ */
+export async function queryAudienceRecordsWithRemoteFallbackDetailed(
+  executor: DwnReadThroughExecutor,
+  params: {
+    authorDid: string;
+    sourceDid: string;
+    module: string;
+    rolePath: string;
+    contextId: string;
+    keyId?: string;
+  },
+): Promise<{ response: DwnResponse<DwnInterface.RecordsQuery>; remote: RemoteReadOutcome }> {
+  return processDwnRequestWithRemoteFallbackDetailed(executor, {
+    author        : params.authorDid,
+    target        : params.sourceDid,
+    messageType   : DwnInterface.RecordsQuery,
+    messageParams : {
+      filter: {
+        module     : params.module,
+        modulePath : ENCRYPTION_CONTROL_AUDIENCE_PATH,
+        tags       : {
+          module    : params.module,
+          rolePath  : params.rolePath,
+          contextId : params.contextId,
+          ...(params.keyId === undefined ? {} : { keyId: params.keyId }),
+        },
+      },
+    },
+  }, hasRecordsQueryEntries);
+}
+
+/**
+ * Reads a record's raw bytes from inline `encodedData` when present, otherwise
+ * via `RecordsRead` with remote read-through fallback.
+ */
+export async function readRecordDataWithRemoteFallback(
+  executor: DwnReadThroughExecutor,
+  params: {
+    authorDid: string;
+    targetDid: string;
+    recordId: string;
+    encodedData?: string;
+    granteeDid?: string;
+    delegatedGrant?: DataEncodedRecordsWriteMessage;
+  },
+): Promise<Uint8Array | undefined> {
+  if (params.encodedData !== undefined) {
+    return Encoder.base64UrlToBytes(params.encodedData);
+  }
+
+  const { reply } = await processDwnRequestWithRemoteFallback(executor, {
+    author        : params.authorDid,
+    granteeDid    : params.granteeDid,
+    target        : params.targetDid,
+    messageType   : DwnInterface.RecordsRead,
+    messageParams : {
+      delegatedGrant : params.delegatedGrant,
+      filter         : { recordId: params.recordId },
+    },
+  }, hasRecordsReadData);
+
+  if (reply.status.code !== 200 || reply.entry?.data === undefined) {
+    return undefined;
+  }
+
+  return DataStream.toBytes(reply.entry.data);
 }

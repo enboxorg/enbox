@@ -1,3 +1,4 @@
+import type { BearerDid } from '@enbox/dids';
 import type { PublicKeyJwk } from '@enbox/crypto';
 import type {
   DataEncodedRecordsWriteMessage,
@@ -27,7 +28,6 @@ import type { DwnSubscriptionHandler, ResubscribeFactory } from '@enbox/dwn-clie
 import {
   BroadcastChannelWakePublisher,
   Cid,
-  ContentEncryptionAlgorithm,
   DataStream,
   DurableEventLog,
   Dwn,
@@ -35,7 +35,6 @@ import {
   PermissionGrant as DwnPermissionGrant,
   Encoder,
   Encryption,
-  ENCRYPTION_CONTROL_AUDIENCE_PATH,
   EncryptionControl,
   EncryptionControlDeliveryRecipientAuthority,
   EncryptionModule,
@@ -63,6 +62,7 @@ import { DidDht, DidJwk, UniversalResolver } from '@enbox/dids';
 
 import type { AudienceKeyDeliveryState } from './audience-key-delivery.js';
 import type { AudienceKeyDeliveryStore } from './audience-key-delivery-store.js';
+import type { DwnReadThroughExecutor } from './dwn-read-through.js';
 import type { EnboxPlatformAgent } from './types/agent.js';
 import type { LocalDwnStrategy } from './local-dwn.js';
 import type { AudienceDecryptionKeyEntry, AudienceKeyPayload, DelegateDecryptionKeyEntry } from './dwn-encryption.js';
@@ -87,6 +87,7 @@ import { DwnDiscoveryFile } from './dwn-discovery-file.js';
 import { loadAgentModuleGraph } from './dwn-module-graph.js';
 import { resolveDelegatePermissionGrantId } from './delegate-permission-grant.js';
 import { scanActiveAudienceKeyDeliveryIntents } from './audience-key-delivery-reconciliation.js';
+import { syncErrorMessage } from './sync-runtime-errors.js';
 import { verifyRemoteDwnResponse } from './remote-dwn-response.js';
 import {
   areReplicationLinksCurrent,
@@ -101,13 +102,12 @@ import {
 import { DEFAULT_LOCAL_DWN_STRATEGY, LocalDwnDiscovery } from './local-dwn.js';
 import { DwnInterface, dwnMessageConstructors } from './types/dwn.js';
 import { getDwnServiceEndpointUrls, isRecordsWrite, resolveDwnSubscriptionUrl } from './utils.js';
-
-// Re-export DWN type guards from the agent API surface.
-export { isDwnMessage, isDwnRequest, isMessagesPermissionScope, isRecordPermissionScope, isRecordsType } from './dwn-type-guards.js';
-
-import { processDwnRequestWithRemoteFallback as processDwnReadThrough } from './dwn-read-through.js';
-// Import type guards for internal use
 import { isDwnMessage, isDwnRequest } from './dwn-type-guards.js';
+import {
+  processDwnRequestWithRemoteFallback as processDwnReadThrough,
+  queryAudienceRecordsWithRemoteFallbackDetailed,
+  readRecordDataWithRemoteFallback,
+} from './dwn-read-through.js';
 
 // Import extracted encryption functions
 import {
@@ -115,6 +115,7 @@ import {
   buildEncryptionInput as buildEncryptionInputFn,
   createAudienceDeliveryRecord as createAudienceDeliveryRecordFn,
   createAudienceRecord as createAudienceRecordFn,
+  createContentEncryptionMaterial,
   createPublicAudienceBundle as createPublicAudienceBundleFn,
   decryptRecordData as decryptRecordDataFn,
   encryptAndComputeCid as encryptAndComputeCidFn,
@@ -122,7 +123,6 @@ import {
   getAudienceDecryptionKeyCacheKey,
   getEncryptionKeyDeriver as getEncryptionKeyDeriverFn,
   hasAudienceSealCoverage as hasAudienceSealCoverageFn,
-  ivLength as ivLengthFn,
   queryAudienceDeliveryMessages as queryAudienceDeliveryMessagesFn,
   resolveAudienceDecryptionKey as resolveAudienceDecryptionKeyFn,
   unsealPublicAudiencePrivateKey as unsealPublicAudiencePrivateKeyFn,
@@ -200,7 +200,7 @@ function audienceKeyDeliveryFailure(error: unknown, recipientDid: string): Audie
   return {
     delivered : false,
     failure   : classifyAudienceKeyDeliveryFailure(error),
-    reason    : error instanceof Error ? error.message : String(error),
+    reason    : syncErrorMessage(error),
     recipientDid,
   };
 }
@@ -273,7 +273,7 @@ async function assertX25519RolePublicKey(jwk: PublicKeyJwk): Promise<void> {
   try {
     await X25519.validatePublicKey({ key: jwk });
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
+    const detail = syncErrorMessage(error);
     throw new Error(
       `AgentDwnApi: recipientRolePublicKey is invalid (${detail}).`,
       { cause: error },
@@ -1689,7 +1689,7 @@ export class AgentDwnApi {
       };
     }
 
-    const audienceKey = await this.getOrCreateAudienceKey(params);
+    const audienceKey = await this.mintAudienceKey(params);
     return {
       keyId        : audienceKey.keyId,
       module       : audienceKey.module,
@@ -1744,6 +1744,21 @@ export class AgentDwnApi {
       };
     }
 
+    return this.mintAudienceKey(params);
+  }
+
+  private async mintAudienceKey(params: {
+    authorDid: string;
+    sourceDid: string;
+    module: string;
+    contextId: string;
+    rolePath: string;
+    granteeDid?: string;
+    permissionGrantId?: string;
+    delegatedGrant?: DataEncodedRecordsWriteMessage;
+    moduleRole?: string;
+    resolveWriteAuthorization?: () => Promise<AudienceWriteAuthorization>;
+  }): Promise<AudienceKeyPayload> {
     const moduleDefinition = await this.getModuleDefinition(params.sourceDid, params.module, params.granteeDid);
     if (moduleDefinition === undefined) {
       throw new AudienceKeyDeliveryConfigurationError(
@@ -1846,22 +1861,10 @@ export class AgentDwnApi {
       }
     }
 
-    const { reply } = await this.processRequestWithRemoteFallback({
-      author        : params.authorDid,
-      target        : params.sourceDid,
-      messageType   : DwnInterface.RecordsQuery,
-      messageParams : {
-        filter: {
-          module     : params.module,
-          modulePath : ENCRYPTION_CONTROL_AUDIENCE_PATH,
-          tags       : {
-            module    : params.module,
-            rolePath  : params.rolePath,
-            contextId : params.contextId,
-          },
-        },
-      },
-    }, (reply): boolean => reply.status.code === 200 && reply.entries !== undefined && reply.entries.length > 0);
+    const { response: { reply } } = await queryAudienceRecordsWithRemoteFallbackDetailed(
+      this.readThroughExecutor(),
+      params,
+    );
 
     if (reply.status.code !== 200 || reply.entries === undefined || reply.entries.length === 0) {
       return undefined;
@@ -1884,31 +1887,32 @@ export class AgentDwnApi {
     sourceDid: string,
     record: RecordsWriteMessage,
   ): Promise<EncryptionControlAudiencePayload | undefined> {
-    if ('encodedData' in record && typeof record.encodedData === 'string') {
-      return Encoder.base64UrlToObject(record.encodedData) as EncryptionControlAudiencePayload;
-    }
+    const encodedData = 'encodedData' in record && typeof record.encodedData === 'string'
+      ? record.encodedData
+      : undefined;
+    const dataBytes = await readRecordDataWithRemoteFallback(this.readThroughExecutor(), {
+      authorDid,
+      encodedData,
+      recordId  : record.recordId,
+      targetDid : sourceDid,
+    });
+    return dataBytes === undefined
+      ? undefined
+      : Encoder.bytesToObject(dataBytes) as EncryptionControlAudiencePayload;
+  }
 
-    const { reply } = await this.processRequestWithRemoteFallback({
-      author        : authorDid,
-      target        : sourceDid,
-      messageType   : DwnInterface.RecordsRead,
-      messageParams : { filter: { recordId: record.recordId } },
-    }, (reply): boolean => reply.status.code === 200 && reply.entry?.data !== undefined);
-    if (reply.status.code !== 200 || reply.entry?.data === undefined) {
-      return undefined;
-    }
-
-    return Encoder.bytesToObject(await DataStream.toBytes(reply.entry.data)) as EncryptionControlAudiencePayload;
+  private readThroughExecutor(): DwnReadThroughExecutor {
+    return {
+      process : this.processRequest.bind(this),
+      send    : this.sendRequest.bind(this),
+    };
   }
 
   private async processRequestWithRemoteFallback<T extends DwnInterface>(
     request: ProcessDwnRequest<T>,
     hasUsableReply: (reply: DwnMessageReply[T]) => boolean,
   ): Promise<DwnResponse<T>> {
-    return processDwnReadThrough({
-      process : this.processRequest.bind(this),
-      send    : this.sendRequest.bind(this),
-    }, request, hasUsableReply);
+    return processDwnReadThrough(this.readThroughExecutor(), request, hasUsableReply);
   }
 
   private async getRecipientRolePublicKey(params: {
@@ -2041,7 +2045,7 @@ export class AgentDwnApi {
       }
       return definition;
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
+      const detail = syncErrorMessage(error);
       throw new Error(
         `AgentDwnApi: Unable to resolve module '${params.module}' for target '${params.targetDid}': ${detail}`,
         { cause: error },
@@ -2074,9 +2078,7 @@ export class AgentDwnApi {
     const publicAudienceParent = getPublicAudienceRootForChild(policy.moduleDefinition, messageParams.modulePath);
     const plaintextBytes = await AgentDwnApi.readRecordPlaintext(request);
 
-    const contentEncryptionAlgorithm = ContentEncryptionAlgorithm.A256CTR;
-    const dataEncryptionKey = crypto.getRandomValues(new Uint8Array(32));
-    const dataEncryptionIV = crypto.getRandomValues(new Uint8Array(ivLengthFn(contentEncryptionAlgorithm)));
+    const { contentEncryptionAlgorithm, dataEncryptionKey, dataEncryptionIV } = createContentEncryptionMaterial();
     const modulePathKeyId = await Encryption.getKeyId(modulePathPublicKey);
     const encryptionInput = buildEncryptionInputFn(
       dataEncryptionKey,
@@ -2802,64 +2804,59 @@ export class AgentDwnApi {
       ('delegatedGrant' in params && params.delegatedGrant !== undefined));
   }
 
+  private static async wrapBearerDidSigner(bearerDid: BearerDid): Promise<DwnSigner> {
+    const signer = await bearerDid.getSigner();
+
+    return {
+      algorithm : signer.algorithm,
+      keyId     : signer.keyId,
+      sign      : async (data: Uint8Array): Promise<Uint8Array> => {
+        return await signer.sign({ data });
+      },
+    };
+  }
+
   private async getSigner(author: string): Promise<DwnSigner> {
     // If the author is the Agent's DID, use the Agent's signer.
     if (author === this.agent.agentDid.uri) {
-      const signer = await this.agent.agentDid.getSigner();
+      return AgentDwnApi.wrapBearerDidSigner(this.agent.agentDid);
+    }
+
+    // Prefer a locally-stored BearerDid when the agent controls this DID.
+    // This avoids an unnecessary DID resolution round-trip during signing,
+    // which can fail if the resolver path encounters malformed cached data.
+    try {
+      const localDid = await this.agent.did.get({ didUri: author });
+      if (localDid) {
+        return AgentDwnApi.wrapBearerDidSigner(localDid);
+      }
+
+      // Otherwise, use the author's DID to determine the signing method.
+      const signingMethod = await this.agent.did.getSigningMethod({ didUri: author });
+
+      if (!signingMethod.publicKeyJwk) {
+        throw new Error(`Verification method '${signingMethod.id}' does not contain a public key in JWK format`);
+      }
+
+      // Compute the key URI of the verification method's public key.
+      const keyUri = await this.agent.keyManager.getKeyUri({ key: signingMethod.publicKeyJwk });
+
+      // Verify that the key is present in the key manager. If not, an error is thrown.
+      const publicKey = await this.agent.keyManager.getPublicKey({ keyUri });
+
+      // Bind the Agent's Key Manager to the signer.
+      const keyManager = this.agent.keyManager;
 
       return {
-        algorithm : signer.algorithm,
-        keyId     : signer.keyId,
+        algorithm : CryptoUtils.getJoseSignatureAlgorithmFromPublicKey(publicKey),
+        keyId     : signingMethod.id,
         sign      : async (data: Uint8Array): Promise<Uint8Array> => {
-          return await signer.sign({ data });
+          return await keyManager.sign({ data, keyUri: keyUri! });
         }
       };
-
-    } else {
-      // Prefer a locally-stored BearerDid when the agent controls this DID.
-      // This avoids an unnecessary DID resolution round-trip during signing,
-      // which can fail if the resolver path encounters malformed cached data.
-      try {
-        const localDid = await this.agent.did.get({ didUri: author });
-        if (localDid) {
-          const signer = await localDid.getSigner();
-
-          return {
-            algorithm : signer.algorithm,
-            keyId     : signer.keyId,
-            sign      : async (data: Uint8Array): Promise<Uint8Array> => {
-              return await signer.sign({ data });
-            }
-          };
-        }
-
-        // Otherwise, use the author's DID to determine the signing method.
-        const signingMethod = await this.agent.did.getSigningMethod({ didUri: author });
-
-        if (!signingMethod.publicKeyJwk) {
-          throw new Error(`Verification method '${signingMethod.id}' does not contain a public key in JWK format`);
-        }
-
-        // Compute the key URI of the verification method's public key.
-        const keyUri = await this.agent.keyManager.getKeyUri({ key: signingMethod.publicKeyJwk });
-
-        // Verify that the key is present in the key manager. If not, an error is thrown.
-        const publicKey = await this.agent.keyManager.getPublicKey({ keyUri });
-
-        // Bind the Agent's Key Manager to the signer.
-        const keyManager = this.agent.keyManager;
-
-        return {
-          algorithm : CryptoUtils.getJoseSignatureAlgorithmFromPublicKey(publicKey),
-          keyId     : signingMethod.id,
-          sign      : async (data: Uint8Array): Promise<Uint8Array> => {
-            return await keyManager.sign({ data, keyUri: keyUri! });
-          }
-        };
-      } catch (error: unknown) {
-        const detail = error instanceof Error ? error.message : String(error);
-        throw new Error(`AgentDwnApi: Unable to get signer for author '${author}': ${detail}`, { cause: error });
-      }
+    } catch (error: unknown) {
+      const detail = syncErrorMessage(error);
+      throw new Error(`AgentDwnApi: Unable to get signer for author '${author}': ${detail}`, { cause: error });
     }
   }
 

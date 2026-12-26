@@ -8,6 +8,7 @@ import type { FollowedModuleScope, FollowedSyncSource } from './followed-sync-so
 
 import { DwnInterface } from './types/dwn.js';
 import { orderMessagesForAdmission } from './sync-admission-order.js';
+import { syncErrorMessage } from './sync-runtime-errors.js';
 import { DwnError, DwnInterfaceName, DwnMethodName, preloadModuleDefinitions, resolveModuleGraph, resolveModuleRoleScope } from '@enbox/dwn-sdk-js';
 import { queryLocalMessageFeed, queryRemoteMessageFeed } from './sync-messages.js';
 
@@ -141,7 +142,7 @@ export async function prepareFollowedModule(params: {
       modulePaths : resolved.readablePaths,
     };
   } catch (error: unknown) {
-    throw new FollowedModuleUnavailableError(error instanceof Error ? error.message : String(error));
+    throw new FollowedModuleUnavailableError(syncErrorMessage(error));
   }
 
   // The root module's role authority is already proven by its RecordsRead support batch.

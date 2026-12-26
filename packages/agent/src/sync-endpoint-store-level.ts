@@ -1,8 +1,24 @@
 import type { AbstractLevel } from 'abstract-level';
 
-import type { SyncEndpointStore } from './sync-endpoint-store.js';
+import type { LevelKey, LevelStringSublevel } from './level-store-helpers.js';
 
-type LevelKey = string | Buffer | Uint8Array;
+import { getLevelString } from './level-store-helpers.js';
+
+/**
+ * Backend-neutral persistence contract for the supplemental sync endpoint.
+ *
+ * Backing-store lifecycle is owned by the enclosing sync storage backend.
+ */
+export interface SyncEndpointStore {
+  /** Remove the persisted supplemental endpoint. */
+  clear(): Promise<void>;
+
+  /** Get the supplemental endpoint, or `undefined` when it does not exist. */
+  get(): Promise<string | undefined>;
+
+  /** Create or replace the supplemental endpoint. */
+  set(endpoint: string): Promise<void>;
+}
 
 const SUPPLEMENTAL_ENDPOINT_KEY = 'supplementalDwnEndpoint';
 
@@ -14,7 +30,7 @@ export class SyncEndpointStoreLevel implements SyncEndpointStore {
     this._db = db;
   }
 
-  private get metadata(): AbstractLevel<LevelKey, string, string> {
+  private get metadata(): LevelStringSublevel {
     return this._db.sublevel('syncMetadata');
   }
 
@@ -23,14 +39,7 @@ export class SyncEndpointStoreLevel implements SyncEndpointStore {
   }
 
   public async get(): Promise<string | undefined> {
-    try {
-      return await this.metadata.get(SUPPLEMENTAL_ENDPOINT_KEY);
-    } catch (error: unknown) {
-      if ((error as { code?: string }).code === 'LEVEL_NOT_FOUND') {
-        return undefined;
-      }
-      throw error;
-    }
+    return getLevelString(this.metadata, SUPPLEMENTAL_ENDPOINT_KEY);
   }
 
   public async set(endpoint: string): Promise<void> {

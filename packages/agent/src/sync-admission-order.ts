@@ -1,5 +1,7 @@
 import type { GenericMessage, GenericSignaturePayload, ModuleDefinition, ResolvedModuleGraph, ResolvedRoleReference } from '@enbox/dwn-sdk-js';
 
+import { isPlainObject } from '@enbox/common';
+
 import { getInvokedPermissionGrantIds } from './sync-permission-grants.js';
 import {
   DwnError,
@@ -170,7 +172,7 @@ function getSourceEncryptionControlTags(
   }
 
   const tags = descriptor.tags;
-  if (!isRecordObject(tags)) {
+  if (!isPlainObject(tags)) {
     return undefined;
   }
 
@@ -189,16 +191,12 @@ function getSourceEncryptionControlTags(
 
 function getStringTag(message: GenericMessage, tag: string): string | undefined {
   const tags = (message.descriptor as RecordsDescriptor).tags;
-  if (!isRecordObject(tags)) {
+  if (!isPlainObject(tags)) {
     return undefined;
   }
 
   const value = tags[tag];
   return typeof value === 'string' ? value : undefined;
-}
-
-function isRecordObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
 }
 
 function getSignaturePayload(message: GenericMessage): GenericSignaturePayload | undefined {

@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 
 import { PlatformAgentTestHarness } from '@enbox/agent/test';
 import { rmSync } from 'node:fs';
-import { AnonymousDwnApi, createGrantKeyRecordsForGrants, DwnInterface, EnboxUserAgent, getEncryptionKeyInfo } from '@enbox/agent';
+import { AnonymousDwnApi, createGrantKeyRecordsForGrants, DwnInterface, EnboxUserAgent } from '@enbox/agent';
 import {
   createJsonRpcSuccessResponse,
   EnboxRpcClient,
@@ -402,10 +402,13 @@ describe('Public audience ($publicAudience) end-to-end reader & PublicAudienceVi
       author      : aliceDid.uri, dateExpires : Time.createOffsetTimestamp({ seconds: 3600 }), delegated   : true,
       grantedTo   : delegateDid.uri, scope       : { interface: 'Records', method: 'Read', module: def.module }, store       : true,
     });
-    const delegateEncKey = await getEncryptionKeyInfo(harness.agent, delegateDid.uri);
+    const delegateEncKey = delegateDid.document.verificationMethod?.find(
+      (method): boolean => method.publicKeyJwk?.crv === 'X25519',
+    )?.publicKeyJwk;
+    expect(delegateEncKey).toBeDefined();
     await createGrantKeyRecordsForGrants({
       agent                : harness.agent, grantMessages        : [readGrant], granteeDid           : delegateDid.uri,
-      granteeRootPublicKey : delegateEncKey.publicKeyJwk, moduleDefinitions    : [def], ownerDid             : aliceDid.uri,
+      granteeRootPublicKey : delegateEncKey!, moduleDefinitions    : [def], ownerDid             : aliceDid.uri,
     });
     const { message: allowWriteGrant } = await harness.agent.permissions.createGrant({
       author      : aliceDid.uri, dateExpires : Time.createOffsetTimestamp({ seconds: 3600 }), delegated   : true,

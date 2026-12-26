@@ -1,9 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import {
   getDwnServiceEndpointUrls,
-  getPaginationCursor,
   getRecordAuthor,
-  getRecordMessageCid,
   getRecordModuleRole,
   isRecordsWrite,
   mapConcurrent,
@@ -11,7 +9,7 @@ import {
 } from '../src/utils.js';
 
 import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
-import { DateSort, DwnInterfaceName, DwnMethodName, Jws, Message } from '@enbox/dwn-sdk-js';
+import { DwnInterfaceName, DwnMethodName, Jws } from '@enbox/dwn-sdk-js';
 
 describe('Utils', () => {
   beforeEach(() => {
@@ -20,102 +18,6 @@ describe('Utils', () => {
 
   afterAll(() => {
     mock.restore();
-  });
-
-  describe('getPaginationCursor', () => {
-    it('should return a PaginationCursor object', async () => {
-      // create a RecordWriteMessage object which is published
-      const { message } = await TestDataGenerator.generateRecordsWrite({
-        dateCreated      : '2025-01-01T00:00:00.000000Z',
-        datePublished    : '2025-01-02T00:00:00.000000Z',
-        messageTimestamp : '2025-01-03T00:00:00.000000Z',
-        published        : true,
-      });
-
-      const messageCid = await Message.getCid(message);
-
-      // Published Ascending DateSort will get the datePublished as the cursor value
-      const datePublishedAscendingCursor = await getPaginationCursor(message, DateSort.PublishedAscending);
-      expect(datePublishedAscendingCursor).toEqual({
-        value: message.descriptor.datePublished,
-        messageCid,
-      });
-
-      // Published Descending DateSort will get the datePublished as the cursor value
-      const datePublishedDescendingCursor = await getPaginationCursor(message, DateSort.PublishedDescending);
-      expect(datePublishedDescendingCursor).toEqual({
-        value: message.descriptor.datePublished,
-        messageCid,
-      });
-
-      // Created Ascending DateSort will get the dateCreated as the cursor value
-      const dateCreatedAscendingCursor = await getPaginationCursor(message, DateSort.CreatedAscending);
-      expect(dateCreatedAscendingCursor).toEqual({
-        value: message.descriptor.dateCreated,
-        messageCid,
-      });
-
-      // Created Descending DateSort will get the dateCreated as the cursor value
-      const dateCreatedDescendingCursor = await getPaginationCursor(message, DateSort.CreatedDescending);
-      expect(dateCreatedDescendingCursor).toEqual({
-        value: message.descriptor.dateCreated,
-        messageCid,
-      });
-
-      // Updated Ascending DateSort will get the messageTimestamp as the cursor value
-      const dateUpdatedAscendingCursor = await getPaginationCursor(message, DateSort.UpdatedAscending);
-      expect(dateUpdatedAscendingCursor).toEqual({
-        value: message.descriptor.messageTimestamp,
-        messageCid,
-      });
-
-      // Updated Descending DateSort will get the messageTimestamp as the cursor value
-      const dateUpdatedDescendingCursor = await getPaginationCursor(message, DateSort.UpdatedDescending);
-      expect(dateUpdatedDescendingCursor).toEqual({
-        value: message.descriptor.messageTimestamp,
-        messageCid,
-      });
-    });
-
-    it('should fail for DateSort with PublishedAscending or PublishedDescending if the record is not published', async () => {
-      // create a RecordWriteMessage object which is not published
-      const { message } = await TestDataGenerator.generateRecordsWrite({
-        messageTimestamp: '2025-01-03T00:00:00.000000Z'
-      });
-
-      const messageCid = await Message.getCid(message);
-      await expect(getPaginationCursor(message, DateSort.UpdatedAscending)).resolves.toEqual({
-        value: message.descriptor.messageTimestamp,
-        messageCid,
-      });
-      await expect(getPaginationCursor(message, DateSort.UpdatedDescending)).resolves.toEqual({
-        value: message.descriptor.messageTimestamp,
-        messageCid,
-      });
-
-      await expect(getPaginationCursor(message, DateSort.PublishedAscending))
-        .rejects.toThrow('getPaginationCursor: datePublished is missing from the record descriptor.');
-      await expect(getPaginationCursor(message, DateSort.PublishedDescending))
-        .rejects.toThrow('getPaginationCursor: datePublished is missing from the record descriptor.');
-    });
-
-    it('should fail explicitly for an unsupported DateSort', async () => {
-      const { message } = await TestDataGenerator.generateRecordsWrite();
-
-      await expect(getPaginationCursor(message, 'futureSort' as DateSort))
-        .rejects.toThrow('getPaginationCursor: unsupported date sort \'futureSort\'.');
-    });
-  });
-
-  describe('getRecordMessageCid', () => {
-    it('should get the CID of a RecordsWriteMessage', async () => {
-      // create a RecordWriteMessage object
-      const { message } = await TestDataGenerator.generateRecordsWrite();
-      const messageCid = await Message.getCid(message);
-
-      const messageCidFromFunction = await getRecordMessageCid(message);
-      expect(messageCidFromFunction).toBe(messageCid);
-    });
   });
 
   describe('getRecordAuthor', () => {

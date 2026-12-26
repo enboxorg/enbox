@@ -8,6 +8,8 @@ import type {
   RecordAudienceKeyDeliveryParams,
 } from './audience-key-delivery-store.js';
 
+import type { LevelKey, LevelStringSublevel } from './level-store-helpers.js';
+
 import { BroadcastChannelWakePublisher } from '@enbox/dwn-sdk-js';
 import { Level } from 'level';
 import { runSerializedByKey, runWithCrossContextLock } from '@enbox/common';
@@ -16,8 +18,7 @@ import {
   audienceKeyDeliveryProjectionKey,
   recordAudienceKeyDeliveryProjection,
 } from './audience-key-delivery-store.js';
-
-type LevelKey = string | Buffer | Uint8Array;
+import { getLevelString, putLevelJson } from './level-store-helpers.js';
 
 /** Level-backed audience-key delivery projection store. */
 export class AudienceKeyDeliveryStoreLevel implements AudienceKeyDeliveryStore {
@@ -25,7 +26,7 @@ export class AudienceKeyDeliveryStoreLevel implements AudienceKeyDeliveryStore {
   private readonly _changes: BroadcastChannelWakePublisher;
   private readonly _lockNamespace: string;
   private readonly _pendingOperations = new Map<string, Promise<void>>();
-  private readonly _states: AbstractLevel<LevelKey, string, string>;
+  private readonly _states: LevelStringSublevel;
 
   public constructor(location: string) {
     this._db = new Level<string, string>(location);
@@ -91,7 +92,7 @@ export class AudienceKeyDeliveryStoreLevel implements AudienceKeyDeliveryStore {
     await this.runForScope(params.intent.sourceDid, params.intent.module, async (): Promise<void> => {
       const next = recordAudienceKeyDeliveryProjection(await this.getEntry(key), params);
       if (next !== undefined) {
-        await this._states.put(key, JSON.stringify(next));
+        await putLevelJson(this._states, key, next);
         this._changes.publish({ tenant: next.sourceDid, seq: next.module });
       }
     });
@@ -104,18 +105,8 @@ export class AudienceKeyDeliveryStoreLevel implements AudienceKeyDeliveryStore {
   }
 
   private async getEntry(key: string): Promise<AudienceKeyDeliveryState | undefined> {
-    try {
-      const serialized = await this._states.get(key);
-      if (serialized === undefined) {
-        return undefined;
-      }
-      return AudienceKeyDeliveryStoreLevel.parseEntry(serialized);
-    } catch (error: unknown) {
-      if ((error as { code?: string }).code === 'LEVEL_NOT_FOUND') {
-        return undefined;
-      }
-      throw error;
-    }
+    const serialized = await getLevelString(this._states, key);
+    return serialized === undefined ? undefined : AudienceKeyDeliveryStoreLevel.parseEntry(serialized);
   }
 
   private async getForModule(sourceDid: string, module: string): Promise<AudienceKeyDeliveryState[]> {

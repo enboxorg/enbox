@@ -1,6 +1,6 @@
 import type { SyncConnectivityManager } from './sync-connectivity-manager.js';
 import type { SyncFeedConvergenceManager } from './sync-feed-convergence-manager.js';
-import type { SyncIdentityStore } from './sync-identity-store.js';
+import type { SyncIdentityStore } from './sync-identity-store-level.js';
 import type { SyncQuotaManager } from './sync-quota-manager.js';
 import type { SyncTarget } from './sync-target-resolver.js';
 import type {
@@ -17,11 +17,12 @@ import type {
   SyncDurableFeedReconcileResult,
 } from './sync-durable-feed-reconciler.js';
 
+import { syncErrorMessage } from './sync-runtime-errors.js';
 import { syncScopeFromModules } from './types/sync.js';
 
-export type SyncDrainStopReason = 'cancelled' | 'topology-changed';
+type SyncDrainStopReason = 'cancelled' | 'topology-changed';
 
-export type SyncDrainPlan = {
+type SyncDrainPlan = {
   failures: SyncDrainTargetResult[];
   targets: SyncTarget[];
 };
@@ -133,7 +134,7 @@ export class SyncDrainCoordinator {
           completed : false,
           cancelled : false,
           converged : false,
-          error     : `corrupt sync options: ${SyncDrainCoordinator.errorMessage(entry.error)}`,
+          error     : `corrupt sync options: ${syncErrorMessage(entry.error)}`,
         });
         continue;
       }
@@ -148,7 +149,7 @@ export class SyncDrainCoordinator {
           completed : false,
           cancelled : false,
           converged : false,
-          error     : SyncDrainCoordinator.errorMessage(error),
+          error     : syncErrorMessage(error),
         });
       }
     }
@@ -192,7 +193,7 @@ export class SyncDrainCoordinator {
         completed      : false,
         cancelled      : false,
         converged      : false,
-        error          : SyncDrainCoordinator.errorMessage(error),
+        error          : syncErrorMessage(error),
       };
     }
   }
@@ -393,9 +394,5 @@ export class SyncDrainCoordinator {
     } catch {
       return;
     }
-  }
-
-  private static errorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
   }
 }

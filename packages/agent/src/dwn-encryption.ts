@@ -27,10 +27,8 @@ import type {
   DecryptRecordDataParams,
   DwnMessageReply,
   DwnResponse,
-  ProcessDwnRequest,
 } from './types/dwn.js';
 
-import { logger } from '@enbox/common';
 import {
   assertWrappedGrantKeyEnvelope,
   authenticate,
@@ -67,15 +65,22 @@ import {
   WRAPPED_GRANT_KEY_FORMAT,
 } from '@enbox/dwn-sdk-js';
 import { Ed25519, X25519 } from '@enbox/crypto';
+import { isPlainObject, logger } from '@enbox/common';
 
 import type { RemoteReadOutcome } from './dwn-read-through.js';
 
 import { AudienceControlWriteError } from './audience-key-delivery.js';
 import { DwnInterface } from './types/dwn.js';
 import { loadAgentModuleGraph } from './dwn-module-graph.js';
+import { syncErrorMessage } from './sync-runtime-errors.js';
 import {
-  processDwnRequestWithRemoteFallback as processDwnReadThrough,
+  createAgentReadThroughExecutor,
+  hasRecordsQueryEntries,
+  hasRecordsReadData,
   processDwnRequestWithRemoteFallbackDetailed as processDwnReadThroughDetailed,
+  processDwnRequestWithRemoteFallback,
+  queryAudienceRecordsWithRemoteFallbackDetailed,
+  readRecordDataWithRemoteFallback,
 } from './dwn-read-through.js';
 
 const GRANT_KEY_DERIVATION_PATH = [
@@ -746,6 +751,21 @@ async function resolveGrantKeyDeliveryKey(params: {
   };
 }
 
+/** Generates fresh random CEK and IV material for record content encryption. */
+export function createContentEncryptionMaterial(
+  contentEncryptionAlgorithm: ContentEncryptionAlgorithm = ContentEncryptionAlgorithm.A256CTR,
+): {
+  contentEncryptionAlgorithm: ContentEncryptionAlgorithm;
+  dataEncryptionKey: Uint8Array;
+  dataEncryptionIV: Uint8Array;
+} {
+  return {
+    contentEncryptionAlgorithm,
+    dataEncryptionKey : crypto.getRandomValues(new Uint8Array(32)),
+    dataEncryptionIV  : crypto.getRandomValues(new Uint8Array(ivLength(contentEncryptionAlgorithm))),
+  };
+}
+
 async function createGrantKeyRecordForPayload(params: {
   agent: EnboxPlatformAgent;
   deliveryKey: GrantKeyDeliveryKey;
@@ -755,9 +775,7 @@ async function createGrantKeyRecordForPayload(params: {
   payload: GrantKeyPayload;
 }): Promise<DataEncodedRecordsWriteMessage> {
   const payloadBytes = Encoder.objectToBytes(params.payload);
-  const contentEncryptionAlgorithm = ContentEncryptionAlgorithm.A256CTR;
-  const dataEncryptionKey = crypto.getRandomValues(new Uint8Array(32));
-  const dataEncryptionIV = crypto.getRandomValues(new Uint8Array(ivLength(contentEncryptionAlgorithm)));
+  const { contentEncryptionAlgorithm, dataEncryptionKey, dataEncryptionIV } = createContentEncryptionMaterial();
   const recordData = await buildGrantKeyRecordData({
     contentEncryptionAlgorithm,
     dataEncryptionIV,
@@ -1046,9 +1064,7 @@ export async function createAudienceDeliveryRecord(params: {
     keyMaterial : params.audienceKey.keyMaterial,
   };
   const payloadBytes = Encoder.objectToBytes(payload);
-  const contentEncryptionAlgorithm = ContentEncryptionAlgorithm.A256CTR;
-  const dataEncryptionKey = crypto.getRandomValues(new Uint8Array(32));
-  const dataEncryptionIV = crypto.getRandomValues(new Uint8Array(ivLength(contentEncryptionAlgorithm)));
+  const { contentEncryptionAlgorithm, dataEncryptionKey, dataEncryptionIV } = createContentEncryptionMaterial();
   const recipientRoleKeyId = await Encryption.getKeyId(params.recipientRolePublicKey);
   const encryptionInput = buildEncryptionInput(
     dataEncryptionKey,
@@ -1982,7 +1998,7 @@ async function hydrateAudienceKeyFromDeliveryMessages(
  * lookup is never evidence of absence, and diagnostic classification must not throw.
  */
 function recordFailedLookup(params: HydrateAudienceKeyParams, lookupName: string, error: unknown): void {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = syncErrorMessage(error);
   logger.log(`AgentDwnApi: ${lookupName} lookup for role-audience key '${params.keyId}' failed: ${message}`);
   params.failureAccumulator?.record(
     'remote-unverifiable',
@@ -2126,7 +2142,7 @@ async function recordSupersededAudienceIfCurrentDiffers(
   try {
     currentKeyId = await probeCurrentAudienceKeyId(params);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = syncErrorMessage(error);
     logger.log(`AgentDwnApi: current-audience probe for role-audience key '${params.keyId}' failed: ${message}`);
     accumulator.record(
       'remote-unverifiable',
@@ -2152,22 +2168,16 @@ async function recordSupersededAudienceIfCurrentDiffers(
  * enumerate the tuple's audience records observes nothing and no cause is recorded.
  */
 async function probeCurrentAudienceKeyId(params: HydrateAudienceKeyParams): Promise<string | undefined> {
-  const { reply } = await processDwnRequestWithRemoteFallback(params.agent, {
-    author        : params.granteeDid ?? params.recipientDid,
-    target        : params.sourceDid,
-    messageType   : DwnInterface.RecordsQuery,
-    messageParams : {
-      filter: {
-        module     : params.module,
-        modulePath : ENCRYPTION_CONTROL_AUDIENCE_PATH,
-        tags       : {
-          module    : params.module,
-          rolePath  : params.rolePath,
-          contextId : params.contextId,
-        },
-      },
+  const { response: { reply } } = await queryAudienceRecordsWithRemoteFallbackDetailed(
+    createAgentReadThroughExecutor(params.agent),
+    {
+      authorDid : params.granteeDid ?? params.recipientDid,
+      contextId : params.contextId,
+      module    : params.module,
+      rolePath  : params.rolePath,
+      sourceDid : params.sourceDid,
     },
-  }, hasRecordsQueryEntries);
+  );
 
   if (reply.status.code !== 200 || reply.entries === undefined || reply.entries.length === 0) {
     return undefined;
@@ -2190,7 +2200,7 @@ async function hydrateAudienceKeyFromSeal(
   } catch (error) {
     logger.log(
       `AgentDwnApi: skipped audience seal '${audienceRecord.message.recordId}' while resolving role-audience key: ` +
-      `${error instanceof Error ? error.message : String(error)}`
+      `${syncErrorMessage(error)}`
     );
   }
 
@@ -2217,29 +2227,30 @@ export async function queryAudienceDeliveryMessagesDetailed(
   params: QueryAudienceDeliveryMessagesParams,
   deliveryReadActor: AudienceDeliveryReadActor,
 ): Promise<{ messages: EncodedRecordsWriteMessage[]; remote: RemoteReadOutcome; replyStatusCode: number }> {
-  const { response, remote } = await processDwnReadThroughDetailed({
-    process : params.agent.processDwnRequest.bind(params.agent),
-    send    : params.agent.sendDwnRequest.bind(params.agent),
-  }, {
-    author        : deliveryReadActor.authorDid,
-    granteeDid    : deliveryReadActor.granteeDid,
-    target        : params.sourceDid,
-    messageType   : DwnInterface.RecordsQuery,
-    messageParams : {
-      delegatedGrant : deliveryReadActor.delegatedGrant,
-      filter         : {
-        recipient  : params.recipientDid,
-        module     : params.module,
-        modulePath : ENCRYPTION_CONTROL_DELIVERY_PATH,
-        tags       : {
-          module    : params.module,
-          rolePath  : params.rolePath,
-          contextId : params.contextId,
-          keyId     : params.keyId,
+  const { response, remote } = await processDwnReadThroughDetailed(
+    createAgentReadThroughExecutor(params.agent),
+    {
+      author        : deliveryReadActor.authorDid,
+      granteeDid    : deliveryReadActor.granteeDid,
+      target        : params.sourceDid,
+      messageType   : DwnInterface.RecordsQuery,
+      messageParams : {
+        delegatedGrant : deliveryReadActor.delegatedGrant,
+        filter         : {
+          recipient  : params.recipientDid,
+          module     : params.module,
+          modulePath : ENCRYPTION_CONTROL_DELIVERY_PATH,
+          tags       : {
+            module    : params.module,
+            rolePath  : params.rolePath,
+            contextId : params.contextId,
+            keyId     : params.keyId,
+          },
         },
       },
     },
-  }, hasRecordsQueryEntries);
+    hasRecordsQueryEntries,
+  );
 
   const reply = response.reply;
   if (reply.status.code !== 200 || reply.entries === undefined || reply.entries.length === 0) {
@@ -2337,7 +2348,7 @@ async function hydrateAudienceKeyFromDelivery(input: {
         params,
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = syncErrorMessage(error);
       if (error instanceof AudienceRoleNotHeldError) {
         params.failureAccumulator?.record('role-not-held', `audience delivery '${deliveryMessage.recordId}' was rejected: ${message}`);
       } else if (error instanceof AudienceRoleUnverifiableError) {
@@ -2433,8 +2444,7 @@ async function getAudienceDeliveryEncryptedData(
   sourceDid: string,
   deliveryMessage: EncodedRecordsWriteMessage,
 ): Promise<Uint8Array | undefined> {
-  return readRecordDataWithRemoteFallback({
-    agent,
+  return readRecordDataWithRemoteFallback(createAgentReadThroughExecutor(agent), {
     authorDid      : actor.authorDid,
     delegatedGrant : actor.delegatedGrant,
     encodedData    : deliveryMessage.encodedData,
@@ -2613,26 +2623,10 @@ async function fetchAudienceRecord(params: {
   contextId: string;
   keyId: string;
 }): Promise<{ record?: AudienceRecordCandidate; remote: RemoteReadOutcome; replyStatusCode: number }> {
-  const { response, remote } = await processDwnReadThroughDetailed({
-    process : params.agent.processDwnRequest.bind(params.agent),
-    send    : params.agent.sendDwnRequest.bind(params.agent),
-  }, {
-    author        : params.authorDid,
-    target        : params.sourceDid,
-    messageType   : DwnInterface.RecordsQuery,
-    messageParams : {
-      filter: {
-        module     : params.module,
-        modulePath : ENCRYPTION_CONTROL_AUDIENCE_PATH,
-        tags       : {
-          module    : params.module,
-          rolePath  : params.rolePath,
-          contextId : params.contextId,
-          keyId     : params.keyId,
-        },
-      },
-    },
-  }, hasRecordsQueryEntries);
+  const { response, remote } = await queryAudienceRecordsWithRemoteFallbackDetailed(
+    createAgentReadThroughExecutor(params.agent),
+    params,
+  );
 
   const reply = response.reply;
   const replyStatusCode = reply.status.code;
@@ -2667,8 +2661,7 @@ async function getAudienceRecordData(
   sourceDid: string,
   audienceMessage: RecordsWriteMessage & { encodedData?: string },
 ): Promise<Uint8Array | undefined> {
-  return readRecordDataWithRemoteFallback({
-    agent,
+  return readRecordDataWithRemoteFallback(createAgentReadThroughExecutor(agent), {
     authorDid,
     encodedData : audienceMessage.encodedData,
     recordId    : audienceMessage.recordId,
@@ -2691,8 +2684,8 @@ function audiencePayloadMatches(payload: EncryptionControlAudiencePayload, audie
     payload.rolePath === tags.rolePath &&
     payload.contextId === tags.contextId &&
     payload.keyId === tags.keyId &&
-    isObject(payload.publicKeyJwk) &&
-    isObject(payload.sealedPrivateKey);
+    isPlainObject(payload.publicKeyJwk) &&
+    isPlainObject(payload.sealedPrivateKey);
 }
 
 async function verifyAudienceKeyPayload(params: {
@@ -2740,7 +2733,7 @@ async function verifyAudienceKeyPayload(params: {
 }
 
 function assertAudienceKeyPayload(payload: unknown): asserts payload is EncryptionControlDeliveryPayload {
-  if (!isObject(payload) ||
+  if (!isPlainObject(payload) ||
       typeof payload.module !== 'string' ||
       typeof payload.contextId !== 'string' ||
       typeof payload.rolePath !== 'string' ||
@@ -2751,9 +2744,9 @@ function assertAudienceKeyPayload(payload: unknown): asserts payload is Encrypti
 }
 
 function assertGrantKeyPayload(payload: unknown): asserts payload is GrantKeyPayload {
-  if (!isObject(payload) ||
+  if (!isPlainObject(payload) ||
       typeof payload.grantId !== 'string' ||
-      !isObject(payload.scope) ||
+      !isPlainObject(payload.scope) ||
       payload.scope.scheme !== KeyDerivationScheme.ModulePath ||
       typeof payload.scope.module !== 'string' ||
       (payload.scope.modulePath !== undefined && typeof payload.scope.modulePath !== 'string') ||
@@ -2777,12 +2770,12 @@ function isRoleAudienceKeyMaterial(value: unknown): value is RoleAudienceKeyMate
 }
 
 function isX25519KeyMaterial(value: unknown): value is Record<string, unknown> & X25519KeyMaterialBase {
-  return isObject(value) &&
+  return isPlainObject(value) &&
     value.algorithm === KeyAgreementAlgorithm.X25519HkdfSha256A256Kw &&
     typeof value.derivationScheme === 'string' &&
     typeof value.keyId === 'string' &&
-    isObject(value.publicKeyJwk) &&
-    isObject(value.privateKeyJwk);
+    isPlainObject(value.publicKeyJwk) &&
+    isPlainObject(value.privateKeyJwk);
 }
 
 async function verifyAudienceKeyRoleAssignment(params: {
@@ -2798,26 +2791,27 @@ async function verifyAudienceKeyRoleAssignment(params: {
 
   let roleLookup: { response: DwnResponse<DwnInterface.RecordsQuery>; remote: RemoteReadOutcome };
   try {
-    roleLookup = await processDwnReadThroughDetailed({
-      process : params.agent.processDwnRequest.bind(params.agent),
-      send    : params.agent.sendDwnRequest.bind(params.agent),
-    }, {
-      author        : params.deliveryReadActor.authorDid,
-      granteeDid    : params.deliveryReadActor.granteeDid,
-      target        : params.sourceDid,
-      messageType   : DwnInterface.RecordsQuery,
-      messageParams : {
-        delegatedGrant : params.deliveryReadActor.delegatedGrant,
-        filter         : {
-          ...(contextIdPrefix === undefined ? {} : { contextId: contextIdPrefix }),
-          recipient  : params.recipientDid,
-          module     : params.module,
-          modulePath : params.rolePath,
+    roleLookup = await processDwnReadThroughDetailed(
+      createAgentReadThroughExecutor(params.agent),
+      {
+        author        : params.deliveryReadActor.authorDid,
+        granteeDid    : params.deliveryReadActor.granteeDid,
+        target        : params.sourceDid,
+        messageType   : DwnInterface.RecordsQuery,
+        messageParams : {
+          delegatedGrant : params.deliveryReadActor.delegatedGrant,
+          filter         : {
+            ...(contextIdPrefix === undefined ? {} : { contextId: contextIdPrefix }),
+            recipient  : params.recipientDid,
+            module     : params.module,
+            modulePath : params.rolePath,
+          },
         },
       },
-    }, hasRecordsQueryEntries);
+      hasRecordsQueryEntries,
+    );
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = syncErrorMessage(error);
     throw new AudienceRoleUnverifiableError(`the role lookup failed (${message})`);
   }
 
@@ -2875,56 +2869,6 @@ async function verifyAudienceKeyRecipientAuthority(params: {
   await verifyAudienceKeyRoleAssignment(params);
 }
 
-async function processDwnRequestWithRemoteFallback<T extends DwnInterface>(
-  agent: EnboxPlatformAgent,
-  request: ProcessDwnRequest<T>,
-  hasUsableReply: (reply: DwnMessageReply[T]) => boolean,
-): Promise<DwnResponse<T>> {
-  return processDwnReadThrough({
-    process : agent.processDwnRequest.bind(agent),
-    send    : agent.sendDwnRequest.bind(agent),
-  }, request, hasUsableReply);
-}
-
-function hasRecordsQueryEntries(reply: DwnMessageReply[DwnInterface.RecordsQuery]): boolean {
-  return reply.status.code === 200 && reply.entries !== undefined && reply.entries.length > 0;
-}
-
-function hasRecordsReadData(reply: DwnMessageReply[DwnInterface.RecordsRead]): boolean {
-  return reply.status.code === 200 && reply.entry?.data !== undefined;
-}
-
-async function readRecordDataWithRemoteFallback(params: {
-  agent: EnboxPlatformAgent;
-  authorDid: string;
-  targetDid: string;
-  recordId: string;
-  encodedData?: string;
-  granteeDid?: string;
-  delegatedGrant?: DataEncodedRecordsWriteMessage;
-}): Promise<Uint8Array | undefined> {
-  if (params.encodedData !== undefined) {
-    return Encoder.base64UrlToBytes(params.encodedData);
-  }
-
-  const { reply } = await processDwnRequestWithRemoteFallback(params.agent, {
-    author        : params.authorDid,
-    granteeDid    : params.granteeDid,
-    target        : params.targetDid,
-    messageType   : DwnInterface.RecordsRead,
-    messageParams : {
-      delegatedGrant : params.delegatedGrant,
-      filter         : { recordId: params.recordId },
-    },
-  }, hasRecordsReadData);
-
-  if (reply.status.code !== 200 || reply.entry?.data === undefined) {
-    return undefined;
-  }
-
-  return DataStream.toBytes(reply.entry.data);
-}
-
 function hasModulesQueryDefinition(reply: DwnMessageReply[DwnInterface.ModulesQuery]): boolean {
   return reply.status.code === 200 && reply.entries?.[0]?.descriptor.definition !== undefined;
 }
@@ -2938,7 +2882,7 @@ function matchesContextIdPrefix(contextId: string | undefined, contextIdPrefix: 
 }
 
 function isPublicKeyJwkEqual(left: unknown, right: PublicKeyJwk): boolean {
-  if (!isObject(left)) {
+  if (!isPlainObject(left)) {
     return false;
   }
 
@@ -2946,10 +2890,6 @@ function isPublicKeyJwkEqual(left: unknown, right: PublicKeyJwk): boolean {
   return left.kty === right.kty &&
     left.crv === rightRecord.crv &&
     left.x === rightRecord.x;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function getAudienceKeyFromMemoryCache(params: {
@@ -3085,7 +3025,7 @@ async function readModuleDefinition(
     return cachedDefinition;
   }
 
-  const { reply } = await processDwnRequestWithRemoteFallback(agent, {
+  const { reply } = await processDwnRequestWithRemoteFallback(createAgentReadThroughExecutor(agent), {
     author        : authorDid,
     target        : targetDid,
     messageType   : DwnInterface.ModulesQuery,
@@ -3190,7 +3130,7 @@ type ResolveGrantKeyRecordParams = ResolveGrantKeyRecordsParams & {
 };
 
 async function resolveGrantKeyRecords(params: ResolveGrantKeyRecordsParams): Promise<DelegateDecryptionKeyEntry[]> {
-  const { reply } = await processDwnRequestWithRemoteFallback(params.agent, {
+  const { reply } = await processDwnRequestWithRemoteFallback(createAgentReadThroughExecutor(params.agent), {
     author        : params.granteeDid,
     target        : params.grantorDid,
     messageType   : DwnInterface.RecordsQuery,
@@ -3324,7 +3264,7 @@ function collectGrantKeyRecordResolutionError(
     targetMismatches.push(error);
   }
 
-  const message = error instanceof Error ? error.message : String(error);
+  const message = syncErrorMessage(error);
   failureAccumulator?.note(`Skipped grantKey '${grantKeyMessage.recordId}': ${message}`);
   logger.log(
     `AgentDwnApi: skipped grantKey '${grantKeyMessage.recordId}' while resolving delegate decryption key: ${message}`
@@ -3378,8 +3318,7 @@ async function getGrantKeyEncryptedData(
   grantorDid: string,
   grantKeyMessage: RecordsWriteMessage & { encodedData?: string },
 ): Promise<Uint8Array | undefined> {
-  return readRecordDataWithRemoteFallback({
-    agent,
+  return readRecordDataWithRemoteFallback(createAgentReadThroughExecutor(agent), {
     authorDid   : granteeDid,
     encodedData : grantKeyMessage.encodedData,
     recordId    : grantKeyMessage.recordId,
@@ -3393,7 +3332,7 @@ async function readPermissionGrant(
   grantorDid: string,
   grantId: string,
 ): Promise<PermissionGrant> {
-  const { reply } = await processDwnRequestWithRemoteFallback(agent, {
+  const { reply } = await processDwnRequestWithRemoteFallback(createAgentReadThroughExecutor(agent), {
     author        : granteeDid,
     target        : grantorDid,
     messageType   : DwnInterface.RecordsRead,

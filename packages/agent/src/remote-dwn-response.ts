@@ -24,6 +24,7 @@ import type {
 import type { VerifiedPublicAudienceContext } from './dwn-encryption.js';
 
 import { SubscriptionHandlerTerminalError } from '@enbox/dwn-clients';
+import { syncErrorMessage } from './sync-runtime-errors.js';
 import {
   authenticate,
   Cid,
@@ -226,7 +227,7 @@ export function createVerifiedPublicAudienceSubscriptionHandler({
         await verifyPublicAudienceSubscriptionEvent(didResolver, subscriptionMessage, message.descriptor.filter, scope);
       } catch (error) {
         terminated = true;
-        const detail = error instanceof Error ? error.message : String(error);
+        const detail = syncErrorMessage(error);
         await Promise.resolve(handler({
           type   : 'error',
           cursor : subscriptionMessage.cursor,

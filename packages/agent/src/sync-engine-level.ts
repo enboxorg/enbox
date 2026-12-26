@@ -14,8 +14,8 @@ import type { PermissionsApi } from './types/permissions.js';
 import type { PreparedFollowedModule } from './followed-sync-module.js';
 import type { SyncAppliedEntry } from './sync-admit-closure.js';
 import type { SyncDeferredPullState } from './sync-deferred-pull-store-level.js';
-import type { SyncEndpointStore } from './sync-endpoint-store.js';
-import type { SyncIdentityStore } from './sync-identity-store.js';
+import type { SyncEndpointStore } from './sync-endpoint-store-level.js';
+import type { SyncIdentityStore } from './sync-identity-store-level.js';
 import type { SyncLinkRepairRetryOptions } from './sync-link-recovery-coordinator.js';
 import type { SyncMessageEntry } from './sync-messages.js';
 import type {
@@ -1378,7 +1378,7 @@ export class SyncEngineLevel implements SyncEngine {
       }
     } catch (error: unknown) {
       if (error instanceof FollowedSourceNotReadyError) {throw error;}
-      throw new FollowedSourceNotReadyError(error instanceof Error ? error.message : String(error));
+      throw new FollowedSourceNotReadyError(syncErrorMessage(error));
     }
   }
 
@@ -3713,30 +3713,34 @@ export class SyncEngineLevel implements SyncEngine {
     controller: SyncLinkController,
     expectedReplicationGeneration?: number,
   ): Promise<boolean> {
-    if (!controller.isActive || controller.linkKey !== target.linkKey) { return false; }
-    // Pin the replication generation before the first await. Use the caller's
-    // pair replication generation when opening both halves; otherwise use the
-    // current one. A repair or pause that resets it while this open is in flight
-    // supersedes the subscription, which must not be installed.
-    const subscriptionReplicationGeneration = expectedReplicationGeneration ?? controller.replicationGeneration;
-    return this.runReplicationGenerationFencedOpen(controller, subscriptionReplicationGeneration, (): Promise<boolean> =>
-      this.openLivePullSubscriptionAttempt(target, controller, subscriptionReplicationGeneration));
+    return this.openReplicationGenerationFencedSubscription(
+      target,
+      controller,
+      expectedReplicationGeneration,
+      (subscriptionReplicationGeneration): Promise<boolean> =>
+        this.openLivePullSubscriptionAttempt(target, controller, subscriptionReplicationGeneration),
+    );
   }
 
   /**
-   * Run one subscription-opening attempt pinned to a replication generation. A
-   * rejection belonging to a superseded attempt retires that attempt; it is
-   * not the link's failure and must not reach initialization error handling,
-   * which could repair or retire the current replication generation's
-   * controller. Current-replication-generation failures propagate unchanged.
+   * Pin a subscription-opening attempt to one active replication generation.
+   * A pause or repair that resets the generation while opening supersedes the
+   * attempt, so its rejection retires quietly instead of reaching link error
+   * handling; current-generation failures propagate unchanged.
    */
-  private async runReplicationGenerationFencedOpen(
+  private async openReplicationGenerationFencedSubscription(
+    target: LinkSyncTarget,
     controller: SyncLinkController,
-    subscriptionReplicationGeneration: number,
-    attempt: () => Promise<boolean>,
+    expectedReplicationGeneration: number | undefined,
+    attempt: (subscriptionReplicationGeneration: number) => Promise<boolean>,
   ): Promise<boolean> {
+    if (!controller.isActive || controller.linkKey !== target.linkKey) { return false; }
+    // Pin the replication generation before the first await. Use the caller's
+    // pair replication generation when opening both halves; otherwise use the
+    // current one.
+    const subscriptionReplicationGeneration = expectedReplicationGeneration ?? controller.replicationGeneration;
     try {
-      return await attempt();
+      return await attempt(subscriptionReplicationGeneration);
     } catch (error: unknown) {
       if (!controller.isReplicationGenerationCurrent(subscriptionReplicationGeneration)) {
         return false;
@@ -4233,12 +4237,13 @@ export class SyncEngineLevel implements SyncEngine {
     controller: SyncLinkController,
     expectedReplicationGeneration?: number,
   ): Promise<boolean> {
-    if (!controller.isActive || controller.linkKey !== target.linkKey) { return false; }
-    // Same replication-generation ownership as the pull side: a pause or repair that
-    // lands while the local subscribe is pending supersedes this attempt.
-    const subscriptionReplicationGeneration = expectedReplicationGeneration ?? controller.replicationGeneration;
-    return this.runReplicationGenerationFencedOpen(controller, subscriptionReplicationGeneration, (): Promise<boolean> =>
-      this.openLocalPushSubscriptionAttempt(target, controller, subscriptionReplicationGeneration));
+    return this.openReplicationGenerationFencedSubscription(
+      target,
+      controller,
+      expectedReplicationGeneration,
+      (subscriptionReplicationGeneration): Promise<boolean> =>
+        this.openLocalPushSubscriptionAttempt(target, controller, subscriptionReplicationGeneration),
+    );
   }
 
   private async openLocalPushSubscriptionAttempt(

@@ -1,5 +1,6 @@
 import type { DependencyRef, GenericMessage, ModulesConfigureMessage } from '@enbox/dwn-sdk-js';
 
+import { isPlainObject } from '@enbox/common';
 import { DwnInterfaceName, DwnMethodName, Message, Records } from '@enbox/dwn-sdk-js';
 
 /**
@@ -95,7 +96,7 @@ function matchesRecordsDependency(
   }
 
   const tags = descriptor.tags;
-  if (!isRecordObject(tags)) {
+  if (!isPlainObject(tags)) {
     return ref.tags === undefined;
   }
 
@@ -106,8 +107,4 @@ function matchesRecordsDependency(
   }
 
   return true;
-}
-
-function isRecordObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
 }

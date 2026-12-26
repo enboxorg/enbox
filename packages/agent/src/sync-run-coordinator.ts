@@ -7,8 +7,6 @@ import type { PushFailure, SyncDirection, SyncRunOptions } from './types/sync.js
 import { isDidResolutionUnavailableError } from './did-resolution-error.js';
 import { SyncPushFailuresError, SyncRunCancelledError, SyncRunFailedError } from './sync-runtime-errors.js';
 
-export type { SyncRunOptions } from './types/sync.js';
-
 export interface SyncRunCoordinatorOperations {
   getTargets(): Promise<SyncTarget[]>;
   probeFeedConvergence(target: SyncTarget): Promise<SyncDurableFeedReconcileResult>;

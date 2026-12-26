@@ -37,13 +37,13 @@ import sinon from 'sinon';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 
 import { DidJwk } from '@enbox/dids';
-import { PlatformAgentTestHarness } from '@enbox/agent/test';
+import { createPermissionGrants, PlatformAgentTestHarness } from '@enbox/agent/test';
 
 import {
   AuthManager, MemoryStorage, processConnectedGrants, WalletConnect,
 } from '@enbox/auth';
 import {
-  createPermissionGrants, DwnInterface, EnboxUserAgent, ensureDelegateX25519PrivateKey, executeConnectApproval,
+  DwnInterface, EnboxUserAgent, ensureDelegateX25519PrivateKey, executeConnectApproval,
 } from '@enbox/agent';
 import { Encoder, EncryptionModule, Jws, WRAPPED_GRANT_KEY_FORMAT } from '@enbox/dwn-sdk-js';
 

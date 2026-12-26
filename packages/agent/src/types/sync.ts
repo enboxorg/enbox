@@ -3,6 +3,8 @@ import type { MessagesFilter, ProgressToken, ReplicationApplyResult, ResolvedMod
 import type { EnboxPlatformAgent } from './agent.js';
 import type { FollowedSyncSource, FollowedSyncSourceInput } from '../followed-sync-source.js';
 
+import { Sha256 } from '@enbox/crypto';
+import { canonicalJsonStringify, Convert } from '@enbox/common';
 import { DwnInterfaceName, lexicographicalCompare } from '@enbox/dwn-sdk-js';
 
 export { lexicographicalCompare };
@@ -181,26 +183,11 @@ export function messageFeedFiltersForSyncScope(scope: SyncScope): MessagesFilter
 
 /**
  * Stable base64url SHA-256 hash for canonical JSON objects.
- *
- * Callers MUST pass keys in alphabetical order. `JSON.stringify` preserves
- * insertion order, so key order changes the hash — and these hashes are
- * persisted as projection IDs and authorization epochs, which means a
- * reordered literal silently invalidates every stored link identity.
  */
 async function hashCanonicalObject(value: Record<string, unknown>): Promise<string> {
-  const json = JSON.stringify(value);
-  const bytes = new TextEncoder().encode(json);
-  const hashBuffer = await crypto.subtle.digest('SHA-256', bytes);
-  const hashArray = new Uint8Array(hashBuffer);
-
-  let base64 = '';
-  for (const b of hashArray) {
-    base64 += String.fromCodePoint(b);
-  }
-  const result = btoa(base64).replaceAll('+', '-').replaceAll('/', '_');
-  let end = result.length;
-  while (end > 0 && result.codePointAt(end - 1) === 61) { end--; }
-  return end === result.length ? result : result.slice(0, end);
+  const json = canonicalJsonStringify(value);
+  const digest = await Sha256.digest({ data: Convert.string(json).toUint8Array() });
+  return Convert.uint8Array(digest).toBase64Url();
 }
 
 /** Returns a canonical JSON-ready representation of a sync scope. */

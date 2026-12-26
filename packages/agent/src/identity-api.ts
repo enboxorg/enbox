@@ -8,7 +8,7 @@ import type { EnboxPlatformAgent } from './types/agent.js';
 import type { IdentityMetadata, PortableIdentity } from './types/identity.js';
 
 import { logger } from '@enbox/common';
-import { Did, DidDht, DidErrorCode, getDwnEndpointStatus, isPortableDid, replaceDwnServiceEndpointUrls, resolveDwnEndpointStatus } from '@enbox/dids';
+import { Did, DidDht, DidErrorCode, getDwnEndpointStatus, replaceDwnServiceEndpointUrls, resolveDwnEndpointStatus } from '@enbox/dids';
 
 import { BearerIdentity } from './bearer-identity.js';
 import { InMemoryIdentityStore } from './store-identity.js';
@@ -28,14 +28,6 @@ export interface IdentityCreateParams<
   didMethod?: TMethod;
   didOptions?: DidMethodCreateOptions<TKeyManager>[TMethod];
   store?: boolean;
-}
-
-export function isPortableIdentity(obj: unknown): obj is PortableIdentity {
-  // Validate that the given value is an object that has the necessary properties of PortableIdentity.
-  return !(!obj || typeof obj !== 'object' || obj === null)
-    && 'did' in obj
-    && 'metadata' in obj
-    && isPortableDid(obj.did);
 }
 
 /**

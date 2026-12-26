@@ -11,13 +11,14 @@ import type {
   SyncScope,
 } from './types/sync.js';
 
+import type { LevelKey, LevelStringSublevel } from './level-store-helpers.js';
+
 import { runSerializedByKey, runWithCrossContextLock } from '@enbox/common';
 
 import { isRetryableSyncRecovery } from './sync-runtime-errors.js';
 import { SyncCheckpoint } from './sync-checkpoint.js';
 import { canonicalizeSyncScope, computeProjectionId } from './types/sync.js';
-
-type LevelKey = string | Buffer | Uint8Array;
+import { getLevelJson, putLevelJson, readLevelJsonEntries } from './level-store-helpers.js';
 
 /** Separator used in compound LevelDB keys. */
 const KEY_SEP = '^';
@@ -34,7 +35,7 @@ export type SyncReplicationLinkCreateParams = {
 
 /** Level-backed persistence for durable replication links. */
 export class SyncReplicationLinkStoreLevel {
-  private readonly _links: AbstractLevel<LevelKey, string, string>;
+  private readonly _links: LevelStringSublevel;
   private readonly _lockNamespace: string;
   /** Loaded link objects whose durable repair ended before recording a failure. */
   private _interruptedRepairs = new WeakSet<ReplicationLinkState>();
@@ -64,11 +65,7 @@ export class SyncReplicationLinkStoreLevel {
   }
 
   public async getAllLinks(): Promise<ReplicationLinkState[]> {
-    const links: ReplicationLinkState[] = [];
-    for await (const [, value] of this._links.iterator()) {
-      links.push(JSON.parse(value) as ReplicationLinkState);
-    }
-    return links;
+    return readLevelJsonEntries<ReplicationLinkState>(this._links.iterator());
   }
 
   /** Load and resume an existing link without creating a missing durable record. */
@@ -118,7 +115,7 @@ export class SyncReplicationLinkStoreLevel {
           const durable = persistNormalizedDecision
             ? existing
             : { ...existing, connectivity: persistedConnectivity, status: persistedStatus };
-          await this._links.put(key, JSON.stringify(durable));
+          await putLevelJson(this._links, key, durable);
         }
         if (interruptedRepair) {
           this._interruptedRepairs.add(existing);
@@ -143,7 +140,7 @@ export class SyncReplicationLinkStoreLevel {
         delegateDid        : params.delegateDid,
       };
 
-      await this._links.put(key, JSON.stringify(link));
+      await putLevelJson(this._links, key, link);
       return link;
     });
   }
@@ -255,7 +252,7 @@ export class SyncReplicationLinkStoreLevel {
       SyncReplicationLinkStoreLevel.assignStatus(persistedLink, status);
       persistedLink.connectivity = link.connectivity;
       SyncReplicationLinkStoreLevel.assignRecovery(persistedLink, undefined);
-      await this._links.put(key, JSON.stringify(persistedLink));
+      await putLevelJson(this._links, key, persistedLink);
       return status;
     });
     if (expectedInterruptedRepair) {
@@ -384,18 +381,7 @@ export class SyncReplicationLinkStoreLevel {
   }
 
   private async getLink(key: string): Promise<ReplicationLinkState | undefined> {
-    try {
-      const raw = await this._links.get(key);
-      if (raw === undefined) {
-        return undefined;
-      }
-      return JSON.parse(raw) as ReplicationLinkState;
-    } catch (error: unknown) {
-      if ((error as { code?: string }).code === 'LEVEL_NOT_FOUND') {
-        return undefined;
-      }
-      throw error;
-    }
+    return getLevelJson<ReplicationLinkState>(this._links, key);
   }
 
   /**
@@ -423,7 +409,7 @@ export class SyncReplicationLinkStoreLevel {
       if (lastActivityAt !== undefined) {
         persistedLink.lastActivityAt = lastActivityAt;
       }
-      await this._links.put(key, JSON.stringify(persistedLink));
+      await putLevelJson(this._links, key, persistedLink);
     });
   }
 
