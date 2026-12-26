@@ -50,7 +50,7 @@ import type {
 } from './module-types.js';
 import type { DwnApi, ModulesConfigureResponse } from './dwn-api.js';
 import type { MaterializedRecord, Record, RecordPatch } from './record.js';
-import type { ModuleDefinition, RecordsFilter, ResolvedModuleGraph, ResolvedModuleNode } from '@enbox/dwn-sdk-js';
+import type { ModuleDefinition, ModuleRuleSet, RecordsFilter, ResolvedModuleGraph, ResolvedModuleNode } from '@enbox/dwn-sdk-js';
 import type { RecordCodec, RecordCodecMap, RecordCodecValue } from './record-codec.js';
 import type { RecordDeleteParams, RecordExecutionContext, RecordUpdateParams } from './record-types.js';
 import type { RecordFilter, RecordQuery } from './record-query.js';
@@ -58,23 +58,26 @@ import type { RecordFilter, RecordQuery } from './record-query.js';
 import { createExpandableRecordView } from './record-view.js';
 import { mergeRecordPatch } from './record-patch.js';
 import { RecordConflictError } from './record-conflict-error.js';
+import { recordRepresentationsEqual } from './module-definition-utils.js';
 import { removeUndefinedProperties } from '@enbox/common';
 import { resolveTypedModuleGraph } from './define-module.js';
+import { toError } from './utils.js';
 import { assertValidRecordWithin, compileRecordFilter, compileRecordQuery } from './record-query.js';
 import {
   authoredModuleDefinitionsEqual,
   DateSort,
+  enforcedModuleDefinitionsEqual,
   FilterUtility,
   getTypeName,
   Modules,
   preloadModuleDefinitions,
   resolveModuleGraph,
   validateImportedModuleContracts,
+  walkModuleRuleSets,
 } from '@enbox/dwn-sdk-js';
 import { bindRecordCodec, encodeRecordValue } from './record-codec.js';
 import { combineAbortSignals, whileSignalsActive } from './view-opening.js';
 import { DwnResponseError, isCanonicalConflictStatus, requireDwnSuccess } from './dwn-response-error.js';
-import { installedModuleDefinitionsEqual, recordRepresentationsEqual } from './module-definition-utils.js';
 
 const INITIAL_SUBSCRIPTION_OVERLAP_LIMIT = 1_000;
 const INITIAL_SUBSCRIPTION_PAGE_LIMIT = 100;
@@ -1853,7 +1856,7 @@ export class TypedEnbox<
     const reason = contextSignal.reason;
     void Promise.resolve().then(() => listener({
       type  : 'error',
-      error : reason instanceof Error ? reason : new Error(String(reason)),
+      error : toError(reason),
     })).catch((): void => {});
   }
 
@@ -2241,7 +2244,8 @@ export class TypedEnbox<
       }
       const local = await this._dwn.modules.query({ filter: { module: uri } });
       requireDwnSuccess(`TypedEnbox delegate local module query for '${uri}'`, local);
-      if (!installedModuleDefinitionsEqual(local.modules[0]?.definition, module.definition)) {
+      const localDefinition = local.modules[0]?.definition;
+      if (localDefinition === undefined || !enforcedModuleDefinitionsEqual(localDefinition, module.definition)) {
         throw new Error(`TypedEnbox: wallet module '${uri}' was imported but is not the active local definition.`);
       }
       // A duplicate is ready only after the active local policy and keys match.
@@ -2836,15 +2840,6 @@ function assertInstalledDependencyKeys(definition: ModuleDefinition): void {
 }
 
 /**
- * Returns `true` when the given structure node carries an injected
- * `$keyAgreement.publicKeyJwk`.
- */
-function hasKeyAgreementKey(node: globalThis.Record<string, unknown>): boolean {
-  const keyAgreement = node.$keyAgreement as { publicKeyJwk?: unknown } | undefined;
-  return keyAgreement?.publicKeyJwk !== undefined;
-}
-
-/**
  * Collects every module path the encryption-key injection should cover
  * whose `$keyAgreement.publicKeyJwk` is MISSING from an installed module
  * definition.
@@ -2857,29 +2852,19 @@ function hasKeyAgreementKey(node: globalThis.Record<string, unknown>): boolean {
 function collectMissingKeyAgreementPaths(definition: ModuleDefinition): string[] {
   const missing: string[] = [];
 
-  if (!hasKeyAgreementKey(definition as unknown as globalThis.Record<string, unknown>)) {
+  if (definition.$keyAgreement?.publicKeyJwk === undefined) {
     missing.push('');
   }
 
-  const walk = (structure: globalThis.Record<string, unknown>, prefix: string): void => {
-    for (const key of Object.keys(structure)) {
-      if (key.startsWith('$')) { continue; }
-
-      const node = structure[key];
-      if (node === null || typeof node !== 'object') { continue; }
-
-      const nodeRecord = node as globalThis.Record<string, unknown>;
-      const path = prefix ? `${prefix}/${key}` : key;
-
-      if (typeof nodeRecord.$ref !== 'string' && !hasKeyAgreementKey(nodeRecord)) {
-        missing.push(path);
-      }
-
-      walk(nodeRecord, path);
+  walkModuleRuleSets(definition.structure as ModuleRuleSet, (path, ruleSet): void => {
+    if (ruleSet === null || typeof ruleSet !== 'object') {
+      return;
     }
-  };
+    if (typeof ruleSet.$ref !== 'string' && ruleSet.$keyAgreement?.publicKeyJwk === undefined) {
+      missing.push(path);
+    }
+  });
 
-  walk(definition.structure as globalThis.Record<string, unknown>, '');
   return missing;
 }
 

@@ -16,7 +16,15 @@ import type {
 import { SubscriptionHandlerTerminalError } from '@enbox/dwn-clients';
 import { DateSort, DwnErrorCode } from '@enbox/dwn-sdk-js';
 
-import { PublicAudienceAccessLostError } from './public-audience-view.js';
+/** Raised when a published `$publicAudience` view is closed, withdrawn, or fails root authentication. */
+export class PublicAudienceAccessLostError extends Error {
+  public readonly code?: string;
+  public constructor(message: string, code?: string) {
+    super(message);
+    this.name = 'PublicAudienceAccessLostError';
+    this.code = code;
+  }
+}
 
 export type TrackedPublicAudienceSubscription = PublicAudienceSubscription & {
   notifyAccessLost?: (detail: string, cursor?: ProgressToken) => Promise<void> | void;

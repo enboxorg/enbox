@@ -15,7 +15,11 @@ import { DwnErrorCode, Records } from '@enbox/dwn-sdk-js';
 
 import { isNewerRecordsWrite } from './utils.js';
 import { createPublicAudienceRecord, ReadOnlyRecord } from './read-only-record.js';
-import { isPublicAudienceAccessDeniedStatus, PublicAudienceInitialSubscription } from './public-audience-initial-subscription.js';
+import {
+  isPublicAudienceAccessDeniedStatus,
+  PublicAudienceAccessLostError,
+  PublicAudienceInitialSubscription,
+} from './public-audience-initial-subscription.js';
 
 type ExtractPublicAudienceChildren<R> = string extends keyof R ? string : {
   [K in Extract<keyof R, string>]: K extends '$publicAudience'
@@ -64,15 +68,7 @@ export type PublicAudienceSubscribeResponse = DwnResponseStatus & {
   subscription?: PublicAudienceSubscription;
 };
 
-/** Raised when a published `$publicAudience` view is closed, withdrawn, or fails root authentication. */
-export class PublicAudienceAccessLostError extends Error {
-  public readonly code?: string;
-  public constructor(message: string, code?: string) {
-    super(message);
-    this.name = 'PublicAudienceAccessLostError';
-    this.code = code;
-  }
-}
+export { PublicAudienceAccessLostError };
 
 type FetchedPage = {
   context: VerifiedPublicAudienceContext;

@@ -1,7 +1,7 @@
 import type { ObservableStore } from '../observable-store.js';
 import type { StoreScope } from './scope.js';
 
-import { toStoreError } from './scope.js';
+import { toError } from '../utils.js';
 
 /** Immutable progress shared by every consumer of one command. */
 export type StoreCommandState<Input> = Readonly<{
@@ -112,7 +112,7 @@ export function createCommand<Input, Output>(
         (error: unknown): void => {
           if (id === undefined || !current()) { return; }
           pending.delete(id);
-          publish(id === latest ? toStoreError(error) : state.error);
+          publish(id === latest ? toError(error, 'An Enbox store operation failed.') : state.error);
         },
       );
       return promise;

@@ -32,9 +32,9 @@ import {
 } from '@enbox/agent';
 import { Convert, isEmptyObject, removeUndefinedProperties, Stream } from '@enbox/common';
 
-import { captureRecordDataAccess } from './record-data-access.js';
+import { applyDelegateGrant, captureRecordDataAccess } from './record-data-access.js';
 import { createRecordData, extractVerifiedReadData } from './record-data.js';
-import { dataToBlob, isNewerRecordsWrite } from './utils.js';
+import { dataToBlob, formatRecordString, isNewerRecordsWrite, recordToJSON } from './utils.js';
 import { encodeRecordValue, getRecordCodecBinding } from './record-codec.js';
 import { isCanonicalConflictStatus, requireDwnSuccess } from './dwn-response-error.js';
 
@@ -46,17 +46,13 @@ type StoredRecordDataReadParams = {
   recordId: string;
 };
 
-// Re-export the Record types from the class's primary module.
+// Re-export the public Record types from the class's primary module.
 export type {
   ImmutableRecordProperties,
   OptionalRecordProperties,
   RecordDeleteParams,
-  RecordDataAccess,
   RecordModel,
-  RecordOptions,
   RecordUpdateParams,
-  StoredRecordData,
-  StoredRecordDataSource,
 } from './record-types.js';
 
 export type { RecordData } from './record-data.js';
@@ -372,29 +368,7 @@ export class Record<T = unknown> implements RecordModel {
    * It's called by `JSON.stringify(...)` automatically.
    */
   toJSON(): RecordModel {
-    return {
-      attestation   : this.attestation,
-      author        : this.author,
-      authorization : this.authorization,
-      contextId     : this.contextId,
-      dataCid       : this.dataCid,
-      dataFormat    : this.dataFormat,
-      dataSize      : this.dataSize,
-      dateCreated   : this.dateCreated,
-      datePublished : this.datePublished,
-      encryption    : this.encryption,
-      parentId      : this.parentId,
-      module        : this.module,
-      modulePath    : this.modulePath,
-      moduleRole    : this.moduleRole,
-      published     : this.published,
-      recipient     : this.recipient,
-      recordId      : this.id,
-      schema        : this.schema,
-      squash        : this.squash,
-      tags          : this.tags,
-      timestamp     : this.timestamp,
-    };
+    return recordToJSON(this, true);
   }
 
   /**
@@ -402,24 +376,7 @@ export class Record<T = unknown> implements RecordModel {
    * Called automatically in string concatenation, String() type conversion, and template literals.
    */
   toString(): string {
-    let str = `Record: {\n`;
-    str += `  ID: ${this.id}\n`;
-    str += this.contextId ? `  Context ID: ${this.contextId}\n` : '';
-    str += this.module ? `  Module: ${this.module}\n` : '';
-    str += this.schema ? `  Schema: ${this.schema}\n` : '';
-
-    // Only display data properties if the record has not been deleted.
-    if (!this.deleted) {
-      str += `  Data CID: ${this.dataCid}\n`;
-      str += `  Data Format: ${this.dataFormat}\n`;
-      str += `  Data Size: ${this.dataSize}\n`;
-    }
-
-    str += `  Deleted: ${this.deleted}\n`;
-    str += `  Created: ${this.dateCreated}\n`;
-    str += `  Timestamp: ${this.timestamp}\n`;
-    str += `}`;
-    return str;
+    return formatRecordString('Record', this);
   }
 
   /**
@@ -504,7 +461,7 @@ export class Record<T = unknown> implements RecordModel {
     const target = this._executionContext?.tenantDid ?? from ?? this._connectedDid;
     const isRemote = target !== this._connectedDid;
 
-    const requestOptions: ProcessDwnRequest<DwnInterface.RecordsWrite> = {
+    const requestOptions = await this.applyDelegateGrant({
       author        : this._connectedDid,
       dataStream    : dataBlob,
       messageParams : { ...updateMessage },
@@ -512,9 +469,7 @@ export class Record<T = unknown> implements RecordModel {
       target,
       store         : true,
       recipientRolePublicKey,
-    };
-
-    await this.applyDelegateGrant(requestOptions);
+    });
 
     const agentResponse = await this.dispatchMutation(requestOptions);
 
@@ -657,9 +612,9 @@ export class Record<T = unknown> implements RecordModel {
       };
     }
 
-    await this.applyDelegateGrant(deleteOptions);
+    const authorizedDelete = await this.applyDelegateGrant(deleteOptions);
 
-    const agentResponse = await this.dispatchMutation(deleteOptions);
+    const agentResponse = await this.dispatchMutation(authorizedDelete);
     const { message, reply } = agentResponse;
     if (this._executionContext !== undefined && isCanonicalConflictStatus(reply.status)) {
       await invalidateRecordReplica(this._executionContext);
@@ -706,15 +661,13 @@ export class Record<T = unknown> implements RecordModel {
   /** Store the initial write before a local delete so the tombstone has a base state. */
   private async storeInitialWriteIfNeeded(): Promise<void> {
     if (this.initialWrite !== undefined && !this._initialWriteStored) {
-      const initialWriteRequest: ProcessDwnRequest<DwnInterface.RecordsWrite> = {
+      const initialWriteRequest = await this.applyDelegateGrant({
         messageType : DwnInterface.RecordsWrite,
         rawMessage  : this.initialWrite,
         author      : this._connectedDid,
         target      : this._connectedDid,
         store       : true,
-      };
-
-      await this.applyDelegateGrant(initialWriteRequest);
+      });
 
       const { reply: { status } } = await this._agent.processDwnRequest(initialWriteRequest);
       if (status.code >= 200 && status.code < 300) {
@@ -847,35 +800,21 @@ export class Record<T = unknown> implements RecordModel {
   }
 
   /**
-   * If the record is operating as a delegate, fetches the appropriate permission grant
-   * and applies it to the given DWN request options. This centralises the repeated
-   * pattern of looking up a delegated grant and attaching it to a request.
-   *
-   * @param requestOptions - The DWN request options to augment with the delegate grant.
+   * Resolves and attaches a delegated permission grant for this record's scope when operating as a delegate.
    */
-  private async applyDelegateGrant<T extends DwnInterface>(
+  private applyDelegateGrant<T extends DwnInterface>(
     requestOptions: ProcessDwnRequest<T>,
-  ): Promise<void> {
-    if (!this._delegateDid) {
-      return;
-    }
-
-    const { message: delegatedGrant } = await this._permissionsApi.getPermissionForRequest({
-      connectedDid : this._connectedDid,
-      delegateDid  : this._delegateDid,
-      module       : this.module,
-      modulePath   : this.modulePath,
-      contextId    : this.contextId,
-      delegate     : true,
-      messageType  : requestOptions.messageType
+  ): Promise<ProcessDwnRequest<T>> {
+    return applyDelegateGrant(requestOptions, {
+      connectedDid   : this._connectedDid,
+      delegateDid    : this._delegateDid,
+      permissionsApi : this._permissionsApi,
+      scope          : {
+        module     : this.module,
+        modulePath : this.modulePath,
+        contextId  : this.contextId,
+      },
     });
-
-    requestOptions.messageParams = {
-      ...requestOptions.messageParams,
-      delegatedGrant
-    };
-
-    requestOptions.granteeDid = this._delegateDid;
   }
 
   /**

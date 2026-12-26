@@ -101,11 +101,8 @@ describe('DwnApi', () => {
     await testHarness.agent.permissions.clear();
     testHarness.dwnStores.clear();
 
-    dwnAlice['connectedDid'] = aliceDid.uri;
-    dwnBob['connectedDid'] = bobDid.uri;
-
-    delete dwnAlice['delegateDid'];
-    delete dwnBob['delegateDid'];
+    dwnAlice = new DwnApi({ agent: testHarness.agent, connectedDid: aliceDid.uri });
+    dwnBob = new DwnApi({ agent: testHarness.agent, connectedDid: bobDid.uri });
 
     // give the module a random URI on each run
     moduleUri = `http://example.com/module/${TestDataGenerator.randomString(15)}`;
@@ -929,6 +926,49 @@ describe('DwnApi', () => {
         expect(response.status.detail).toContain('GrantAuthorizationGrantMissing');
         expect(response.modules).toBeDefined();
         expect(response.modules).toHaveLength(0);
+      });
+
+      it('does not pin a bound record context remoteEndpoint onto remote modules.query calls while keeping it on bound record mutations', async () => {
+        const sendStub = sinon.stub(testHarness.agent, 'sendDwnRequest').callsFake(async (request) => {
+          if (request.messageType === DwnInterface.ModulesQuery) {
+            return {
+              message    : {} as any,
+              messageCid : 'modules-query-cid',
+              reply      : { entries: [], status: { code: 200, detail: 'OK' } },
+            } as any;
+          }
+          return {
+            message    : {} as any,
+            messageCid : 'records-delete-cid',
+            reply      : { status: { code: 202, detail: 'Accepted' } },
+          } as any;
+        });
+
+        const boundDwn = dwnAlice.withRecordExecutionContext({
+          assertActive   : async (): Promise<void> => {},
+          contextId      : 'team-context',
+          moduleRole     : 'team/member',
+          remoteEndpoint : 'https://team.example/dwn',
+          tenantDid      : 'did:example:team',
+        });
+
+        const queryResponse = await boundDwn.modules.query({
+          from   : 'did:example:owner',
+          filter : { module: moduleUri },
+        });
+        expect(queryResponse.status.code).toBe(200);
+        expect(sendStub.callCount).toBe(1);
+        expect(sendStub.firstCall.args[0].target).toBe('did:example:owner');
+        expect(sendStub.firstCall.args[0].remoteEndpoint).toBeUndefined();
+
+        const deleteResponse = await boundDwn.records.delete({
+          recordId : 'record-1',
+          module   : moduleUri,
+        });
+        expect(deleteResponse.status.code).toBe(202);
+        expect(sendStub.callCount).toBe(2);
+        expect(sendStub.secondCall.args[0].target).toBe('did:example:team');
+        expect(sendStub.secondCall.args[0].remoteEndpoint).toBe('https://team.example/dwn');
       });
     });
   });

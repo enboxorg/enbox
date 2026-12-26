@@ -43,12 +43,3 @@ export class StoreRetiredError extends Error {
     this.name = 'StoreRetiredError';
   }
 }
-
-/** @internal Display arbitrary rejections without changing their original promise outcome. */
-export function toStoreError(cause: unknown): Error {
-  try {
-    return cause instanceof Error ? cause : new Error(String(cause), { cause });
-  } catch {
-    return new Error('An Enbox store operation failed.', { cause });
-  }
-}

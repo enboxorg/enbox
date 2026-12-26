@@ -1,7 +1,7 @@
 import type { DataFormatAtPath, ModulePaths, TagKeys, TagsAtPath } from './module-types.js';
 import type { ModuleDefinition, Pagination, RecordsFilter, ResolvedModuleGraph, ResolvedModuleNode } from '@enbox/dwn-sdk-js';
 
-import { isPlainObject } from './utils.js';
+import { isPlainObject } from '@enbox/common';
 import { DateSort, resolveModuleGraph } from '@enbox/dwn-sdk-js';
 
 type LowerBound<T extends string | number> =
@@ -262,7 +262,7 @@ export function assertValidRecordWithin(
 }
 
 /** Whether a context ID has the canonical bounded, non-empty path-segment syntax. */
-export function isValidRecordContextId(value: unknown): value is string {
+function isValidRecordContextId(value: unknown): value is string {
   return typeof value === 'string' && value.length <= CONTEXT_ID_MAX_LENGTH && CONTEXT_ID_PATTERN.test(value);
 }
 

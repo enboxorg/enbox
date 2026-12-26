@@ -68,6 +68,7 @@ import { latestPausedRecoveryLink } from './sync-status-error.js';
 import { ModuleReadinessError } from './module-readiness.js';
 import { orderTypedModuleDependencies } from './define-module.js';
 import { requireDwnSuccess } from './dwn-response-error.js';
+import { toError } from './utils.js';
 import { WalletReapprovalRequiredError } from './typed-enbox.js';
 
 /**
@@ -431,11 +432,6 @@ function immutableDwnEndpointStatus(status: DwnEndpointResolution): DwnEndpointR
     return Object.freeze({ ...status, endpoints });
   }
   return Object.freeze({ ...status });
-}
-
-/** Normalizes an unknown thrown value into an `Error`. */
-function toError(cause: unknown): Error {
-  return cause instanceof Error ? cause : new Error(String(cause));
 }
 
 /** Whether an auth session still owns a usable, unaborted lifetime. */

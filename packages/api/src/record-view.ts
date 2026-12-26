@@ -12,6 +12,7 @@ import { openView } from './view-opening.js';
 import { requireDwnSuccess } from './dwn-response-error.js';
 import { resolveModuleGraph } from '@enbox/dwn-sdk-js';
 import { resolveRecordQueryNode } from './record-query.js';
+import { toError } from './utils.js';
 import { projectReplicationCurrentness, syncEventCoversModule, syncRegistrationCoversModule, syncScopeCoversModule } from '@enbox/agent';
 
 type RecordViewContents<Item> = Readonly<{
@@ -83,11 +84,9 @@ type RecordViewOptions<Item> = {
   definition: ModuleDefinition;
   resolvedGraph?: ResolvedModuleGraph;
   dwn: DwnApi;
-  expandBy?: number;
   materializeRecords: (records: Record[]) => Promise<readonly Item[]>;
   query: CompiledRecordQuery;
   signal?: AbortSignal;
-  subscribeToWakes?: (wake: () => void) => () => void;
   sync?: SyncEngine;
 };
 
@@ -100,17 +99,6 @@ type LinkStatusChangeEvent = Extract<SyncEvent, { type: 'link:status-change' }>;
 type LinkConnectivityChangeEvent = Extract<SyncEvent, { type: 'link:connectivity-change' }>;
 type PullCurrentnessChangeEvent = Extract<SyncEvent, { type: 'pull:currentness-change' }>;
 
-/** @internal Create and open one observed records view. */
-export async function createRecordView<Item = Record>(
-  options: RecordViewOptions<Item>,
-): Promise<RecordView<Item>> {
-  options.callerSignal?.throwIfAborted();
-  options.signal?.throwIfAborted();
-  const view = new ObservedRecordView<Item>(options);
-  await openView(view, [options.callerSignal, options.signal]);
-  return view;
-}
-
 /** @internal Create an observed records view with an explicitly bounded expansion step. */
 export async function createExpandableRecordView<Item = Record>(
   options: RecordViewOptions<Item>,
@@ -122,7 +110,7 @@ export async function createExpandableRecordView<Item = Record>(
 
   options.callerSignal?.throwIfAborted();
   options.signal?.throwIfAborted();
-  const view = new ObservedRecordView<Item>({ ...options, expandBy: limit });
+  const view = new ObservedRecordView<Item>(options, limit);
   await openView(view, [options.callerSignal, options.signal]);
   return view;
 }
@@ -134,15 +122,14 @@ type PendingLoad = {
 };
 
 /** One serialized, wake-driven materialization resource. */
-class ObservedRecordView<Item> extends ObservedView<RecordViewState<Item>> implements RecordView<Item> {
+class ObservedRecordView<Item> extends ObservedView<RecordViewState<Item>> implements ExpandableRecordView<Item> {
   private readonly _additionalWakeFilters: readonly RecordsFilter[];
   private readonly _resolvedGraph: ResolvedModuleGraph;
   private readonly _isDirectRemote: boolean;
   private readonly _dwn: DwnApi;
-  private readonly _expandBy?: number;
+  private readonly _expandBy: number;
   private readonly _materializeRecords: (records: Record[]) => Promise<readonly Item[]>;
   private readonly _query: CompiledRecordQuery;
-  private readonly _subscribeToWakes?: (wake: () => void) => () => void;
   private readonly _sync?: SyncEngine;
   private readonly _tenantDid: string;
   private readonly _followedContextId?: string;
@@ -152,15 +139,14 @@ class ObservedRecordView<Item> extends ObservedView<RecordViewState<Item>> imple
   private readonly _directRemoteUnavailableSubscriptions = new Set<symbol>();
   private _hasTerminationReason = false;
   private _isOpen = false;
-  private _limit?: number;
+  private _limit: number;
   private _loadMorePromise?: Promise<void>;
   private _pendingLoad?: PendingLoad;
   private _terminationReason?: unknown;
   private readonly _subscriptions: { close(): Promise<void> }[] = [];
   private _syncUnsubscribe?: () => void;
-  private _wakeUnsubscribe?: () => void;
 
-  public constructor(options: RecordViewOptions<Item>) {
+  public constructor(options: RecordViewOptions<Item>, limit: number) {
     super(immutableState({
       status  : 'loading',
       records : [],
@@ -172,11 +158,10 @@ class ObservedRecordView<Item> extends ObservedView<RecordViewState<Item>> imple
       ?? resolveModuleGraph(options.definition, () => undefined, { requireKeyAgreement: false });
     this._isDirectRemote = options.query.from !== undefined && options.dwn.followedSourceId === undefined;
     this._dwn = options.dwn;
-    this._expandBy = options.expandBy;
-    this._limit = options.expandBy === undefined ? undefined : options.query.pagination?.limit;
+    this._expandBy = limit;
+    this._limit = limit;
     this._materializeRecords = options.materializeRecords;
     this._query = options.query;
-    this._subscribeToWakes = options.subscribeToWakes;
     this._sync = this._isDirectRemote ? undefined : options.sync;
     this._tenantDid = options.dwn.recordTenantDid;
     this._followedContextId = options.dwn.followedContextId;
@@ -204,7 +189,6 @@ class ObservedRecordView<Item> extends ObservedView<RecordViewState<Item>> imple
           this.handleSubscriptionMessage(message, subscriptionId);
         });
       }
-      this._wakeUnsubscribe = this._subscribeToWakes?.((): void => { this.requestMaterialization(); });
 
       this._isOpen = true;
       this.requestMaterialization();
@@ -219,19 +203,14 @@ class ObservedRecordView<Item> extends ObservedView<RecordViewState<Item>> imple
   protected async closeOwnedResources(): Promise<void> {
     this._pendingLoad?.reject(this.terminationReason);
     this._pendingLoad = undefined;
-    this._wakeUnsubscribe?.();
-    this._wakeUnsubscribe = undefined;
     this._syncUnsubscribe?.();
     this._syncUnsubscribe = undefined;
     const subscriptions = this._subscriptions.splice(0);
     await Promise.all(subscriptions.map(async (subscription): Promise<void> => subscription.close()));
   }
 
-  /** Grow this view's canonical prefix once. Exposed only by the expandable factory. */
+  /** Grow this view's canonical prefix once. */
   public loadMore(): Promise<void> {
-    if (this._expandBy === undefined || this._limit === undefined) {
-      return Promise.reject(new Error('RecordView is not expandable.'));
-    }
     if (this._loadMorePromise !== undefined) {
       return this._loadMorePromise;
     }
@@ -263,7 +242,7 @@ class ObservedRecordView<Item> extends ObservedView<RecordViewState<Item>> imple
       return;
     }
 
-    const limit = this._limit! + this._expandBy!;
+    const limit = this._limit + this._expandBy;
     if (!Number.isSafeInteger(limit)) {
       throw new RangeError('ExpandableRecordView: pagination limit exceeds Number.MAX_SAFE_INTEGER.');
     }
@@ -483,10 +462,6 @@ class ObservedRecordView<Item> extends ObservedView<RecordViewState<Item>> imple
   }
 
   private materializationQuery(): CompiledRecordQuery {
-    if (this._limit === undefined) {
-      return this._query;
-    }
-
     const { cursor: _cursor, ...pagination } = this._query.pagination!;
 
     return {
@@ -667,8 +642,4 @@ function recordLimitWakeContextId(
 
   contextSegments.pop();
   return contextSegments.length === 0 ? undefined : contextSegments.join('/');
-}
-
-function toError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
 }

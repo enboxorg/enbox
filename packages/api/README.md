@@ -915,11 +915,6 @@ covers its service worker, persistent storage, and build setup.
 | `RecordQuery` | Module-derived filter, date ordering, and pagination shared by query and count. |
 | `RecordPage<Item>` | One page with cursor-free `next()` and lazy async iteration. |
 | `RecordView<Item>` / `ExpandableRecordView<Item>` | Closeable canonical local queries with `ready()`, `refresh()`, and optional fixed-step `loadMore()`. |
-| `ContextView` | Closeable live catalog of owned and accepted member contexts. |
-| `MaterializedMemberContext` | Accepted member context with its independently observed root state. |
-| `ModuleContext` | Discriminated owner/member entry returned by a context catalog. |
-| `OwnedContext` / `MemberContext` | Context-scoped records and owner/member lifecycle handles. |
-| `ContextMember` | One owner-managed member and its audience-key delivery state. |
 | `MaterializedRecord<T, Handle>` | A decoded value paired with its retained record handle. |
 | `RecordMaterialization` | Module-derived value or direct singleton child selection. |
 | `RecordObserveRequest` | Bounded query, materialization, and cancellation options for an observed view. |
