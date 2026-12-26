@@ -1,5 +1,51 @@
 # @enbox/dwn-sdk-js
 
+## 0.5.2
+
+### Patch Changes
+
+- [#1975](https://github.com/enboxorg/enbox/pull/1975) [`822deda`](https://github.com/enboxorg/enbox/commit/822deda679dedf4a572414db41175121aef76a05) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Trim browser bundle size and runtime dependencies across `@enbox/dwn-sdk-js`, `@enbox/agent`, and `@enbox/auth`:
+  
+  - `@enbox/dwn-sdk-js`: decouple `MessageStoreLevel` and `Replication` from `core/message.ts`, `PermissionsModule`, and `EncryptionModule` so `@enbox/dwn-sdk-js/stores/level` no longer pulls precompiled JSON Schema validators into downstream bundles.
+  - `@enbox/agent`: externalize `@enbox/connect` in `dist/browser.mjs` (preserving single class identity across bundles), switch `Ed25519HdKey` SLIP-0010 derivation to WebCrypto HMAC-SHA512 and `@enbox/crypto` `Ed25519`, and remove `@noble/curves` and `@noble/hashes` runtime dependencies.
+  - `@enbox/auth`: externalize `@enbox/connect` in `dist/browser.mjs`, move `LevelStorage` from `@enbox/auth/browser` to the Node root `@enbox/auth` entrypoint (with browser-conditioned `types` pointing to `./dist/types/browser.d.ts`, eliminating `level` and `buffer` polyfills from the browser bundle), document and apply browser `createDefaultStorage()` using `BrowserStorage` (`localStorage`) with an ephemeral `MemoryStorage` fallback when `localStorage` is unavailable (e.g., worker contexts; pass a custom `StorageAdapter` if durable worker-side persistence is required), and move `@enbox/crypto` from `dependencies` to `devDependencies`.
+
+- [#1963](https://github.com/enboxorg/enbox/pull/1963) [`67051fc`](https://github.com/enboxorg/enbox/commit/67051fc2587e38242452649de452af62a9b73236) Thanks [@LiranCohen](https://github.com/LiranCohen)! - fix(dwn-sdk-js): reject squash/parentId on encryption control records, validate role parent chains, propagate IndexLevel errors, and cancel hasStoredData streams
+
+- [#1966](https://github.com/enboxorg/enbox/pull/1966) [`bb962c7`](https://github.com/enboxorg/enbox/commit/bb962c728ba2fa32440fb77335723ce8767d9465) Thanks [@LiranCohen](https://github.com/LiranCohen)! - refactor: delegate signing primitives, HKDF, canonical JSON, and hex helpers in `@enbox/dwn-sdk-js` to `@enbox/crypto` and `@enbox/common`, removing the direct `@noble/curves` dependency, orphaned `MemoryCache`, `HdKey.deriveKeyUsingHkdf`, and duplicate `Secp256k1`/`Secp256r1` root exports; hoist `Convert.toHex()` lookup table to module scope in `@enbox/common`
+
+- [#1968](https://github.com/enboxorg/enbox/pull/1968) [`90bfc62`](https://github.com/enboxorg/enbox/commit/90bfc628a17f0a7049fc12ad7188767ebdefa75f) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Remove dead/unreachable code, move test-only helpers out of `src/`, and prune duplicate and internal-only exports from `@enbox/dwn-sdk-js` and `@enbox/dwn-sdk-js/stores/level`.
+  
+  Removed public methods, options, and exports (with migrations where applicable):
+  - `EventSubscription` — use `MessageSubscription` (unified across `EventLog.subscribe()` and subscription replies).
+  - `PermissionsModule.parseRequest()` — use `PermissionRequest.parse()`.
+  - `Encryption.encryptStream()` — use `Encryption.encrypt()`.
+  - `Dwn.coreModules`, `DwnConfig.instrumentValidationStateReader`, `CoreModuleRegistry`, `CoreModule`, `CoreModuleStores`, `AllowAllTenantGate`, `StoreValidationStateReader`, `ValidationStateReader`, `RecordingValidationStateReader`, `RecordedValidationRead`.
+  - `Message.getOldestMessage()`, dead `SubscriptionReply` and redundant `QueryResultEntry` (use `GenericMessage`), unused `DwnErrorCode` entries (`AuthorizationNotGrantedToAuthor`, `MessagesGrantAuthorizationMismatchedModule`, `MessageGetInvalidCid`, `ModulesConfigureInvalidUsesAlias`), unsupported `ModuleTagSchema.pattern`, and internal-only constants/types (`validateModuleUpgrade`, `GeneralJwsVerifierPublicKeyFailure`, `MessageInterface`, `ModuleScope`, `ReplicationApplyResultContext`, `SupportedCurve`, internal encryption/permission constants, and internal grant-key scope helper types).
+  - Internal LevelDB plumbing exports from `@enbox/dwn-sdk-js/stores/level` (`BlockstoreLevel*`, `IndexLevel*`, `CompoundIndexDefinition`, `IndexedItem`, `LevelWrapper*`, `createLevelDatabase*`); public store classes (`DataStoreLevel`, `MessageStoreLevel`, `ResumableTaskStoreLevel`) and their config types remain exported.
+
+- [#1962](https://github.com/enboxorg/enbox/pull/1962) [`1faa5a3`](https://github.com/enboxorg/enbox/commit/1faa5a347d2b85c0045a6298c2863dfdf867c34a) Thanks [@LiranCohen](https://github.com/LiranCohen)! - fix(dwn-sdk-js): bind embedded delegated grants to signed descriptors and isolate permission grant and revocation lookups to PermissionsModule. `PermissionGrant.parse()` now strictly enforces `PermissionsModule` envelope invariants (including rejecting 2-hop nested `authorDelegatedGrant`s and non-`application/json` formats).
+
+- [#1970](https://github.com/enboxorg/enbox/pull/1970) [`fe20ae9`](https://github.com/enboxorg/enbox/commit/fe20ae945aacd30ee43f2b763ccc66a242797f8c) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Deduplicate internal authorization, grant, progress-gap reply, core-module filter, record-grouping, module-walker, and JSON Schema helper definitions.
+
+- [#1971](https://github.com/enboxorg/enbox/pull/1971) [`e1b4b26`](https://github.com/enboxorg/enbox/commit/e1b4b26303dbd723bfb4108df28188914cf9752f) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Eliminate redundant hot-path store queries, module-graph resolutions, definition clones, and message parses across record counts, visibility filters, encryption control records, permission requests, validation-state lookups, and compound-index counts, and ensure non-owner `PublishedAscending`/`PublishedDescending` visibility filters return only published records.
+
+- [#1961](https://github.com/enboxorg/enbox/pull/1961) [`b4199fc`](https://github.com/enboxorg/enbox/commit/b4199fccc9d2ce922c7fb2b618c64746ee8b78c2) Thanks [@LiranCohen](https://github.com/LiranCohen)! - fix(dwn-sdk-js): enforce strict JWS alg-crv binding, exact kid matching, per-call DID resolution, and required auth/JWS schema fields
+  
+  `Jws.verifySignature` now validates the JWS protected header (`kid` and strict `alg`↔`crv` matching). Removing the process-wide `GeneralJwsVerifier` cache ensures every verification honors the supplied `didResolver` and relies on the resolver's own caching.
+
+- [#1969](https://github.com/enboxorg/enbox/pull/1969) [`56fbb27`](https://github.com/enboxorg/enbox/commit/56fbb27419549d28be5fdc586680cb9eda1e3a5e) Thanks [@LiranCohen](https://github.com/LiranCohen)! - refactor(dwn-sdk-js): fold `records-write-signing.ts` and `records-write-query.ts` into `RecordsWrite` and extend `AbstractMessage`. Require `signer` on `RecordsWriteOptions`, `CreateFromOptions`, and `Permission{Grant,Request,Revocation}CreateOptions` (throwing `DwnErrorCode.RecordsWriteCreateMissingSigner` if `signer` is omitted at runtime), remove `InternalRecordsWriteMessage`, unsigned `RecordsWrite.create()`, `recordsWrite.sign()`, and the 3 unreachable unsigned-instance `DwnErrorCode` entries (`RecordsWriteMissingSigner`, `RecordsWriteSignAsOwnerUnknownAuthor`, `RecordsWriteSignAsOwnerDelegateUnknownAuthor`), and update `@enbox/agent` `DwnMessageParams[DwnInterface.RecordsWrite]` to `Omit<RecordsWriteOptions, 'signer'>`.
+
+- [#1967](https://github.com/enboxorg/enbox/pull/1967) [`4c62e81`](https://github.com/enboxorg/enbox/commit/4c62e8163adde9754d820554b555c8451d7afeda) Thanks [@LiranCohen](https://github.com/LiranCohen)! - refactor(dwn-sdk-js): move test helpers (`TestDataGenerator`, `Poller`, `Persona`, and `Generate*` types) out of the root entrypoint into `@enbox/dwn-sdk-js/testing`, and expose `defaultTestModuleDefinition` from that subpath
+
+- [#1954](https://github.com/enboxorg/enbox/pull/1954) [`73d73b8`](https://github.com/enboxorg/enbox/commit/73d73b8065959c11f7f57031ed1437dcaef93545) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Add unified `$publishable` / `$publicAudience` encrypted selective-publication schemas, X25519 seal/wrap/decrypt helpers, module policy validation, and admission invariants.
+
+- [#1956](https://github.com/enboxorg/enbox/pull/1956) [`af302b6`](https://github.com/enboxorg/enbox/commit/af302b67ee1f4a6f979d32848300e4e27763b6d6) Thanks [@LiranCohen](https://github.com/LiranCohen)! - feat(dwn-sdk-js): add scoped `publicAudience` serving across Records Read, Query, Count, and Subscribe
+- Updated dependencies [[`4613f5a`](https://github.com/enboxorg/enbox/commit/4613f5a65e846b2d297a079a45215e92366706d1), [`bb962c7`](https://github.com/enboxorg/enbox/commit/bb962c728ba2fa32440fb77335723ce8767d9465), [`df3f44d`](https://github.com/enboxorg/enbox/commit/df3f44d7ff8c2fb631e7584c8b47c24de75a2f94)]:
+  - @enbox/common@0.1.11
+  - @enbox/crypto@0.1.15
+  - @enbox/dids@0.1.18
+
 ## 0.5.1
 
 ### Patch Changes
