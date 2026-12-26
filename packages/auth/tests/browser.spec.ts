@@ -22,7 +22,7 @@ describe('@enbox/auth/browser', () => {
     expect(mod.AuthManager).toBeDefined();
     expect(mod.AgentSession).toBeDefined();
     expect(mod.BrowserStorage).toBeDefined();
-    expect(mod.LevelStorage).toBeDefined();
+    expect(mod.LevelStorage).toBeUndefined();
     expect(mod.MemoryStorage).toBeDefined();
     expect(mod.PasswordProvider).toBeDefined();
     expect(mod.PasswordProviderUnavailableError).toBe(PasswordProviderUnavailableError);
@@ -66,5 +66,28 @@ describe('@enbox/auth/browser', () => {
 
     await expect(chainedProvider.getPassword({ reason: 'unlock' })).resolves.toBe('fallback-password');
     expect(() => passwordProvider.chain([])).toThrow('at least one provider is required');
+  });
+
+  it('should return a browser-safe default storage adapter without LevelStorage', async () => {
+    const mod = await getBrowserAuthExports();
+    const createDefaultStorage = mod.createDefaultStorage as () => unknown;
+    const MemoryStorage = mod.MemoryStorage as new () => unknown;
+
+    const originalLocalStorage = globalThis.localStorage;
+    try {
+      Object.defineProperty(globalThis, 'localStorage', {
+        value        : undefined,
+        writable     : true,
+        configurable : true,
+      });
+
+      expect(createDefaultStorage()).toBeInstanceOf(MemoryStorage);
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', {
+        value        : originalLocalStorage,
+        writable     : true,
+        configurable : true,
+      });
+    }
   });
 });

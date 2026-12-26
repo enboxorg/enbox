@@ -3,7 +3,10 @@ import { tmpdir } from 'node:os';
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 
-import { BrowserStorage, createDefaultStorage, LevelStorage, MemoryStorage } from '../src/storage/storage.js';
+import { createDefaultStorage as createBrowserDefaultStorage } from '../src/storage/default-storage.browser.js';
+import { createDefaultStorage } from '../src/storage/default-storage.js';
+import { LevelStorage } from '../src/storage/level-storage.js';
+import { BrowserStorage, MemoryStorage } from '../src/storage/storage.js';
 
 describe('MemoryStorage', () => {
   test('get() returns null for missing keys', async () => {
@@ -294,5 +297,49 @@ describe('createDefaultStorage', () => {
 
     const storage = createDefaultStorage();
     expect(storage).toBeInstanceOf(LevelStorage);
+  });
+});
+
+describe('createDefaultStorage (browser)', () => {
+  let originalLocalStorage: Storage | undefined;
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'localStorage', {
+      value        : originalLocalStorage,
+      writable     : true,
+      configurable : true,
+    });
+  });
+
+  test('returns BrowserStorage when localStorage is available', () => {
+    originalLocalStorage = globalThis.localStorage;
+    const mockLocalStorage = {
+      getItem    : (): string | null => null,
+      setItem    : (): void => {},
+      removeItem : (): void => {},
+      clear      : (): void => {},
+      length     : 0,
+      key        : (): string | null => null,
+    } as Storage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      value        : mockLocalStorage,
+      writable     : true,
+      configurable : true,
+    });
+
+    const storage = createBrowserDefaultStorage();
+    expect(storage).toBeInstanceOf(BrowserStorage);
+  });
+
+  test('returns MemoryStorage when localStorage is undefined', () => {
+    originalLocalStorage = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      value        : undefined,
+      writable     : true,
+      configurable : true,
+    });
+
+    const storage = createBrowserDefaultStorage();
+    expect(storage).toBeInstanceOf(MemoryStorage);
   });
 });

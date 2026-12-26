@@ -3,9 +3,8 @@ import type { KeyValues } from '../types/query-types.js';
 
 import { Convert } from '@enbox/common';
 import { Encoder } from './encoder.js';
-import { EncryptionModule } from '../modules/encryption.js';
-import { PermissionsModule } from '../modules/permissions.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
+import { ENCRYPTION_MODULE_URI, PERMISSIONS_MODULE_URI } from '../core/constants.js';
 
 const POSITION_PAD_WIDTH = 20;
 
@@ -37,10 +36,10 @@ export class Replication {
     }
 
     const domains: string[] = [];
-    if (!modulesInScope.has(PermissionsModule.uri)) {
+    if (!modulesInScope.has(PERMISSIONS_MODULE_URI)) {
       domains.push(Replication.permissionDomain(moduleUri));
     }
-    if (!modulesInScope.has(EncryptionModule.uri)) {
+    if (!modulesInScope.has(ENCRYPTION_MODULE_URI)) {
       domains.push(Replication.encryptionDomain(moduleUri));
     }
     return domains;
@@ -64,9 +63,9 @@ export class Replication {
       const indexedTaggedModule = indexes['tag.module'];
       const taggedModule = indexedTaggedModule ?? descriptor.tags?.module;
       if (typeof taggedModule === 'string') {
-        if (module === PermissionsModule.uri) {
+        if (module === PERMISSIONS_MODULE_URI) {
           scopes.push(Replication.permissionDomain(taggedModule));
-        } else if (module === EncryptionModule.uri) {
+        } else if (module === ENCRYPTION_MODULE_URI) {
           scopes.push(Replication.encryptionDomain(taggedModule));
         }
       }
@@ -104,7 +103,7 @@ export class Replication {
 
   /** Whether a module URI is one of the core modules (permissions, encryption). */
   public static isCoreModuleUri(moduleUri: string): boolean {
-    return moduleUri === PermissionsModule.uri || moduleUri === EncryptionModule.uri;
+    return moduleUri === PERMISSIONS_MODULE_URI || moduleUri === ENCRYPTION_MODULE_URI;
   }
 
   public static async hashMessageCid(messageCid: string): Promise<Uint8Array> {

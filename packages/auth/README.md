@@ -113,14 +113,23 @@ must not be retried as a blind new grant-creation transaction.
 
 ## Storage
 
-`BrowserStorage`, `MemoryStorage`, `LevelStorage`, and `createDefaultStorage()`
-are exported for session persistence. `LevelStorage` uses `level`, which maps to
-`classic-level` in Node and `browser-level` over IndexedDB in browsers.
+`BrowserStorage`, `MemoryStorage`, and `createDefaultStorage()` are exported by
+both `@enbox/auth` and `@enbox/auth/browser` for auth session metadata
+persistence.
 
-IndexedDB-backed Level storage is the durable browser storage path used by the
-agent runtime because it supports concurrent access from tabs, workers, and
-service workers on the same origin. Do not replace it with in-memory storage for
-production browser sessions.
+In browser builds (`@enbox/auth/browser` and the `browser` condition of
+`@enbox/auth`), `createDefaultStorage()` uses `BrowserStorage` (`localStorage`)
+when available and falls back to ephemeral `MemoryStorage` when `localStorage`
+is unavailable (for example, in Web Worker or Service Worker contexts). Pass a
+custom `StorageAdapter` to `AuthManager.create({ storage })` if durable
+worker-side auth session persistence is required.
+
+`LevelStorage` is exported from the Node root `@enbox/auth` entrypoint only and
+is selected by Node `createDefaultStorage()` when `localStorage` is unavailable,
+using `level` (`classic-level`) for persistent disk storage in Node/CLI
+environments. The underlying `@enbox/agent` runtime continues to use
+IndexedDB-backed Level storage in browsers for durable vault, key, and DWN
+data across tabs and workers.
 
 ## Password Providers
 

@@ -27,15 +27,14 @@ import * as cbor from '@ipld/dag-cbor';
 
 import { runWithCrossContextLock } from '@enbox/common';
 
-import { Cid } from '../utils/cid.js';
 import { CID } from 'multiformats/cid';
 import { executeUnlessAborted } from '../utils/abort.js';
 import { IndexLevel } from './index-level.js';
-import { Message } from '../core/message.js';
 import { Replication } from '../utils/replication.js';
 import { sha256 } from 'multiformats/hashes/sha2';
 import { SortDirection } from '../types/query-types.js';
 import { assertValidSubtreeFilters, FilterUtility } from '../utils/filter.js';
+import { Cid, computeMessageCid } from '../utils/cid.js';
 import { createLevelDatabase, LevelWrapper } from './level-wrapper.js';
 import { DwnError, DwnErrorCode } from '../core/dwn-error.js';
 import { DwnInterfaceName, DwnMethodName } from '../enums/dwn-interface-method.js';
@@ -643,7 +642,7 @@ export class MessageStoreLevel implements MessageStore {
     const encodedMessageBlock = await executeUnlessAborted(block.encode({ value: message, codec: cbor, hasher: sha256 }), options?.signal);
 
     // MessageStore data may contain `encodedData` which is not taken into account when calculating the blockCID as it is optional data.
-    const messageCid = Cid.parseCid(await Message.getCid(message)).toString();
+    const messageCid = Cid.parseCid(await computeMessageCid(message)).toString();
 
     return this.withTenantWriteLock(tenant, async () => {
       options?.signal?.throwIfAborted();
@@ -703,12 +702,12 @@ export class MessageStoreLevel implements MessageStore {
 
     const { message, indexes } = transition.put;
     const encodedMessageBlock = await executeUnlessAborted(block.encode({ value: message, codec: cbor, hasher: sha256 }), options?.signal);
-    const messageCid = Cid.parseCid(await Message.getCid(message)).toString();
+    const messageCid = Cid.parseCid(await computeMessageCid(message)).toString();
 
     // Validate and encode the retained replacements before entering the write lock.
     const retains: { messageCid: string, message: GenericMessage, indexes: KeyValues, blockBytes: Uint8Array }[] = [];
     for (const retain of transition.retains ?? []) {
-      const computedMessageCid = Cid.parseCid(await Message.getCid(retain.message)).toString();
+      const computedMessageCid = Cid.parseCid(await computeMessageCid(retain.message)).toString();
       const normalizedMessageCid = Cid.parseCid(retain.messageCid).toString();
       if (computedMessageCid !== normalizedMessageCid) {
         throw new DwnError(
@@ -890,7 +889,7 @@ export class MessageStoreLevel implements MessageStore {
   ): Promise<void> {
     options?.signal?.throwIfAborted();
 
-    const computedMessageCid = Cid.parseCid(await Message.getCid(message)).toString();
+    const computedMessageCid = Cid.parseCid(await computeMessageCid(message)).toString();
     const normalizedMessageCid = Cid.parseCid(messageCid).toString();
     if (computedMessageCid !== normalizedMessageCid) {
       throw new DwnError(

@@ -20,9 +20,13 @@ function expectExternalImport(source: string, specifier: string): void {
 
 describe('browser bundle artifacts', () => {
   it('keeps first-party package roots external to preserve single class identities', async () => {
+    const agent = await readArtifact('agent');
     const api = await readArtifact('api');
+    const auth = await readArtifact('auth');
     const browser = await readArtifact('browser');
 
+    expectExternalImport(agent, '@enbox/connect');
+    expectExternalImport(auth, '@enbox/connect');
     expectExternalImport(api, '@enbox/agent');
     expectExternalImport(api, '@enbox/auth/auth-manager');
     expectExternalImport(browser, '@enbox/api');
@@ -45,13 +49,17 @@ describe('browser bundle artifacts', () => {
     }
   });
 
-  it('keeps Node-only password helper imports out of the auth browser artifact', async () => {
+  it('keeps Node-only password and LevelStorage imports out of the auth browser artifact', async () => {
     const auth = await readArtifact('auth');
 
     expectExternalImport(auth, '@enbox/agent');
+    expectExternalImport(auth, '@enbox/connect');
     expect(auth).not.toContain('node:fs');
     expect(auth).not.toContain('node:child_process');
     expect(auth).not.toContain('fromEnv');
+    expect(auth).not.toContain('LevelStorage');
+    expect(auth).not.toContain('browser-level');
+    expect(auth).not.toContain('abstract-level');
     expect(auth).toContain('fromCallback');
   });
 });

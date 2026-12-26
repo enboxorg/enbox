@@ -65,7 +65,7 @@ export type {
   RequestLocalDwnPairingOptions,
 } from './discovery.js';
 
-export { BrowserStorage, LevelStorage, MemoryStorage, createDefaultStorage } from './storage/storage.js';
+export { BrowserStorage, MemoryStorage } from './storage/storage.js';
 
 export { retryOrphanedRevocations } from './connect/restore.js';
 export { STORAGE_KEYS } from './types.js';

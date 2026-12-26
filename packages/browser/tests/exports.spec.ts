@@ -5,11 +5,16 @@ import apiPackageJson from '../../api/package.json' with { type: 'json' };
 import authPackageJson from '../../auth/package.json' with { type: 'json' };
 import browserPackageJson from '../package.json' with { type: 'json' };
 
+type BrowserExportTarget = string | {
+  default?: string;
+  types?: string;
+};
+
 type BrowserExportPackageJson = {
   browser?: string;
   exports?: {
     '.'?: {
-      browser?: string;
+      browser?: BrowserExportTarget;
       import?: string;
       types?: string;
     };
@@ -23,6 +28,11 @@ function rootExport(packageJson: BrowserExportPackageJson): NonNullable<NonNulla
     throw new Error('missing package root export');
   }
   return exportMap;
+}
+
+function rootBrowserTarget(packageJson: BrowserExportPackageJson): string | undefined {
+  const browserTarget = rootExport(packageJson).browser;
+  return typeof browserTarget === 'string' ? browserTarget : browserTarget?.default;
 }
 
 /**
@@ -221,8 +231,12 @@ describe('@enbox/browser exports', () => {
   it('declares browser-conditioned root entrypoints for browser-facing packages', () => {
     for (const packageJson of [agentPackageJson, apiPackageJson, authPackageJson, browserPackageJson]) {
       expect(packageJson.browser).toBe('./dist/browser.mjs');
-      expect(rootExport(packageJson).browser).toBe('./dist/browser.mjs');
+      expect(rootBrowserTarget(packageJson)).toBe('./dist/browser.mjs');
     }
+    expect(rootExport(authPackageJson).browser).toEqual({
+      types   : './dist/types/browser.d.ts',
+      default : './dist/browser.mjs',
+    });
   });
 
   it('builds @enbox/browser as a browser bundle', () => {

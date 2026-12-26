@@ -59,7 +59,7 @@ import { AgentSession, EnboxUserAgent, isDidResolutionUnavailableError } from '@
 
 import { AuthEventEmitter } from './events.js';
 import { ConnectDeniedError } from './errors.js';
-import { createDefaultStorage } from './storage/storage.js';
+import { createDefaultStorage } from './storage/default-storage.js';
 import { fetchConnectionStatus } from './connect/status.js';
 import { importFromPortable } from './connect/import.js';
 import { normalizeModuleRequests } from './permissions.js';
