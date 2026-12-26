@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import { AppStore, getAppStore, setAppConnections } from '../src/mainview/state/app-store.js';
+import { AppStore, getAppStore } from '../src/mainview/state/app-store.js';
 
 describe('AppStore', () => {
   describe('ToastStore', () => {
@@ -371,20 +371,11 @@ describe('AppStore', () => {
     });
   });
 
-  describe('getAppStore / setAppConnections', () => {
+  describe('getAppStore', () => {
     it('should return a singleton instance from getAppStore', () => {
       const a = getAppStore();
       const b = getAppStore();
       expect(a).toBe(b);
-    });
-
-    it('should set connections on the singleton via setAppConnections', () => {
-      setAppConnections([
-        { id: 'singleton-app', name: 'Singleton App', url: 'https://singleton.example' },
-      ]);
-      const store = getAppStore();
-      const connections = store.apps.connections.get();
-      expect(connections.some((c) => c.id === 'singleton-app')).toBe(true);
     });
   });
 });

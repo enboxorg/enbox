@@ -1,24 +1,14 @@
 import { LitElement, html } from 'lit';
 import { ContextConsumer } from '@lit/context';
 import { SignalWatcher } from '@lit-labs/signals';
+import { getIdentityRuntime } from '../../identity-runtime.js';
 import { appContext } from '../../state/app-context.js';
-import { identityRuntimeWindowKey } from '../../identity-runtime.js';
 import { switchDidWithToast } from '../../utils/identity-switch.js';
 import '../hash-avatar/index.js';
 
 /**
- * @typedef {import('../../identity-runtime.js').IdentityRuntime} IdentityRuntime
  * @typedef {import('../../identity-runtime.js').ManagedIdentitySnapshot} ManagedIdentitySnapshot
  */
-
-function getIdentityRuntime() {
-  const runtime = window[identityRuntimeWindowKey];
-  if (!runtime || typeof runtime !== 'object' || typeof runtime.switchDid !== 'function') {
-    return null;
-  }
-
-  return /** @type {IdentityRuntime} */ (runtime);
-}
 
 /**
  * @param {ManagedIdentitySnapshot[]} identities

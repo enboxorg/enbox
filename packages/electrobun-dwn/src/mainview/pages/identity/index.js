@@ -6,12 +6,13 @@ import '../../components/hash-avatar/index.js';
 import '../../components/identity-create-wizard/index.js';
 import '../../components/pin-pad/index.js';
 import '../../components/x-menubar/index.js';
+import { getIdentityRuntime } from '../../identity-runtime.js';
 import { appContext } from '../../state/app-context.js';
 import { getAppStore } from '../../state/app-store.js';
+import { focusFieldSoon } from '../../utils/dom.js';
+import { errorMessage, parseEndpointText } from '../../utils/identity-helpers.js';
 import { switchDidWithToast } from '../../utils/identity-switch.js';
 import './index.css';
-
-const identityRuntimeWindowKey = '__identityRuntime';
 
 /**
  * @typedef {Object} ManagedIdentitySnapshot
@@ -169,43 +170,6 @@ const identityRuntimeWindowKey = '__identityRuntime';
  * @property {boolean} pinIsValid
  * @property {boolean} busy
  */
-
-/**
- * @returns {IdentityRuntime | null}
- */
-function getIdentityRuntime() {
-  const runtime = window[identityRuntimeWindowKey];
-  if (!runtime || typeof runtime !== 'object') {
-    return null;
-  }
-
-  const requiredMethods = [
-    'initialize',
-    'refresh',
-    'createDid',
-    'importFromPhrase',
-    'importFromPortable',
-    'switchDid',
-    'renameDid',
-    'deleteDid',
-    'exportDid',
-    'getDidDetails',
-    'setDidEndpoints',
-    'lock',
-    'unlock',
-    'clearRecoveryPhrase',
-    'getDidProfile',
-    'saveDidProfile',
-  ];
-
-  for (const methodName of requiredMethods) {
-    if (typeof runtime[methodName] !== 'function') {
-      return null;
-    }
-  }
-
-  return /** @type {IdentityRuntime} */ (runtime);
-}
 
 /**
  * @returns {CreateWizardFooterState}
@@ -2871,19 +2835,6 @@ function readFieldValue(target) {
 
 /**
  * @param {string} value
- * @returns {string[]}
- */
-function parseEndpointText(value) {
-  return Array.from(new Set(
-    value
-      .split(/\r?\n/)
-      .map((entry) => entry.trim())
-      .filter((entry) => entry.length > 0),
-  ));
-}
-
-/**
- * @param {string} value
  * @returns {string}
  */
 function escapeHtml(value) {
@@ -3040,40 +2991,4 @@ function downloadExport(exported) {
   anchor.click();
   URL.revokeObjectURL(url);
   return fileName;
-}
-
-/**
- * @param {unknown} value
- * @returns {string}
- */
-function errorMessage(value) {
-  return value instanceof Error ? value.message : String(value);
-}
-
-/**
- * @param {HTMLElement | null | undefined} field
- */
-function focusFieldSoon(field) {
-  if (!(field instanceof HTMLElement)) {
-    return;
-  }
-
-  const tryFocus = () => {
-    const control = /** @type {{ focus?: () => void; setFocus?: () => Promise<void> | void }} */ (field);
-    if (typeof control.setFocus === 'function') {
-      void control.setFocus();
-      return;
-    }
-
-    const focus = /** @type {{ focus?: () => void }} */ (field).focus;
-    if (typeof focus === 'function') {
-      focus.call(field);
-    }
-  };
-
-  queueMicrotask(() => {
-    tryFocus();
-    window.requestAnimationFrame(() => tryFocus());
-    window.setTimeout(() => tryFocus(), 100);
-  });
 }
