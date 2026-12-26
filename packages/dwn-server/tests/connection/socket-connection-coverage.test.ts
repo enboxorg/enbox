@@ -1,6 +1,4 @@
-import type { ServerWebSocket } from 'bun';
-import type { WsData } from '../../src/http-api.js';
-import type { Dwn, SubscriptionMessage } from '@enbox/dwn-sdk-js';
+import type { Dwn } from '@enbox/dwn-sdk-js';
 
 import log from 'loglevel';
 import sinon from 'sinon';
@@ -9,36 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
 import { getTestDwn } from '../test-dwn.js';
 import { MAX_BUFFER_SIZE } from '../../src/connection/flow-controller.js';
 import { SocketConnection } from '../../src/connection/socket-connection.js';
-
-/** Creates a minimal mock of Bun's ServerWebSocket for unit testing. */
-function createMockSocket(): ServerWebSocket<WsData> {
-  return {
-    data          : { connection: null as any },
-    send          : sinon.stub(),
-    sendText      : sinon.stub(),
-    sendBinary    : sinon.stub(),
-    close         : sinon.stub(),
-    ping          : sinon.stub(),
-    pong          : sinon.stub(),
-    publish       : sinon.stub(),
-    publishText   : sinon.stub(),
-    publishBinary : sinon.stub(),
-    subscribe     : sinon.stub(),
-    unsubscribe   : sinon.stub(),
-    isSubscribed  : sinon.stub(),
-    cork          : sinon.stub(),
-    remoteAddress : '127.0.0.1',
-    readyState    : 1,
-    binaryType    : 'arraybuffer',
-  } as unknown as ServerWebSocket<WsData>;
-}
-
-function makeMessage(position: string): SubscriptionMessage {
-  return {
-    type   : 'eose',
-    cursor : { streamId: 's1', epoch: 'e1', position },
-  };
-}
+import { createMockSocket, makeMessage } from './socket-test-utils.js';
 
 describe('SocketConnection flow control', () => {
   let dwn: Dwn;

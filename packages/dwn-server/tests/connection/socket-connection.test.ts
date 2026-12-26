@@ -1,6 +1,4 @@
 import type { JsonRpcSubscription } from '@enbox/dwn-clients';
-import type { ServerWebSocket } from 'bun';
-import type { WsData } from '../../src/http-api.js';
 import type { Dwn, MessageSubscription, ModuleDefinition } from '@enbox/dwn-sdk-js';
 
 import log from 'loglevel';
@@ -11,32 +9,8 @@ import { DwnServerErrorCode } from '../../src/dwn-error.js';
 import { getTestDwn } from '../test-dwn.js';
 import { SocketConnection } from '../../src/connection/socket-connection.js';
 import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
-import { createGate, openSocket } from './socket-test-utils.js';
+import { createGate, createMockSocket, openSocket } from './socket-test-utils.js';
 import { executeUnlessAborted, ModulesConfigure, RecordsSubscribe } from '@enbox/dwn-sdk-js';
-
-/** Creates a minimal mock of Bun's ServerWebSocket for unit testing. */
-function createMockSocket(): ServerWebSocket<WsData> {
-  return {
-    data          : { connection: null as any },
-    send          : sinon.stub(),
-    sendText      : sinon.stub(),
-    sendBinary    : sinon.stub(),
-    close         : sinon.stub(),
-    terminate     : sinon.stub(),
-    ping          : sinon.stub(),
-    pong          : sinon.stub(),
-    publish       : sinon.stub(),
-    publishText   : sinon.stub(),
-    publishBinary : sinon.stub(),
-    subscribe     : sinon.stub(),
-    unsubscribe   : sinon.stub(),
-    isSubscribed  : sinon.stub(),
-    cork          : sinon.stub(),
-    remoteAddress : '127.0.0.1',
-    readyState    : 1,
-    binaryType    : 'arraybuffer',
-  } as unknown as ServerWebSocket<WsData>;
-}
 
 async function registerSubscription(connection: SocketConnection, handle: JsonRpcSubscription): Promise<void> {
   const subscription = connection.beginSubscription(handle.id);

@@ -1083,6 +1083,25 @@ export class HttpApi {
     return this.#readReplyToResponse(reply);
   }
 
+  static #parseDotQueryParams(
+    searchParams: URLSearchParams,
+    initial: Record<string, any> = {},
+  ): Record<string, any> {
+    for (const [param, value] of searchParams) {
+      const keys = param.split('.');
+      const lastKey = keys.pop();
+      if (HttpApi.#hasDangerousKey(keys) || HttpApi.#isDangerousKey(lastKey)) {
+        continue;
+      }
+      const lastLevelObject = keys.reduce(
+        (obj: Record<string, any>, key: string): Record<string, any> => (obj[key] = obj[key] || {}),
+        initial,
+      );
+      lastLevelObject[lastKey!] = value;
+    }
+    return initial;
+  }
+
   async #handleReadModuleRecord(
     did: string, moduleParam: string, modulePathRaw: string,
     url: URL, leadTailSlashRegex: RegExp
@@ -1092,18 +1111,7 @@ export class HttpApi {
     }
 
     try {
-      const queryOptions: Record<string, any> = { filter: {} };
-      for (const [param, value] of url.searchParams) {
-        const keys = param.split('.');
-        const lastKey = keys.pop();
-        if (HttpApi.#hasDangerousKey(keys) || HttpApi.#isDangerousKey(lastKey)) {
-          continue;
-        }
-        const nestObj = (obj: Record<string, any>, key: string): Record<string, any> =>
-          obj[key] = obj[key] || {};
-        const lastLevelObject = keys.reduce((obj, key) => nestObj(obj, key), queryOptions);
-        lastLevelObject[lastKey!] = value;
-      }
+      const queryOptions = HttpApi.#parseDotQueryParams(url.searchParams, { filter: {} });
 
       const module = Convert.base64Url(moduleParam).toString();
       queryOptions.filter.module = module;
@@ -1176,18 +1184,7 @@ export class HttpApi {
 
   async #handleQueryRecords(did: string, url: URL): Promise<Response> {
     try {
-      const recordsQueryOptions: Record<string, any> = {};
-      for (const [param, value] of url.searchParams) {
-        const keys = param.split('.');
-        const lastKey = keys.pop();
-        if (HttpApi.#hasDangerousKey(keys) || HttpApi.#isDangerousKey(lastKey)) {
-          continue;
-        }
-        const nestObj = (obj: Record<string, any>, key: string): Record<string, any> =>
-          obj[key] = obj[key] || {};
-        const lastLevelObject = keys.reduce((obj, key) => nestObj(obj, key), recordsQueryOptions);
-        lastLevelObject[lastKey!] = value;
-      }
+      const recordsQueryOptions = HttpApi.#parseDotQueryParams(url.searchParams);
 
       const recordsQuery = await RecordsQuery.create({
         filter     : recordsQueryOptions.filter,

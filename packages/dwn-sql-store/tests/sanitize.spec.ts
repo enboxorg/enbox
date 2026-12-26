@@ -4,8 +4,6 @@ import { describe, expect, it } from 'bun:test';
 import {
   extractTagsAndSanitizeIndexes,
   sanitizedValue,
-  sanitizeFilter,
-  sanitizeFilters,
   sanitizeFiltersAndSeparateTags,
   sanitizeIndexes,
 } from '../src/utils/sanitize.js';
@@ -162,39 +160,6 @@ describe('sanitize utilities', () => {
       const result = sanitizeFiltersAndSeparateTags(filters);
 
       expect(result[0].tags).toEqual({});
-    });
-  });
-
-  // ─── Dead code: sanitizeFilters() and sanitizeFilter() ────────────────
-  //
-  // These functions are exported from sanitize.ts but never imported or
-  // called anywhere in the codebase. They are candidates for removal.
-  // We test them here for completeness of coverage.
-
-  describe('sanitizeFilters() — dead code', () => {
-    it('should sanitize all filters in place', () => {
-      const filters: Filter[] = [
-        { published: true as any, method: 'Write' },
-        { isActive: false as any },
-      ];
-
-      sanitizeFilters(filters);
-
-      expect(filters[0].published).toBe(1);
-      expect(filters[0].method).toBe('Write');
-      expect(filters[1].isActive).toBe(0);
-    });
-  });
-
-  describe('sanitizeFilter() — dead code', () => {
-    it('should sanitize a single filter in place and return it', () => {
-      const filter: Filter = { published: true as any, name: 'test' };
-
-      const result = sanitizeFilter(filter);
-
-      expect(result.published).toBe(1);
-      expect(result.name).toBe('test');
-      expect(result).toBe(filter); // same reference
     });
   });
 });

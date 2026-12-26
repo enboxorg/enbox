@@ -13,8 +13,9 @@ import type {
 import * as DataRefs from './utils/data-refs.js';
 import { createRequire } from 'node:module';
 import { drainReadableStream } from './utils/stream.js';
+import { Kysely } from 'kysely';
 import { Readable } from 'node:stream';
-import { Kysely, sql } from 'kysely';
+import { assertTablesExist, requireOpenDb } from './utils/store-db.js';
 
 const MIN_PART_SIZE = 5 * 1024 * 1024;
 const DEFAULT_PART_SIZE = MIN_PART_SIZE;
@@ -112,7 +113,7 @@ export class DataStoreS3 implements DataStore {
     this.#db = new Kysely<DwnDatabaseType>({ dialect: this.#dialect });
 
     // Fail fast if migrations have not been run — the dataRefs table must already exist.
-    await this.#assertTablesExist();
+    await assertTablesExist(this.#db, 'DataStoreS3', ['dataRefs']);
   }
 
   public async close(): Promise<void> {
@@ -125,7 +126,7 @@ export class DataStoreS3 implements DataStore {
     recordId: string,
     dataCid: string,
   ): Promise<DataStoreGetResult | undefined> {
-    const db = this.#getDb('get');
+    const db = requireOpenDb(this.#db, 'get');
 
     const dataSize = await DataRefs.getDataRefSize(db, { tenant, recordId, dataCid });
     if (dataSize === undefined) {
@@ -156,7 +157,7 @@ export class DataStoreS3 implements DataStore {
     dataStream: ReadableStream<Uint8Array>,
     options?: DataStorePutOptions,
   ): Promise<DataStorePutResult> {
-    const db = this.#getDb('put');
+    const db = requireOpenDb(this.#db, 'put');
 
     if (options?.staged === true) {
       return this.#putStaged(db, tenant, recordId, dataCid, dataStream);
@@ -193,7 +194,7 @@ export class DataStoreS3 implements DataStore {
     dataCid: string,
     ownerId: string,
   ): Promise<DataStorePutResult | undefined> {
-    const db = this.#getDb('associate');
+    const db = requireOpenDb(this.#db, 'associate');
     const dataSize = await DataRefs.associateDataRefLocked(db, this.#dialect, { tenant, recordId, dataCid, ownerId });
     return dataSize === undefined ? undefined : { dataSize };
   }
@@ -204,7 +205,7 @@ export class DataStoreS3 implements DataStore {
     dataCid: string,
     options?: DataStoreDeleteOptions,
   ): Promise<void> {
-    const db = this.#getDb('delete');
+    const db = requireOpenDb(this.#db, 'delete');
 
     await DataRefs.withDataCidLock(db, this.#dialect, dataCid, async (tx): Promise<void> => {
       await DataRefs.deleteDataRef(tx, { tenant, recordId, dataCid, ownerId: options?.ownerId });
@@ -291,7 +292,7 @@ export class DataStoreS3 implements DataStore {
   }
 
   public async clear(): Promise<void> {
-    const db = this.#getDb('clear');
+    const db = requireOpenDb(this.#db, 'clear');
 
     // Clear the refs table.
     await db.deleteFrom('dataRefs').execute();
@@ -320,15 +321,6 @@ export class DataStoreS3 implements DataStore {
   }
 
   // ─── Private helpers ────────────────────────────────────────────────
-
-  #getDb(method: string): Kysely<DwnDatabaseType> {
-    if (!this.#db) {
-      throw new Error(
-        `Connection to database not open. Call \`open\` before using \`${method}\`.`
-      );
-    }
-    return this.#db;
-  }
 
   /**
    * Uploads data to S3, counting bytes as they stream through.
@@ -405,21 +397,6 @@ export class DataStoreS3 implements DataStore {
     await upload.done();
 
     return dataSize;
-  }
-
-  /**
-   * Verifies that the required `dataRefs` table exists by executing a
-   * zero-row SELECT. Throws a clear error directing the caller to run
-   * migrations first.
-   */
-  async #assertTablesExist(): Promise<void> {
-    try {
-      await sql`SELECT 1 FROM ${sql.table('dataRefs')} LIMIT 0`.execute(this.#db!);
-    } catch {
-      throw new Error(
-        'DataStoreS3: table \'dataRefs\' does not exist. Run DWN store migrations before opening stores.'
-      );
-    }
   }
 }
 

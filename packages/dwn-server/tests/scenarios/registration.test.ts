@@ -4,7 +4,6 @@ import type { RegistrationManager } from '../../src/registration/registration-ma
 import type { JsonRpcResponse, ProofOfWorkChallengeModel, RegistrationData, RegistrationRequest } from '@enbox/dwn-clients';
 
 import { config } from '../../src/config.js';
-import { createJsonRpcRequest } from '@enbox/dwn-clients';
 import { DwnServer } from '../../src/dwn-server.js';
 import { DwnServerErrorCode } from '../../src/dwn-error.js';
 import { ProofOfWork } from '../../src/registration/proof-of-work.js';
@@ -15,8 +14,12 @@ import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { useFakeTimers } from 'sinon';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { DidDht, DidKey, UniversalResolver } from '@enbox/dids';
-import { dwnRpcRequestInit, generateRecordsWriteJsonRpcRequest } from '../utils.js';
-import { Jws, ModulesConfigure } from '@enbox/dwn-sdk-js';
+import {
+  dwnRpcRequestInit,
+  findQualifiedResponseNonce,
+  generateRecordsWriteJsonRpcRequest,
+  installDefaultTestModuleViaHttp,
+} from '../utils.js';
 
 describe('Registration scenarios', () => {
   let dwnMessageEndpoint: string;
@@ -104,7 +107,7 @@ describe('Registration scenarios', () => {
     };
 
     // 4. Alice computes the proof-of-work response nonce based on the the proof-of-work challenge and the registration data.
-    const responseNonce = ProofOfWork.findQualifiedResponseNonce({
+    const responseNonce = findQualifiedResponseNonce({
       challengeNonce,
       maximumAllowedHashValue,
       requestData: JSON.stringify(registrationData),
@@ -169,7 +172,7 @@ describe('Registration scenarios', () => {
     };
 
     // 1. Alice computes the proof-of-work response nonce that is insufficient to meet the difficulty requirement.
-    const responseNonce = ProofOfWork.findQualifiedResponseNonce({
+    const responseNonce = findQualifiedResponseNonce({
       challengeNonce,
       maximumAllowedHashValue : 'FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF', // any hash value will always be less or equal to this value
       requestData             : JSON.stringify(registrationData),
@@ -212,7 +215,7 @@ describe('Registration scenarios', () => {
       termsOfServiceHash : ProofOfWork.hashAsHexString(['invalid-or-outdated-terms-of-service']),
     };
 
-    const responseNonce = ProofOfWork.findQualifiedResponseNonce({
+    const responseNonce = findQualifiedResponseNonce({
       challengeNonce,
       maximumAllowedHashValue,
       requestData: JSON.stringify(registrationData),
@@ -253,7 +256,7 @@ describe('Registration scenarios', () => {
       termsOfServiceHash : ProofOfWork.hashAsHexString([termsOfService]),
     };
 
-    const responseNonce = ProofOfWork.findQualifiedResponseNonce({
+    const responseNonce = findQualifiedResponseNonce({
       challengeNonce,
       maximumAllowedHashValue,
       requestData: JSON.stringify(registrationData),
@@ -353,7 +356,7 @@ describe('Registration scenarios', () => {
       termsOfServiceHash : ProofOfWork.hashAsHexString([termsOfService]),
     };
 
-    const responseNonce = ProofOfWork.findQualifiedResponseNonce({
+    const responseNonce = findQualifiedResponseNonce({
       challengeNonce,
       maximumAllowedHashValue,
       requestData: JSON.stringify(registrationData),
@@ -388,7 +391,7 @@ describe('Registration scenarios', () => {
     expect(proofOfWorkChallengeGetResponse.status).toBe(200);
 
     // 5. Alice computes the proof-of-work response nonce based on the the new proof-of-work challenge and the registration data.
-    const newResponseNonce = ProofOfWork.findQualifiedResponseNonce({
+    const newResponseNonce = findQualifiedResponseNonce({
       challengeNonce          : newChallengeNonce,
       maximumAllowedHashValue : newMaximumAllowedHashValue,
       requestData             : JSON.stringify(registrationData),
@@ -468,7 +471,7 @@ describe('Registration scenarios', () => {
       termsOfServiceHash : ProofOfWork.hashAsHexString([newTermsOfService]),
     };
 
-    const responseNonce = ProofOfWork.findQualifiedResponseNonce({
+    const responseNonce = findQualifiedResponseNonce({
       challengeNonce,
       maximumAllowedHashValue,
       requestData: JSON.stringify(registrationData),
@@ -555,32 +558,3 @@ describe('Registration scenarios', () => {
     expect(writeResponseBody.result.reply.status.code).toBe(202);
   });
 });
-
-/**
- * Installs the default test module (`http://test-module.xyz`) for the given persona
- * by sending a ModulesConfigure message via HTTP.
- */
-async function installDefaultTestModuleViaHttp(endpoint: string, persona: Persona): Promise<void> {
-  const modulesConfigure = await ModulesConfigure.create({
-    definition: {
-      module    : 'http://test-module.xyz',
-      published : false,
-      types     : { testRecord: {} },
-      structure : { testRecord: {} }
-    },
-    signer: Jws.createSigner(persona),
-  });
-
-  const requestId = crypto.randomUUID();
-  const jsonRpcRequest = createJsonRpcRequest(requestId, 'dwn.processMessage', {
-    message : modulesConfigure.toJSON(),
-    target  : persona.did,
-  });
-
-  const response = await fetch(endpoint, dwnRpcRequestInit(jsonRpcRequest));
-  const responseBody = await response.json() as JsonRpcResponse;
-  const { code, detail } = responseBody.result.reply.status;
-  if (code !== 202 && code !== 409) {
-    throw new Error(`Failed to install default test module via HTTP: ${code} ${detail}`);
-  }
-}

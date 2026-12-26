@@ -3,7 +3,7 @@ import type { TenantQuota } from '../admin/types.js';
 
 import { Kysely, sql } from 'kysely';
 
-import { escapeLikeWildcards } from '../lib/sql-utils.js';
+import { assertServerTablesExist, escapeLikeWildcards } from '../lib/sql-utils.js';
 
 /**
  * The RegistrationStore is responsible for storing and retrieving tenant registration information.
@@ -24,29 +24,12 @@ export class RegistrationStore {
   public static async create(sqlDialect: Dialect): Promise<RegistrationStore> {
     const store = new RegistrationStore(sqlDialect);
 
-    await store.initialize();
-
-    return store;
-  }
-
-  /**
-   * Verifies that the required tables exist. Throws a clear error directing
-   * the caller to run server migrations first.
-   */
-  private async initialize(): Promise<void> {
-    const tables = [
+    await assertServerTablesExist(store.db, 'RegistrationStore', [
       RegistrationStore.registeredTenantTableName,
       RegistrationStore.tenantQuotasTableName,
-    ];
-    for (const table of tables) {
-      try {
-        await sql`SELECT 1 FROM ${sql.table(table)} LIMIT 0`.execute(this.db);
-      } catch {
-        throw new Error(
-          `RegistrationStore: table '${table}' does not exist. Run server migrations before starting.`
-        );
-      }
-    }
+    ]);
+
+    return store;
   }
 
   /**

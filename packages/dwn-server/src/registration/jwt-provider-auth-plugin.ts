@@ -73,21 +73,6 @@ export class JwtProviderAuthPlugin implements ProviderAuthPlugin {
     return new JwtProviderAuthPlugin(getKey, options.issuer, options.audience);
   }
 
-  /**
-   * Create a {@link JwtProviderAuthPlugin} from environment variables.
-   *
-   * Reads `DWN_PROVIDER_AUTH_JWT_SECRET`, `DWN_PROVIDER_AUTH_JWT_JWKS_URL`,
-   * and optionally `DWN_PROVIDER_AUTH_JWT_ISSUER` / `DWN_PROVIDER_AUTH_JWT_AUDIENCE`.
-   */
-  public static async fromEnv(): Promise<JwtProviderAuthPlugin> {
-    return JwtProviderAuthPlugin.create({
-      secret   : process.env.DWN_PROVIDER_AUTH_JWT_SECRET,
-      jwksUrl  : process.env.DWN_PROVIDER_AUTH_JWT_JWKS_URL,
-      issuer   : process.env.DWN_PROVIDER_AUTH_JWT_ISSUER,
-      audience : process.env.DWN_PROVIDER_AUTH_JWT_AUDIENCE,
-    });
-  }
-
   /** @inheritdoc */
   public async validateRegistrationToken(token: string): Promise<ProviderAuthValidationResult> {
     try {

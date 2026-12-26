@@ -15,7 +15,8 @@ import { DataStream } from '@enbox/dwn-sdk-js';
 import { drainReadableStream } from './utils/stream.js';
 import { exporter } from 'ipfs-unixfs-exporter';
 import { importer } from 'ipfs-unixfs-importer';
-import { Kysely, sql } from 'kysely';
+import { Kysely } from 'kysely';
+import { assertTablesExist, requireOpenDb } from './utils/store-db.js';
 
 /**
  * SQL-backed implementation of {@link DataStore} with content-addressed
@@ -45,7 +46,7 @@ export class DataStoreSql implements DataStore {
     this.#db = new Kysely<DwnDatabaseType>({ dialect: this.#dialect });
 
     // Fail fast if migrations have not been run — tables must already exist.
-    await this.#assertTablesExist();
+    await assertTablesExist(this.#db, 'DataStoreSql', ['dataRefs', 'dataBlocks']);
   }
 
   public async close(): Promise<void> {
@@ -58,7 +59,7 @@ export class DataStoreSql implements DataStore {
     recordId: string,
     dataCid: string,
   ): Promise<DataStoreGetResult | undefined> {
-    const db = this.#getDb('get');
+    const db = requireOpenDb(this.#db, 'get');
 
     const dataSize = await DataRefs.getDataRefSize(db, { tenant, recordId, dataCid });
     if (dataSize === undefined) {
@@ -88,7 +89,7 @@ export class DataStoreSql implements DataStore {
     dataStream: ReadableStream<Uint8Array>,
     options?: DataStorePutOptions,
   ): Promise<DataStorePutResult> {
-    const db = this.#getDb('put');
+    const db = requireOpenDb(this.#db, 'put');
 
     if (options?.staged === true) {
       return this.#putStaged(db, tenant, recordId, dataCid, dataStream);
@@ -135,7 +136,7 @@ export class DataStoreSql implements DataStore {
     dataCid: string,
     ownerId: string,
   ): Promise<DataStorePutResult | undefined> {
-    const db = this.#getDb('associate');
+    const db = requireOpenDb(this.#db, 'associate');
     const dataSize = await DataRefs.associateDataRefLocked(db, this.#dialect, { tenant, recordId, dataCid, ownerId });
     return dataSize === undefined ? undefined : { dataSize };
   }
@@ -146,7 +147,7 @@ export class DataStoreSql implements DataStore {
     dataCid: string,
     options?: DataStoreDeleteOptions,
   ): Promise<void> {
-    const db = this.#getDb('delete');
+    const db = requireOpenDb(this.#db, 'delete');
 
     await DataRefs.withDataCidLock(db, this.#dialect, dataCid, async (tx): Promise<void> => {
       await DataRefs.deleteDataRef(tx, { tenant, recordId, dataCid, ownerId: options?.ownerId });
@@ -164,7 +165,7 @@ export class DataStoreSql implements DataStore {
   }
 
   public async clear(): Promise<void> {
-    const db = this.#getDb('clear');
+    const db = requireOpenDb(this.#db, 'clear');
 
     await db.deleteFrom('dataRefs').execute();
     await db.deleteFrom('dataBlocks').execute();
@@ -274,34 +275,5 @@ export class DataStoreSql implements DataStore {
         await stagingBlockstore.clear();
       },
     };
-  }
-
-  /**
-   * Returns the open database instance, or throws if not yet opened.
-   */
-  #getDb(method: string): Kysely<DwnDatabaseType> {
-    if (!this.#db) {
-      throw new Error(
-        `Connection to database not open. Call \`open\` before using \`${method}\`.`
-      );
-    }
-    return this.#db;
-  }
-
-  /**
-   * Verifies that the required tables exist by executing a zero-row SELECT.
-   * Throws a clear error directing the caller to run migrations first.
-   */
-  async #assertTablesExist(): Promise<void> {
-    const tables = ['dataRefs', 'dataBlocks'] as const;
-    for (const table of tables) {
-      try {
-        await sql`SELECT 1 FROM ${sql.table(table)} LIMIT 0`.execute(this.#db!);
-      } catch {
-        throw new Error(
-          `DataStoreSql: table '${table}' does not exist. Run DWN store migrations before opening stores.`
-        );
-      }
-    }
   }
 }

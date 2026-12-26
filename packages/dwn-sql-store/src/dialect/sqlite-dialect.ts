@@ -18,7 +18,6 @@ import {
 
 export class SqliteDialect extends KyselySqliteDialect implements Dialect {
   name = 'SQLite';
-  isStreamingSupported = false;
 
   async hasTable(db: Kysely<any>, tableName: string): Promise<boolean> {
     const result = await db

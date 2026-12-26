@@ -1,4 +1,5 @@
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { constantTimeEquals } from './admin/admin-auth.js';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 export type LocalNodePairingCreateResult =
   | { status: 'created'; requestId: string }
@@ -68,13 +69,6 @@ function normalizeOrigin(origin: string): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-function constantTimeEqual(left: string, right: string): boolean {
-  const leftBuffer = Buffer.from(left);
-  const rightBuffer = Buffer.from(right);
-
-  return leftBuffer.length === rightBuffer.length && timingSafeEqual(leftBuffer, rightBuffer);
 }
 
 export class LocalNodePairingManager {
@@ -286,7 +280,7 @@ export class LocalNodePairingManager {
     }
 
     const session = this.#sessionsByToken.get(token);
-    if (session === undefined || !constantTimeEqual(session.token, token)) {
+    if (session === undefined || !constantTimeEquals(session.token, token)) {
       return false;
     }
 

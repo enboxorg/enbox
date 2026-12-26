@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'preact/hooks';
 import { startRegistration } from '@simplewebauthn/browser';
 import { api } from '../lib/api';
+import { formatTimestamp } from '../lib/format';
 
 type Passkey = {
   id : string;
@@ -73,11 +74,6 @@ export function Passkeys() {
     }
   };
 
-  const formatDate = (iso: string | null): string => {
-    if (!iso) { return 'Never'; }
-    return new Date(iso).toLocaleString();
-  };
-
   if (loading) {
     return <div class="loading">Loading passkeys...</div>;
   }
@@ -145,8 +141,8 @@ export function Passkeys() {
                 {passkeys.map((pk) => (
                   <tr key={pk.id}>
                     <td>{pk.name}</td>
-                    <td>{formatDate(pk.createdAt)}</td>
-                    <td>{formatDate(pk.lastUsedAt)}</td>
+                    <td>{formatTimestamp(pk.createdAt)}</td>
+                    <td>{pk.lastUsedAt ? formatTimestamp(pk.lastUsedAt) : 'Never'}</td>
                     <td class="mono" style="max-width:200px;overflow:hidden;text-overflow:ellipsis">{pk.id}</td>
                     <td>
                       <button

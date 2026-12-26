@@ -2,7 +2,7 @@ import { randomBytes } from 'crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import sinon, { useFakeTimers } from 'sinon';
 
-import { ProofOfWork } from '../../src/registration/proof-of-work.js';
+import { findQualifiedResponseNonce } from '../utils.js';
 import { ProofOfWorkManager } from '../../src/registration/proof-of-work-manager.js';
 
 describe('ProofOfWorkManager', () => {
@@ -70,7 +70,7 @@ describe('ProofOfWorkManager', () => {
     const requestData = 'irrelevant';
 
     // Expect to accept response nonce generated using previous challenge nonce.
-    const responseNonceUsingPreviousChallengeNonce = ProofOfWork.findQualifiedResponseNonce({
+    const responseNonceUsingPreviousChallengeNonce = findQualifiedResponseNonce({
       challengeNonce          : previousChallengeNonce,
       maximumAllowedHashValue : initialMaximumAllowedHashValue,
       requestData
@@ -82,7 +82,7 @@ describe('ProofOfWorkManager', () => {
     });
 
     // Expect to accept response nonce generated using next challenge nonce.
-    const responseNonceUsingNextChallengeNonce = ProofOfWork.findQualifiedResponseNonce({
+    const responseNonceUsingNextChallengeNonce = findQualifiedResponseNonce({
       challengeNonce          : nextChallengeNonce,
       maximumAllowedHashValue : initialMaximumAllowedHashValue,
       requestData

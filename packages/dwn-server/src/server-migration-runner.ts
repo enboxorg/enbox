@@ -1,36 +1,10 @@
-import type { Dialect } from '@enbox/dwn-sql-store';
 import type { Kysely } from 'kysely';
-import type { ServerMigrationFactory } from './migrations/index.js';
-import type { Migration, MigrationProvider, MigrationResultSet } from 'kysely/migration';
+import type { MigrationResultSet } from 'kysely/migration';
+import type { Dialect, DwnMigrationFactory } from '@enbox/dwn-sql-store';
 
 import { allServerMigrations } from './migrations/index.js';
+import { DwnMigrationProvider } from '@enbox/dwn-sql-store';
 import { Migrator } from 'kysely/migration';
-
-/**
- * {@link MigrationProvider} for server migrations. Wraps an ordered list of
- * `(name, factory)` pairs. At resolution time each factory is called with the
- * dialect, producing the concrete Kysely {@link Migration} objects.
- */
-class ServerMigrationProvider implements MigrationProvider {
-  readonly #dialect: Dialect;
-  readonly #factories: ReadonlyArray<readonly [name: string, factory: ServerMigrationFactory]>;
-
-  constructor(
-    dialect: Dialect,
-    factories: ReadonlyArray<readonly [name: string, factory: ServerMigrationFactory]>,
-  ) {
-    this.#dialect = dialect;
-    this.#factories = factories;
-  }
-
-  public async getMigrations(): Promise<Record<string, Migration>> {
-    const migrations: Record<string, Migration> = {};
-    for (const [name, factory] of this.#factories) {
-      migrations[name] = factory(this.#dialect);
-    }
-    return migrations;
-  }
-}
 
 /**
  * Runs all pending DWN server migrations against the given database.
@@ -53,9 +27,9 @@ class ServerMigrationProvider implements MigrationProvider {
 export async function runServerMigrations(
   db: Kysely<any>,
   dialect: Dialect,
-  migrations?: ReadonlyArray<readonly [name: string, factory: ServerMigrationFactory]>,
+  migrations?: ReadonlyArray<readonly [name: string, factory: DwnMigrationFactory]>,
 ): Promise<string[]> {
-  const provider = new ServerMigrationProvider(dialect, migrations ?? allServerMigrations);
+  const provider = new DwnMigrationProvider(dialect, migrations ?? allServerMigrations);
   const migrator = new Migrator({
     db,
     provider,

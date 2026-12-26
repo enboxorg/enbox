@@ -9,18 +9,19 @@ import fs from 'node:fs';
 import { Kysely } from 'kysely';
 import path from 'path';
 import { WebSocket } from 'ws';
-import { Cid, DataStream, Message, RecordsWrite, Replication } from '@enbox/dwn-sdk-js';
+import { Cid, DataStream, Jws, Message, ModulesConfigure, RecordsWrite, Replication } from '@enbox/dwn-sdk-js';
 import { createBunSqliteDatabase, SqliteDialect } from '@enbox/dwn-sql-store';
 import { createHttpDwnRpcRequestBody, createJsonRpcRequest, HTTP_DWN_RPC_MEDIA_TYPE } from '@enbox/dwn-clients';
 
 import { getDialectFromUrl } from '../src/storage.js';
+import { ProofOfWork } from '../src/registration/proof-of-work.js';
 import { runServerMigrations } from '../src/server-migration-runner.js';
 
 // __filename and __dirname are not defined in ES module scope
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export type CreateRecordsWriteOverrides =
+type CreateRecordsWriteOverrides =
   | ({
       dataCid?: string;
       dataSize?: number;
@@ -40,7 +41,7 @@ export type CreateRecordsWriteOverrides =
       modulePath?: string;
     } & { data?: Uint8Array });
 
-export type GenerateRecordsWriteOutput = {
+type GenerateRecordsWriteOutput = {
   recordsWrite: RecordsWrite;
   dataStream: ReadableStream<Uint8Array> | undefined;
 };
@@ -202,7 +203,7 @@ export async function waitUntil(predicate: () => boolean, timeoutMs = 2000, inte
     if (Date.now() - start > timeoutMs) {
       throw new Error(`waitUntil timed out after ${timeoutMs}ms`);
     }
-    await new Promise(resolve => setTimeout(resolve, intervalMs));
+    await Bun.sleep(intervalMs);
   }
 }
 
@@ -259,4 +260,62 @@ export async function createMigratedFileDialect(sqliteUrl: string): Promise<Dial
   await runServerMigrations(db, dialect);
 
   return dialect;
+}
+
+/**
+ * Finds a response nonce that satisfies the proof-of-work difficulty requirement
+ * for the given challenge nonce and request data.
+ */
+export function findQualifiedResponseNonce(input: {
+  maximumAllowedHashValue: string;
+  challengeNonce: string;
+  requestData: string;
+}): string {
+  const { maximumAllowedHashValue, challengeNonce, requestData } = input;
+  const maximumAllowedHashValueAsBigInt = BigInt(`0x${maximumAllowedHashValue}`);
+
+  let randomNonce: string;
+  let qualifiedSolutionNonceFound: boolean;
+  do {
+    randomNonce = ProofOfWork.generateNonce();
+    const computedHash = ProofOfWork.computeHash({
+      challengeNonce,
+      responseNonce: randomNonce,
+      requestData,
+    });
+    const computedHashAsBigInt = BigInt(`0x${computedHash}`);
+
+    qualifiedSolutionNonceFound = computedHashAsBigInt <= maximumAllowedHashValueAsBigInt;
+  } while (!qualifiedSolutionNonceFound);
+
+  return randomNonce;
+}
+
+/**
+ * Installs the default test module (`http://test-module.xyz`) for the given persona
+ * by sending a ModulesConfigure message via HTTP.
+ */
+export async function installDefaultTestModuleViaHttp(endpoint: string, persona: Persona): Promise<void> {
+  const modulesConfigure = await ModulesConfigure.create({
+    definition: {
+      module    : 'http://test-module.xyz',
+      published : false,
+      types     : { testRecord: {} },
+      structure : { testRecord: {} },
+    },
+    signer: Jws.createSigner(persona),
+  });
+
+  const requestId = crypto.randomUUID();
+  const jsonRpcRequest = createJsonRpcRequest(requestId, 'dwn.processMessage', {
+    message : modulesConfigure.toJSON(),
+    target  : persona.did,
+  });
+
+  const response = await fetch(endpoint, dwnRpcRequestInit(jsonRpcRequest));
+  const responseBody = await response.json() as JsonRpcResponse;
+  const { code, detail } = responseBody.result.reply.status;
+  if (code !== 202 && code !== 409) {
+    throw new Error(`Failed to install default test module via HTTP: ${code} ${detail}`);
+  }
 }
