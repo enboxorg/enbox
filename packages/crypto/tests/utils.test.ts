@@ -2,8 +2,8 @@ import type { Jwk } from '../src/jose/jwk.js';
 
 import { describe, expect, it } from 'bun:test';
 
+import { CryptoUtils } from '../src/utils.js';
 import { Ed25519 } from '../src/primitives/ed25519.js';
-import { CryptoUtils, isCipher } from '../src/utils.js';
 
 describe('Crypto Utils', () => {
   describe('validatePrivateKeyBinding()', () => {
@@ -187,46 +187,6 @@ describe('Crypto Utils', () => {
       expect(
         () => CryptoUtils.randomPin({ length: 11 })
       ).toThrow('randomPin() can securely generate a PIN between 3 to 10 digits.');
-    });
-  });
-
-  describe('isCipher()', () => {
-    it('returns true for objects with encrypt and decrypt functions', () => {
-      const cipher = {
-        encrypt : (): Uint8Array => new Uint8Array(0),
-        decrypt : (): Uint8Array => new Uint8Array(0),
-      };
-      expect(isCipher(cipher)).toBe(true);
-    });
-
-    it('returns false for null', () => {
-      expect(isCipher(null)).toBe(false);
-    });
-
-    it('returns false for undefined', () => {
-      expect(isCipher(undefined)).toBe(false);
-    });
-
-    it('returns false for empty objects', () => {
-      expect(isCipher({})).toBe(false);
-    });
-
-    it('returns false when encrypt is missing', () => {
-      expect(isCipher({ decrypt: (): void => {} })).toBe(false);
-    });
-
-    it('returns false when decrypt is missing', () => {
-      expect(isCipher({ encrypt: (): void => {} })).toBe(false);
-    });
-
-    it('returns false when encrypt is not a function', () => {
-      expect(isCipher({ encrypt: 'not-a-function', decrypt: (): void => {} })).toBe(false);
-    });
-
-    it('returns false for primitives', () => {
-      expect(isCipher(42)).toBe(false);
-      expect(isCipher('string')).toBe(false);
-      expect(isCipher(true)).toBe(false);
     });
   });
 

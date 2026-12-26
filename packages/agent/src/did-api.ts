@@ -19,7 +19,7 @@ import type { AgentDataStore } from './store-data.js';
 import type { AgentKeyManager } from './types/key-manager.js';
 import type { EnboxPlatformAgent, ResponseStatus } from './types/agent.js';
 
-import { canonicalize } from '@enbox/crypto';
+import { canonicalJsonStringify } from '@enbox/common';
 import { InMemoryDidStore } from './store-did.js';
 
 type PublishableDidMethod = DidMethodApi & {
@@ -311,7 +311,7 @@ export class AgentDidApi<TKeyManager extends AgentKeyManager = AgentKeyManager> 
     }
 
     // If the document has not changed, abort the update.
-    if (canonicalize(portableDid.document) === canonicalize(existingDid.document)) {
+    if (canonicalJsonStringify(portableDid.document) === canonicalJsonStringify(existingDid.document)) {
       throw new Error('AgentDidApi: No changes detected, update aborted');
     }
 

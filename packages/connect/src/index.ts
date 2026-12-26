@@ -1,4 +1,4 @@
-export { ConnectClient, randomToken, resolveDelegatePortableDid } from './client.js';
+export { ConnectClient, randomToken } from './client.js';
 export type {
   ConnectClientAuthenticateParams,
   ConnectClientConnectParams,
@@ -11,13 +11,11 @@ export {
   assertConnectRequest,
   assertConnectResponse,
   assertConnectAuthenticationResponse,
-  assertValidRedirectUri,
   assertX25519PublicJwk,
   CONNECT_REQUEST_JWE_TYP,
   CONNECT_RESPONSE_JWE_TYP,
   openResponse,
   openAuthenticationResponse,
-  REQUEST_KEY_BYTE_LENGTH,
   RESPONSE_SECRET_BYTE_LENGTH,
   sealRequest,
   sealResponse,
@@ -25,8 +23,7 @@ export {
 } from './envelope.js';
 export type { OpenConnectResponseOptions } from './envelope.js';
 export * from './owner-authentication.js';
-export * from './jwt.js';
-export * from './provider.js';
+export { assertExpectedProviderDid, ConnectProvider } from './provider.js';
 export {
   APP_MANIFEST_WELL_KNOWN_PATH,
   assertPendingRedirectSessionMode,
@@ -59,4 +56,9 @@ export {
 export type { FetchFn, RelayClientTransportOptions } from './relay-transport.js';
 export * from './sas.js';
 export * from './types.js';
-export * from './uri.js';
+export {
+  assertValidRedirectUri,
+  buildWalletConnectUri,
+  parseWalletConnectUri,
+  REQUEST_KEY_BYTE_LENGTH,
+} from './uri.js';

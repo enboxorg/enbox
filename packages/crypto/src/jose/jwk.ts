@@ -1,6 +1,5 @@
-import { Convert, removeUndefinedProperties } from '@enbox/common';
+import { canonicalJsonStringify, Convert, removeUndefinedProperties } from '@enbox/common';
 
-import { canonicalize } from './utils.js';
 import { Sha256 } from '../primitives/sha256.js';
 
 /**
@@ -498,7 +497,7 @@ export async function computeJwkThumbprint({ jwk }: {
 
   /** Step 2 - Serialization: The normalized JWK is serialized to a UTF-8
    * representation of its JSON encoding. */
-  const serializedJwk = canonicalize(normalizedJwk);
+  const serializedJwk = canonicalJsonStringify(normalizedJwk);
 
   /** Step 3 - Digest Calculation: A cryptographic hash function
    * (SHA-256 is recommended) is applied to the serialized JWK,

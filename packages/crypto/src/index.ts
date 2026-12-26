@@ -21,13 +21,27 @@ export * from './jose/jwk.js';
 export * from './jose/jws.js';
 export * from './jose/jwe/compact.js';
 export * from './jose/jwe/flattened.js';
-export * from './jose/jwe/header.js';
-export * from './jose/jwe/key-management.js';
-export * from './jose/utils.js';
+export type {
+  JweAlg,
+  JweCipher,
+  JweDecryptOptions,
+  JweEnc,
+  JweEncryptOptions,
+  JweHeaderParams,
+} from './jose/jwe/header.js';
+export type {
+  JweEcdhEsDecryptKey,
+  JweEcdhEsEncryptKey,
+  JweKeyManagementDecryptKey,
+  JweKeyManagementDecryptParams,
+  JweKeyManagementEncryptKey,
+  JweKeyManagementEncryptParams,
+  JweKeyManagementEncryptResult,
+} from './jose/jwe/key-management.js';
 
 export * from './primitives/aes-ctr.js';
 export * from './primitives/aes-gcm.js';
-export * from './primitives/aes-kw.js';
+export { AesKw } from './primitives/aes-kw.js';
 export * from './primitives/concat-kdf.js';
 export * from './primitives/ed25519.js';
 export * from './primitives/hkdf.js';

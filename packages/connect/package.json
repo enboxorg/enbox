@@ -55,11 +55,7 @@
   "devDependencies": {
     "@types/node": "26.6.12",
     "@types/sinon": "22.0.2",
-    "@typescript-eslint/eslint-plugin": "8.76.0",
-    "@typescript-eslint/parser": "8.76.0",
     "bun-types": "1.4.5",
-    "eslint": "10.17.0",
-    "sinon": "22.1.0",
-    "typescript": "6.0.3"
+    "sinon": "22.1.0"
   }
 }
