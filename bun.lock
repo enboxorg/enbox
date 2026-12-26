@@ -283,7 +283,6 @@
       "version": "0.4.45",
       "dependencies": {
         "@enbox/common": "workspace:*",
-        "@enbox/crypto": "workspace:*",
         "@enbox/dwn-sdk-js": "workspace:*",
       },
       "devDependencies": {

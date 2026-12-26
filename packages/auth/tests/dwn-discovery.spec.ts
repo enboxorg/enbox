@@ -872,7 +872,6 @@ describe('createLocalDwnRpcClient', () => {
       applyReplicatedMessage : async (): Promise<any> => ({ status: { code: 202, detail: 'Applied' } }),
       close                  : async (): Promise<void> => {},
       getServerInfo          : async (): Promise<ServerInfo> => localNodeInfo,
-      sendDidRequest         : async (): Promise<any> => ({ ok: true, status: { code: 200, message: 'OK' } }),
       sendDwnRequest         : async (request: any): Promise<any> => {
         fallbackRequests.push(request.dwnUrl);
         return { status: { code: 200, detail: 'Custom transport' } };

@@ -1,8 +1,59 @@
 import { afterEach, describe, expect, it, mock } from 'bun:test';
 
-import { assertPublicUrl, concatenateUrl, fetchPublicUrl, isPrivateHostname } from '../src/url.js';
+import {
+  assertPublicUrl,
+  concatenateUrl,
+  fetchPublicUrl,
+  isHttpUrl,
+  isPrivateHostname,
+  normalizeHttpEndpoint,
+} from '../src/url.js';
 
 describe('url utilities', () => {
+  describe('isHttpUrl()', () => {
+    it('accepts valid http and https URLs', () => {
+      expect(isHttpUrl('http://localhost:3000')).toBe(true);
+      expect(isHttpUrl('https://dwn.example.com/path?x=1')).toBe(true);
+      expect(isHttpUrl('HTTPS://EXAMPLE.COM')).toBe(true);
+    });
+
+    it('rejects non-http schemes and malformed strings', () => {
+      expect(isHttpUrl('')).toBe(false);
+      expect(isHttpUrl('not a url')).toBe(false);
+      expect(isHttpUrl('http://')).toBe(false);
+      expect(isHttpUrl('ws://example.com')).toBe(false);
+      expect(isHttpUrl('wss://example.com')).toBe(false);
+      expect(isHttpUrl('javascript:alert(1)')).toBe(false);
+      expect(isHttpUrl('file:///etc/hosts')).toBe(false);
+      expect(isHttpUrl('data:text/plain,hello')).toBe(false);
+    });
+  });
+
+  describe('normalizeHttpEndpoint()', () => {
+    it('lowercases scheme and host, strips credentials/query/hash, and removes trailing slashes', () => {
+      expect(normalizeHttpEndpoint('HTTPS://DWN.Example.COM:443/')).toBe('https://dwn.example.com');
+      expect(normalizeHttpEndpoint('http://user:pass@127.0.0.1:55500/dwn///?token=secret#frag')).toBe('http://127.0.0.1:55500/dwn');
+      expect(normalizeHttpEndpoint('http://example.com:80')).toBe('http://example.com');
+    });
+
+    it('preserves ws/wss schemes by default and maps them when normalizeWebSocketScheme is enabled', () => {
+      expect(normalizeHttpEndpoint('ws://127.0.0.1:55500/')).toBe('ws://127.0.0.1:55500');
+      expect(normalizeHttpEndpoint('wss://dwn.example.com/dwn/')).toBe('wss://dwn.example.com/dwn');
+      expect(normalizeHttpEndpoint(
+        'ws://native-user:native-password@127.0.0.1:55500/?localNodeToken=must-not-leak#fragment',
+        { normalizeWebSocketScheme: true },
+      )).toBe('http://127.0.0.1:55500');
+      expect(normalizeHttpEndpoint(
+        'wss://DWN.Example.COM:443/dwn/',
+        { normalizeWebSocketScheme: true },
+      )).toBe('https://dwn.example.com/dwn');
+    });
+
+    it('throws TypeError on invalid URLs', () => {
+      expect(() => normalizeHttpEndpoint('not-a-url')).toThrow(TypeError);
+    });
+  });
+
   describe('isPrivateHostname()', () => {
     it('detects localhost names', () => {
       expect(isPrivateHostname('localhost')).toBe(true);

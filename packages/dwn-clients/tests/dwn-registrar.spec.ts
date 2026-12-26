@@ -73,9 +73,6 @@ describe('DwnRegistrar', () => {
       // Use a very high maximum (easiest difficulty) so it resolves quickly.
       const maximumAllowedHashValue = 'f'.repeat(64);
 
-      // Suppress console.log output from the method.
-      sinon.stub(console, 'log');
-
       const nonce = await DwnRegistrar.findQualifiedResponseNonce({
         maximumAllowedHashValue,
         challengeNonce : 'challenge-nonce',
@@ -90,8 +87,6 @@ describe('DwnRegistrar', () => {
       const maximumAllowedHashValue = 'f'.repeat(64);
       const challengeNonce = 'test-challenge';
       const requestData = 'test-request';
-
-      sinon.stub(console, 'log');
 
       const responseNonce = await DwnRegistrar.findQualifiedResponseNonce({
         maximumAllowedHashValue,
@@ -112,8 +107,6 @@ describe('DwnRegistrar', () => {
     it('should find a nonce even with moderate difficulty', async () => {
       // Set a maximum that's roughly half the hash space — should resolve within a few iterations.
       const maximumAllowedHashValue = '7' + 'f'.repeat(63);
-
-      sinon.stub(console, 'log');
 
       const nonce = await DwnRegistrar.findQualifiedResponseNonce({
         maximumAllowedHashValue,
@@ -241,7 +234,6 @@ describe('DwnRegistrar', () => {
 
     it('should make three fetch calls with correct URLs', async () => {
       const fetchStub = sinon.stub(globalThis, 'fetch');
-      sinon.stub(console, 'log');
 
       // Stub the terms-of-service GET
       fetchStub.onFirstCall().resolves(new Response('Terms of Service text', { status: 200 }));
@@ -270,7 +262,6 @@ describe('DwnRegistrar', () => {
 
     it('should POST the correct registration request body', async () => {
       const fetchStub = sinon.stub(globalThis, 'fetch');
-      sinon.stub(console, 'log');
 
       const termsOfServiceText = 'You agree to our terms.';
       const did = 'did:example:bob';
@@ -322,7 +313,6 @@ describe('DwnRegistrar', () => {
 
     it('should throw when registration POST returns non-200', async () => {
       const fetchStub = sinon.stub(globalThis, 'fetch');
-      sinon.stub(console, 'log');
 
       // Stub the terms-of-service GET — success
       fetchStub.onFirstCall().resolves(new Response('Terms', { status: 200 }));
@@ -349,7 +339,6 @@ describe('DwnRegistrar', () => {
 
     it('should handle endpoint URLs with trailing slashes', async () => {
       const fetchStub = sinon.stub(globalThis, 'fetch');
-      sinon.stub(console, 'log');
 
       fetchStub.onFirstCall().resolves(new Response('Terms', { status: 200 }));
       fetchStub.onSecondCall().resolves(new Response(JSON.stringify({

@@ -248,8 +248,7 @@ export function createMockAgent(overrides: MockAgentOverrides = {}): EnboxUserAg
         version                  : '0.0.1',
         webSocketSupport         : true,
       })),
-      sendDidRequest : async (): Promise<any> => ({ ok: true, status: { code: 200, message: 'OK' } }),
-      sendDwnRequest : overrides.rpcSendDwnRequest
+      sendDwnRequest: overrides.rpcSendDwnRequest
         ?? (async (): Promise<any> => ({ status: { code: 202, detail: 'Accepted' } })),
       transportProtocols: ['http:', 'https:'],
     },

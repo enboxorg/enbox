@@ -1,18 +1,18 @@
 import type { JsonRpcResponse } from './json-rpc.js';
 import type { ReplicationApplyResult } from '@enbox/dwn-sdk-js';
 import type { DwnReplicationApplyRequest, DwnRpc, DwnRpcAuthOptions, DwnRpcRequest, DwnRpcResponse } from './dwn-rpc-types.js';
-import type { DwnServerInfoCache, ServerInfo } from './server-info-types.js';
+import type { DwnServerInfoCache, DwnServerInfoRpc, ServerInfo } from './server-info-types.js';
 
 import { attachBearerToken } from './rpc-auth.js';
-import { CryptoUtils } from '@enbox/crypto';
+import { computeBackoffDelay } from './backoff.js';
 import { DwnServerInfoCacheMemory } from './dwn-server-info-cache-memory.js';
 import { normalizeReadableStream } from './readable-stream.js';
 import { parseReplicationApplyResult } from './replication-apply-result.js';
 import { RateLimitError } from './rate-limit-error.js';
-import { sleep } from '@enbox/common';
+import { concatenateUrl, isPlainObject, sleep } from '@enbox/common';
 import { createHttpDwnRpcRequestBody, HTTP_DWN_RPC_MEDIA_TYPE } from './http-dwn-rpc-framing.js';
-import { createJsonRpcRequest, JsonRpcErrorCodes, parseJson } from './json-rpc.js';
-import { DwnRpcError, isTerminalJsonRpcErrorCode } from './dwn-rpc-error.js';
+import { createJsonRpcRequest, parseJson } from './json-rpc.js';
+import { isTerminalJsonRpcErrorCode, throwJsonRpcError } from './dwn-rpc-error.js';
 
 // ---------------------------------------------------------------------------
 // Retry configuration
@@ -66,17 +66,6 @@ function isRetryable(error?: unknown, response?: Response): boolean {
     return RETRYABLE_STATUS_CODES.has(response.status);
   }
   return false;
-}
-
-/**
- * Computes the backoff delay with jitter for a given attempt.
- * Uses exponential backoff: `min(baseDelay * 2^attempt, maxDelay) * jitter`.
- */
-function computeBackoffDelay(attempt: number, baseDelayMs: number, maxDelayMs: number): number {
-  const exponentialDelay = Math.min(baseDelayMs * Math.pow(2, attempt), maxDelayMs);
-  // Jitter: random delay in [exponentialDelay/2, exponentialDelay).
-  const halfDelay = Math.floor(exponentialDelay / 2);
-  return halfDelay + (crypto.getRandomValues(new Uint32Array(1))[0] % (halfDelay || 1));
 }
 
 /**
@@ -169,7 +158,7 @@ function attachRequestBody(fetchOpts: RequestInit, body: BodyInit): boolean {
 }
 
 function parseServerInfo(results: unknown): ServerInfo {
-  if (results === null || typeof results !== 'object' || Array.isArray(results)) {
+  if (!isPlainObject(results)) {
     throw new Error('Invalid server info response: expected a JSON object.');
   }
 
@@ -189,7 +178,7 @@ function parseServerInfo(results: unknown): ServerInfo {
  * network errors and retryable HTTP status codes (408, 429, 500, 502, 503, 504).
  * Respects a valid `Retry-After` response header up to the configured maximum delay.
  */
-export class HttpDwnRpcClient implements DwnRpc {
+export class HttpDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
   private readonly serverInfoCache: DwnServerInfoCache;
   private readonly serverInfoRequests = new Map<string, Promise<ServerInfo>>();
   private readonly _retryOptions: Required<HttpRetryOptions>;
@@ -207,12 +196,17 @@ export class HttpDwnRpcClient implements DwnRpc {
 
   get transportProtocols(): string[] { return ['http:', 'https:']; }
 
+  /** HTTP transport holds no persistent connections — nothing to release. */
+  public async close(): Promise<void> {
+    // no-op: HTTP transport holds no persistent connections to release.
+  }
+
   async sendDwnRequest(request: DwnRpcRequest): Promise<DwnRpcResponse> {
     const responseController = new AbortController();
     const signal = request.signal === undefined
       ? responseController.signal
       : AbortSignal.any([request.signal, responseController.signal]);
-    const requestId = CryptoUtils.randomUuid();
+    const requestId = crypto.randomUUID();
     const jsonRpcRequest = createJsonRpcRequest(requestId, 'dwn.processMessage', {
       target  : request.targetDid,
       message : request.message
@@ -243,13 +237,8 @@ export class HttpDwnRpcClient implements DwnRpc {
     const hasDataStream = resp.headers.has('dwn-response');
     const dwnRpcResponse = await this.parseDwnRpcResponseBody(resp, hasDataStream, request.dwnUrl);
 
-    if (dwnRpcResponse.error) {
-      const { code, message } = dwnRpcResponse.error;
-      if (code === JsonRpcErrorCodes.TooManyRequests) {
-        const retryAfter = dwnRpcResponse.error.data?.retryAfterSec ?? 1;
-        throw new RateLimitError(retryAfter);
-      }
-      throw new DwnRpcError(code, message, dwnRpcResponse.error.data);
+    if (dwnRpcResponse.error !== undefined) {
+      throwJsonRpcError(dwnRpcResponse.error);
     }
 
     const { reply } = dwnRpcResponse.result;
@@ -269,7 +258,7 @@ export class HttpDwnRpcClient implements DwnRpc {
   }
 
   async applyReplicatedMessage(request: DwnReplicationApplyRequest): Promise<ReplicationApplyResult> {
-    const requestId = CryptoUtils.randomUuid();
+    const requestId = crypto.randomUUID();
     const jsonRpcRequest = createJsonRpcRequest(requestId, 'dwn.applyReplicatedMessage', {
       target  : request.targetDid,
       message : request.message,
@@ -298,13 +287,8 @@ export class HttpDwnRpcClient implements DwnRpc {
       throw new Error(`failed to parse json rpc response. dwn url: ${request.dwnUrl}, status: ${resp.status}`);
     }
 
-    if (jsonRpcResponse.error) {
-      const { code, message } = jsonRpcResponse.error;
-      if (code === JsonRpcErrorCodes.TooManyRequests) {
-        const retryAfter = jsonRpcResponse.error.data?.retryAfterSec ?? 1;
-        throw new RateLimitError(retryAfter);
-      }
-      throw new DwnRpcError(code, message, jsonRpcResponse.error.data);
+    if (jsonRpcResponse.error !== undefined) {
+      throwJsonRpcError(jsonRpcResponse.error);
     }
 
     return parseReplicationApplyResult(jsonRpcResponse.result.result);
@@ -386,17 +370,10 @@ export class HttpDwnRpcClient implements DwnRpc {
   }
 
   private async fetchServerInfo(dwnUrl: string): Promise<ServerInfo> {
-    const url = new URL(dwnUrl);
-
-    // add `/info` to the dwn server url path
-    if (url.pathname.endsWith('/')) {
-      url.pathname += 'info';
-    } else {
-      url.pathname += '/info';
-    }
+    const infoUrl = concatenateUrl(dwnUrl, 'info');
 
     try {
-      const response = await this.fetchWithRetry(url.toString());
+      const response = await this.fetchWithRetry(infoUrl);
       if (response.status === 429) {
         throw new RateLimitError(retryAfterSeconds(response));
       }
@@ -409,7 +386,7 @@ export class HttpDwnRpcClient implements DwnRpc {
         throw new Error(`HTTP (${response.status}) - ${response.statusText}`);
       }
     } catch (error: any) {
-      throw new Error(`Error encountered while processing response from ${url.toString()}: ${error.message}`, { cause: error });
+      throw new Error(`Error encountered while processing response from ${infoUrl}: ${error.message}`, { cause: error });
     }
   }
 

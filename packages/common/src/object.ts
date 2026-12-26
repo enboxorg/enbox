@@ -1,4 +1,19 @@
 /**
+ * Narrows an unknown value to a plain object record (`{}` or `Object.create(null)`).
+ *
+ * Rejects `null`, primitives, arrays, and built-in/class instances such as `Date`,
+ * `Map`, `Set`, and `Uint8Array`.
+ */
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/**
  * Checks whether the given object has any properties.
  */
 export function isEmptyObject(obj: unknown): boolean {

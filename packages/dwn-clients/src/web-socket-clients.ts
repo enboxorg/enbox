@@ -17,11 +17,9 @@ import type {
   UnionMessageReply,
 } from '@enbox/dwn-sdk-js';
 
-import { CryptoUtils } from '@enbox/crypto';
 import { HttpDwnRpcClient } from './http-dwn-rpc-client.js';
 import { JsonRpcSocket } from './json-rpc-socket.js';
 import { parseReplicationApplyResult } from './replication-apply-result.js';
-import { RateLimitError } from './rate-limit-error.js';
 import { withLocalNodeTokenQuery } from './rpc-auth.js';
 import {
   base64UrlEncodedLength,
@@ -32,7 +30,12 @@ import {
 } from './ws-payload-size.js';
 import { createJsonRpcAck, createJsonRpcRequest, createJsonRpcSubscriptionRequest, JsonRpcErrorCodes } from './json-rpc.js';
 import { DataStream, DwnInterfaceName, DwnMethodName, Encoder } from '@enbox/dwn-sdk-js';
-import { DwnRpcError, SocketUnavailableError, SubscriptionHandlerTerminalError } from './dwn-rpc-error.js';
+import {
+  DwnRpcError,
+  SocketUnavailableError,
+  SubscriptionHandlerTerminalError,
+  throwJsonRpcError,
+} from './dwn-rpc-error.js';
 
 const DEFAULT_MAX_WS_JSON_RPC_PAYLOAD_BYTES = maxWsJsonRpcPayloadBytes(DEFAULT_MAX_WS_RAW_RECORD_DATA_BYTES);
 const FRAME_MEASUREMENT_ID = '00000000-0000-0000-0000-000000000000';
@@ -128,7 +131,7 @@ function shouldReplaceLastCursor(current: ProgressToken | undefined, candidate: 
   return BigInt(candidate.position) > BigInt(current.position);
 }
 
-export class WebSocketDwnRpcClient implements DwnRpc {
+export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
   public get transportProtocols(): string[] { return ['ws:', 'wss:']; }
   // a map of normalized DWN WebSocket endpoint URLs to WebSocket connections
   private static readonly connections = new Map<string, SocketConnection>();
@@ -215,6 +218,11 @@ export class WebSocketDwnRpcClient implements DwnRpc {
     private readonly authOptions: DwnRpcAuthOptions = {},
   ) {}
 
+  /** Closes the process-wide WebSocket connection pool. */
+  public async close(): Promise<void> {
+    await WebSocketDwnRpcClient.closeAllConnections();
+  }
+
   /**
    * Closes every pooled WebSocket connection and clears the pool.
    *
@@ -276,14 +284,15 @@ export class WebSocketDwnRpcClient implements DwnRpc {
 
     const connection = await this.getConnection(request.dwnUrl);
     const { targetDid, message, subscription } = request;
+    const wireMessage = toWireDwnMessage(message);
 
     if (subscription) {
       return WebSocketDwnRpcClient.subscriptionRequest(
-        connection, targetDid, message, subscription.handler, subscription.resubscribeFactory
+        connection, targetDid, wireMessage, subscription.handler, subscription.resubscribeFactory
       );
     }
 
-    return WebSocketDwnRpcClient.processMessage(connection, targetDid, message);
+    return WebSocketDwnRpcClient.processMessage(connection, targetDid, wireMessage);
   }
 
   /** Whether a message has complete non-streaming request and response parity over WebSocket. */
@@ -327,7 +336,7 @@ export class WebSocketDwnRpcClient implements DwnRpc {
     const reply = await WebSocketDwnRpcClient.processMessage(
       connection,
       request.targetDid,
-      wireMessage as GenericMessage,
+      wireMessage,
     );
     return { reply };
   }
@@ -563,7 +572,7 @@ export class WebSocketDwnRpcClient implements DwnRpc {
   private static async processMessage(
     connection: SocketConnection, target: string, message: GenericMessage
   ): Promise<DwnRpcResponse> {
-    const requestId = CryptoUtils.randomUuid();
+    const requestId = crypto.randomUUID();
     const request = createJsonRpcRequest(requestId, 'dwn.processMessage', { target, message });
 
     const { socket } = connection;
@@ -573,10 +582,7 @@ export class WebSocketDwnRpcClient implements DwnRpc {
     // do, so socket-routed requests keep rate-limit and terminal semantics.
     const { error, result } = response;
     if (error !== undefined) {
-      if (error.code === JsonRpcErrorCodes.TooManyRequests) {
-        throw new RateLimitError(error.data?.retryAfterSec ?? 1);
-      }
-      throw new DwnRpcError(error.code, error.message, error.data);
+      throwJsonRpcError(error);
     }
 
     return result.reply as DwnRpcResponse;
@@ -590,7 +596,7 @@ export class WebSocketDwnRpcClient implements DwnRpc {
     maxPayloadBytes: number = DEFAULT_MAX_WS_JSON_RPC_PAYLOAD_BYTES,
     ancestryOnly?: true,
   ): Promise<ReplicationApplyResult> {
-    const requestId = CryptoUtils.randomUuid();
+    const requestId = crypto.randomUUID();
     const request = createJsonRpcRequest(requestId, 'dwn.applyReplicatedMessage', {
       target,
       message,
@@ -604,10 +610,7 @@ export class WebSocketDwnRpcClient implements DwnRpc {
 
     const { error, result } = response;
     if (error !== undefined) {
-      if (error.code === JsonRpcErrorCodes.TooManyRequests) {
-        throw new RateLimitError(error.data?.retryAfterSec ?? 1);
-      }
-      throw new DwnRpcError(error.code, error.message, error.data);
+      throwJsonRpcError(error);
     }
 
     return parseReplicationApplyResult(result.result);
@@ -644,8 +647,8 @@ export class WebSocketDwnRpcClient implements DwnRpc {
     resubscribeFactory?: ResubscribeFactory,
     existingTracked?: TrackedSubscription,
   ): Promise<DwnRpcResponse> {
-    const requestId = CryptoUtils.randomUuid();
-    const subscriptionId = CryptoUtils.randomUuid();
+    const requestId = crypto.randomUUID();
+    const subscriptionId = crypto.randomUUID();
     const request = createJsonRpcSubscriptionRequest(
       requestId, 'rpc.subscribe.dwn.processMessage', { target, message }, subscriptionId
     );
@@ -749,14 +752,8 @@ export class WebSocketDwnRpcClient implements DwnRpc {
     });
 
     const { error, result } = response;
-    if (error) {
-      // Preserve the rate-limit signal so callers (e.g. the sync engine) can
-      // honor Retry-After, mirroring the HTTP transport. A dropped 429 here
-      // would surface as a generic subscribe failure with no recovery hint.
-      if (error.code === JsonRpcErrorCodes.TooManyRequests) {
-        throw new RateLimitError(error.data?.retryAfterSec ?? 1);
-      }
-      throw new DwnRpcError(error.code, error.message, error.data);
+    if (error !== undefined) {
+      throwJsonRpcError(error);
     }
 
     const { reply } = result as { reply: UnionMessageReply };
@@ -1004,7 +1001,23 @@ function httpUrlForWsDwnUrl(dwnUrl: string): string {
   } else if (url.protocol === 'wss:') {
     url.protocol = 'https:';
   }
-  return url.toString();
+
+  url.username = '';
+  url.password = '';
+  url.hash = '';
+  url.searchParams.delete('token');
+  url.searchParams.delete('localNodeToken');
+
+  let pathEnd = url.pathname.length;
+  while (pathEnd > 1 && url.pathname.charCodeAt(pathEnd - 1) === 47) {
+    pathEnd -= 1;
+  }
+  if (pathEnd !== url.pathname.length) {
+    url.pathname = url.pathname.slice(0, pathEnd);
+  }
+
+  const normalized = url.toString();
+  return url.search === '' && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized;
 }
 
 function estimatedJsonRpcPayloadBytes(request: ReturnType<typeof createJsonRpcRequest>, encodedDataLength: number | undefined): number {
@@ -1054,16 +1067,16 @@ function replayableDataByteLength(data: DwnReplicationApplyRequest['data']): num
   return undefined;
 }
 
-function toWireDwnMessage(message: DwnRpcRequest['message']): Partial<GenericMessage> {
-  const candidate = message as { toJSON?: () => unknown };
-  if (typeof candidate.toJSON === 'function') {
-    return candidate.toJSON() as Partial<GenericMessage>;
+function toWireDwnMessage(message: DwnRpcRequest['message']): GenericMessage {
+  const candidate = message as { toJSON?: () => GenericMessage } | undefined;
+  if (typeof candidate?.toJSON === 'function') {
+    return candidate.toJSON();
   }
-  return message as Partial<GenericMessage>;
+  return message as GenericMessage;
 }
 
 function toWireReplicationApplyRequest(request: DwnReplicationApplyRequest): DwnReplicationApplyRequest {
-  return { ...request, message: toWireDwnMessage(request.message) as GenericMessage };
+  return { ...request, message: toWireDwnMessage(request.message) };
 }
 
 function recordsWriteDataSize(message: DwnReplicationApplyRequest['message']): number | undefined {

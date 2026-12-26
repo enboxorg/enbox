@@ -67,7 +67,6 @@ describe('AnonymousDwnApi', () => {
     return {
       transportProtocols : [],
       sendDwnRequest     : sinon.stub(),
-      sendDidRequest     : sinon.stub(),
       getServerInfo      : sinon.stub().resolves({
         registrationRequirements : [],
         maxFileSize              : 10_000_000,

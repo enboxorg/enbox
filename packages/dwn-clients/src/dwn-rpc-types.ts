@@ -7,10 +7,6 @@ import type {
   UnionMessageReply,
 } from '@enbox/dwn-sdk-js';
 
-export interface SerializableDwnMessage {
-  toJSON(): string;
-}
-
 // ---------------------------------------------------------------------------
 // Transport-layer subscription message types
 //
@@ -107,6 +103,13 @@ export interface DwnRpc {
    * entries when the message store already contains the exact message.
    */
   applyReplicatedMessage(request: DwnReplicationApplyRequest): Promise<ReplicationApplyResult>
+
+  /**
+   * Releases any persistent transport resources (e.g. pooled WebSocket
+   * connections). Transports without persistent resources may implement a
+   * no-op or omit this method.
+   */
+  close?(): Promise<void>
 }
 
 
@@ -122,7 +125,7 @@ export type DwnRpcRequest = {
   dwnUrl: string;
 
   /** The message to be processed by the DWN server, which can be a serializable DWN message. */
-  message: SerializableDwnMessage | any;
+  message: GenericMessage | { toJSON(): GenericMessage };
 
   /** The DID of the target to which the message is addressed. */
   targetDid: string;
@@ -200,7 +203,7 @@ export type DwnReplicationApplyRequest = {
   dwnUrl: string;
 
   /** The replicated message to apply. */
-  message: GenericMessage | SerializableDwnMessage;
+  message: GenericMessage | { toJSON(): GenericMessage };
 
   /** The DID of the target tenant to which the message is addressed. */
   targetDid: string;

@@ -3,7 +3,6 @@ import type { Persona } from '@enbox/dwn-sdk-js/testing';
 
 import sinon from 'sinon';
 
-import { CryptoUtils } from '@enbox/crypto';
 import { JsonRpcSocket } from '../src/json-rpc-socket.js';
 import { SocketUnavailableError } from '../src/dwn-rpc-error.js';
 import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
@@ -81,7 +80,7 @@ describe('JsonRpcSocket', () => {
 
   it('generates a request id if one is not provided', async () => {
     const client = await JsonRpcSocket.connect(socketDwnUrl);
-    const requestId = CryptoUtils.randomUuid();
+    const requestId = crypto.randomUUID();
     const request = createJsonRpcRequest(requestId, 'dwn.processMessage', { param1: 'test-param1', param2: 'test-param2' });
     delete request.id;
 
@@ -91,7 +90,7 @@ describe('JsonRpcSocket', () => {
 
   it('resolves a request with given params', async () => {
     const client = await JsonRpcSocket.connect(socketDwnUrl);
-    const requestId = CryptoUtils.randomUuid();
+    const requestId = crypto.randomUUID();
     const request = createJsonRpcRequest(requestId, 'dwn.processMessage', { param1: 'test-param1', param2: 'test-param2' });
     const response = await client.request(request);
     expect(response.id).toBe(request.id);
@@ -100,7 +99,7 @@ describe('JsonRpcSocket', () => {
   it('clears the response timeout when a request resolves', async () => {
     const client = await JsonRpcSocket.connect(socketDwnUrl);
     const clearTimeoutSpy = spyOn(globalThis, 'clearTimeout');
-    const requestId = CryptoUtils.randomUuid();
+    const requestId = crypto.randomUUID();
     const request = createJsonRpcRequest(requestId, 'dwn.processMessage', { param1: 'test-param1', param2: 'test-param2' });
 
     const response = await client.request(request);
@@ -112,7 +111,7 @@ describe('JsonRpcSocket', () => {
 
   it('request times out', async () => {
     const client = await JsonRpcSocket.connect(socketDwnUrl, { responseTimeout: 1 });
-    const requestId = CryptoUtils.randomUuid();
+    const requestId = crypto.randomUUID();
     const request = createJsonRpcRequest(requestId, 'dwn.processMessage', { param1: 'test-param1', param2: 'test-param2' });
 
     // Stub send so the request never reaches the server — guarantees the
@@ -130,7 +129,7 @@ describe('JsonRpcSocket', () => {
   it('adds a handler to the messageHandlers map when listening for a response to a request', async () => {
     const client = await JsonRpcSocket.connect(socketDwnUrl);
     const { message } = await TestDataGenerator.generateRecordsSubscribe({ author: alice });
-    const requestId = CryptoUtils.randomUuid();
+    const requestId = crypto.randomUUID();
     const request = createJsonRpcRequest(requestId, 'dwn.processMessage', { target: alice.did, message });
     const response = client.request(request);
     expect(client['messageHandlers'].has(requestId)).toBe(true);
@@ -145,8 +144,8 @@ describe('JsonRpcSocket', () => {
     const client = await JsonRpcSocket.connect(socketDwnUrl);
     const { message } = await TestDataGenerator.generateRecordsSubscribe({ author: alice });
 
-    const requestId = CryptoUtils.randomUuid();
-    const subscriptionId = CryptoUtils.randomUuid();
+    const requestId = crypto.randomUUID();
+    const subscriptionId = crypto.randomUUID();
     const request = createJsonRpcSubscriptionRequest(
       requestId,
       'rpc.subscribe.dwn.processMessage',
@@ -165,8 +164,8 @@ describe('JsonRpcSocket', () => {
 
   it('removes listener if subscription json rpc is rejected ', async () => {
     const client = await JsonRpcSocket.connect(socketDwnUrl);
-    const requestId = CryptoUtils.randomUuid();
-    const subscribeId = CryptoUtils.randomUuid();
+    const requestId = crypto.randomUUID();
+    const subscribeId = crypto.randomUUID();
 
     const request = createJsonRpcSubscriptionRequest(
       requestId,
@@ -187,8 +186,8 @@ describe('JsonRpcSocket', () => {
     const client = await JsonRpcSocket.connect(socketDwnUrl);
     const { message } = await TestDataGenerator.generateRecordsSubscribe({ author: alice });
 
-    const requestId = CryptoUtils.randomUuid();
-    const subscriptionId = CryptoUtils.randomUuid();
+    const requestId = crypto.randomUUID();
+    const subscriptionId = crypto.randomUUID();
     const request = createJsonRpcSubscriptionRequest(
       requestId,
       'rpc.subscribe.dwn.processMessage',
@@ -210,7 +209,7 @@ describe('JsonRpcSocket', () => {
 
   it('only JSON RPC Methods prefixed with `rpc.subscribe.` are accepted for a subscription', async () => {
     const client = await JsonRpcSocket.connect(socketDwnUrl);
-    const requestId = CryptoUtils.randomUuid();
+    const requestId = crypto.randomUUID();
     const request = createJsonRpcRequest(requestId, 'test.method', { param1: 'test-param1', param2: 'test-param2' });
     try {
       await client.subscribe(request, () => {});
@@ -222,7 +221,7 @@ describe('JsonRpcSocket', () => {
 
   it('subscribe methods must contain a subscribe object within the request which contains the subscription JsonRpcId', async () => {
     const client = await JsonRpcSocket.connect(socketDwnUrl);
-    const requestId = CryptoUtils.randomUuid();
+    const requestId = crypto.randomUUID();
     const request = createJsonRpcRequest(requestId, 'rpc.subscribe.test.method', { param1: 'test-param1', param2: 'test-param2' });
     try {
       await client.subscribe(request, () => {});
@@ -276,8 +275,8 @@ describe('JsonRpcSocket', () => {
       const client = await JsonRpcSocket.connect(socketDwnUrl);
       const { message } = await TestDataGenerator.generateRecordsSubscribe({ author: alice });
 
-      const requestId = CryptoUtils.randomUuid();
-      const subscriptionId = CryptoUtils.randomUuid();
+      const requestId = crypto.randomUUID();
+      const subscriptionId = crypto.randomUUID();
       const request = createJsonRpcSubscriptionRequest(
         requestId,
         'rpc.subscribe.dwn.processMessage',
@@ -521,8 +520,8 @@ describe('JsonRpcSocket', () => {
       const client = await JsonRpcSocket.connect(socketDwnUrl);
       const { message } = await TestDataGenerator.generateRecordsSubscribe({ author: alice });
 
-      const requestId1 = CryptoUtils.randomUuid();
-      const subscriptionId = CryptoUtils.randomUuid();
+      const requestId1 = crypto.randomUUID();
+      const subscriptionId = crypto.randomUUID();
       const request1 = createJsonRpcSubscriptionRequest(
         requestId1,
         'rpc.subscribe.dwn.processMessage',
@@ -542,7 +541,7 @@ describe('JsonRpcSocket', () => {
 
       // Second subscription with same subscriptionId — will get an error response from server
       // because the subscription already exists
-      const requestId2 = CryptoUtils.randomUuid();
+      const requestId2 = crypto.randomUUID();
       const request2 = createJsonRpcSubscriptionRequest(
         requestId2,
         'rpc.subscribe.dwn.processMessage',

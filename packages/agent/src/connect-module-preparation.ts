@@ -33,7 +33,14 @@
 import type { ConnectPermissionRequest } from '@enbox/connect';
 import type { EnboxPlatformAgent } from './types/agent.js';
 import type { DwnModuleDefinition, DwnResponse } from './types/dwn.js';
-import type { EncryptionKeyDeriver, ModuleDefinitionFetcher, ModulesQueryMessage, ResolvedModuleGraph } from '@enbox/dwn-sdk-js';
+import type {
+  EncryptionKeyDeriver,
+  ModuleDefinitionFetcher,
+  ModulesConfigureMessage,
+  ModulesQueryMessage,
+  ModulesQueryReply,
+  ResolvedModuleGraph,
+} from '@enbox/dwn-sdk-js';
 
 import { computeJwkThumbprint } from '@enbox/crypto';
 import { logger } from '@enbox/common';
@@ -90,17 +97,6 @@ type PrepareModuleOptions = {
 
   /** Approval-wide endpoint snapshot, avoiding repeated DID resolution. */
   resolvedDwnEndpointUrls?: readonly string[];
-};
-
-type ModuleQueryReply = {
-  status: { code: number; detail: string };
-  entries?: ModuleConfigureEntry[];
-};
-
-type ModuleConfigureEntry = {
-  descriptor?: {
-    definition?: DwnModuleDefinition;
-  };
 };
 
 /** Whether a requested definition carries wallet-managed encryption metadata. */
@@ -358,7 +354,7 @@ async function isReplaceableAuthoredDefinitionConflict(
 }
 
 function getModuleDefinitionFromEntry(
-  entry: ModuleConfigureEntry | undefined,
+  entry: ModulesConfigureMessage | undefined,
 ): DwnModuleDefinition | undefined {
   return entry?.descriptor?.definition;
 }
@@ -594,7 +590,7 @@ async function queryLocalModuleStatus(
   moduleDefinition: DwnModuleDefinition,
 ): Promise<{
   queryResult: DwnResponse<DwnInterface.ModulesQuery>;
-  existingEntry: ModuleConfigureEntry | undefined;
+  existingEntry: ModulesConfigureMessage | undefined;
   installedDefinition: DwnModuleDefinition | undefined;
   setupStatus: ModuleSetupStatus;
 }> {
@@ -609,7 +605,7 @@ async function queryLocalModuleStatus(
     throw new Error(`Could not fetch module: ${queryResult.reply.status.detail}`);
   }
 
-  const existingEntry = queryResult.reply.entries?.[0] as ModuleConfigureEntry | undefined;
+  const existingEntry = queryResult.reply.entries?.[0];
   const installedDefinition = getModuleDefinitionFromEntry(existingEntry);
   const setupStatus = await getVerifiedModuleSetupStatus(
     installedDefinition,
@@ -658,7 +654,7 @@ async function queryReachableModuleEndpoints(
   dwnEndpointUrls: readonly string[],
   queryMessage: ModulesQueryMessage,
   moduleUri: string,
-): Promise<Array<{ dwnUrl: string; reply: ModuleQueryReply }>> {
+): Promise<Array<{ dwnUrl: string; reply: ModulesQueryReply }>> {
   const remoteQueryResults = await mapConcurrentSettled(
     dwnEndpointUrls,
     MODULE_FANOUT_CONCURRENCY,
@@ -669,11 +665,11 @@ async function queryReachableModuleEndpoints(
         targetDid : selectedDid,
         message   : queryMessage,
         signal    : AbortSignal.timeout(MODULE_REQUEST_TIMEOUT_MS),
-      }) as ModuleQueryReply,
+      }) as ModulesQueryReply,
     }),
   );
 
-  const reachableReplies: Array<{ dwnUrl: string; reply: ModuleQueryReply }> = [];
+  const reachableReplies: Array<{ dwnUrl: string; reply: ModulesQueryReply }> = [];
   for (const [taskIndex, settled] of remoteQueryResults.entries()) {
     if (settled.status === 'rejected') {
       logger.error(`prepareModule: could not query ${dwnEndpointUrls[taskIndex]}: ${settled.reason}`);
@@ -696,7 +692,7 @@ async function queryReachableModuleEndpoints(
 
 /** Inspect independent endpoint definitions concurrently, preserving endpoint order when reporting conflicts. */
 async function inspectRemoteModuleStates(
-  reachableReplies: Array<{ dwnUrl: string; reply: ModuleQueryReply }>,
+  reachableReplies: Array<{ dwnUrl: string; reply: ModulesQueryReply }>,
   moduleDefinition: DwnModuleDefinition,
   selectedDid: string,
   agent: EnboxPlatformAgent,
@@ -760,7 +756,7 @@ async function verifyEndpointsConverged(
         targetDid : selectedDid,
         message   : queryMessage,
         signal    : AbortSignal.timeout(MODULE_REQUEST_TIMEOUT_MS),
-      }) as ModuleQueryReply;
+      }) as ModulesQueryReply;
 
       if (reply.status.code !== 200) {
         return {
@@ -969,7 +965,7 @@ function recordEndpointFailure(
 async function sendConfigureToEndpoints(
   selectedDid: string,
   agent: EnboxPlatformAgent,
-  configureMessage: ModuleConfigureEntry,
+  configureMessage: ModulesConfigureMessage,
   dwnUrls: string[],
   context: string,
   endpointFailures: Map<string, string>,
@@ -982,7 +978,7 @@ async function sendConfigureToEndpoints(
       targetDid : selectedDid,
       message   : configureMessage,
       signal    : AbortSignal.timeout(MODULE_REQUEST_TIMEOUT_MS),
-    }) as ModuleQueryReply,
+    }),
   );
 
   for (const [taskIndex, settled] of sendResults.entries()) {
@@ -1022,7 +1018,7 @@ async function resolveLocalUsesDependency(
   agent: EnboxPlatformAgent,
   targetUri: string,
 ): Promise<
-  | { entry: ModuleConfigureEntry; message: ModulesQueryMessage }
+  | { entry: ModulesConfigureMessage; message: ModulesQueryMessage }
   | { failureReason: string }
 > {
   const localQuery = await agent.processDwnRequest({
@@ -1036,7 +1032,7 @@ async function resolveLocalUsesDependency(
     return { failureReason: `could not read local uses dependency '${targetUri}': ${localQuery.reply.status.detail}` };
   }
 
-  const dependencyEntry = localQuery.reply.entries?.[0] as ModuleConfigureEntry | undefined;
+  const dependencyEntry = localQuery.reply.entries?.[0];
   if (dependencyEntry === undefined) {
     return { failureReason: `uses dependency '${targetUri}' is not installed locally` };
   }
@@ -1066,7 +1062,7 @@ async function findEndpointsMissingUsesDependency(
       targetDid : selectedDid,
       message   : localQueryMessage,
       signal    : AbortSignal.timeout(MODULE_REQUEST_TIMEOUT_MS),
-    }) as ModuleQueryReply,
+    }) as ModulesQueryReply,
   );
 
   const endpointsMissingDependency: string[] = [];
@@ -1178,7 +1174,7 @@ async function configureModuleLocally(
   selectedDid: string,
   agent: EnboxPlatformAgent,
   moduleDefinition: DwnModuleDefinition,
-): Promise<ModuleConfigureEntry> {
+): Promise<ModulesConfigureMessage> {
   logger.log(`Configuring module locally: ${moduleDefinition.module}`);
   const { reply, message } = await agent.processDwnRequest({
     author        : selectedDid,
@@ -1194,5 +1190,5 @@ async function configureModuleLocally(
     throw new Error('Could not configure module: no signed configure message was returned.');
   }
 
-  return message as ModuleConfigureEntry;
+  return message;
 }

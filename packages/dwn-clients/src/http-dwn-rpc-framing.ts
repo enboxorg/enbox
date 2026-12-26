@@ -1,5 +1,7 @@
 import type { JsonRpcRequest } from './json-rpc.js';
 
+import { readerToReadableStream } from './readable-stream.js';
+
 /** Vendor media type used for DWN JSON-RPC HTTP body framing. */
 export const HTTP_DWN_RPC_MEDIA_TYPE = 'application/vnd.enbox.dwn-rpc';
 
@@ -43,7 +45,7 @@ export function createHttpDwnRpcRequestBody(
   prefix.set(envelopeBytes, FRAME_HEADER_BYTES);
 
   if (data instanceof ReadableStream) {
-    return readerToStream((data as ReadableStream<Uint8Array>).getReader(), prefix);
+    return readerToReadableStream((data as ReadableStream<Uint8Array>).getReader(), { prefix });
   }
 
   if (data !== undefined && !isReplayableBlobPart(data)) {
@@ -51,7 +53,7 @@ export function createHttpDwnRpcRequestBody(
     if (dataStream === null) {
       throw new Error('HTTP DWN RPC record data could not be converted to a byte stream');
     }
-    return readerToStream(dataStream.getReader(), prefix);
+    return readerToReadableStream(dataStream.getReader(), { prefix });
   }
 
   return new Blob(data === undefined ? [prefix] : [prefix, data]);
@@ -142,7 +144,7 @@ export async function parseHttpDwnRpcRequestBody(
 
     return {
       jsonRpcRequest,
-      dataStream: readerToStream(reader, remainder),
+      dataStream: readerToReadableStream(reader, { prefix: remainder }),
     };
   } catch (error) {
     await reader.cancel().catch((): void => {
@@ -151,52 +153,4 @@ export async function parseHttpDwnRpcRequestBody(
     reader.releaseLock();
     throw error;
   }
-}
-
-/**
- * Adapts a reader back into a stream, optionally emitting `prefix` ahead of the
- * reader's remaining bytes. Cancellation and its reason propagate to the
- * underlying source, and the reader's lock is released exactly once.
- */
-function readerToStream(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  prefix?: Uint8Array,
-): ReadableStream<Uint8Array> {
-  let released = false;
-
-  const releaseReader = (): void => {
-    if (!released) {
-      released = true;
-      reader.releaseLock();
-    }
-  };
-
-  return new ReadableStream<Uint8Array>({
-    start(controller): void {
-      if (prefix !== undefined && prefix.byteLength > 0) {
-        controller.enqueue(prefix);
-      }
-    },
-    async pull(controller): Promise<void> {
-      try {
-        const next = await reader.read();
-        if (next.done) {
-          releaseReader();
-          controller.close();
-          return;
-        }
-        controller.enqueue(next.value);
-      } catch (error) {
-        releaseReader();
-        controller.error(error);
-      }
-    },
-    async cancel(reason): Promise<void> {
-      try {
-        await reader.cancel(reason);
-      } finally {
-        releaseReader();
-      }
-    },
-  });
 }
