@@ -2,7 +2,7 @@ import type { RecordsWriteMessage } from '@enbox/dwn-sdk-js';
 
 import { describe, expect, it } from 'bun:test';
 
-import { dataToBlob, isNewerRecordsWrite } from '../src/utils.js';
+import { dataToBlob, isNewerRecordsWrite, stripRecordsWriteExtras, toError } from '../src/utils.js';
 
 describe('Enbox API Utils', () => {
   describe('dataToBlob()', () => {
@@ -132,6 +132,48 @@ describe('Enbox API Utils', () => {
       const aWins = await isNewerRecordsWrite(a, b);
       const bWins = await isNewerRecordsWrite(b, a);
       expect(aWins !== bWins).toBe(true);
+    });
+  });
+
+  describe('toError()', () => {
+    it('returns existing Error instances unchanged', () => {
+      const original = new TypeError('boom');
+      expect(toError(original)).toBe(original);
+    });
+
+    it('wraps non-Error values while preserving cause', () => {
+      const wrapped = toError('plain failure');
+      expect(wrapped).toBeInstanceOf(Error);
+      expect(wrapped.message).toBe('plain failure');
+      expect(wrapped.cause).toBe('plain failure');
+    });
+
+    it('uses the fallback message when String(cause) throws', () => {
+      const nullProto = Object.create(null);
+      const wrapped = toError(nullProto, 'custom fallback');
+      expect(wrapped).toBeInstanceOf(Error);
+      expect(wrapped.message).toBe('custom fallback');
+      expect(wrapped.cause).toBe(nullProto);
+    });
+  });
+
+  describe('stripRecordsWriteExtras()', () => {
+    it('removes encodedData and initialWrite without mutating the input', () => {
+      const base = {
+        recordId   : 'record-1',
+        descriptor : { dataFormat: 'text/plain' },
+      } as unknown as RecordsWriteMessage;
+      const withExtras = {
+        ...base,
+        encodedData  : 'Zm9v',
+        initialWrite : base,
+      } as unknown as RecordsWriteMessage;
+
+      const stripped = stripRecordsWriteExtras(withExtras);
+      expect(stripped).toEqual(base);
+      expect('encodedData' in stripped).toBe(false);
+      expect('initialWrite' in stripped).toBe(false);
+      expect('encodedData' in withExtras).toBe(true);
     });
   });
 });

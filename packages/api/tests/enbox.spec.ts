@@ -4,42 +4,22 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 import type { ModuleDefinition } from '@enbox/dwn-sdk-js';
 
 import { PlatformAgentTestHarness } from '@enbox/agent/test';
-import {
-  AudienceDecryptError as AgentAudienceDecryptError,
-  DwnInterface,
-  EnboxUserAgent,
-} from '@enbox/agent';
+import { DwnInterface, EnboxUserAgent } from '@enbox/agent';
 
 import { defineModule } from '../src/define-module.js';
 import { Enbox } from '../src/enbox.js';
 import { recordCodecs } from '../src/record-codec.js';
 import { TypedEnbox } from '../src/typed-enbox.js';
 import {
-  AudienceDecryptError,
-  DwnResponseError,
-  RecordParentNotFoundError,
-  RecordSquashBackstopError,
-} from '../src/index.js';
-import {
   DwnResponseError as DirectDwnResponseError,
   RecordParentNotFoundError as DirectRecordParentNotFoundError,
   RecordSquashBackstopError as DirectRecordSquashBackstopError,
 } from '../src/dwn-response-error.js';
-
-describe('AudienceDecryptError re-export', () => {
-  it('re-exports the same class identity as @enbox/agent so instanceof checks work across layers', () => {
-    // Reference equality is the point: the api export must be the SAME class object,
-    // not a lookalike, or cross-layer instanceof checks would silently fail.
-    expect(AudienceDecryptError).toBe(AgentAudienceDecryptError);
-    const decryptError = new AudienceDecryptError({
-      cause    : 'delivery-missing',
-      detail   : 'no delivery covers the record.',
-      recordId : 'test-record',
-    });
-    expect(decryptError).toBeInstanceOf(AgentAudienceDecryptError);
-    expect(decryptError.cause).toBe('delivery-missing');
-  });
-});
+import {
+  DwnResponseError,
+  RecordParentNotFoundError,
+  RecordSquashBackstopError,
+} from '../src/index.js';
 
 describe('DwnResponseError export', () => {
   it('exports the public errors with one class identity', () => {

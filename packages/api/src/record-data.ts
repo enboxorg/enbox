@@ -27,6 +27,7 @@ import { Stream } from '@enbox/common';
  * re-fetched on every access.
  */
 const DATA_CACHE_LIMIT = 10 * 1024 * 1024; // 10 MB
+const textDecoder = new TextDecoder();
 
 /**
  * A thenable data accessor returned by {@link Record.data}.
@@ -171,7 +172,7 @@ export function createRecordData(
      */
     async json(): Promise<unknown> {
       const bytes = await getBytes();
-      return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+      return JSON.parse(textDecoder.decode(bytes)) as unknown;
     },
 
     /**
@@ -184,7 +185,7 @@ export function createRecordData(
      */
     async text(): Promise<string> {
       const bytes = await getBytes();
-      return new TextDecoder().decode(bytes);
+      return textDecoder.decode(bytes);
     },
 
     /**

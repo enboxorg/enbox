@@ -2,11 +2,12 @@ import type { ObservableStore } from '../observable-store.js';
 import type { StoreScope } from './scope.js';
 import type { ExpandableRecordView, RecordViewState } from '../record-view.js';
 
+import { toError } from '../utils.js';
 import { whileSignalsActive } from '../view-opening.js';
-import { StoreNotConnectedError, StoreRetiredError, toStoreError, withStoreSignal } from './scope.js';
+import { StoreNotConnectedError, StoreRetiredError, withStoreSignal } from './scope.js';
 
 /** State shared by native observable views; payload fields remain native to each view. */
-export type NativeObservationState = Readonly<
+type NativeObservationState = Readonly<
   | { status: 'loading'; error?: never }
   | { status: 'ready'; error?: never }
   | { status: 'error'; error: Error }
@@ -273,7 +274,7 @@ function createOwner(parentScope: StoreScope, config: ObservationConfiguration, 
     publish(snapshot({
       ...previous,
       status : 'error',
-      error  : toStoreError(error),
+      error  : toError(error, 'An Enbox store operation failed.'),
       ...('current' in previous ? { current: false } : {}),
     }, observation.selection.input, observation.paging !== undefined));
   };
@@ -326,7 +327,7 @@ function createOwner(parentScope: StoreScope, config: ObservationConfiguration, 
     if (config.selectable && captured.input === null) { return; }
     try { start(captured); } catch (error: unknown) {
       if (!(error instanceof StoreNotConnectedError) && !closed && !signal.aborted && activeSelection === captured) {
-        publish(snapshot({ ...options.emptyPayload, status: 'error', error: toStoreError(error) }, captured.input));
+        publish(snapshot({ ...options.emptyPayload, status: 'error', error: toError(error, 'An Enbox store operation failed.') }, captured.input));
       }
     }
   };

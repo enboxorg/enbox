@@ -8,10 +8,10 @@ import type { RecordCodecMap } from './record-codec.js';
 import type { TypedEnbox } from './typed-enbox.js';
 import type { TypedModule } from './module-types.js';
 
-import { installedModuleDefinitionsEqual } from './module-definition-utils.js';
 import { resolveTypedModuleGraph } from './define-module.js';
 import { DwnResponseError, requireDwnSuccess } from './dwn-response-error.js';
 import {
+  enforcedModuleDefinitionsEqual,
   preloadModuleDefinitions,
   resolveModuleGraph,
   validateImportedModuleContracts,
@@ -199,7 +199,7 @@ class DefaultModuleReadinessApi implements ModuleReadinessApi {
         }
         operation = 'query';
         const installed = await this.queryHostedDefinition(targetDid, uri);
-        if (!installedModuleDefinitionsEqual(installed, message.descriptor.definition)) {
+        if (installed === undefined || !enforcedModuleDefinitionsEqual(installed, message.descriptor.definition)) {
           operation = 'publish';
           throw new Error('The hosted DWN retained a different active module definition.');
         }

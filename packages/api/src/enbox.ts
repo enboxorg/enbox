@@ -90,7 +90,7 @@ export class Enbox {
   public constructor({ agent, connectedDid, delegateDid, signal }: EnboxParams) {
     this.agent = agent;
     this._lifetimeSignal = combineAbortSignals(signal, this._lifetimeController.signal)!;
-    this.did = new DidApi({ agent, connectedDid });
+    this.did = new DidApi({ agent });
     this._dwn = new DwnApi({ agent, connectedDid, delegateDid, permissionsApi: agent.permissions });
     this._connectedDid = connectedDid;
     this._delegateDid = delegateDid;

@@ -58,18 +58,11 @@ export type {
   ContextRootPath,
   DataFormatAtPath,
   DefineModuleOptions,
-  ExactModuleCodecs,
-  ExactModuleDependencies,
   ModuleAttachmentPaths,
   ModuleContextAttachmentPath,
-  ModuleDependencies,
   ModuleDependenciesFor,
-  ModuleDependency,
   ModulePaths,
-  ModulePathTypeNames,
-  ModuleRecordCodecs,
   ModuleRolePaths,
-  RuleSetPaths,
   SquashModulePaths,
   TagKeys,
   TagsAtPath,
@@ -92,14 +85,19 @@ export {
 export type { RecordFilter, RecordQuery } from './record-query.js';
 export { RecordConflictError } from './record-conflict-error.js';
 export type { ExpandableRecordView, RecordView, RecordViewState } from './record-view.js';
-export * from './record.js';
+export { Record } from './record.js';
+export type {
+  ImmutableRecordProperties,
+  MaterializedRecord,
+  OptionalRecordProperties,
+  RecordData,
+  RecordDeleteParams,
+  RecordModel,
+  RecordPatch,
+  RecordUpdateParams,
+} from './record.js';
 export * from './service-config-module.js';
 export * from './typed-enbox.js';
-export {
-  AudienceDecryptError,
-  type AudienceDecryptFailureCause,
-  type ReplicationCurrentness,
-} from '@enbox/agent';
+export type { ReplicationCurrentness } from '@enbox/agent';
 export type { DwnEndpointResolution } from '@enbox/dids';
 export { Time } from '@enbox/dwn-sdk-js';
-export type { ModuleMetadata } from '@enbox/dwn-sdk-js';

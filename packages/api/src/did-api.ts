@@ -42,7 +42,7 @@ export class DidApi {
    */
   private readonly agent: EnboxAgent;
 
-  constructor(options: { agent: EnboxAgent, connectedDid: string }) {
+  constructor(options: { agent: EnboxAgent }) {
     this.agent = options.agent;
   }
 

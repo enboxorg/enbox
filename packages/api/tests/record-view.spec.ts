@@ -14,7 +14,7 @@ import { describe, expect, it } from 'bun:test';
 
 import { compileRecordQuery } from '../src/record-query.js';
 import { ContextRetiredError } from '../src/context-errors.js';
-import { createRecordView } from '../src/record-view.js';
+import { createExpandableRecordView } from '../src/record-view.js';
 import { defineModule } from '../src/define-module.js';
 import { DwnResponseError } from '../src/dwn-response-error.js';
 import { Enbox } from '../src/enbox.js';
@@ -667,7 +667,7 @@ describe('RecordView', () => {
       return records.map((record): string => record.id);
     });
 
-    const view = await createRecordView<string>({
+    const view = await createExpandableRecordView<string>({
       additionalWakeFilters: [{
         contextId  : 'folder-1',
         module     : ViewDefinition.module,
@@ -712,7 +712,7 @@ describe('RecordView', () => {
     });
     const materializationError = new Error('codec rejected the page');
     let materializationCount = 0;
-    const view = await createRecordView<string>({
+    const view = await createExpandableRecordView<string>({
       definition         : ViewDefinition,
       dwn                : harness.dwn,
       materializeRecords : async (records): Promise<readonly string[]> => {
@@ -756,7 +756,7 @@ describe('RecordView', () => {
       }
       return records.map((record): string => record.id);
     };
-    const view = await createRecordView<string>({
+    const view = await createExpandableRecordView<string>({
       definition : ViewDefinition,
       dwn        : harness.dwn,
       materializeRecords,
@@ -1330,7 +1330,7 @@ describe('RecordView', () => {
       tenantDid      : TENANT_DID,
       remoteEndpoint : 'https://member-dwn.example',
     }];
-    const view = await createRecordView<string>({
+    const view = await createExpandableRecordView<string>({
       definition         : ViewDefinition,
       dwn                : harness.dwn,
       materializeRecords : async (records): Promise<readonly string[]> => records.map(record => record.id),
@@ -1409,7 +1409,7 @@ describe('RecordView', () => {
       status    : 'live',
       tenantDid : sourceDid,
     }];
-    const view = await createRecordView<string>({
+    const view = await createExpandableRecordView<string>({
       definition         : ViewDefinition,
       dwn                : harness.dwn,
       materializeRecords : async (records): Promise<readonly string[]> => records.map(record => record.id),
@@ -1649,7 +1649,7 @@ describe('RecordView', () => {
       return reply;
     };
 
-    const opening = createRecordView<string>({
+    const opening = createExpandableRecordView<string>({
       additionalWakeFilters: [{
         module     : ViewDefinition.module,
         modulePath : 'folder/section/item',
@@ -1728,7 +1728,7 @@ describe('RecordView', () => {
       return new Promise((resolve) => { finishSecondSubscribe = resolve; });
     };
 
-    const opening = createRecordView<string>({
+    const opening = createExpandableRecordView<string>({
       additionalWakeFilters: [{
         module     : ViewDefinition.module,
         modulePath : 'folder/section/item',

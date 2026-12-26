@@ -5,10 +5,10 @@ import type { AnonymousDwnApi, VerifiedPublicAudienceContext } from '@enbox/agen
 import type { RecordsWriteMessage, RecordsWriteTags } from '@enbox/dwn-sdk-js';
 
 import { getRecordAuthor } from '@enbox/agent';
-import { isNewerRecordsWrite } from './utils.js';
 import { Records } from '@enbox/dwn-sdk-js';
 import { Convert, Stream } from '@enbox/common';
 import { createRecordData, extractVerifiedReadData } from './record-data.js';
+import { formatRecordString, isNewerRecordsWrite, recordToJSON, stripRecordsWriteExtras } from './utils.js';
 
 const publicAudienceContexts = new WeakMap<ReadOnlyRecord, () => VerifiedPublicAudienceContext>();
 
@@ -76,11 +76,7 @@ export class ReadOnlyRecord {
 
     this._anonymousDwn = anonymousDwn;
     this._remoteOrigin = remoteOrigin;
-    const { encodedData: _encodedData, initialWrite: _initialWrite, ...cleanRawMessage } = rawMessage as RecordsWriteMessage & {
-      encodedData?: unknown;
-      initialWrite?: unknown;
-    };
-    this._rawMessage = cleanRawMessage;
+    this._rawMessage = stripRecordsWriteExtras(rawMessage);
 
     // Extract the author DID from the authorization signature. The author is
     // the DID that signed the most recent RecordsWrite message. For records
@@ -233,46 +229,14 @@ export class ReadOnlyRecord {
    * Called by `JSON.stringify(...)` automatically.
    */
   toJSON(): Record<string, unknown> {
-    return {
-      attestation   : this.attestation,
-      author        : this.author,
-      authorization : this.authorization,
-      contextId     : this.contextId,
-      dataCid       : this.dataCid,
-      dataFormat    : this.dataFormat,
-      dataSize      : this.dataSize,
-      dateCreated   : this.dateCreated,
-      datePublished : this.datePublished,
-      encryption    : this.encryption,
-      parentId      : this.parentId,
-      module        : this.module,
-      modulePath    : this.modulePath,
-      published     : this.published,
-      recipient     : this.recipient,
-      recordId      : this.id,
-      schema        : this.schema,
-      squash        : this.squash,
-      tags          : this.tags,
-      timestamp     : this.timestamp,
-    };
+    return recordToJSON(this, false);
   }
 
   /**
    * Convenience string representation.
    */
   toString(): string {
-    let str = 'ReadOnlyRecord: {\n';
-    str += `  ID: ${this.id}\n`;
-    str += this.contextId ? `  Context ID: ${this.contextId}\n` : '';
-    str += this.module ? `  Module: ${this.module}\n` : '';
-    str += this.schema ? `  Schema: ${this.schema}\n` : '';
-    str += `  Data CID: ${this.dataCid}\n`;
-    str += `  Data Format: ${this.dataFormat}\n`;
-    str += `  Data Size: ${this.dataSize}\n`;
-    str += `  Created: ${this.dateCreated}\n`;
-    str += `  Timestamp: ${this.timestamp}\n`;
-    str += '}';
-    return str;
+    return formatRecordString('ReadOnlyRecord', this);
   }
 
   // ---------------------------------------------------------------------------

@@ -15,31 +15,17 @@ import type {
 
 import type { MessagesFilter, MessagesSubscribeReply, RecordsSubscribeReply } from '@enbox/dwn-sdk-js';
 
+import type { DelegateGrantScope, MissingDelegateGrantPolicy } from './record-data-access.js';
 import type { RecordDataAccess, RecordExecutionContext, RecordOptions, StoredRecordData } from './record-types.js';
 
-import { captureRecordDataAccess } from './record-data-access.js';
 import { ContextNotReadyError } from './context-errors.js';
 import { dataToBlob } from './utils.js';
 import { invalidateRecordReplica } from './record-types.js';
 import { Module } from './module.js';
 import { Record } from './record.js';
 import { AgentPermissionsApi, DwnInterface, getRecordAuthor, PermissionGrantNotFoundError } from '@enbox/agent';
+import { applyDelegateGrant, captureRecordDataAccess } from './record-data-access.js';
 import { DwnInterfaceName, DwnMethodName, FilterUtility, Records } from '@enbox/dwn-sdk-js';
-
-type ReadInterface =
-  | DwnInterface.MessagesSubscribe
-  | DwnInterface.RecordsCount
-  | DwnInterface.RecordsQuery
-  | DwnInterface.RecordsRead
-  | DwnInterface.RecordsSubscribe;
-
-type ReadScope = {
-  module?: string;
-  modulePath?: string;
-  contextId?: string;
-};
-
-type MissingReadGrantPolicy = 'fallback' | 'reject';
 
 type RecordMutationReadResponse<T = unknown> = RecordsReadResponse<T> & {
   /** Whether the authority returned an existing tombstone, and whether it prunes descendants. */
@@ -328,61 +314,36 @@ export type RecordsWriteResponse<T = unknown> = DwnResponseStatus & {
  */
 export class DwnApi {
   /**
-   * Applies delegated authorization shared by read-shaped records requests
-   * and context-bound message subscriptions.
+   * Resolves and attaches delegated authorization using this DwnApi's delegate context.
    */
-  private async prepareReadRequest<T extends ReadInterface>(
+  private applyDelegateGrant<T extends DwnInterface>(
     request: ProcessDwnRequest<T>,
-    scope: ReadScope,
-    missingGrantPolicy: MissingReadGrantPolicy = 'fallback',
+    scope: DelegateGrantScope,
+    missingGrantPolicy: MissingDelegateGrantPolicy = 'reject',
   ): Promise<ProcessDwnRequest<T>> {
-    if (this.delegateDid === undefined) {
-      return request;
-    }
-
-    try {
-      const { message: delegatedGrant } = await this.permissionsApi.getPermissionForRequest({
-        connectedDid : this.connectedDid,
-        delegateDid  : this.delegateDid,
-        module       : scope.module,
-        modulePath   : scope.modulePath,
-        contextId    : scope.contextId,
-        delegate     : true,
-        messageType  : request.messageType,
-      });
-
-      return {
-        ...request,
-        messageParams: {
-          ...request.messageParams,
-          delegatedGrant,
-        },
-        granteeDid: this.delegateDid,
-      };
-    } catch (error: unknown) {
-      if (!(error instanceof PermissionGrantNotFoundError) || missingGrantPolicy === 'reject') {
-        throw error;
-      }
-      // A delegate without a matching owner grant can still request records
-      // visible to the delegate itself, including public records.
-      return { ...request, author: this.delegateDid };
-    }
+    return applyDelegateGrant(request, {
+      connectedDid   : this.connectedDid,
+      delegateDid    : this.delegateDid,
+      missingGrantPolicy,
+      permissionsApi : this.permissionsApi,
+      scope,
+    });
   }
 
   /** Execute one RecordsQuery with the selected delegated-grant policy. */
   private async queryRecords(
     request: RecordsQueryRequest,
-    missingGrantPolicy: MissingReadGrantPolicy,
+    missingGrantPolicy: MissingDelegateGrantPolicy,
     authoritativeContext: boolean = false,
   ): Promise<RecordsQueryResponse> {
     const { from, ...requestedMessageParams } = request;
-    const { messageParams, remoteTarget, target } = await this.resolveRecordsRoute(
+    const { messageParams, remoteEndpoint, remoteTarget, target } = await this.resolveRecordsRoute(
       from,
       requestedMessageParams,
       authoritativeContext,
     );
 
-    const agentRequest = await this.prepareReadRequest({
+    const agentRequest = await this.applyDelegateGrant({
       author      : this.connectedDid,
       messageParams,
       messageType : DwnInterface.RecordsQuery,
@@ -393,7 +354,7 @@ export class DwnApi {
       contextId  : messageParams.filter?.contextId,
     }, missingGrantPolicy);
 
-    const agentResponse = await this.dispatchDwnRequest(agentRequest, remoteTarget);
+    const agentResponse = await this.dispatchDwnRequest(agentRequest, remoteTarget, remoteEndpoint);
     const { entries = [], status, cursor } = agentResponse.reply;
     const dataAccess = captureRecordDataAccess(agentRequest, remoteTarget !== undefined);
     const records = entries.map((entry) => {
@@ -416,13 +377,13 @@ export class DwnApi {
     authoritativeContext: boolean,
   ): Promise<RecordMutationReadResponse> {
     const { from, ...requestedMessageParams } = request;
-    const { messageParams, remoteTarget, target } = await this.resolveRecordsRoute(
+    const { messageParams, remoteEndpoint, remoteTarget, target } = await this.resolveRecordsRoute(
       from,
       requestedMessageParams,
       authoritativeContext,
     );
 
-    const agentRequest = await this.prepareReadRequest({
+    const agentRequest = await this.applyDelegateGrant({
       author      : this.connectedDid,
       messageParams,
       messageType : DwnInterface.RecordsRead,
@@ -431,9 +392,9 @@ export class DwnApi {
       module     : messageParams.filter?.module,
       modulePath : messageParams.filter?.modulePath,
       contextId  : messageParams.filter?.contextId,
-    });
+    }, 'fallback');
 
-    const agentResponse = await this.dispatchDwnRequest(agentRequest, remoteTarget);
+    const agentResponse = await this.dispatchDwnRequest(agentRequest, remoteTarget, remoteEndpoint);
     const { entry, roleRecordId, status } = agentResponse.reply;
 
     let record: Record | undefined;
@@ -475,55 +436,37 @@ export class DwnApi {
   private dispatchDwnRequest<T extends DwnInterface>(
     request: ProcessDwnRequest<T>,
     remoteTarget?: string,
+    remoteEndpoint?: string,
   ): Promise<DwnResponse<T>> {
-    return remoteTarget
-      ? this.agent.sendDwnRequest({
-        ...request,
-        ...(this.recordExecutionContext?.remoteEndpoint === undefined
-          ? {}
-          : { remoteEndpoint: this.recordExecutionContext.remoteEndpoint }),
-      })
-      : this.agent.processDwnRequest(request);
+    if (!remoteTarget) {
+      return this.agent.processDwnRequest(request);
+    }
+    return this.agent.sendDwnRequest(
+      remoteEndpoint === undefined ? request : { ...request, remoteEndpoint },
+    );
   }
 
   /** Build a RecordsDelete request with its routing and delegated authority resolved once. */
   private async prepareDeleteRecord(request: RecordsDeleteRequest): Promise<{
     agentRequest: ProcessDwnRequest<DwnInterface.RecordsDelete>;
+    remoteEndpoint?: string;
     remoteTarget?: string;
   }> {
     const { from, module, modulePath, contextId, ...requestedMessageParams } = request;
-    const { messageParams, remoteTarget, target } = await this.resolveRecordsRoute(
+    const { messageParams, remoteEndpoint, remoteTarget, target } = await this.resolveRecordsRoute(
       from,
       requestedMessageParams,
       true,
     );
 
-    const agentRequest: ProcessDwnRequest<DwnInterface.RecordsDelete> = {
+    const agentRequest = await this.applyDelegateGrant({
       author      : this.connectedDid,
       messageParams,
       messageType : DwnInterface.RecordsDelete,
       target,
-    };
+    }, { module, modulePath, contextId });
 
-    if (this.delegateDid) {
-      const { message: delegatedGrant } = await this.permissionsApi.getPermissionForRequest({
-        connectedDid : this.connectedDid,
-        delegateDid  : this.delegateDid,
-        module,
-        modulePath,
-        contextId,
-        delegate     : true,
-        messageType  : agentRequest.messageType
-      });
-
-      agentRequest.messageParams = {
-        ...agentRequest.messageParams,
-        delegatedGrant
-      };
-      agentRequest.granteeDid = this.delegateDid;
-    }
-
-    return { agentRequest, remoteTarget };
+    return { agentRequest, remoteEndpoint, remoteTarget };
   }
 
   /** Construct a canonical record handle from a DWN response message. */
@@ -554,13 +497,13 @@ export class DwnApi {
     subscriptionHandler: DwnSubscriptionHandler,
   ): Promise<RecordsSubscribeResponse> {
     const { from, ...requestedMessageParams } = request;
-    const { messageParams, remoteTarget, target } = await this.resolveRecordsRoute(
+    const { messageParams, remoteEndpoint, remoteTarget, target } = await this.resolveRecordsRoute(
       from,
       requestedMessageParams,
       false,
     );
 
-    const agentRequest = await this.prepareReadRequest({
+    const agentRequest = await this.applyDelegateGrant({
       author      : this.connectedDid,
       messageParams,
       messageType : DwnInterface.RecordsSubscribe,
@@ -570,9 +513,9 @@ export class DwnApi {
       module     : messageParams.filter?.module,
       modulePath : messageParams.filter?.modulePath,
       contextId  : messageParams.filter?.contextId,
-    });
+    }, 'fallback');
 
-    return (await this.dispatchDwnRequest(agentRequest, remoteTarget)).reply;
+    return (await this.dispatchDwnRequest(agentRequest, remoteTarget, remoteEndpoint)).reply;
   }
 
   /** @internal Subscribe to exact record paths with canonical frame records attached. */
@@ -595,7 +538,7 @@ export class DwnApi {
       requestedMessageParams,
       false,
     );
-    const dataRequest = await this.prepareReadRequest({
+    const dataRequest = await this.applyDelegateGrant({
       author        : this.connectedDid,
       messageParams : {
         filter     : { module: request.module, ...(contextId === undefined ? {} : { contextId }) },
@@ -603,7 +546,7 @@ export class DwnApi {
       },
       messageType: DwnInterface.RecordsRead,
       target,
-    }, { contextId, module: request.module }, 'reject');
+    }, { contextId, module: request.module });
     const dataAccess = captureRecordDataAccess(dataRequest, false);
     const pathSet = new Set(request.paths);
     const handleFrame = (message: DwnSubscriptionMessage): void | Promise<void> => {
@@ -641,7 +584,7 @@ export class DwnApi {
 
     const pendingFrames: DwnSubscriptionMessage[] = [];
     let roleVerified = false;
-    const agentRequest = await this.prepareReadRequest({
+    const agentRequest = await this.applyDelegateGrant({
       author              : this.connectedDid,
       messageParams,
       messageType         : DwnInterface.MessagesSubscribe,
@@ -653,7 +596,7 @@ export class DwnApi {
         }
         return handleFrame(message);
       },
-    }, { contextId, module: request.module }, 'reject');
+    }, { contextId, module: request.module });
     const reply = (await this.dispatchDwnRequest(agentRequest)).reply;
     if (reply.status.code < 200 || reply.status.code >= 300 || reply.subscription === undefined) {
       return reply;
@@ -683,7 +626,7 @@ export class DwnApi {
     from: string | undefined,
     requestedMessageParams: T,
     mutation: boolean,
-  ): Promise<{ messageParams: T; remoteTarget?: string; target: string }> {
+  ): Promise<{ messageParams: T; remoteEndpoint?: string; remoteTarget?: string; target: string }> {
     const context = this.recordExecutionContext;
     if (context === undefined) {
       return {
@@ -702,12 +645,14 @@ export class DwnApi {
       throw new TypeError('Context-bound operations cannot invoke another module role.');
     }
 
+    const remoteTarget = mutation && context.tenantDid !== this.connectedDid ? context.tenantDid : undefined;
     return {
       messageParams: context.moduleRole === undefined
         ? requestedMessageParams
         : { ...requestedMessageParams, moduleRole: context.moduleRole },
-      remoteTarget : mutation && context.tenantDid !== this.connectedDid ? context.tenantDid : undefined,
-      target       : context.tenantDid,
+      remoteEndpoint : remoteTarget === undefined ? undefined : context.remoteEndpoint,
+      remoteTarget,
+      target         : context.tenantDid,
     };
   }
 
@@ -723,10 +668,8 @@ export class DwnApi {
    * Exposed as a public getter so that `TypedEnbox` can read it during
    * delegate auto-configure (remote module fetch).
    */
-  private _connectedDid: string;
+  private readonly _connectedDid: string;
   get connectedDid(): string { return this._connectedDid; }
-  /** @internal — used by tests to reset state between runs. */
-  set connectedDid(did: string) { this._connectedDid = did; }
 
   /** @internal Tenant whose local replica backs this records API. */
   public get recordTenantDid(): string {
@@ -841,28 +784,12 @@ export class DwnApi {
        * Configure method, used to setup a new module (or update) with the passed definitions
        */
       configure: async (request: ModulesConfigureRequest): Promise<ModulesConfigureResponse> => {
-        const agentRequest: ProcessDwnRequest<DwnInterface.ModulesConfigure> = {
+        const agentRequest = await this.applyDelegateGrant({
           author        : this.connectedDid,
           messageParams : request,
           messageType   : DwnInterface.ModulesConfigure,
           target        : this.connectedDid,
-        };
-
-        if (this.delegateDid) {
-          const { message: delegatedGrant } = await this.permissionsApi.getPermissionForRequest({
-            connectedDid : this.connectedDid,
-            delegateDid  : this.delegateDid,
-            module       : request.definition.module,
-            delegate     : true,
-            messageType  : agentRequest.messageType
-          });
-
-          agentRequest.messageParams = {
-            ...agentRequest.messageParams,
-            delegatedGrant
-          };
-          agentRequest.granteeDid = this.delegateDid;
-        }
+        }, { module: request.definition.module });
 
         const agentResponse = await this.agent.processDwnRequest(agentRequest);
 
@@ -915,13 +842,7 @@ export class DwnApi {
           }
         }
 
-        let agentResponse: DwnResponse<DwnInterface.ModulesQuery>;
-
-        if (from) {
-          agentResponse = await this.agent.sendDwnRequest(agentRequest);
-        } else {
-          agentResponse = await this.agent.processDwnRequest(agentRequest);
-        }
+        const agentResponse = await this.dispatchDwnRequest(agentRequest, from);
 
         const reply = agentResponse.reply;
         const { entries = [], status } = reply;
@@ -1026,13 +947,13 @@ export class DwnApi {
        */
       count: async (request: RecordsCountRequest): Promise<RecordsCountResponse> => {
         const { from, ...requestedMessageParams } = request;
-        const { messageParams, remoteTarget, target } = await this.resolveRecordsRoute(
+        const { messageParams, remoteEndpoint, remoteTarget, target } = await this.resolveRecordsRoute(
           from,
           requestedMessageParams,
           false,
         );
 
-        const agentRequest = await this.prepareReadRequest({
+        const agentRequest = await this.applyDelegateGrant({
           author      : this.connectedDid,
           messageParams,
           messageType : DwnInterface.RecordsCount,
@@ -1041,9 +962,9 @@ export class DwnApi {
           module     : messageParams.filter?.module,
           modulePath : messageParams.filter?.modulePath,
           contextId  : messageParams.filter?.contextId,
-        });
+        }, 'fallback');
 
-        const agentResponse = await this.dispatchDwnRequest(agentRequest, remoteTarget);
+        const agentResponse = await this.dispatchDwnRequest(agentRequest, remoteTarget, remoteEndpoint);
 
         const { count, status } = agentResponse.reply;
         return { count, status };
@@ -1053,8 +974,8 @@ export class DwnApi {
        * Delete a record
        */
       delete: async (request: RecordsDeleteRequest): Promise<DwnResponseStatus> => {
-        const { agentRequest, remoteTarget } = await this.prepareDeleteRecord(request);
-        const response = await this.dispatchDwnRequest(agentRequest, remoteTarget);
+        const { agentRequest, remoteEndpoint, remoteTarget } = await this.prepareDeleteRecord(request);
+        const response = await this.dispatchDwnRequest(agentRequest, remoteTarget, remoteEndpoint);
         if (response.reply.status.code >= 200 && response.reply.status.code < 300) {
           await this.invalidateRecordReplica();
         }
@@ -1094,9 +1015,19 @@ export class DwnApi {
         const { data, from, store, recipientRolePublicKey, ...restParams } = request;
         const { dataBlob, dataFormat } = dataToBlob(data, restParams.dataFormat);
         const route = await this.resolveRecordsRoute(from, { ...restParams, dataFormat }, true);
-        const { messageParams, remoteTarget, target } = route;
+        const { messageParams, remoteEndpoint, remoteTarget, target } = route;
 
-        const dwnRequestParams: ProcessDwnRequest<DwnInterface.RecordsWrite> = {
+        // Mirror RecordsWrite.create(): root context IDs equal recordId;
+        // nested context IDs append recordId to parentContextId. Before an
+        // ID is generated, parentContextId is the narrowest available scope.
+        let permissionContextId = messageParams.parentContextId;
+        if (messageParams.recordId !== undefined) {
+          permissionContextId = messageParams.parentContextId === undefined
+            ? messageParams.recordId
+            : `${messageParams.parentContextId}/${messageParams.recordId}`;
+        }
+
+        const dwnRequestParams = await this.applyDelegateGrant({
           store,
           messageType : DwnInterface.RecordsWrite,
           messageParams,
@@ -1119,38 +1050,14 @@ export class DwnApi {
            * silently dropped key.
            */
           recipientRolePublicKey,
-        };
-
-        // if impersonation is enabled, fetch the delegated grant to use with the write operation
-        if (this.delegateDid) {
-          // Mirror RecordsWrite.create(): root context IDs equal recordId;
-          // nested context IDs append recordId to parentContextId. Before an
-          // ID is generated, parentContextId is the narrowest available scope.
-          let permissionContextId = messageParams.parentContextId;
-          if (messageParams.recordId !== undefined) {
-            permissionContextId = messageParams.parentContextId === undefined
-              ? messageParams.recordId
-              : `${messageParams.parentContextId}/${messageParams.recordId}`;
-          }
-          const { message: delegatedGrant } = await this.permissionsApi.getPermissionForRequest({
-            connectedDid : this.connectedDid,
-            delegateDid  : this.delegateDid,
-            module       : messageParams.module,
-            modulePath   : messageParams.modulePath,
-            contextId    : permissionContextId,
-            delegate     : true,
-            messageType  : dwnRequestParams.messageType
-          });
-
-          dwnRequestParams.messageParams = {
-            ...dwnRequestParams.messageParams,
-            delegatedGrant
-          };
-          dwnRequestParams.granteeDid = this.delegateDid;
-        }
+        }, {
+          module     : messageParams.module,
+          modulePath : messageParams.modulePath,
+          contextId  : permissionContextId,
+        });
 
         const agentResponse: DwnResponse<DwnInterface.RecordsWrite> =
-          await this.dispatchDwnRequest(dwnRequestParams, remoteTarget);
+          await this.dispatchDwnRequest(dwnRequestParams, remoteTarget, remoteEndpoint);
 
         // NOTE: `audienceKeyDelivery` is populated by local processing only — the remote
         // (`sendDwnRequest`) branch never reports one, and none is ever fabricated for it.

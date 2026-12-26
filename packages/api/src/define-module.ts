@@ -10,7 +10,7 @@ import type { ModuleDefinition, ModuleRuleSet, ResolvedModuleGraph } from '@enbo
 import type { DefineModuleOptions, ModuleDependencies, ModuleDependenciesFor, ModuleDependency, ModuleRecordCodecs, TypedModule } from './module-types.js';
 import type { RecordCodec, RecordCodecMap } from './record-codec.js';
 
-import { isPlainObject } from './utils.js';
+import { isPlainObject } from '@enbox/common';
 import { authoredModuleDefinitionsEqual, getTypeName, ModulesConfigure, resolveModuleGraph, walkModuleRuleSets } from '@enbox/dwn-sdk-js';
 
 const resolvedGraphs = new WeakMap<object, ResolvedModuleGraph>();

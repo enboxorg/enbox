@@ -20,14 +20,8 @@ describe('DidApi', () => {
     await testHarness.clearStorage();
     await testHarness.createAgentDid();
 
-    // Create a new Identity to author DID requests.
-    const identity = await testHarness.agent.identity.create({
-      metadata  : { name: 'Test' },
-      didMethod : 'jwk',
-    });
-
     // Instantiate DidApi.
-    did = new DidApi({ agent: testHarness.agent, connectedDid: identity.did.uri });
+    did = new DidApi({ agent: testHarness.agent });
   });
 
   beforeEach(async () => {

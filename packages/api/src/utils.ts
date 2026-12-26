@@ -1,3 +1,4 @@
+import type { RecordModel } from './record-types.js';
 import type { RecordsWriteMessage } from '@enbox/dwn-sdk-js';
 
 import { Message } from '@enbox/dwn-sdk-js';
@@ -77,9 +78,87 @@ export function dataToBlob(data: any, dataFormat?: string): {
   return { dataBlob, dataFormat };
 }
 
-/** @internal Narrow an unknown value to a non-null, non-array object record. */
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+/** @internal Normalize an unknown thrown or rejected value into an `Error`, preserving `cause`. */
+export function toError(cause: unknown, fallbackMessage = 'An unexpected error occurred.'): Error {
+  if (cause instanceof Error) {
+    return cause;
+  }
+  try {
+    return new Error(String(cause), { cause });
+  } catch {
+    return new Error(fallbackMessage, { cause });
+  }
+}
+
+/** @internal Returns a shallow copy of a `RecordsWriteMessage` without query-entry envelope fields. */
+export function stripRecordsWriteExtras(message: RecordsWriteMessage): RecordsWriteMessage {
+  const { encodedData: _encodedData, initialWrite: _initialWrite, ...rest } = message as RecordsWriteMessage & {
+    encodedData?: unknown;
+    initialWrite?: unknown;
+  };
+  return rest;
+}
+
+/** @internal Serializes a `Record` or `ReadOnlyRecord` into its JSON model shape. */
+export function recordToJSON(
+  record: RecordModel & { id: string },
+  includeModuleRole: boolean,
+): RecordModel {
+  return {
+    attestation   : record.attestation,
+    author        : record.author,
+    authorization : record.authorization,
+    contextId     : record.contextId,
+    dataCid       : record.dataCid,
+    dataFormat    : record.dataFormat,
+    dataSize      : record.dataSize,
+    dateCreated   : record.dateCreated,
+    datePublished : record.datePublished,
+    encryption    : record.encryption,
+    parentId      : record.parentId,
+    module        : record.module,
+    modulePath    : record.modulePath,
+    ...(includeModuleRole ? { moduleRole: record.moduleRole } : {}),
+    published     : record.published,
+    recipient     : record.recipient,
+    recordId      : record.id,
+    schema        : record.schema,
+    squash        : record.squash,
+    tags          : record.tags,
+    timestamp     : record.timestamp,
+  };
+}
+
+/** @internal Formats a human-readable string representation shared by `Record` and `ReadOnlyRecord`. */
+export function formatRecordString(
+  label: string,
+  record: Pick<
+    RecordModel,
+    'contextId' | 'module' | 'schema' | 'dataCid' | 'dataFormat' | 'dataSize' | 'dateCreated' | 'timestamp'
+  > & {
+    id: string;
+    deleted?: boolean;
+  },
+): string {
+  let str = `${label}: {\n`;
+  str += `  ID: ${record.id}\n`;
+  str += record.contextId ? `  Context ID: ${record.contextId}\n` : '';
+  str += record.module ? `  Module: ${record.module}\n` : '';
+  str += record.schema ? `  Schema: ${record.schema}\n` : '';
+
+  if (record.deleted !== true) {
+    str += `  Data CID: ${record.dataCid}\n`;
+    str += `  Data Format: ${record.dataFormat}\n`;
+    str += `  Data Size: ${record.dataSize}\n`;
+  }
+
+  if (record.deleted !== undefined) {
+    str += `  Deleted: ${record.deleted}\n`;
+  }
+  str += `  Created: ${record.dateCreated}\n`;
+  str += `  Timestamp: ${record.timestamp}\n`;
+  str += '}';
+  return str;
 }
 
 /** @internal Returns `true` when `incoming` is strictly newer than `current` per DWN ordering. */
@@ -94,11 +173,7 @@ export async function isNewerRecordsWrite(
     return false;
   }
   const normalize = (message: RecordsWriteMessage): RecordsWriteMessage => {
-    const { encodedData: _encodedData, initialWrite: _initialWrite, ...rest } = message as RecordsWriteMessage & {
-      encodedData?: unknown;
-      initialWrite?: unknown;
-    };
-    const copy = structuredClone(rest);
+    const copy = structuredClone(stripRecordsWriteExtras(message));
     removeUndefinedProperties(copy);
     return copy;
   };
