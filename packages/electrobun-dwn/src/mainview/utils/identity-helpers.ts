@@ -28,6 +28,13 @@ export function normalizeEndpointList(endpoints?: string[]): string[] {
 }
 
 /**
+ * Splits newline-delimited DWN endpoint text and normalizes the resulting list.
+ */
+export function parseEndpointText(value: string): string[] {
+  return normalizeEndpointList(String(value).split(/\r?\n/));
+}
+
+/**
  * Creates a standard DID resolution error result.
  */
 export function createResolutionErrorResult(message: string): DidResolutionLike {

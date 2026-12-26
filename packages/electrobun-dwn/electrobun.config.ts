@@ -57,11 +57,8 @@ export default {
       },
     },
     copy: {
-      'src/mainview/index.html'      : 'views/mainview/index.html',
-      'src/mainview/router.js'       : 'views/mainview/router.js',
-      'src/mainview/components'      : 'views/mainview/components',
-      'src/mainview/assets'          : 'views/mainview/assets',
-      'src/mainview/assets/logo.svg' : 'views/mainview/assets/logo.svg',
+      'src/mainview/index.html' : 'views/mainview/index.html',
+      'src/mainview/assets'     : 'views/mainview/assets',
     },
     mac: {
       bundleCEF: false,

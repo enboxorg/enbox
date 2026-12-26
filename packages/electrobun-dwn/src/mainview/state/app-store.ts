@@ -373,7 +373,3 @@ export function getAppStore(): AppStore {
 
   return appStoreSingleton;
 }
-
-export function setAppConnections(connections: unknown[]): void {
-  getAppStore().apps.setConnections(connections);
-}

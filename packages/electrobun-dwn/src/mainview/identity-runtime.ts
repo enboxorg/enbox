@@ -14,7 +14,6 @@ const defaultDwnEndpoint = 'https://dev.dwn.enbox.id';
 const localEndpointCacheMs = 5_000;
 
 export const identityRuntimeWindowKey = '__identityRuntime';
-export const identityWalletEventName = 'identity-wallet-changed';
 
 export type ManagedIdentitySnapshot = AgentSessionIdentity & {
   active: boolean;
@@ -516,7 +515,7 @@ class IdentityRuntimeController implements IdentityRuntime {
   }
 
   async listInstalledModules(): Promise<InstalledModulesSnapshot> {
-    const { did, dwn } = await this._createConnectedDwnApi();
+    const { did, dwn } = await this._createDwnApi();
     const response = await dwn.modules.query({});
 
     if (response.status.code >= 300) {
@@ -536,43 +535,7 @@ class IdentityRuntimeController implements IdentityRuntime {
   }
 
   async ensureModuleInstalled(definition: ModuleDefinitionLike): Promise<EnsureModuleInstalledResult> {
-    const moduleUri = typeof definition?.module === 'string'
-      ? definition.module.trim()
-      : '';
-
-    if (!moduleUri) {
-      throw new Error('Module definition is missing a module URI.');
-    }
-
-    const { did, dwn } = await this._createConnectedDwnApi();
-    const queryResponse = await dwn.modules.query({
-      filter: { module: moduleUri },
-    });
-
-    if (queryResponse.status.code >= 300) {
-      throw new Error(queryResponse.status.detail || `Failed to check module installation (${queryResponse.status.code}).`);
-    }
-
-    if (queryResponse.modules.length > 0) {
-      return {
-        did,
-        module           : moduleUri,
-        alreadyInstalled : true,
-        status           : { code: 200, detail: 'Already installed' },
-      };
-    }
-
-    const configureResponse = await dwn.modules.configure({ definition });
-    if (configureResponse.status.code >= 300) {
-      throw new Error(configureResponse.status.detail || `Failed to install module (${configureResponse.status.code}).`);
-    }
-
-    return {
-      did,
-      module           : moduleUri,
-      alreadyInstalled : false,
-      status           : configureResponse.status,
-    };
+    return this._ensureModuleInstalled(definition);
   }
 
   async getDidProfile(didUri: string): Promise<EditableDidProfileSnapshot> {
@@ -581,7 +544,7 @@ class IdentityRuntimeController implements IdentityRuntime {
       throw new Error('A DID is required to load a profile.');
     }
 
-    const { dwn } = await this._createDwnApiForDid(normalizedDidUri);
+    const { dwn } = await this._createDwnApi(normalizedDidUri);
     const installedResponse = await dwn.modules.query({
       filter: { module: ProfileDefinition.module },
     });
@@ -696,9 +659,9 @@ class IdentityRuntimeController implements IdentityRuntime {
       throw new Error('Display name is required.');
     }
 
-    await this._ensureModuleInstalledForDid(normalizedDidUri, ProfileDefinition);
+    await this._ensureModuleInstalled(ProfileDefinition, normalizedDidUri);
 
-    const { dwn } = await this._createDwnApiForDid(normalizedDidUri);
+    const { dwn } = await this._createDwnApi(normalizedDidUri);
     const typed = new TypedEnbox(dwn, ProfileModule);
     const { records: profileRecords } = await typed.records.query('profile');
     const profileRecord = profileRecords[0]
@@ -978,7 +941,7 @@ class IdentityRuntimeController implements IdentityRuntime {
     return [defaultDwnEndpoint];
   }
 
-  private async _createConnectedDwnApi(): Promise<{ did: string; dwn: DwnApi }> {
+  private async _createDwnApi(didUri?: string): Promise<{ did: string; dwn: DwnApi }> {
     const auth = await this._getAuth();
     await this._ensureConnected();
 
@@ -987,35 +950,21 @@ class IdentityRuntimeController implements IdentityRuntime {
       throw new Error('No active DID session is available.');
     }
 
+    const targetDid = didUri ?? session.did;
     return {
-      did : session.did,
+      did : targetDid,
       dwn : new DwnApi({
         agent        : session.agent,
-        connectedDid : session.did,
-        delegateDid  : session.delegateDid,
+        connectedDid : targetDid,
+        ...(didUri === undefined ? { delegateDid: session.delegateDid } : {}),
       }),
     };
   }
 
-  private async _createDwnApiForDid(didUri: string): Promise<{ did: string; dwn: DwnApi }> {
-    const auth = await this._getAuth();
-    await this._ensureConnected();
-
-    const session = auth.session;
-    if (!session) {
-      throw new Error('No active DID session is available.');
-    }
-
-    return {
-      did : didUri,
-      dwn : new DwnApi({
-        agent        : session.agent,
-        connectedDid : didUri,
-      }),
-    };
-  }
-
-  private async _ensureModuleInstalledForDid(didUri: string, definition: ModuleDefinitionLike): Promise<void> {
+  private async _ensureModuleInstalled(
+    definition: ModuleDefinitionLike,
+    didUri?: string,
+  ): Promise<EnsureModuleInstalledResult> {
     const moduleUri = typeof definition?.module === 'string'
       ? definition.module.trim()
       : '';
@@ -1024,7 +973,7 @@ class IdentityRuntimeController implements IdentityRuntime {
       throw new Error('Module definition is missing a module URI.');
     }
 
-    const { dwn } = await this._createDwnApiForDid(didUri);
+    const { did, dwn } = await this._createDwnApi(didUri);
     const queryResponse = await dwn.modules.query({
       filter: { module: moduleUri },
     });
@@ -1034,13 +983,25 @@ class IdentityRuntimeController implements IdentityRuntime {
     }
 
     if (queryResponse.modules.length > 0) {
-      return;
+      return {
+        did,
+        module           : moduleUri,
+        alreadyInstalled : true,
+        status           : { code: 200, detail: 'Already installed' },
+      };
     }
 
     const configureResponse = await dwn.modules.configure({ definition });
     if (configureResponse.status.code >= 300) {
       throw new Error(configureResponse.status.detail || `Failed to install module (${configureResponse.status.code}).`);
     }
+
+    return {
+      did,
+      module           : moduleUri,
+      alreadyInstalled : false,
+      status           : configureResponse.status,
+    };
   }
 
   private async _saveProfileImageRecord({
@@ -1288,4 +1249,13 @@ export function ensureIdentityRuntime(runtimeWindow: IdentityRuntimeHostWindow):
   }
 
   return runtimeWindow[identityRuntimeWindowKey];
+}
+
+export function getIdentityRuntime(): IdentityRuntime | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+
+  const runtime = (window as IdentityRuntimeHostWindow)[identityRuntimeWindowKey];
+  return runtime instanceof IdentityRuntimeController ? runtime : null;
 }
