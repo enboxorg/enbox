@@ -127,6 +127,24 @@ describe('@enbox/browser exports', () => {
     expect(typeof mod.prepareBrowser).toBe('function');
   });
 
+  it('exports public polyfill controls without leaking internal web-features helpers', async () => {
+    const mod = await getBrowserExports();
+    expect(typeof mod.activatePolyfills).toBe('function');
+    expect(typeof mod.clearDrlCache).toBe('function');
+    expect(typeof mod.deactivatePolyfills).toBe('function');
+
+    for (const internalName of ['getDwnEndpoints', 'handleEvent', 'fetchResource', 'cacheResponse', 'parseDrlUrl'] as const) {
+      expect(internalName in mod).toBe(false);
+    }
+  });
+
+  it('re-exports wallet well-known discovery helpers from @enbox/connect', async () => {
+    const [mod, connect] = await Promise.all([getBrowserExports(), import('@enbox/connect')]);
+    expect(mod.WALLET_WELL_KNOWN_PATH).toBe(connect.WALLET_WELL_KNOWN_PATH);
+    expect(mod.fetchWalletWellKnown).toBe(connect.fetchWalletWellKnown);
+    expect(typeof mod.probeWalletWellKnown).toBe('function');
+  });
+
   it('exports browser object URL resources', async () => {
     const mod = await getBrowserExports();
     expect(typeof mod.createBlobUrlPool).toBe('function');
