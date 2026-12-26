@@ -19,9 +19,11 @@ import type { ModuleDefinition, ModuleMetadata, ResolvedModuleGraph } from '@enb
 import type { JsonSchema, SchemaResolution } from './schema-resolver.js';
 
 import { compile } from 'json-schema-to-typescript';
+import { isPlainObject } from '@enbox/common';
+import { authoredModuleDefinitionsEqual, ModulesConfigure, resolveModuleGraph } from '@enbox/dwn-sdk-js';
+
 import { generateStandaloneValidators } from './standalone-validator.js';
 import { resolveAllSchemas } from './schema-resolver.js';
-import { authoredModuleDefinitionsEqual, ModulesConfigure, resolveModuleGraph } from '@enbox/dwn-sdk-js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -805,10 +807,6 @@ function formatPropertyGroup(entries: readonly (readonly [string, string])[], in
 
 function formatPropertyName(propertyName: string): string {
   return /^[$A-Z_a-z][$\w]*$/.test(propertyName) ? propertyName : quoteString(propertyName);
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function quoteString(value: string): string {

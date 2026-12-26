@@ -29,6 +29,7 @@ import {
   parseRedirectReturnUri,
   prepareRedirectConnectRequest,
 } from '@enbox/connect';
+import { isHttpUrl, isPlainObject } from '@enbox/common';
 
 import { collectBrowserClientMetadata } from './dweb-connect-client.js';
 
@@ -141,17 +142,8 @@ function defaultScrubFragment(): void {
   }
 }
 
-function isValidHttpUrl(value: string): boolean {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  } catch {
-    return false;
-  }
-}
-
 function isValidPendingSessionShape(value: unknown): value is PendingRedirectConnectSession {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (!isPlainObject(value)) {
     return false;
   }
   const parsed = value as Partial<PendingRedirectConnectSession>;
@@ -163,16 +155,14 @@ function isValidPendingSessionShape(value: unknown): value is PendingRedirectCon
     || typeof parsed.createdAt !== 'number'
     || !Number.isFinite(parsed.createdAt)
     || !isX25519PrivateJwk(parsed.responsePrivateKey)
-    || typeof parsed.request !== 'object'
-    || parsed.request === null
-    || Array.isArray(parsed.request)) {
+    || !isPlainObject(parsed.request)) {
     return false;
   }
   const requestType = (parsed.request as { requestType?: unknown }).requestType;
   if (requestType !== undefined && requestType !== 'connect' && requestType !== 'refresh' && requestType !== 'authenticate') {
     return false;
   }
-  if (!isValidHttpUrl(parsed.connectServerUrl)) {
+  if (!isHttpUrl(parsed.connectServerUrl)) {
     return false;
   }
   try {

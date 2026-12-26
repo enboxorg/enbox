@@ -33,6 +33,14 @@ describe('@enbox/cli exports', () => {
     expect(typeof mod.CliConnectHandler).toBe('function');
   });
 
+  it('re-exports WALLET_WELL_KNOWN_PATH from @enbox/connect', async () => {
+    const [cli, connect] = await Promise.all([
+      getCliExports(),
+      import('@enbox/connect'),
+    ]);
+    expect(cli.WALLET_WELL_KNOWN_PATH).toBe(connect.WALLET_WELL_KNOWN_PATH);
+  });
+
   it('declares a node import root entrypoint', () => {
     expect(cliPackageJson.exports['.'].import).toBe('./dist/esm/index.js');
     expect(cliPackageJson.exports['.'].types).toBe('./dist/types/index.d.ts');

@@ -62,3 +62,5 @@ export {
   parseWalletConnectUri,
   REQUEST_KEY_BYTE_LENGTH,
 } from './uri.js';
+export { fetchWalletWellKnown, WALLET_WELL_KNOWN_PATH } from './wallet-well-known.js';
+export type { FetchWalletWellKnownOptions, WalletWellKnownDocument } from './wallet-well-known.js';

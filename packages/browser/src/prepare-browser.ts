@@ -1,5 +1,7 @@
 import type { ActivatePolyfillsOptions } from './web-features.js';
 
+import { MAX_TIMER_DELAY_MS } from '@enbox/common';
+
 import { activatePolyfills } from './web-features.js';
 
 /** Page startup options; worker registration and update policy remain application-owned. */
@@ -29,8 +31,8 @@ export async function prepareBrowser(
 ): Promise<ServiceWorkerRegistration> {
   const { signal, timeoutMs = 20_000 } = options;
   signal?.throwIfAborted();
-  if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647) {
-    throw new RangeError('prepareBrowser: timeoutMs must be between 0 and 2147483647 milliseconds.');
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_TIMER_DELAY_MS) {
+    throw new RangeError(`prepareBrowser: timeoutMs must be between 0 and ${MAX_TIMER_DELAY_MS} milliseconds.`);
   }
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
     throw new Error('prepareBrowser: service workers are unavailable in this page.');
