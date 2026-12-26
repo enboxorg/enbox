@@ -1,5 +1,23 @@
 # @enbox/common
 
+## 0.1.11
+
+### Patch Changes
+
+- [#1974](https://github.com/enboxorg/enbox/pull/1974) [`4613f5a`](https://github.com/enboxorg/enbox/commit/4613f5a65e846b2d297a079a45215e92366706d1) Thanks [@LiranCohen](https://github.com/LiranCohen)! - refactor(dwn-clients): remove DidRpc, deduplicate transports, and use explicit exports
+  
+  - `@enbox/common`: export `isPlainObject()`, `normalizeHttpEndpoint()`, and `isHttpUrl()`.
+  - `@enbox/dwn-clients`:
+    - Remove the orphaned `DidRpc` subsystem (`DidRpc`, `DidRpcMethod`, `DidRpcRequest`, `DidRpcResponse`, `RpcStatus`, `EnboxRpcClient.sendDidRequest()`, `HttpEnboxRpcClient`, `WebSocketEnboxRpcClient`) and move optional `close?(): Promise<void>` onto `DwnRpc` (implemented directly on `HttpDwnRpcClient` and `WebSocketDwnRpcClient`).
+    - Remove broken `SerializableDwnMessage`, narrow `DwnRpcRequest.message` to `GenericMessage | { toJSON(): GenericMessage }` (matching `DwnReplicationApplyRequest.message`), and remove redundant internal wrappers (`estimatedWsJsonRpcPayloadBytes`, `getBearerTokenForUrl`).
+    - Route `EnboxRpcClient.getServerInfo()` through the same endpoint-aware transport selection as `sendDwnRequest()`, and preserve explicit routing query parameters on WebSocket `getServerInfo()` while stripping credentials, hash fragments, trailing path slashes, and private `token`/`localNodeToken` parameters.
+    - Replace wildcard re-exports in `src/index.ts` with explicit named exports, pruning internal `rpc-auth` (`normalizeDwnRpcAuthEndpoint`, `getBearerTokenForUrl`, `attachBearerToken`, `withLocalNodeTokenQuery`), `ws-payload-size` (`DEFAULT_MAX_WS_RAW_RECORD_DATA_BYTES`, `WS_JSON_RPC_ENVELOPE_BYTES`, `base64UrlEncodedLength`, `estimatedWsJsonRpcPayloadBytes`, `utf8ByteLength`), and `isTerminalJsonRpcErrorCode` helpers while preserving all public client, wire, framing, server-info, and registration exports (including `parseJson`).
+    - Deduplicate internal JSON-RPC error throwing, transport lookup, HTTP registration POSTs, stream reader adaptation, and jittered backoff; hoist `TextDecoder`/`TextEncoder` instances; drop the direct `@enbox/crypto` dependency in favor of native Web Crypto.
+  - `@enbox/agent`: align `connect-module-preparation.ts`, `sync-admit-closure.ts`, and `sync-messages.ts` with the tightened `DwnRpcRequest.message` type.
+  - `@enbox/auth`: remove dead `sendDidRequest` delegation from `LocalDwnAuthenticatedRpcClient`.
+
+- [#1966](https://github.com/enboxorg/enbox/pull/1966) [`bb962c7`](https://github.com/enboxorg/enbox/commit/bb962c728ba2fa32440fb77335723ce8767d9465) Thanks [@LiranCohen](https://github.com/LiranCohen)! - refactor: delegate signing primitives, HKDF, canonical JSON, and hex helpers in `@enbox/dwn-sdk-js` to `@enbox/crypto` and `@enbox/common`, removing the direct `@noble/curves` dependency, orphaned `MemoryCache`, `HdKey.deriveKeyUsingHkdf`, and duplicate `Secp256k1`/`Secp256r1` root exports; hoist `Convert.toHex()` lookup table to module scope in `@enbox/common`
+
 ## 0.1.10
 
 ### Patch Changes

@@ -1,5 +1,35 @@
 # @enbox/api
 
+## 0.6.104
+
+### Patch Changes
+
+- [#1978](https://github.com/enboxorg/enbox/pull/1978) [`f218e26`](https://github.com/enboxorg/enbox/commit/f218e2663a17b8a5471174f820745dcb63a46dad) Thanks [@LiranCohen](https://github.com/LiranCohen)! - refactor(api): break runtime ESM cycle, deduplicate internals, and prune internal exports
+  
+  - Remove unused `@enbox/api/browser` subpath export (redundant with root `browser` condition).
+  - Remove dead `DwnApi.connectedDid` setter and unused `DidApi` `connectedDid` constructor option.
+  - Prune 14 internal and unused root exports (`StoredRecordData`, `StoredRecordDataSource`, `RecordDataAccess`, `RecordOptions`, `RuleSetPaths`, `ExactModuleCodecs`, `ExactModuleDependencies`, `ModulePathTypeNames`, `ModuleRecordCodecs`, `ModuleDependencies`, `ModuleDependency`, `AudienceDecryptError`, `AudienceDecryptFailureCause`, `ModuleMetadata`).
+  - Break the runtime ESM import cycle between `public-audience-view.ts` and `public-audience-initial-subscription.ts` and deduplicate delegated grant resolution, record serialization, key-agreement traversal, and error normalization.
+
+- [#1977](https://github.com/enboxorg/enbox/pull/1977) [`e230c79`](https://github.com/enboxorg/enbox/commit/e230c79033274fc7cefedd7c8fa2355cd014be24) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Clean up `@enbox/auth` exports, internal helpers, and subpaths:
+  
+  - Remove the redundant `@enbox/auth/auth-manager` subpath export and import `AuthManager` directly from `@enbox/auth` in `@enbox/api`.
+  - Delete dead code and pre-release shims (`password-provider-browser.ts`, `discoverEjectedLocalDwnPairing()`, `AuthEventEmitter.removeAllListeners()`, test-only `retryOrphanedRevocations()`, and removed `protocols`/`identitySyncProtocols`/`protocol` rejection guards). **Migration note:** untyped JavaScript callers still passing only the removed `protocols` key to `AuthManager.connect()` will now fall through to the vault flow rather than throwing a rejection error; pass `modules` instead.
+  - Simplify local-node RPC authentication in `discovery.ts`: mutate a supplied RPC client directly only when it supports both `setDwnEndpointBearerToken` and `clearDwnEndpointBearerToken`; otherwise wrap it in a lightweight adapter that owns the paired-endpoint credential lifecycle across endpoint switches (routing both requests and `getServerInfo` for the paired endpoint without leaking stale tokens onto the underlying client).
+  - Consolidate duplicated delegate retirement, Phase-1 grant rollback, session-revocation scope predicates, and FIFO promise-tail mutex logic, and reuse `@enbox/common` utilities (`sleep`, `concatenateUrl`, `MAX_TIMER_DELAY_MS`, `isPlainObject`, `normalizeHttpEndpoint`, `isHttpUrl`).
+  - Prune 20 internal and duplicate exports from `@enbox/auth` and `@enbox/auth/browser` while keeping `normalizeModuleRequests`, `processConnectedGrants`, and the `ConnectAuthentication*` companion types exported.
+
+- [#1955](https://github.com/enboxorg/enbox/pull/1955) [`d2e9aff`](https://github.com/enboxorg/enbox/commit/d2e9afff392ab366b9f5005d65df87db31a8224e) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Support unified `$publishable` / `$publicAudience` encrypted writers, key sealing and disclosure lifecycle, `ReadOnlyRecord` public decryption, and typed module definition comparison.
+
+- [#1957](https://github.com/enboxorg/enbox/pull/1957) [`c1aee1c`](https://github.com/enboxorg/enbox/commit/c1aee1cf78df3810789acabeff2b6b3e4e28cdc0) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Add `$publicAudience` published-root verification, scoped remote response and live subscription verification, `AnonymousDwnApi` scoped `publicAudience: true` support, and `dwn.records.openPublicAudience()` / `PublicAudienceView`.
+- Updated dependencies [[`da911b4`](https://github.com/enboxorg/enbox/commit/da911b4f9682a2741c1879326a74fce7c763c0cc), [`f10df3a`](https://github.com/enboxorg/enbox/commit/f10df3a53b4092e68fae1b5c089e7d0c25c5b37f), [`e230c79`](https://github.com/enboxorg/enbox/commit/e230c79033274fc7cefedd7c8fa2355cd014be24), [`822deda`](https://github.com/enboxorg/enbox/commit/822deda679dedf4a572414db41175121aef76a05), [`4613f5a`](https://github.com/enboxorg/enbox/commit/4613f5a65e846b2d297a079a45215e92366706d1), [`67051fc`](https://github.com/enboxorg/enbox/commit/67051fc2587e38242452649de452af62a9b73236), [`bb962c7`](https://github.com/enboxorg/enbox/commit/bb962c728ba2fa32440fb77335723ce8767d9465), [`90bfc62`](https://github.com/enboxorg/enbox/commit/90bfc628a17f0a7049fc12ad7188767ebdefa75f), [`1faa5a3`](https://github.com/enboxorg/enbox/commit/1faa5a347d2b85c0045a6298c2863dfdf867c34a), [`fe20ae9`](https://github.com/enboxorg/enbox/commit/fe20ae945aacd30ee43f2b763ccc66a242797f8c), [`e1b4b26`](https://github.com/enboxorg/enbox/commit/e1b4b26303dbd723bfb4108df28188914cf9752f), [`b4199fc`](https://github.com/enboxorg/enbox/commit/b4199fccc9d2ce922c7fb2b618c64746ee8b78c2), [`56fbb27`](https://github.com/enboxorg/enbox/commit/56fbb27419549d28be5fdc586680cb9eda1e3a5e), [`4c62e81`](https://github.com/enboxorg/enbox/commit/4c62e8163adde9754d820554b555c8451d7afeda), [`d2e9aff`](https://github.com/enboxorg/enbox/commit/d2e9afff392ab366b9f5005d65df87db31a8224e), [`c1aee1c`](https://github.com/enboxorg/enbox/commit/c1aee1cf78df3810789acabeff2b6b3e4e28cdc0), [`73d73b8`](https://github.com/enboxorg/enbox/commit/73d73b8065959c11f7f57031ed1437dcaef93545), [`af302b6`](https://github.com/enboxorg/enbox/commit/af302b67ee1f4a6f979d32848300e4e27763b6d6), [`df3f44d`](https://github.com/enboxorg/enbox/commit/df3f44d7ff8c2fb631e7584c8b47c24de75a2f94)]:
+  - @enbox/agent@0.8.60
+  - @enbox/auth@0.6.108
+  - @enbox/dwn-sdk-js@0.5.2
+  - @enbox/common@0.1.11
+  - @enbox/dwn-clients@0.4.46
+  - @enbox/dids@0.1.18
+
 ## 0.6.103
 
 ### Patch Changes

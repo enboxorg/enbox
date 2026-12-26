@@ -49,7 +49,7 @@
     },
     "packages/agent": {
       "name": "@enbox/agent",
-      "version": "0.8.59",
+      "version": "0.8.60",
       "dependencies": {
         "@enbox/common": "workspace:*",
         "@enbox/connect": "workspace:*",
@@ -76,7 +76,7 @@
     },
     "packages/api": {
       "name": "@enbox/api",
-      "version": "0.6.103",
+      "version": "0.6.104",
       "dependencies": {
         "@enbox/agent": "workspace:*",
         "@enbox/auth": "workspace:*",
@@ -99,7 +99,7 @@
     },
     "packages/auth": {
       "name": "@enbox/auth",
-      "version": "0.6.107",
+      "version": "0.6.108",
       "dependencies": {
         "@enbox/agent": "workspace:*",
         "@enbox/common": "workspace:*",
@@ -120,7 +120,7 @@
     },
     "packages/browser": {
       "name": "@enbox/browser",
-      "version": "0.3.98",
+      "version": "0.3.99",
       "dependencies": {
         "@enbox/agent": "workspace:*",
         "@enbox/api": "workspace:*",
@@ -147,7 +147,7 @@
     },
     "packages/cli": {
       "name": "@enbox/cli",
-      "version": "0.1.56",
+      "version": "0.1.57",
       "dependencies": {
         "@enbox/agent": "workspace:*",
         "@enbox/api": "workspace:*",
@@ -170,7 +170,7 @@
     },
     "packages/common": {
       "name": "@enbox/common",
-      "version": "0.1.10",
+      "version": "0.1.11",
       "dependencies": {
         "multiformats": "14.0.8",
       },
@@ -197,7 +197,7 @@
     },
     "packages/connect": {
       "name": "@enbox/connect",
-      "version": "0.1.34",
+      "version": "0.1.35",
       "dependencies": {
         "@enbox/common": "workspace:*",
         "@enbox/crypto": "workspace:*",
@@ -217,7 +217,7 @@
     },
     "packages/crypto": {
       "name": "@enbox/crypto",
-      "version": "0.1.14",
+      "version": "0.1.15",
       "dependencies": {
         "@enbox/common": "workspace:*",
         "@noble/ciphers": "2.5.0",
@@ -241,7 +241,7 @@
     },
     "packages/dids": {
       "name": "@enbox/dids",
-      "version": "0.1.17",
+      "version": "0.1.18",
       "dependencies": {
         "@dnsquery/dns-packet": "6.1.1",
         "@enbox/common": "workspace:*",
@@ -271,7 +271,7 @@
     },
     "packages/dwn-clients": {
       "name": "@enbox/dwn-clients",
-      "version": "0.4.45",
+      "version": "0.4.46",
       "dependencies": {
         "@enbox/common": "workspace:*",
         "@enbox/dwn-sdk-js": "workspace:*",
@@ -289,7 +289,7 @@
     },
     "packages/dwn-sdk-js": {
       "name": "@enbox/dwn-sdk-js",
-      "version": "0.5.1",
+      "version": "0.5.2",
       "dependencies": {
         "@enbox/common": "workspace:*",
         "@enbox/crypto": "workspace:*",
@@ -338,7 +338,7 @@
     },
     "packages/dwn-server": {
       "name": "@enbox/dwn-server",
-      "version": "0.1.53",
+      "version": "0.1.54",
       "bin": {
         "dwn-server": "./dist/esm/src/main.js",
       },
@@ -411,7 +411,7 @@
     },
     "packages/dwn-sql-store": {
       "name": "@enbox/dwn-sql-store",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "dependencies": {
         "@enbox/dwn-sdk-js": "workspace:*",
         "@ipld/dag-cbor": "11.0.0",
@@ -448,7 +448,7 @@
     },
     "packages/electrobun-dwn": {
       "name": "@enbox/electrobun-dwn",
-      "version": "0.0.122",
+      "version": "0.0.123",
       "dependencies": {
         "@enbox/agent": "workspace:*",
         "@enbox/api": "workspace:*",
@@ -471,7 +471,7 @@
     },
     "packages/local-node": {
       "name": "@enbox/local-node",
-      "version": "0.0.45",
+      "version": "0.0.46",
       "bin": {
         "enbox-local-node": "./dist/esm/cli.js",
       },
@@ -490,7 +490,7 @@
     },
     "packages/module-codegen": {
       "name": "@enbox/module-codegen",
-      "version": "0.1.18",
+      "version": "0.1.19",
       "bin": {
         "module-codegen": "./dist/esm/cli.js",
       },
@@ -515,7 +515,7 @@
     },
     "packages/modules": {
       "name": "@enbox/modules",
-      "version": "0.2.131",
+      "version": "0.2.132",
       "dependencies": {
         "@enbox/api": "workspace:*",
         "@enbox/dwn-sdk-js": "workspace:*",
