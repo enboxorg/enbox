@@ -1,8 +1,34 @@
 import { describe, expect, it } from 'bun:test';
 
-import { isEmptyObject, omitUndefined, removeEmptyObjects, removeUndefinedProperties } from '../src/object.js';
+import { isEmptyObject, isPlainObject, omitUndefined, removeEmptyObjects, removeUndefinedProperties } from '../src/object.js';
 
 describe('Object', () => {
+
+  describe('isPlainObject()', () => {
+    it('returns true for plain and null-prototype objects', () => {
+      expect(isPlainObject({})).toBe(true);
+      expect(isPlainObject({ key: 'value' })).toBe(true);
+      expect(isPlainObject(Object.create(null))).toBe(true);
+    });
+
+    it('returns false for null, primitives, arrays, and non-plain instances', () => {
+      class CustomClass {}
+
+      expect(isPlainObject(null)).toBe(false);
+      expect(isPlainObject(undefined)).toBe(false);
+      expect(isPlainObject('text')).toBe(false);
+      expect(isPlainObject(42)).toBe(false);
+      expect(isPlainObject(true)).toBe(false);
+      expect(isPlainObject(Symbol('s'))).toBe(false);
+      expect(isPlainObject(() => {})).toBe(false);
+      expect(isPlainObject([])).toBe(false);
+      expect(isPlainObject([1, 2])).toBe(false);
+      expect(isPlainObject(new Date())).toBe(false);
+      expect(isPlainObject(new Map())).toBe(false);
+      expect(isPlainObject(new Uint8Array())).toBe(false);
+      expect(isPlainObject(new CustomClass())).toBe(false);
+    });
+  });
 
   describe('isEmptyObject()', () => {
     it('should return true for an empty object', () => {

@@ -1,4 +1,7 @@
+import type { JsonRpcError } from './json-rpc.js';
+
 import { JsonRpcErrorCodes } from './json-rpc.js';
+import { RateLimitError } from './rate-limit-error.js';
 
 /**
  * Rejection a subscription handler uses to declare its delivery pipeline
@@ -93,4 +96,15 @@ export function isQuotaExceededError(message: string, data: unknown): boolean {
     code === 'TenantStorageQuotaExceeded' ||
     message.includes('TenantMessageQuotaExceeded') ||
     message.includes('TenantStorageQuotaExceeded');
+}
+
+/**
+ * Throws a typed client error for a JSON-RPC error envelope: `RateLimitError`
+ * for `-50429` (`TooManyRequests`) and `DwnRpcError` for all other codes.
+ */
+export function throwJsonRpcError(error: JsonRpcError): never {
+  if (error.code === JsonRpcErrorCodes.TooManyRequests) {
+    throw new RateLimitError(error.data?.retryAfterSec ?? 1);
+  }
+  throw new DwnRpcError(error.code, error.message, error.data);
 }

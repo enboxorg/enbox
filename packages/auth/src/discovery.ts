@@ -12,8 +12,6 @@
 import type { EnboxUserAgent } from '@enbox/agent';
 import type { ReplicationApplyResult } from '@enbox/dwn-sdk-js';
 import type {
-  DidRpcRequest,
-  DidRpcResponse,
   DwnReplicationApplyRequest,
   DwnRpcAuthOptions,
   DwnRpcRequest,
@@ -164,10 +162,6 @@ class LocalDwnAuthenticatedRpcClient implements EnboxRpc {
       this._authenticatedClient.close(),
       this._fallbackClient.close(),
     ]);
-  }
-
-  public sendDidRequest(request: DidRpcRequest): Promise<DidRpcResponse> {
-    return this._fallbackClient.sendDidRequest(request);
   }
 
   public sendDwnRequest(request: DwnRpcRequest): Promise<DwnRpcResponse> {

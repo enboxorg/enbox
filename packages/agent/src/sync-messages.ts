@@ -411,11 +411,16 @@ export async function queryRemoteMessageFeed({
     })
   });
 
+  if (messagesQuery.message === undefined) {
+    throw new Error('SyncMessages: MessagesQuery did not produce a signed message.');
+  }
+  const queryMessage = messagesQuery.message;
+
   return runSyncRemoteRequest(runRemoteRequest, async (signal): Promise<MessagesQueryReply> =>
     await agent.rpc.sendDwnRequest({
       dwnUrl,
       targetDid : did,
-      message   : messagesQuery.message,
+      message   : queryMessage,
       ...(signal === undefined ? {} : { signal }),
     }) as MessagesQueryReply
   );
@@ -492,13 +497,18 @@ export async function fetchRemoteMessages({
         messageParams : { messageCid, permissionGrantIds: toMessagesPermissionGrantIds(permissionGrantIds) }
       });
 
+      if (messagesRead.message === undefined) {
+        throw new Error('SyncMessages: MessagesRead did not produce a signed message.');
+      }
+      const readMessage = messagesRead.message;
+
       let reply: MessagesReadReply;
       try {
         reply = await runSyncRemoteRequest(runRemoteRequest, async (signal): Promise<MessagesReadReply> =>
           await agent.rpc.sendDwnRequest({
             dwnUrl,
             targetDid : did,
-            message   : messagesRead.message,
+            message   : readMessage,
             ...(signal === undefined ? {} : { signal }),
           }) as MessagesReadReply
         );

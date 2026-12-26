@@ -1,7 +1,6 @@
 import type { ProofOfWorkChallengeModel, RegistrationData, RegistrationRequest, TokenExchangeResponse } from './registration-types.js';
 
-import { concatenateUrl, Convert } from '@enbox/common';
-import { CryptoUtils, Sha256 } from '@enbox/crypto';
+import { concatenateUrl, Convert, sleep } from '@enbox/common';
 
 /**
  * A client for registering tenants with a DWN.
@@ -99,7 +98,8 @@ export class DwnRegistrar {
    * Computes the SHA-256 hash of the given array of strings.
    */
   public static async hashAsHexString(input: string): Promise<string> {
-    const hashAsBytes = await Sha256.digest({ data: Convert.string(input).toUint8Array() });
+    const data = Convert.string(input).toUint8Array();
+    const hashAsBytes = new Uint8Array(await crypto.subtle.digest('SHA-256', data as BufferSource));
     const hashAsHex = Convert.uint8Array(hashAsBytes).toHex();
     return hashAsHex;
   }
@@ -115,7 +115,6 @@ export class DwnRegistrar {
     signal?: AbortSignal;
   }): Promise<string> {
     input.signal?.throwIfAborted();
-    const startTime = Date.now();
 
     const { maximumAllowedHashValue, challengeNonce, requestData, signal } = input;
     const maximumAllowedHashValueAsBigInt = BigInt(`0x${maximumAllowedHashValue}`);
@@ -136,15 +135,10 @@ export class DwnRegistrar {
       iterations++;
       // Let browser input and timer-driven cancellation interrupt difficult work.
       if (!qualifiedSolutionNonceFound && iterations % 1_024 === 0) {
-        await new Promise<void>((resolve): void => { setTimeout(resolve, 0); }); // NOSONAR S9382: required task yield for cancellation.
+        await sleep(0, signal);
         signal?.throwIfAborted();
       }
     } while (!qualifiedSolutionNonceFound);
-
-    // Log final/successful iteration.
-    console.log(
-      `iterations: ${iterations}, time lapsed: ${Date.now() - startTime} ms`,
-    );
 
     return responseNonce;
   }
@@ -153,7 +147,7 @@ export class DwnRegistrar {
    * Generates 32 random bytes expressed as a HEX string.
    */
   public static async generateNonce(): Promise<string> {
-    const randomBytes = CryptoUtils.randomBytes(32);
+    const randomBytes = crypto.getRandomValues(new Uint8Array(32));
     const hexString = Convert.uint8Array(randomBytes).toHex().toUpperCase();
     return hexString;
   }
@@ -172,21 +166,11 @@ export class DwnRegistrar {
     code: string,
     redirectUri: string,
   ): Promise<TokenExchangeResponse> {
-    const response = await fetch(tokenUrl, {
-      method  : 'POST',
-      headers : { 'Content-Type': 'application/json' },
-      body    : JSON.stringify({
-        grantType: 'authorization_code',
-        code,
-        redirectUri,
-      }),
-      signal: AbortSignal.timeout(30_000),
-    });
-
-    if (response.status !== 200) {
-      const errorText = await response.text();
-      throw new Error(`DwnRegistrar: Token exchange failed (${response.status}): ${errorText}`);
-    }
+    const response = await DwnRegistrar.postJson(tokenUrl, {
+      grantType: 'authorization_code',
+      code,
+      redirectUri,
+    }, 'Token exchange failed');
 
     return response.json() as Promise<TokenExchangeResponse>;
   }
@@ -202,20 +186,10 @@ export class DwnRegistrar {
     refreshUrl: string,
     refreshToken: string,
   ): Promise<TokenExchangeResponse> {
-    const response = await fetch(refreshUrl, {
-      method  : 'POST',
-      headers : { 'Content-Type': 'application/json' },
-      body    : JSON.stringify({
-        grantType: 'refresh_token',
-        refreshToken,
-      }),
-      signal: AbortSignal.timeout(30_000),
-    });
-
-    if (response.status !== 200) {
-      const errorText = await response.text();
-      throw new Error(`DwnRegistrar: Token refresh failed (${response.status}): ${errorText}`);
-    }
+    const response = await DwnRegistrar.postJson(refreshUrl, {
+      grantType: 'refresh_token',
+      refreshToken,
+    }, 'Token refresh failed');
 
     return response.json() as Promise<TokenExchangeResponse>;
   }
@@ -245,16 +219,26 @@ export class DwnRegistrar {
       },
     };
 
-    const response = await fetch(registrationEndpoint, {
+    await DwnRegistrar.postJson(registrationEndpoint, registrationRequest, 'Provider auth registration failed');
+  }
+
+  private static async postJson(
+    url: string,
+    body: unknown,
+    errorLabel: string,
+  ): Promise<Response> {
+    const response = await fetch(url, {
       method  : 'POST',
       headers : { 'Content-Type': 'application/json' },
-      body    : JSON.stringify(registrationRequest),
+      body    : JSON.stringify(body),
       signal  : AbortSignal.timeout(30_000),
     });
 
     if (response.status !== 200) {
       const errorText = await response.text();
-      throw new Error(`DwnRegistrar: Provider auth registration failed (${response.status}): ${errorText}`);
+      throw new Error(`DwnRegistrar: ${errorLabel} (${response.status}): ${errorText}`);
     }
+
+    return response;
   }
 }

@@ -1,9 +1,11 @@
 import type { JsonRpcId, JsonRpcRequest, JsonRpcResponse } from './json-rpc.js';
 
-import { CryptoUtils } from '@enbox/crypto';
+import { computeBackoffDelay } from './backoff.js';
 import { isExplicitlyOffline } from '@enbox/common';
 import { SocketUnavailableError } from './dwn-rpc-error.js';
 import { createJsonRpcSubscriptionRequest, JsonRpcErrorCodes, parseJson } from './json-rpc.js';
+
+const textDecoder = new TextDecoder();
 
 /**
  * Converts WebSocket message data to a string.
@@ -14,12 +16,8 @@ function toText(data: unknown): string {
   if (typeof data === 'string') {
     return data;
   }
-  if (data instanceof ArrayBuffer) {
-    return new TextDecoder().decode(data);
-  }
-  // Buffer / Uint8Array fallback
-  if (data instanceof Uint8Array) {
-    return new TextDecoder().decode(data);
+  if (data instanceof ArrayBuffer || data instanceof Uint8Array) {
+    return textDecoder.decode(data);
   }
   return String(data);
 }
@@ -255,7 +253,7 @@ export class JsonRpcSocket {
     }
 
     return new Promise((resolve, reject) => {
-      request.id ??= CryptoUtils.randomUuid();
+      request.id ??= crypto.randomUUID();
       let timeout: ReturnType<typeof setTimeout>;
       let deadline = performance.now() + this.responseTimeout;
       const refresh = (): void => { deadline = performance.now() + this.responseTimeout; };
@@ -388,7 +386,7 @@ export class JsonRpcSocket {
   }
 
   private closeSubscription(id: JsonRpcId): Promise<JsonRpcResponse> {
-    const requestId = CryptoUtils.randomUuid();
+    const requestId = crypto.randomUUID();
     const request = createJsonRpcSubscriptionRequest(requestId, 'rpc.subscribe.close', {}, id);
     return this.request(request);
   }
@@ -530,7 +528,7 @@ export class JsonRpcSocket {
       // the heartbeat generation: only the pong for the ACTIVE ping may
       // mutate heartbeat state, so a late pong from a superseded ping (one a
       // health probe cleared) cannot defuse a newer ping's deadline.
-      const pingId = `hb-${CryptoUtils.randomUuid()}`;
+      const pingId = `hb-${crypto.randomUUID()}`;
       this._heartbeatPingId = pingId;
       const pingRequest: JsonRpcRequest = {
         jsonrpc : '2.0',
@@ -612,7 +610,7 @@ export class JsonRpcSocket {
    */
   private probeConnection(): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
-      const probeId = `hb-probe-${CryptoUtils.randomUuid()}`;
+      const probeId = `hb-probe-${crypto.randomUUID()}`;
       const probeTimeout = this.options.healthProbeTimeout ?? DEFAULT_HEALTH_PROBE_TIMEOUT;
 
       const timeout = setTimeout((): void => {
@@ -734,10 +732,7 @@ export class JsonRpcSocket {
       this.options.onreconnecting?.(nextAttempt);
 
       if (!resumedFromOffline) {
-        // Exponential backoff with jitter: delay = min(baseDelay * 2^(attempt-1), maxDelay) * (0.5 + random*0.5)
-        const expDelay = Math.min(baseDelay * Math.pow(2, nextAttempt - 1), maxDelay);
-        const halfExpDelay = Math.floor(expDelay / 2);
-        const jitteredDelay = halfExpDelay + (crypto.getRandomValues(new Uint32Array(1))[0] % (halfExpDelay || 1));
+        const jitteredDelay = computeBackoffDelay(nextAttempt - 1, baseDelay, maxDelay);
         await this.waitForBackoff(jitteredDelay);
       }
 

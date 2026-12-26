@@ -4,6 +4,62 @@
  * @module
  */
 
+export type NormalizeHttpEndpointOptions = {
+  /**
+   * When `true`, maps `ws:` to `http:` and `wss:` to `https:` before normalizing.
+   * Defaults to `false`.
+   */
+  normalizeWebSocketScheme?: boolean;
+};
+
+/**
+ * Returns `true` when `value` parses as a valid `http:` or `https:` URL.
+ */
+export function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Normalizes an HTTP(S) (or optionally WebSocket) endpoint URL for stable
+ * comparisons and map keys: lowercases scheme and host via `URL`, strips
+ * credentials, query string, and hash fragment, and removes trailing slashes.
+ *
+ * When `options.normalizeWebSocketScheme` is `true`, `ws:` is mapped to `http:`
+ * and `wss:` is mapped to `https:`.
+ *
+ * @throws {TypeError} When `endpoint` is not a valid URL.
+ */
+export function normalizeHttpEndpoint(
+  endpoint: string,
+  options?: NormalizeHttpEndpointOptions,
+): string {
+  const url = new URL(endpoint);
+  if (options?.normalizeWebSocketScheme === true) {
+    if (url.protocol === 'ws:') {
+      url.protocol = 'http:';
+    } else if (url.protocol === 'wss:') {
+      url.protocol = 'https:';
+    }
+  }
+
+  url.username = '';
+  url.password = '';
+  url.search = '';
+  url.hash = '';
+
+  const normalized = url.toString();
+  let end = normalized.length;
+  while (end > 0 && normalized.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return end === normalized.length ? normalized : normalized.slice(0, end);
+}
+
 /**
  * Returns true when the hostname is a loopback, private, link-local, or
  * otherwise non-routable literal that should not be fetched from untrusted

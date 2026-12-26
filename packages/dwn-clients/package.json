@@ -47,7 +47,6 @@
   },
   "dependencies": {
     "@enbox/common": "workspace:*",
-    "@enbox/crypto": "workspace:*",
     "@enbox/dwn-sdk-js": "workspace:*"
   },
   "devDependencies": {

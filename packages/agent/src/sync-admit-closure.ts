@@ -530,6 +530,9 @@ class AdmitClosureContext {
       store       : false,
       target      : this.deps.did,
     });
+    if (message === undefined) {
+      throw new Error('SyncAdmitClosure: RecordsQuery did not produce a signed message.');
+    }
 
     const reply = await this.runRemote((signal): Promise<RecordsQueryReply> =>
       this.deps.agent.rpc.sendDwnRequest({
@@ -653,6 +656,9 @@ class AdmitClosureContext {
       store       : false,
       target      : this.deps.did,
     });
+    if (message === undefined) {
+      throw new Error('SyncAdmitClosure: RecordsRead did not produce a signed message.');
+    }
 
     const reply = await this.runRemote((signal): Promise<RecordsReadReply> =>
       this.deps.agent.rpc.sendDwnRequest({
@@ -703,6 +709,9 @@ class AdmitClosureContext {
       store       : false,
       target      : this.deps.did,
     });
+    if (message === undefined) {
+      throw new Error('SyncAdmitClosure: ModulesQuery did not produce a signed message.');
+    }
 
     const reply = await this.runRemote((signal): Promise<ModulesQueryReply> =>
       this.deps.agent.rpc.sendDwnRequest({
