@@ -16,7 +16,7 @@ class NotificationDrawer extends HTMLElement {
 
   _onHashChange() {
     const hash = window.location.hash;
-    if (hash !== '#notifications-drawer' && hash !== '#assistant-drawer') {
+    if (hash !== '#notifications-drawer') {
       return;
     }
 

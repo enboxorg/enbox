@@ -1,6 +1,8 @@
 import { LitElement, css, html } from 'lit';
 import { createRef, ref } from 'lit/directives/ref.js';
 import '../pin-pad/index.js';
+import { focusFieldSoon } from '../../utils/dom.js';
+import { parseEndpointText } from '../../utils/identity-helpers.js';
 import { requestWebAwesomeDiscovery } from '../../utils/webawesome-loader.js';
 
 class IdentityCreateWizard extends LitElement {
@@ -325,44 +327,4 @@ function readControlValue(target) {
 
   const value = /** @type {{ value?: unknown }} */ (target).value;
   return typeof value === 'string' ? value : '';
-}
-
-/**
- * @param {string} value
- * @returns {string[]}
- */
-function parseEndpointText(value) {
-  return Array.from(new Set(
-    String(value)
-      .split(/\r?\n/)
-      .map((entry) => entry.trim())
-      .filter((entry) => entry.length > 0),
-  ));
-}
-
-/**
- * @param {HTMLElement | null | undefined} field
- */
-function focusFieldSoon(field) {
-  if (!(field instanceof HTMLElement)) {
-    return;
-  }
-
-  const tryFocus = () => {
-    const control = /** @type {{ focus?: () => void; setFocus?: () => Promise<void> | void }} */ (field);
-    if (typeof control.setFocus === 'function') {
-      void control.setFocus();
-      return;
-    }
-
-    if (typeof control.focus === 'function') {
-      control.focus();
-    }
-  };
-
-  queueMicrotask(() => {
-    tryFocus();
-    window.requestAnimationFrame(() => tryFocus());
-    window.setTimeout(() => tryFocus(), 100);
-  });
 }

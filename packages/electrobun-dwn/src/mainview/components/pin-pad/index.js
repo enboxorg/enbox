@@ -96,7 +96,7 @@ class PinPad extends LitElement {
   }
 
   focusPrimaryKey() {
-    focusFieldSoon(this.firstKeyRef.value);
+    this.focusButton(this.firstKeyRef.value);
   }
 
   get canSubmit() {
@@ -277,7 +277,11 @@ class PinPad extends LitElement {
       return;
     }
 
-    focusFieldSoon(button);
+    queueMicrotask(() => {
+      if (typeof button.focus === 'function') {
+        button.focus();
+      }
+    });
   }
 
   dispatchSubmit() {
@@ -291,21 +295,6 @@ class PinPad extends LitElement {
 
 if (!customElements.get('pin-pad')) {
   customElements.define('pin-pad', PinPad);
-}
-
-/**
- * @param {HTMLElement | null | undefined} field
- */
-function focusFieldSoon(field) {
-  if (!(field instanceof HTMLElement)) {
-    return;
-  }
-
-  queueMicrotask(() => {
-    if (typeof field.focus === 'function') {
-      field.focus();
-    }
-  });
 }
 
 /**

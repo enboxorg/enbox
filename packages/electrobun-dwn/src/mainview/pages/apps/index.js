@@ -2,48 +2,11 @@ import { LitElement, html } from 'lit';
 import { ContextConsumer } from '@lit/context';
 import { SignalWatcher } from '@lit-labs/signals';
 import { createRef, ref } from 'lit/directives/ref.js';
+import { getIdentityRuntime } from '../../identity-runtime.js';
 import { appContext } from '../../state/app-context.js';
 import { getAppStore } from '../../state/app-store.js';
 import { getModuleCatalogEntry, getModuleInstallPlan, moduleCatalog } from './module-catalog.js';
 import './index.css';
-
-const identityRuntimeWindowKey = '__identityRuntime';
-
-/**
- * @typedef {{
- *   did: string;
- *   modules: string[];
- * }} InstalledModulesSnapshot
- */
-
-/**
- * @typedef {{
- *   module: string;
- *   [key: string]: unknown;
- * }} ModuleDefinitionLike
- */
-
-/**
- * @typedef {{
- *   did: string;
- *   module: string;
- *   alreadyInstalled: boolean;
- *   status: {
- *     code: number;
- *     detail: string;
- *     [key: string]: unknown;
- *   };
- * }} EnsureModuleInstalledResult
- */
-
-/**
- * @typedef {{
- *   did: string;
- *   module: string;
- *   listInstalledModules: () => Promise<InstalledModulesSnapshot>;
- *   ensureModuleInstalled: (definition: ModuleDefinitionLike) => Promise<EnsureModuleInstalledResult>;
- * }} IdentityRuntime
- */
 
 class AppsPage extends SignalWatcher(LitElement) {
   static properties = {
@@ -569,29 +532,6 @@ class AppsPage extends SignalWatcher(LitElement) {
 
 if (!customElements.get('apps-page')) {
   customElements.define('apps-page', AppsPage);
-}
-
-/**
- * @returns {IdentityRuntime | null}
- */
-function getIdentityRuntime() {
-  const runtime = window[identityRuntimeWindowKey];
-  if (!runtime || typeof runtime !== 'object') {
-    return null;
-  }
-
-  const requiredMethods = [
-    'listInstalledModules',
-    'ensureModuleInstalled',
-  ];
-
-  for (const methodName of requiredMethods) {
-    if (typeof runtime[methodName] !== 'function') {
-      return null;
-    }
-  }
-
-  return /** @type {IdentityRuntime} */ (runtime);
 }
 
 /**
