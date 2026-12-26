@@ -1,9 +1,7 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
 import type { Kysely } from 'kysely';
 
-import { sql } from 'kysely';
-
-import { resolveSqlDatabase } from '../lib/sql-utils.js';
+import { assertServerTablesExist, resolveSqlDatabase } from '../lib/sql-utils.js';
 
 /**
  * Detects whether an error is a primary-key or unique constraint violation
@@ -63,13 +61,7 @@ export class SqlTtlCache {
    * Throws a clear error directing the caller to run server migrations first.
    */
   private async initialize(): Promise<void> {
-    try {
-      await sql`SELECT 1 FROM ${sql.table(SqlTtlCache.cacheTableName)} LIMIT 0`.execute(this.db);
-    } catch {
-      throw new Error(
-        `SqlTtlCache: table '${SqlTtlCache.cacheTableName}' does not exist. Run server migrations before starting.`
-      );
-    }
+    await assertServerTablesExist(this.db, 'SqlTtlCache', [SqlTtlCache.cacheTableName]);
 
     // Start the cleanup timer
     this.startCleanupTimer();

@@ -1,4 +1,4 @@
-import type { ServerMigrationFactory } from './001-initial-server-schema.js';
+import type { DwnMigrationFactory } from '@enbox/dwn-sql-store';
 
 import { migration001InitialServerSchema } from './001-initial-server-schema.js';
 
@@ -11,8 +11,6 @@ import { migration001InitialServerSchema } from './001-initial-server-schema.js'
  *
  * **Ordering contract:** Entries MUST be sorted by name (lexicographic).
  */
-export type { ServerMigrationFactory };
-
-export const allServerMigrations: ReadonlyArray<readonly [name: string, factory: ServerMigrationFactory]> = [
+export const allServerMigrations: ReadonlyArray<readonly [name: string, factory: DwnMigrationFactory]> = [
   ['001-initial-server-schema', migration001InitialServerSchema],
 ];

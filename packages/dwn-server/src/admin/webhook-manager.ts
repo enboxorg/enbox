@@ -5,9 +5,8 @@ import type { AdminWebhook, AdminWebhookInput } from './types.js';
 import { createHmac } from 'node:crypto';
 import log from 'loglevel';
 import { sleep } from '@enbox/common';
-import { sql } from 'kysely';
 
-import { resolveSqlDatabase } from '../lib/sql-utils.js';
+import { assertServerTablesExist, resolveSqlDatabase } from '../lib/sql-utils.js';
 
 /**
  * Payload delivered to webhook endpoints.
@@ -52,22 +51,8 @@ export class WebhookManager {
    */
   public static async create(dialectOrDb: Dialect | Kysely<any>): Promise<WebhookManager> {
     const manager = new WebhookManager(dialectOrDb);
-    await manager.#initialize();
+    await assertServerTablesExist(manager.#db, 'WebhookManager', [WebhookManager.#tableName]);
     return manager;
-  }
-
-  /**
-   * Verifies that the required table exists. Throws a clear error directing
-   * the caller to run server migrations first.
-   */
-  async #initialize(): Promise<void> {
-    try {
-      await sql`SELECT 1 FROM ${sql.table(WebhookManager.#tableName)} LIMIT 0`.execute(this.#db);
-    } catch {
-      throw new Error(
-        `WebhookManager: table '${WebhookManager.#tableName}' does not exist. Run server migrations before starting.`
-      );
-    }
   }
 
   // ---------------------------------------------------------------------------

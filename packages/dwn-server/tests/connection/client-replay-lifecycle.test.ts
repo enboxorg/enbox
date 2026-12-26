@@ -1,12 +1,13 @@
 import type { JsonRpcRequest } from '@enbox/dwn-clients';
+import type { JsonRpcSocket } from '../../../dwn-clients/src/json-rpc-socket.js';
 import type { MessageSubscription, ModuleDefinition, ProgressToken, SubscriptionError } from '@enbox/dwn-sdk-js';
 
 import sinon from 'sinon';
 import { describe, expect, it } from 'bun:test';
 
 import { getTestDwn } from '../test-dwn.js';
-import type { JsonRpcSocket } from '../../../dwn-clients/src/json-rpc-socket.js';
 import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
+import { waitUntil } from '../utils.js';
 import { WebSocketDwnRpcClient } from '../../../dwn-clients/src/web-socket-clients.js';
 import { createGate, startSocketServer } from './socket-test-utils.js';
 import { DEFAULT_MAX_IN_FLIGHT, MAX_BUFFER_SIZE, MAX_BUFFER_WAIT_MS } from '../../src/connection/flow-controller.js';
@@ -16,14 +17,6 @@ type ClientConnection = { socket: JsonRpcSocket; subscriptions: Map<string, { la
 
 function pooledConnection(url: string): ClientConnection {
   return (WebSocketDwnRpcClient as unknown as { connections: Map<string, ClientConnection> }).connections.get(url)!;
-}
-
-async function waitUntil(predicate: () => boolean): Promise<void> {
-  await executeUnlessAborted((async (): Promise<void> => {
-    while (!predicate()) {
-      await Bun.sleep(1);
-    }
-  })(), AbortSignal.timeout(2_000));
 }
 
 async function warmConnection(url: string): Promise<{

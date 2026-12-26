@@ -15,11 +15,13 @@ import type { RegistrationStore } from '../registration/registration-store.js';
 import type { WebhookManager } from './webhook-manager.js';
 import type {
   AdminConnectionSnapshot,
+  AdminHealthCheck,
   AdminPasskeySummary,
   AdminServerStats,
   AdminTenantDetail,
   AdminTenantSummary,
   AdminWebhookInput,
+  HealthCheckResult,
   PaginatedResponse,
   RateLimitStatus,
   RuntimeConfig,
@@ -44,6 +46,17 @@ type WebAuthnServerModule = typeof SimpleWebAuthnServer;
 type WebAuthnServerLoader = () => Promise<WebAuthnServerModule>;
 
 const defaultWebAuthnServerLoader: WebAuthnServerLoader = async (): Promise<WebAuthnServerModule> => import('@simplewebauthn/server');
+
+const NUMERIC_RUNTIME_CONFIG_FIELDS = [
+  'maxRecordDataSize',
+  'maxInFlight',
+  'quotaMaxMessages',
+  'quotaMaxStorageBytes',
+  'rateLimitRequestsPerSecond',
+  'rateLimitBurst',
+  'rateLimitTenantRequestsPerSecond',
+  'rateLimitTenantBurst',
+] as const;
 
 /** Parses a string to an integer, returning `defaultValue` when the input is null or non-numeric. */
 function parseIntOrDefault(value: string | null, defaultValue: number): number {
@@ -531,11 +544,11 @@ export class AdminApi {
    * Deep health check. Probes the underlying stores.
    */
   async #handleHealth(): Promise<Response> {
-    const checks: Record<string, { status: string; latencyMs: number; error?: string }> = {};
+    const checks: Record<string, HealthCheckResult> = {};
     let allHealthy = true;
 
     // Probe message store by attempting a count for a non-existent tenant.
-    const messageStoreCheck = await this.#probeStore('messageStore', async (): Promise<void> => {
+    const messageStoreCheck = await this.#probeStore(async (): Promise<void> => {
       await this.#dwn.processMessage('did:admin:healthcheck', {
         descriptor: {
           interface        : 'Records',
@@ -552,7 +565,7 @@ export class AdminApi {
 
     // Probe admin store if available.
     if (this.#adminStore) {
-      const adminStoreCheck = await this.#probeStore('adminStore', async (): Promise<void> => {
+      const adminStoreCheck = await this.#probeStore(async (): Promise<void> => {
         await this.#adminStore!.getTenantCount();
       });
       checks.adminStore = adminStoreCheck;
@@ -561,23 +574,20 @@ export class AdminApi {
       }
     }
 
-    const uptime = Math.floor((Date.now() - this.#startTime) / 1000);
-
-    return Response.json({
+    const health: AdminHealthCheck = {
       status  : allHealthy ? 'healthy' : 'unhealthy',
-      uptime,
+      uptime  : Math.floor((Date.now() - this.#startTime) / 1000),
       version : this.#packageInfo.version,
       checks,
-    }, { status: allHealthy ? 200 : 503 });
+    };
+
+    return Response.json(health, { status: allHealthy ? 200 : 503 });
   }
 
   /**
    * Measures the latency of a store probe function.
    */
-  async #probeStore(
-    name: string,
-    probeFn: () => Promise<void>,
-  ): Promise<{ status: string; latencyMs: number; error?: string }> {
+  async #probeStore(probeFn: () => Promise<void>): Promise<HealthCheckResult> {
     const start = performance.now();
     try {
       await probeFn();
@@ -798,21 +808,7 @@ export class AdminApi {
       }
     }
 
-    // Resolve quota info.
-    let quotaSource: 'tenant' | 'global' | 'unlimited' = 'unlimited';
-    let maxMessages = this.#config.quotaMaxMessages ?? 0;
-    let maxStorageBytes = this.#config.quotaMaxStorageBytes ?? 0;
-    if (maxMessages > 0 || maxStorageBytes > 0) {
-      quotaSource = 'global';
-    }
-    if (this.#registrationStore) {
-      const tenantQuota = await this.#registrationStore.getQuota(did);
-      if (tenantQuota !== undefined) {
-        maxMessages = tenantQuota.maxMessages ?? maxMessages;
-        maxStorageBytes = tenantQuota.maxStorageBytes ?? maxStorageBytes;
-        quotaSource = 'tenant';
-      }
-    }
+    const quota = await this.#resolveEffectiveQuota(did);
 
     const detail: AdminTenantDetail = {
       did,
@@ -824,12 +820,8 @@ export class AdminApi {
         dataStorageBytes : stats.dataStorageBytes,
         moduleCount      : stats.moduleCount,
       },
-      modules : stats.modules,
-      quota   : {
-        maxMessages,
-        maxStorageBytes,
-        source: quotaSource,
-      },
+      modules: stats.modules,
+      quota,
     };
 
     return Response.json(detail);
@@ -980,17 +972,10 @@ export class AdminApi {
   // ---------------------------------------------------------------------------
 
   /**
-   * Returns the quota status for a tenant, including effective limits and current usage.
+   * Resolves the effective storage quota for a tenant, combining global defaults
+   * with any per-tenant override.
    */
-  async #handleQuotaGet(did: string): Promise<Response> {
-    if (!this.#adminStore) {
-      return Response.json(
-        { error: 'Admin store unavailable. Quotas require a SQL storage backend.' },
-        { status: 501 },
-      );
-    }
-
-    // Resolve effective quota.
+  async #resolveEffectiveQuota(did: string): Promise<TenantQuotaStatus['quota']> {
     let maxMessages = this.#config.quotaMaxMessages ?? 0;
     let maxStorageBytes = this.#config.quotaMaxStorageBytes ?? 0;
     let source: 'tenant' | 'global' | 'unlimited' = maxMessages > 0 || maxStorageBytes > 0 ? 'global' : 'unlimited';
@@ -1004,17 +989,29 @@ export class AdminApi {
       }
     }
 
+    return { maxMessages, maxStorageBytes, source };
+  }
+
+  /**
+   * Returns the quota status for a tenant, including effective limits and current usage.
+   */
+  async #handleQuotaGet(did: string): Promise<Response> {
+    if (!this.#adminStore) {
+      return Response.json(
+        { error: 'Admin store unavailable. Quotas require a SQL storage backend.' },
+        { status: 501 },
+      );
+    }
+
+    const quota = await this.#resolveEffectiveQuota(did);
+
     const [messageCount, storageBytes] = await Promise.all([
       this.#adminStore.getTenantMessageCount(did),
       this.#adminStore.getTenantStorageSize(did),
     ]);
 
     const status: TenantQuotaStatus = {
-      quota: {
-        maxMessages,
-        maxStorageBytes,
-        source,
-      },
+      quota,
       usage: {
         messageCount,
         storageBytes,
@@ -1181,12 +1178,9 @@ export class AdminApi {
       return Response.json({ error: `logLevel must be one of: ${validLogLevels.join(', ')}` }, { status: 400 });
     }
 
-    const numericFields: (keyof RuntimeConfigPatch)[] = [
-      'maxRecordDataSize', 'maxInFlight', 'quotaMaxMessages', 'quotaMaxStorageBytes',
-      'rateLimitRequestsPerSecond', 'rateLimitBurst', 'rateLimitTenantRequestsPerSecond', 'rateLimitTenantBurst',
-    ];
-    for (const field of numericFields) {
-      if (body[field] !== undefined && (typeof body[field] !== 'number' || !Number.isFinite(body[field] as number) || (body[field] as number) < 0)) {
+    for (const field of NUMERIC_RUNTIME_CONFIG_FIELDS) {
+      const value = body[field];
+      if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) {
         return Response.json({ error: `${field} must be a non-negative number` }, { status: 400 });
       }
     }
@@ -1208,44 +1202,12 @@ export class AdminApi {
       changes.push('logLevel');
     }
 
-    if (body.maxRecordDataSize !== undefined) {
-      this.#config.maxRecordDataSize = body.maxRecordDataSize;
-      changes.push('maxRecordDataSize');
-    }
-
-    if (body.maxInFlight !== undefined) {
-      this.#config.maxInFlight = body.maxInFlight;
-      changes.push('maxInFlight');
-    }
-
-    if (body.quotaMaxMessages !== undefined) {
-      this.#config.quotaMaxMessages = body.quotaMaxMessages;
-      changes.push('quotaMaxMessages');
-    }
-
-    if (body.quotaMaxStorageBytes !== undefined) {
-      this.#config.quotaMaxStorageBytes = body.quotaMaxStorageBytes;
-      changes.push('quotaMaxStorageBytes');
-    }
-
-    if (body.rateLimitRequestsPerSecond !== undefined) {
-      this.#config.rateLimitRequestsPerSecond = body.rateLimitRequestsPerSecond;
-      changes.push('rateLimitRequestsPerSecond');
-    }
-
-    if (body.rateLimitBurst !== undefined) {
-      this.#config.rateLimitBurst = body.rateLimitBurst;
-      changes.push('rateLimitBurst');
-    }
-
-    if (body.rateLimitTenantRequestsPerSecond !== undefined) {
-      this.#config.rateLimitTenantRequestsPerSecond = body.rateLimitTenantRequestsPerSecond;
-      changes.push('rateLimitTenantRequestsPerSecond');
-    }
-
-    if (body.rateLimitTenantBurst !== undefined) {
-      this.#config.rateLimitTenantBurst = body.rateLimitTenantBurst;
-      changes.push('rateLimitTenantBurst');
+    for (const field of NUMERIC_RUNTIME_CONFIG_FIELDS) {
+      const value = body[field];
+      if (value !== undefined) {
+        this.#config[field] = value;
+        changes.push(field);
+      }
     }
 
     return changes;

@@ -70,7 +70,7 @@ export function validateAdminAuth(
  * If the strings differ in length, the comparison still takes constant time
  * relative to the expected token length.
  */
-function constantTimeEquals(expected: string, supplied: string): boolean {
+export function constantTimeEquals(expected: string, supplied: string): boolean {
   const expectedBuf = Buffer.from(expected, 'utf-8');
   const suppliedBuf = Buffer.from(supplied, 'utf-8');
 

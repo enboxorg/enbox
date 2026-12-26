@@ -14,7 +14,6 @@ import type {
 
 export interface Dialect extends KyselyDialect {
   readonly name: string;
-  readonly isStreamingSupported: boolean;
 
   hasTable(db: Kysely<any>, tableName: string): Promise<boolean>;
 

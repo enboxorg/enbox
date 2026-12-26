@@ -19,7 +19,6 @@ import {
 
 export class MysqlDialect extends KyselyMysqlDialect implements Dialect {
   name = 'MySQL';
-  isStreamingSupported = true;
 
   async hasTable(db: Kysely<any>, tableName: string): Promise<boolean> {
     const result = await db

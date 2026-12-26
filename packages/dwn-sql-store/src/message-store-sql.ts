@@ -30,6 +30,7 @@ import { extractTagsAndSanitizeIndexes } from './utils/sanitize.js';
 import { filterSelectQuery } from './utils/filter.js';
 import { sha256 } from 'multiformats/hashes/sha2';
 import { TagTables } from './utils/tags.js';
+import { assertTablesExist, requireOpenDb } from './utils/store-db.js';
 import {
   assertValidSubtreeFilters,
   DwnError,
@@ -137,7 +138,13 @@ export class MessageStoreSql implements MessageStore {
     this.#db = new KyselyDatabase<DwnDatabaseType>({ dialect: this.#dialect });
 
     try {
-      await this.assertTablesExist();
+      await assertTablesExist(this.#db, 'MessageStoreSql', [
+        'messageStoreMessages',
+        'messageStoreRecordsTags',
+        'replicationCounters',
+        'replicationFingerprints',
+        'replicationMeta',
+      ]);
       await this.epoch();
     } catch (error) {
       await this.close();
@@ -654,9 +661,6 @@ export class MessageStoreSql implements MessageStore {
   ): Promise<void> {
     const db = this.requireDb('delete');
     options?.signal?.throwIfAborted();
-    if (options?.signal?.aborted === true) {
-      throw options.signal.reason;
-    }
 
     await executeUnlessAborted(
       executeWithTransaction(db, async (tx) => {
@@ -1231,34 +1235,8 @@ export class MessageStoreSql implements MessageStore {
     }
   }
 
-  private async assertTablesExist(): Promise<void> {
-    const tables = [
-      'messageStoreMessages',
-      'messageStoreRecordsTags',
-      'replicationCounters',
-      'replicationFingerprints',
-      'replicationMeta',
-    ] as const;
-
-    for (const table of tables) {
-      try {
-        await sql`SELECT 1 FROM ${sql.table(table)} LIMIT 0`.execute(this.#db!);
-      } catch {
-        throw new Error(
-          `MessageStoreSql: table '${table}' does not exist. Run DWN store migrations before opening stores.`
-        );
-      }
-    }
-  }
-
   private requireDb(operation: string): Kysely<DwnDatabaseType> {
-    if (!this.#db) {
-      throw new Error(
-        `Connection to database not open. Call \`open\` before using \`${operation}\`.`
-      );
-    }
-
-    return this.#db;
+    return requireOpenDb(this.#db, operation);
   }
 
   private static detachInlineData(message: GenericMessage): {
@@ -1355,5 +1333,3 @@ export class MessageStoreSql implements MessageStore {
     return true;
   }
 }
-
-export { isDuplicateKeyError, isMessageCidDuplicateKeyError } from './utils/duplicate-key-error.js';

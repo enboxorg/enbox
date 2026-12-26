@@ -2,9 +2,7 @@ import type { Dialect } from '@enbox/dwn-sql-store';
 import type { Generated, Kysely } from 'kysely';
 
 import log from 'loglevel';
-import { sql } from 'kysely';
-
-import { escapeLikeWildcards, resolveSqlDatabase } from '../lib/sql-utils.js';
+import { assertServerTablesExist, escapeLikeWildcards, resolveSqlDatabase } from '../lib/sql-utils.js';
 
 /**
  * Input for recording a new audit event.
@@ -90,7 +88,7 @@ export class AuditLog {
    */
   public static async create(dialectOrDb: Dialect | Kysely<any>, retentionConfig?: AuditRetentionConfig): Promise<AuditLog> {
     const auditLog = new AuditLog(dialectOrDb);
-    await auditLog.#initialize();
+    await assertServerTablesExist(auditLog.#db, 'AuditLog', [AuditLog.#tableName]);
 
     if (retentionConfig && (retentionConfig.maxAgeDays > 0 || retentionConfig.maxRows > 0)) {
       auditLog.#retentionConfig = retentionConfig;
@@ -98,20 +96,6 @@ export class AuditLog {
     }
 
     return auditLog;
-  }
-
-  /**
-   * Verifies that the required table exists. Throws a clear error directing
-   * the caller to run server migrations first.
-   */
-  async #initialize(): Promise<void> {
-    try {
-      await sql`SELECT 1 FROM ${sql.table(AuditLog.#tableName)} LIMIT 0`.execute(this.#db);
-    } catch {
-      throw new Error(
-        `AuditLog: table '${AuditLog.#tableName}' does not exist. Run server migrations before starting.`
-      );
-    }
   }
 
   /**
