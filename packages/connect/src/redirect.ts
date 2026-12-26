@@ -47,12 +47,11 @@ import { CONNECT_DENIED_TOKEN } from './types.js';
 import { ConnectAuthenticationError } from './owner-authentication.js';
 import {
   assertResponseSecret,
-  assertValidRedirectUri,
-  isSafeConnectOrigin,
   openAuthenticationResponse,
   openResponse,
   RESPONSE_SECRET_BYTE_LENGTH,
 } from './envelope.js';
+import { assertValidRedirectUri, isSafeConnectOrigin } from './uri.js';
 import {
   createAndSealConnectRequest,
   resolveDelegatePortableDid,

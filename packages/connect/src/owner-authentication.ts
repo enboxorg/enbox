@@ -2,8 +2,8 @@ import type { Jwk } from '@enbox/crypto';
 import type { BearerDid, DidDocument, DidResolver, DidVerificationMethod } from '@enbox/dids';
 import type { ConnectAuthenticationParams, ConnectRequest, VerifiedConnectAuthentication } from './types.js';
 
-import { Convert } from '@enbox/common';
-import { assertValidCallbackUrl, assertValidRedirectUri } from './envelope.js';
+import { assertValidCallbackUrl, assertValidRedirectUri } from './uri.js';
+import { Convert, isPlainObject } from '@enbox/common';
 import { Did, DidDht, DidJwk, UniversalResolver } from '@enbox/dids';
 import { Ed25519, isPublicJwk, isX25519PublicJwk, Secp256k1, Secp256r1, Sha256 } from '@enbox/crypto';
 
@@ -45,17 +45,16 @@ export type ConnectAuthenticationResolver = Pick<DidResolver, 'resolve'>;
 
 /** Validate the small, versioned authentication extension independently of delegation. */
 export function assertConnectAuthenticationParams(value: unknown): asserts value is ConnectAuthenticationParams {
-  const input = object(value);
-  if (!input || !exactKeys(input, ['version', 'audience', 'challenge']) || input.version !== 1 ||
-      typeof input.audience !== 'string' || input.audience.length > 2_048 ||
-      typeof input.challenge !== 'string' || !/^[A-Za-z0-9_-]{22,128}$/u.test(input.challenge)) {
+  if (!isPlainObject(value) || !exactKeys(value, ['version', 'audience', 'challenge']) || value.version !== 1 ||
+      typeof value.audience !== 'string' || value.audience.length > 2_048 ||
+      typeof value.challenge !== 'string' || !/^[A-Za-z0-9_-]{22,128}$/u.test(value.challenge)) {
     throw new ConnectAuthenticationError('invalid-request');
   }
   try {
-    const audience = new URL(input.audience);
+    const audience = new URL(value.audience);
     if (audience.protocol !== 'https:' || audience.username !== '' || audience.password !== '' ||
         audience.hash !== '' || audience.search !== '' ||
-        (audience.href !== input.audience && audience.origin !== input.audience)) {
+        (audience.href !== value.audience && audience.origin !== value.audience)) {
       throw new ConnectAuthenticationError('invalid-request');
     }
   } catch { throw new ConnectAuthenticationError('invalid-request'); }
@@ -312,7 +311,7 @@ function assertAuthenticationRequestFields(request: ConnectRequest): void {
 
 /** Validate the complete JSON context of combined and authentication-only requests before consent. */
 export function assertConnectRequestAuthentication(request: ConnectRequest): void {
-  if (!object(request)) { throw new ConnectAuthenticationError('invalid-request'); }
+  if (!isPlainObject(request)) { throw new ConnectAuthenticationError('invalid-request'); }
   assertConnectAuthenticationParams(request.authentication);
   assertAuthenticationRequestFields(request);
   assertAuthenticationReply(request);
@@ -342,7 +341,7 @@ function assertProvider(request: ConnectRequest, providerDid: string): void {
 }
 
 function authenticationMethod(document: DidDocument, subject: string, selected?: string): DidVerificationMethod {
-  if (!object(document) || document.id !== subject || !Array.isArray(document.authentication) || document.authentication.length === 0 ||
+  if (!isPlainObject(document) || document.id !== subject || !Array.isArray(document.authentication) || document.authentication.length === 0 ||
       document.authentication.length > 64 ||
       (document.verificationMethod !== undefined && (!Array.isArray(document.verificationMethod) || document.verificationMethod.length > 64)) ||
       (selected !== undefined && typeof selected !== 'string')) {
@@ -369,7 +368,7 @@ function authenticationMethod(document: DidDocument, subject: string, selected?:
 }
 
 function validMethod(value: unknown): value is DidVerificationMethod {
-  return Boolean(object(value) && typeof (value as DidVerificationMethod).id === 'string');
+  return isPlainObject(value) && typeof value.id === 'string';
 }
 
 /** BearerDid signs from verificationMethod, including when authentication embeds the same method. */
@@ -415,12 +414,6 @@ function assertNow(now: number): void {
   }
 }
 
-function object(value: unknown): Record<string, unknown> | undefined {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) { return undefined; }
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null ? value as Record<string, unknown> : undefined;
-}
-
 function exactKeys(value: Record<string, unknown>, keys: string[]): boolean {
   return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
@@ -430,10 +423,9 @@ function canonical(value: unknown, depth = 0): string {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') { return JSON.stringify(value); }
   if (typeof value === 'number' && Number.isFinite(value)) { return JSON.stringify(value); }
   if (Array.isArray(value)) { return `[${Array.from(value, item => canonical(item, depth + 1)).join(',')}]`; }
-  if (object(value)) {
-    const record = value as Record<string, unknown>;
-    const entries = Object.keys(record).filter(key => record[key] !== undefined).sort(compareCodeUnits)
-      .map(key => `${JSON.stringify(key)}:${canonical(record[key], depth + 1)}`);
+  if (isPlainObject(value)) {
+    const entries = Object.keys(value).filter(key => value[key] !== undefined).sort(compareCodeUnits)
+      .map(key => `${JSON.stringify(key)}:${canonical(value[key], depth + 1)}`);
     return `{${entries.join(',')}}`;
   }
   throw new ConnectAuthenticationError('invalid-request');
@@ -452,8 +444,8 @@ function encode(value: unknown): string {
 
 function decode(value: string): Record<string, unknown> {
   try {
-    const parsed = object(Convert.base64Url(value).toObject());
-    if (!parsed) { throw new ConnectAuthenticationError('invalid-proof'); }
+    const parsed: unknown = Convert.base64Url(value).toObject();
+    if (!isPlainObject(parsed)) { throw new ConnectAuthenticationError('invalid-proof'); }
     return parsed;
   } catch { throw new ConnectAuthenticationError('invalid-proof'); }
 }

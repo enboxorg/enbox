@@ -1,15 +1,14 @@
-import type { Cipher } from './types/cipher.js';
 import type { Jwk, PrivateKeyJwk } from './jose/jwk.js';
 
 import { randomBytes as nobleRandomBytes } from '@noble/hashes/utils.js';
 
 import { Ed25519 } from './primitives/ed25519.js';
+import { getWebcrypto } from './primitives/webcrypto.js';
+import { isAllZeroBytes } from './primitives/bytes.js';
 import { Secp256k1 } from './primitives/secp256k1.js';
 import { Secp256r1 } from './primitives/secp256r1.js';
 import { X25519 } from './primitives/x25519.js';
 import { computeJwkThumbprint, isPrivateJwk } from './jose/jwk.js';
-
-import { getWebcrypto } from './primitives/webcrypto.js';
 
 const curveToJoseAlgorithm: Record<string, string> = {
   'Ed25519'   : 'EdDSA',
@@ -150,11 +149,7 @@ export class CryptoUtils {
    * Checks whether every byte in `bytes` is zero without short-circuiting.
    */
   static isAllZeroBytes(bytes: Uint8Array): boolean {
-    let nonZeroAccumulator = 0;
-    for (const byte of bytes) {
-      nonZeroAccumulator |= byte;
-    }
-    return nonZeroAccumulator === 0;
+    return isAllZeroBytes(bytes);
   }
 
   /**
@@ -266,17 +261,4 @@ export class CryptoUtils {
     // Pad the PIN with leading zeros to the desired length.
     return pin.toString().padStart(length, '0');
   }
-}
-
-/**
- * Type guard that checks whether the given object implements the {@link Cipher} interface.
- */
-export function isCipher<EncryptInput, DecryptInput>(
-  obj: unknown
-): obj is Cipher<EncryptInput, DecryptInput> {
-  return (
-    obj !== null && typeof obj === 'object'
-    && 'encrypt' in obj && typeof obj.encrypt === 'function'
-    && 'decrypt' in obj && typeof obj.decrypt === 'function'
-  );
 }

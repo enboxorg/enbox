@@ -4,7 +4,7 @@ import { x25519 } from '@noble/curves/ed25519.js';
 import type { Jwk } from '../jose/jwk.js';
 import type { ComputePublicKeyParams, GetPublicKeyParams } from '../types/params-direct.js';
 
-import { CryptoUtils } from '../utils.js';
+import { isAllZeroBytes } from './bytes.js';
 import { computeJwkThumbprint, isOkpPrivateJwk, isOkpPublicJwk, isX25519PublicJwk } from '../jose/jwk.js';
 
 /**
@@ -430,7 +430,7 @@ export class X25519 {
       throw new Error('X25519: The provided public key must not be a low-order point.', { cause: error });
     }
 
-    if (CryptoUtils.isAllZeroBytes(sharedSecret)) {
+    if (isAllZeroBytes(sharedSecret)) {
       throw new Error('X25519: The provided public key must not be a low-order point.');
     }
   }
