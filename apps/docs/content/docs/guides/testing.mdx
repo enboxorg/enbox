@@ -1,52 +1,121 @@
 ---
 title: Testing
-description: How to test Enbox applications with mocked agents and in-memory DWNs.
+description: How to test Enbox applications with isolated local DWNs and agent test harnesses.
 ---
 
 ## Overview
 
-Enbox provides test utilities for running DWN operations against in-memory stores, so your tests run fast without network dependencies.
+Enbox provides Node test utilities that run real DWN operations against isolated local storage, so your tests stay fast and deterministic without requiring network services.
 
 ## Setup
 
 ```bash
-npm install --save-dev @enbox/agent @enbox/dwn-sdk-js
+bun add -d @enbox/api @enbox/dwn-sdk-js
 ```
 
-## In-memory agent
+For lower-level agent tests, install `@enbox/agent` as well:
 
-Create a test agent with ephemeral storage:
-
-```ts
-import { TestAgent } from '@enbox/agent/test';
-
-let agent: TestAgent;
-
-beforeEach(async () => {
-  agent = await TestAgent.create();
-});
-
-afterEach(async () => {
-  await agent.close();
-});
+```bash
+bun add -d @enbox/agent
 ```
 
-## Writing tests
+## Testing typed modules with `@enbox/api/testing`
+
+Use `createEnboxTestContext` from `@enbox/api/testing` to create an isolated owner session backed by a real in-process DWN. It installs your application's typed modules locally with publication disabled and cleans up its temporary storage when closed.
 
 ```ts
-it('should create and read a record', async () => {
-  const { record } = await agent.dwn.records.create({
-    data: 'test data',
-    message: {
-      dataFormat: 'text/plain',
+import type { ModuleDefinition } from '@enbox/dwn-sdk-js';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+
+import { defineApplicationManifest, defineModule, recordCodecs } from '@enbox/api';
+import { createEnboxTestContext, type EnboxTestContext } from '@enbox/api/testing';
+
+const NotesDefinition = {
+  module    : 'https://example.com/modules/notes',
+  published : false,
+  types     : {
+    note: {
+      schema      : 'https://example.com/schemas/note',
+      dataFormats : ['application/json'],
     },
+  },
+  structure: { note: {} },
+} as const satisfies ModuleDefinition;
+
+const NotesModule = defineModule({
+  definition : NotesDefinition,
+  codecs     : {
+    note: recordCodecs.json<{ text: string }>(),
+  },
+});
+
+const Application = defineApplicationManifest({
+  modules: [NotesModule],
+} as const);
+
+describe('NotesModule', () => {
+  let context: EnboxTestContext;
+
+  beforeEach(async () => {
+    context = await createEnboxTestContext({ application: Application });
   });
 
-  expect(record).toBeDefined();
-  expect(await record.data.text()).toBe('test data');
+  afterEach(async () => {
+    await context.close();
+  });
+
+  it('should create and query a record', async () => {
+    const notes = context.enbox.using(NotesModule);
+
+    await notes.records.create('note', {
+      data: { text: 'test data' },
+    });
+
+    const { records } = await notes.records.query('note');
+    expect(records).toHaveLength(1);
+    expect(await records[0].value()).toEqual({ text: 'test data' });
+  });
+});
+```
+
+## Low-level agent testing with `PlatformAgentTestHarness`
+
+When testing agent internals directly (key management, DID operations, permissions, or raw DWN requests), use `PlatformAgentTestHarness` from `@enbox/agent/test` with `EnboxUserAgent`:
+
+```ts
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
+
+import { EnboxUserAgent } from '@enbox/agent';
+import { PlatformAgentTestHarness } from '@enbox/agent/test';
+
+describe('Agent', () => {
+  let harness: PlatformAgentTestHarness;
+
+  beforeAll(async () => {
+    harness = await PlatformAgentTestHarness.setup({
+      agentClass       : EnboxUserAgent,
+      agentStores      : 'memory',
+      testDataLocation : '__TESTDATA__/agent-guide',
+    });
+  });
+
+  beforeEach(async () => {
+    await harness.clearStorage();
+    await harness.createAgentDid({ publish: false });
+  });
+
+  afterAll(async () => {
+    await harness.clearStorage();
+    await harness.closeStorage();
+  });
+
+  it('should generate a key in the agent KMS', async () => {
+    const keyUri = await harness.agent.keyManager.generateKey({ algorithm: 'Ed25519' });
+    expect(keyUri.startsWith('urn:jwk:')).toBe(true);
+  });
 });
 ```
 
 ## Further reading
 
-See the [TESTING.md](https://github.com/enboxorg/enbox/blob/main/docs/TESTING.md) guide in the Enbox repository for advanced testing patterns including module testing, permission testing, and CI configuration.
+See the [TESTING.md](https://github.com/enboxorg/enbox/blob/main/docs/TESTING.md) guide in the Enbox repository for advanced testing patterns including hosted delegated contexts, permission testing, and CI configuration.

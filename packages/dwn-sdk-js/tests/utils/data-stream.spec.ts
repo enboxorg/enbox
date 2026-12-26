@@ -79,12 +79,7 @@ describe('DataStream', () => {
       const invalidJson = new TextEncoder().encode('not valid json');
       const stream = DataStream.fromBytes(invalidJson);
 
-      try {
-        await DataStream.toObject(stream);
-        throw new Error('Should have thrown');
-      } catch (err: any) {
-        expect(err).toBeInstanceOf(Error);
-      }
+      await expect(DataStream.toObject(stream)).rejects.toThrow(SyntaxError);
     });
   });
 

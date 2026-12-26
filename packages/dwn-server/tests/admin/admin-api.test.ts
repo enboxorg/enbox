@@ -7,6 +7,7 @@ import { tmpdir } from 'os';
 import { mkdtempSync, rmSync } from 'fs';
 
 import { ActivityLog } from '../../src/admin/activity-log.js';
+import { AdminApi } from '../../src/admin/admin-api.js';
 import { AuditLog } from '../../src/admin/audit-log.js';
 import { config as defaultConfig } from '../../src/config.js';
 import { DwnServer } from '../../src/dwn-server.js';
@@ -1562,13 +1563,19 @@ describe('AdminApi — tenant data browser endpoints', () => {
     });
 
     it('should return 501 when admin store is unavailable', async () => {
-      // Create a server with no SQL backend to exercise the 501 path.
-      // AdminStore.create() returns undefined for level:// URLs.
-      // However, our createTestConfig uses sqlite:// so it will always have an admin store.
-      // We test this indirectly — the endpoint is available and returns 200.
-      // The 501 path is covered by the response check in the handler.
-      const response = await adminFetch({ port }, '/tenants/did:test:nostore/messages');
-      expect(response.status).toBe(200);
+      const api = AdminApi.create({
+        config : { ...defaultConfig, adminToken },
+        dwn    : {} as any,
+      });
+
+      const req = new Request('http://localhost/admin/api/tenants/did:test:nostore/messages', {
+        headers: { authorization: `Bearer ${adminToken}` },
+      });
+      const url = new URL('http://localhost/admin/api/tenants/did:test:nostore/messages');
+      const response = await api.route(req, url, '/admin/api/tenants/did:test:nostore/messages', 'GET');
+      expect(response.status).toBe(501);
+      const body = await response.json();
+      expect(body.error).toContain('Admin store unavailable');
     });
 
     it('should support limit and cursor parameters', async () => {
