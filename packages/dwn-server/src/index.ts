@@ -1,4 +1,6 @@
-export { ActivityLog, AdminApi, AdminStore } from './admin/index.js';
+export { ActivityLog } from './admin/activity-log.js';
+export { AdminApi } from './admin/admin-api.js';
+export { AdminStore } from './admin/admin-store.js';
 export type {
   AdminActivityEvent,
   AdminConnectionSnapshot,
@@ -6,7 +8,7 @@ export type {
   AdminServerStats,
   AdminTenantDetail,
   AdminTenantSummary,
-} from './admin/index.js';
+} from './admin/types.js';
 export { config as defaultDwnServerConfig } from './config.js';
 export type { DwnServerConfig } from './config.js';
 export { DeliveryService } from './delivery-service.js';
@@ -23,7 +25,6 @@ export type {
   WritePolicyGate,
 } from './extension-hooks.js';
 export { HttpApi } from './http-api.js';
-export { jsonRpcRouter } from './json-rpc-api.js';
 export { LocalNodePairingManager } from './local-node-pairing.js';
 export type {
   LocalNodePairingCreateResult,
@@ -37,6 +38,6 @@ export type { MessageProcessedContext, MessageProcessedHook } from './message-pr
 export { OpenAuthHandler } from './registration/open-auth-handler.js';
 export { RegistrationManager } from './registration/registration-manager.js';
 export { runServerMigrations } from './server-migration-runner.js';
-export { BackendTypes, createServerDatabase, getDwnConfig, runServerMigrationsIfNeeded, StoreType } from './storage.js';
-export type { DwnStore, ServerDatabase } from './storage.js';
+export { createServerDatabase, getDwnConfig, runServerMigrationsIfNeeded } from './storage.js';
+export type { ServerDatabase } from './storage.js';
 export { WsApi } from './ws-api.js';

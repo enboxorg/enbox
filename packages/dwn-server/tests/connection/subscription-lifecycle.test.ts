@@ -1,7 +1,5 @@
+import type { Dwn } from '@enbox/dwn-sdk-js';
 import type { JsonRpcResponse } from '@enbox/dwn-clients';
-import type { ServerWebSocket } from 'bun';
-import type { WsData } from '../../src/http-api.js';
-import type { Dwn, SubscriptionMessage } from '@enbox/dwn-sdk-js';
 
 import sinon from 'sinon';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
@@ -11,18 +9,10 @@ import { RateLimiter } from '../../src/rate-limiter.js';
 import { setImmediate } from 'node:timers/promises';
 import { SocketConnection } from '../../src/connection/socket-connection.js';
 import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
-import { createGate, openSocket } from './socket-test-utils.js';
+import { createGate, createMockSocket, makeMessage, openSocket } from './socket-test-utils.js';
 import { createJsonRpcAck, createJsonRpcSubscriptionRequest } from '@enbox/dwn-clients';
 import { executeUnlessAborted, MessagesSubscribe } from '@enbox/dwn-sdk-js';
 import { MAX_BUFFER_SIZE, MAX_BUFFER_WAIT_MS } from '../../src/connection/flow-controller.js';
-
-function createMockSocket(): ServerWebSocket<WsData> {
-  return { send: sinon.stub(), close: sinon.stub(), ping: sinon.stub() } as unknown as ServerWebSocket<WsData>;
-}
-
-function makeMessage(position: string): SubscriptionMessage {
-  return { type: 'eose', cursor: { streamId: 's1', epoch: 'e1', position } };
-}
 
 describe('Socket subscription lifetimes', () => {
   let dwn: Dwn;

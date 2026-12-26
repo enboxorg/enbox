@@ -3,7 +3,6 @@ import type { DwnDatabaseType } from '../types.js';
 import type { Kysely, Transaction } from 'kysely';
 
 import { executeWithTransaction } from './transaction.js';
-import { isDuplicateKeyError } from './duplicate-key-error.js';
 import { sql } from 'kysely';
 
 type SqlExecutor = Kysely<DwnDatabaseType> | Transaction<DwnDatabaseType>;
@@ -197,39 +196,6 @@ export async function associateDataRefLocked(
 
     return insertDataRefIfAbsent(tx, key, existingSize);
   });
-}
-
-export async function insertDataRef(
-  db: SqlExecutor,
-  key: DataRefKey,
-  dataSize: number,
-): Promise<number> {
-  const ownerId = key.ownerId ?? '';
-  try {
-    await db
-      .insertInto('dataRefs')
-      .values({
-        tenant   : key.tenant,
-        recordId : key.recordId,
-        dataCid  : key.dataCid,
-        ownerId,
-        dataSize,
-      })
-      .execute();
-
-    return dataSize;
-  } catch (error: unknown) {
-    if (!isDuplicateKeyError(error)) {
-      throw error;
-    }
-
-    const racedDataSize = await getDataRefSize(db, { ...key, ownerId });
-    if (racedDataSize === undefined) {
-      throw error;
-    }
-
-    return racedDataSize;
-  }
 }
 
 export async function deleteDataRef(

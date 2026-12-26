@@ -66,11 +66,11 @@ export const allDwnMigrations = [
 Server migrations also use the factory/closure pattern (receiving the `Dialect`) because tables like `adminAuditLog` need `dialect.addAutoIncrementingColumn()` for cross-database auto-increment support:
 
 ```typescript
-import type { Dialect } from '@enbox/dwn-sql-store';
-import type { Kysely, Migration } from 'kysely';
-import type { ServerMigrationFactory } from './001-initial-server-schema.js';
+import type { DwnMigrationFactory } from '@enbox/dwn-sql-store';
+import type { Kysely } from 'kysely';
+import type { Migration } from 'kysely/migration';
 
-export const migration002MyServerChange: ServerMigrationFactory = (dialect): Migration => ({
+export const migration002MyServerChange: DwnMigrationFactory = (dialect): Migration => ({
   async up(db: Kysely<any>): Promise<void> {
     let table = db.schema
       .createTable('newTable')
@@ -87,7 +87,7 @@ export const migration002MyServerChange: ServerMigrationFactory = (dialect): Mig
 Register in `packages/dwn-server/src/migrations/index.ts`:
 
 ```typescript
-export const allServerMigrations: ReadonlyArray<readonly [name: string, factory: ServerMigrationFactory]> = [
+export const allServerMigrations: ReadonlyArray<readonly [name: string, factory: DwnMigrationFactory]> = [
   ['001-initial-server-schema', migration001InitialServerSchema],
   ['002-my-server-change', migration002MyServerChange],
 ];

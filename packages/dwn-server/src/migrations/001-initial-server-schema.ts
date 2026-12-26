@@ -1,13 +1,6 @@
-import type { Dialect } from '@enbox/dwn-sql-store';
+import type { DwnMigrationFactory } from '@enbox/dwn-sql-store';
 import type { Kysely } from 'kysely';
 import type { Migration } from 'kysely/migration';
-
-/**
- * Factory type for server migrations. Mirrors the `DwnMigrationFactory` from
- * `@enbox/dwn-sql-store` — receives the {@link Dialect} so migrations can use
- * dialect-specific helpers like `addAutoIncrementingColumn()`.
- */
-export type ServerMigrationFactory = (dialect: Dialect) => Migration;
 
 /**
  * Baseline server migration: creates all DWN server admin and cache tables.
@@ -20,7 +13,7 @@ export type ServerMigrationFactory = (dialect: Dialect) => Migration;
  * - `adminPasskeys`: WebAuthn admin passkeys
  * - `cacheEntries`: TTL-based key/value cache (Web5 Connect state, etc.)
  */
-export const migration001InitialServerSchema: ServerMigrationFactory = (dialect): Migration => ({
+export const migration001InitialServerSchema: DwnMigrationFactory = (dialect): Migration => ({
 
   async up(db: Kysely<any>): Promise<void> {
 

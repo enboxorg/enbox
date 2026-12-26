@@ -51,46 +51,6 @@ export class ProofOfWork {
   }
 
   /**
-   * Finds a response nonce that qualifies the difficulty requirement for the given proof-of-work challenge and request data.
-   * NOTE: mainly for demonstrating the procedure to find a qualified response nonce.
-   * Will need to artificially introduce asynchrony to allow other tasks to run if this method is to be used in a real-world client.
-   */
-  public static findQualifiedResponseNonce(input: {
-    maximumAllowedHashValue: string;
-    challengeNonce: string;
-    requestData: string;
-  }): string {
-    const startTime = Date.now();
-
-    const { maximumAllowedHashValue, challengeNonce, requestData } = input;
-    const maximumAllowedHashValueAsBigInt = BigInt(`0x${maximumAllowedHashValue}`);
-
-    let iterations = 1;
-    let randomNonce;
-    let qualifiedSolutionNonceFound: boolean;
-    do {
-      randomNonce = this.generateNonce();
-      const computedHash = this.computeHash({
-        challengeNonce,
-        responseNonce: randomNonce,
-        requestData,
-      });
-      const computedHashAsBigInt = BigInt(`0x${computedHash}`);
-
-      qualifiedSolutionNonceFound = computedHashAsBigInt <= maximumAllowedHashValueAsBigInt;
-
-      iterations++;
-    } while (!qualifiedSolutionNonceFound);
-
-    // Log final/successful iteration.
-    console.log(
-      `iterations: ${iterations}, time lapsed: ${Date.now() - startTime} ms`,
-    );
-
-    return randomNonce;
-  }
-
-  /**
    * Generates 32 random bytes expressed as a HEX string.
    */
   public static generateNonce(): string {

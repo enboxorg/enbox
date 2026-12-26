@@ -216,16 +216,6 @@ export type TenantQuotaStatus = {
 // ---------------------------------------------------------------------------
 
 /**
- * Summary of rate limit state for a single key (IP or tenant DID).
- */
-export type RateLimitEntry = {
-  key : string;
-  tokens : number;
-  maxTokens : number;
-  refillRate : number;
-};
-
-/**
  * Admin response for the rate-limits endpoint.
  */
 export type RateLimitStatus = {
@@ -369,12 +359,4 @@ export type AdminPasskeySummary = {
   createdAt : string;
   /** ISO-8601 timestamp of the most recent successful authentication. */
   lastUsedAt : string | null;
-};
-
-/**
- * Request body for registering a new passkey.
- */
-export type AdminPasskeyRegisterInput = {
-  /** Human-readable name for the passkey. */
-  name? : string;
 };

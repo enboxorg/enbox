@@ -34,7 +34,7 @@ cpSync(join(root, 'public'), join(root, 'dist'), { recursive: true });
 
 // Write a Node module that exports the dist path for dwn-server to locate the assets.
 const indexJs = `
-import { dirname, join } from 'path';
+import { dirname } from 'path';
 import { fileURLToPath } from 'url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const adminUiDistPath = __dirname;

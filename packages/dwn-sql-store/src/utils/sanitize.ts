@@ -44,11 +44,11 @@ export function sanitizeIndexes(records: KeyValues): void {
  * Sanitizes the given value into a string or number.
  * NOTE: sqlite3 we use does not support inserting boolean values, so we convert them to a number.
  */
-export function sanitizedValue(value: string | number | boolean): string | number {
+export function sanitizedValue<T>(value: T): T extends boolean ? number : T {
   if (typeof value === 'boolean') {
-    return value ? 1 : 0;
+    return (value ? 1 : 0) as T extends boolean ? number : T;
   }
-  return value;
+  return value as T extends boolean ? number : T;
 }
 
 /**
@@ -67,7 +67,7 @@ export function sanitizeFiltersAndSeparateTags(filters: Filter[]): {
 
     // tag values are prefixed with 'tag.', we extract them to be queried separately in the tags tables.
     for (const key in filter) {
-      const value = sanitizeFilterValue(filter[key]);
+      const value = sanitizedValue(filter[key]);
 
       if (key.startsWith('tag.')) {
         tagFilter[key.slice(4)] = value;
@@ -83,30 +83,4 @@ export function sanitizeFiltersAndSeparateTags(filters: Filter[]): {
   }
 
   return extractedFilters;
-}
-
-// we sanitize the filter value for a number representation of the boolean
-
-/**
- * Sanitizes the given filter value to align with the value conversions done during insertions/updates.
- * NOTE: sqlite3 we use does not support inserting boolean values,
- *       so we convert them to a number during insertions/updates, as a result we need to align the filter values in queries.
-*/
-export function sanitizeFilterValue(value: any): any {
-  if (typeof value === 'boolean') {
-    return value ? 1 : 0;
-  }
-  return value;
-}
-
-export function sanitizeFilters(filters: Filter[]): void {
-  filters.forEach(sanitizeFilter);
-}
-
-export function sanitizeFilter(filter: Filter): Filter {
-  for (const key in filter) {
-    const value = filter[key];
-    filter[key] = sanitizeFilterValue(value);
-  }
-  return filter;
 }

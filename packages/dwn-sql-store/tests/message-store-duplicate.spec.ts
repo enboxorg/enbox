@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import { isDuplicateKeyError, isMessageCidDuplicateKeyError } from '../src/message-store-sql.js';
+import { isDuplicateKeyError, isMessageCidDuplicateKeyError } from '../src/utils/duplicate-key-error.js';
 
 // ---------------------------------------------------------------------------
 // isDuplicateKeyError — unit tests for all dialect error shapes

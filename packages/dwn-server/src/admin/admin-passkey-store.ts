@@ -1,9 +1,7 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
 import type { Kysely } from 'kysely';
 
-import { sql } from 'kysely';
-
-import { resolveSqlDatabase } from '../lib/sql-utils.js';
+import { assertServerTablesExist, resolveSqlDatabase } from '../lib/sql-utils.js';
 
 /**
  * A registered WebAuthn credential (passkey) for admin access.
@@ -53,22 +51,8 @@ export class AdminPasskeyStore {
    */
   public static async create(dialectOrDb: Dialect | Kysely<any>): Promise<AdminPasskeyStore> {
     const store = new AdminPasskeyStore(dialectOrDb);
-    await store.#initialize();
+    await assertServerTablesExist(store.#db, 'AdminPasskeyStore', [AdminPasskeyStore.#tableName]);
     return store;
-  }
-
-  /**
-   * Verifies that the required table exists. Throws a clear error directing
-   * the caller to run server migrations first.
-   */
-  async #initialize(): Promise<void> {
-    try {
-      await sql`SELECT 1 FROM ${sql.table(AdminPasskeyStore.#tableName)} LIMIT 0`.execute(this.#db);
-    } catch {
-      throw new Error(
-        `AdminPasskeyStore: table '${AdminPasskeyStore.#tableName}' does not exist. Run server migrations before starting.`
-      );
-    }
   }
 
   /**
