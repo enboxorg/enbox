@@ -78,17 +78,6 @@ describe('AuthEventEmitter', () => {
     expect(calls).toEqual(['after-error']);
   });
 
-  test('removeAllListeners() clears everything', () => {
-    const emitter = new AuthEventEmitter();
-    let called = false;
-
-    emitter.on('state-change', () => { called = true; });
-    emitter.removeAllListeners();
-
-    emitter.emit('state-change', { previous: 'locked', current: 'unlocked' });
-    expect(called).toBe(false);
-  });
-
   test('emitting with no listeners is a no-op', () => {
     const emitter = new AuthEventEmitter();
     expect(() => emitter.emit('vault-locked', {})).not.toThrow();

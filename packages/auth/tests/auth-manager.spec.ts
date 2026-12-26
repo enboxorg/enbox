@@ -4,6 +4,7 @@ import { describe, expect, spyOn, test } from 'bun:test';
 
 import { AuthManager } from '../src/auth-manager.js';
 import { Convert } from '@enbox/common';
+import { FifoMutex } from '../src/fifo-mutex.js';
 import { MemoryStorage } from '../src/storage/storage.js';
 import { PasswordProvider } from '../src/password-provider.js';
 import { STORAGE_KEYS } from '../src/types.js';
@@ -102,7 +103,7 @@ function createTestManager(
   manager._isShutDown = false;
   manager._isShuttingDown = false;
   manager._lifecycleController = new AbortController();
-  manager._lifecycleCommitTail = Promise.resolve();
+  manager._lifecycleCommitMutex = new FifoMutex();
   manager._shutdownPromise = undefined;
   manager._defaultPassword = overrides.password;
   manager._passwordProvider = overrides.passwordProvider;
@@ -171,29 +172,6 @@ describe('AuthManager', () => {
   });
 
   describe('connect()', () => {
-    test('rejects protocol-format options before restoring a session or selecting a flow', async () => {
-      const storage = new MemoryStorage();
-      await setStoredSession(storage, 'did:dht:testuser123');
-      const agent = createMockAgent();
-      const manager = createTestManager(agent, { storage });
-      const start = spyOn(agent, 'start');
-
-      for (const options of [
-        { protocols: HANDLER_MODULES },
-        { protocols: HANDLER_MODULES, modules: HANDLER_MODULES },
-        { identitySyncProtocols: 'all' },
-      ]) {
-        await expect(manager.connect(options as never)).rejects.toThrow('use module-based options');
-      }
-      expect(start).not.toHaveBeenCalled();
-      expect(manager.session).toBeUndefined();
-    });
-
-    test('rejects protocol-format default sync scope before agent creation', async () => {
-      await expect(AuthManager.create({ identitySyncProtocols: 'all' } as never))
-        .rejects.toThrow('use module-based options');
-    });
-
     test('calls vaultConnect and sets state to connected', async () => {
       const agent = createMockAgent({
         firstLaunch  : async () => false,

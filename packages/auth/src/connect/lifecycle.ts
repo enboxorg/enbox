@@ -27,9 +27,9 @@ import { AgentSession, DwnInterface, DwnPermissionGrant, HdIdentityVaultRecovery
 import { Convert, runWithCrossContextLock } from '@enbox/common';
 import { DataStream, PermissionsModule } from '@enbox/dwn-sdk-js';
 
-import { persistSessionBinding } from './session-state.js';
 import { RecoveryPhraseMismatchError } from '../errors.js';
 import { DEFAULT_DWN_ENDPOINTS, INSECURE_DEFAULT_PASSWORD } from '../types.js';
+import { persistSessionBinding, readPersistedSession } from './session-state.js';
 
 const AUTH_SESSION_LIFECYCLE_LOCK = 'enbox:auth:session-lifecycle';
 
@@ -660,24 +660,27 @@ export async function processConnectedGrants(params: {
     }
   }));
 
+  const rollbackPhase1Grants = async (): Promise<void> => {
+    await Promise.allSettled(parsed.map(async ({ rawMessage }, index) => {
+      if (!createdInPhase1.has(index)) { return; }
+      try {
+        await agent.processDwnRequest({
+          author        : delegateDid,
+          target        : delegateDid,
+          messageType   : DwnInterface.RecordsDelete,
+          messageParams : { recordId: rawMessage.recordId },
+        });
+      } catch { /* best-effort rollback */ }
+    }));
+  };
+
   const delegateFailure = delegateResults.find(
     (r): r is PromiseRejectedResult => r.status === 'rejected',
   );
   if (delegateFailure) {
     // Roll back only the grants we actually created (202), not
     // pre-existing ones that returned 409.
-    await Promise.allSettled(parsed.map(async ({ rawMessage }, i) => {
-      if (createdInPhase1.has(i)) {
-        try {
-          await agent.processDwnRequest({
-            author        : delegateDid,
-            target        : delegateDid,
-            messageType   : DwnInterface.RecordsDelete,
-            messageParams : { recordId: rawMessage.recordId },
-          });
-        } catch { /* best-effort rollback */ }
-      }
-    }));
+    await rollbackPhase1Grants();
     throw delegateFailure.reason;
   }
 
@@ -707,17 +710,7 @@ export async function processConnectedGrants(params: {
     // identity is cleaned up by importDelegateAndSetupSync(), and
     // without a registered sync identity the grants are never used.
     // Roll back only the delegate-partition grants we actually created.
-    await Promise.allSettled(parsed.map(async ({ rawMessage }, i) => {
-      if (!createdInPhase1.has(i)) { return; }
-      try {
-        await agent.processDwnRequest({
-          author        : delegateDid,
-          target        : delegateDid,
-          messageType   : DwnInterface.RecordsDelete,
-          messageParams : { recordId: rawMessage.recordId },
-        });
-      } catch { /* best-effort rollback */ }
-    }));
+    await rollbackPhase1Grants();
     throw connectedFailure.reason;
   }
 
@@ -777,21 +770,78 @@ export async function importDelegateAndSetupSync(params: {
     return identity;
   } catch (error: unknown) {
     if (identity) {
-      try {
-        await userAgent.did.delete({
-          didUri    : identity.did.uri,
-          tenant    : identity.metadata.tenant,
-          deleteKey : true,
-        });
-      } catch { /* best effort */ }
-
-      try {
-        await userAgent.identity.delete({ didUri: identity.did.uri });
-      } catch { /* best effort */ }
+      await deleteStoredIdentity(userAgent, identity, { continueOnDidDeleteError: true });
     }
 
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`[@enbox/auth] ${flowName} failed: ${message}`, { cause: error });
+  }
+}
+
+// ─── Identity deletion / delegate retirement ────────────────────
+
+/**
+ * Delete a stored DID (including its key material) and its identity record.
+ *
+ * By default, stops if DID deletion fails so identity metadata is preserved
+ * for any remaining key material. Set `continueOnDidDeleteError` to attempt
+ * identity cleanup even when DID deletion throws (e.g. rolling back a failed
+ * import).
+ *
+ * @internal
+ */
+export async function deleteStoredIdentity(
+  userAgent: EnboxUserAgent,
+  identity: BearerIdentity,
+  options: { didUri?: string; continueOnDidDeleteError?: boolean } = {},
+): Promise<void> {
+  const didUri = options.didUri ?? identity.did.uri;
+  const run = async (step: () => Promise<void>): Promise<void> => {
+    try {
+      await step();
+    } catch (error: unknown) {
+      if (!options.continueOnDidDeleteError) {
+        throw error;
+      }
+    }
+  };
+
+  await run(() => userAgent.did.delete({
+    didUri    : identity.did.uri,
+    tenant    : identity.metadata.tenant,
+    deleteKey : true,
+  }));
+  await run(() => userAgent.identity.delete({ didUri }));
+}
+
+/**
+ * Best-effort local retirement of a delegate identity once it is no longer
+ * the active persisted session. Removes its sync registration, deletes its
+ * DID/keys, and deletes the identity record.
+ *
+ * @internal
+ */
+export async function retireDelegateIdentity(params: {
+  userAgent: EnboxUserAgent;
+  storage: StorageAdapter;
+  delegateDid: string;
+  connectedDid?: string;
+  identity?: BearerIdentity;
+}): Promise<void> {
+  const { userAgent, storage, delegateDid } = params;
+  try {
+    if ((await readPersistedSession(storage))?.delegateDid === delegateDid) {
+      return;
+    }
+    const identity = params.identity ?? await userAgent.identity.get({ didUri: delegateDid });
+    if (identity === undefined) {
+      return;
+    }
+    const connectedDid = params.connectedDid ?? resolveIdentityDids(identity).connectedDid;
+    await userAgent.sync.removeIdentity(connectedDid, { expectedDelegateDid: delegateDid, timeout: 0 });
+    await deleteStoredIdentity(userAgent, identity);
+  } catch {
+    // Best-effort retirement retains metadata for any remaining key material.
   }
 }
 

@@ -3,6 +3,8 @@
 import type { EnboxUserAgent } from '@enbox/agent';
 import type { StorageAdapter } from '../types.js';
 
+import { isPlainObject } from '@enbox/common';
+
 import { STORAGE_KEYS } from '../types.js';
 
 /** One atomic record binds restoration and revocations to their owning DIDs. */
@@ -28,7 +30,7 @@ function parsePersistedSession(json: string): PersistedSession {
 }
 
 function validatePersistedSession(session: unknown): asserts session is PersistedSession {
-  if (!isRecord(session) || !isNonEmptyString(session.connectedDid) ||
+  if (!isPlainObject(session) || !isNonEmptyString(session.connectedDid) ||
       (session.delegateDid !== undefined && !isNonEmptyString(session.delegateDid)) ||
       !isSessionRevocations(session.revocations) ||
       (session.delegateDid === undefined && session.revocations.length > 0)) {
@@ -210,7 +212,7 @@ export async function stageRevocationRetryEntry(
 }
 
 function isRetryEntry(value: unknown): value is RetryEntry {
-  return isRecord(value) && isNonEmptyString(value.delegateDid) && isNonEmptyString(value.connectedDid) &&
+  return isPlainObject(value) && isNonEmptyString(value.delegateDid) && isNonEmptyString(value.connectedDid) &&
     isSessionRevocations(value.revocations) && value.revocations.length > 0;
 }
 
@@ -220,7 +222,7 @@ function isSessionRevocations(value: unknown): value is RevocationEntry[] {
 }
 
 function isRevocationEntry(value: unknown): value is RevocationEntry {
-  return isRecord(value) && isNonEmptyString(value.grantId) && isNonEmptyString(value.revocationGrantId);
+  return isPlainObject(value) && isNonEmptyString(value.grantId) && isNonEmptyString(value.revocationGrantId);
 }
 
 function hasUniqueRevocations(entries: RevocationEntry[]): boolean {
@@ -245,10 +247,6 @@ function mergeRevocations(left: RevocationEntry[], right: RevocationEntry[]): Re
     throw new Error('AuthManager: Revocation retry context is too large.');
   }
   return merged;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function isNonEmptyString(value: unknown): value is string {

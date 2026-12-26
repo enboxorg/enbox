@@ -8,7 +8,6 @@ export { AgentSession } from '@enbox/agent';
 export { ConnectAuthenticationError } from '@enbox/connect';
 export type { AgentSessionIdentity } from '@enbox/agent';
 
-export { AuthEventEmitter } from './events.js';
 export { AuthManager } from './auth-manager.js';
 export {
   ConnectDeniedError,
@@ -23,37 +22,22 @@ export { processConnectedGrants } from './connect/lifecycle.js';
 export {
   SESSION_EXPIRED_ERROR_CODE,
   SESSION_REVOKED_ERROR_CODE,
-  computeConnectionStatus,
-  fetchConnectionStatus,
   isSessionExpiredError,
   isSessionInvalidError,
-  reconcileConnectionStatusGrants,
 } from './connect/status.js';
 export { normalizePermissionPolicy, normalizeModuleRequests } from './permissions.js';
 export { WalletConnect } from './wallet-connect-client.js';
 export type { ModulePermissionOptions, WalletAuthenticationClientOptions, WalletConnectClientOptions } from './wallet-connect-client.js';
 
 export {
-  applyLocalDwnDiscovery,
-  clearLocalDwnEjection,
-  clearLocalDwnEndpoint,
-  createLocalDwnRpcClient,
-  discoverEjectedLocalDwnPairing,
-  discoverLocalDwnPairing,
   initiateLocalDwnPairing,
-  persistLocalDwnEjectionRecord,
-  persistLocalDwnPairingRecord,
   pollLocalDwnPairing,
   probeLocalDwn,
-  readLocalDwnEjectionRecord,
-  readLocalDwnPairingRecord,
   requestLocalDwnPairing,
-  restoreLocalDwnEndpoint,
 } from './discovery.js';
 
 export type {
   InitiateLocalDwnPairingOptions,
-  LocalDwnEjectionRecord,
   LocalDwnPairingInitiateResult,
   LocalDwnPairingPollResult,
   LocalDwnPairingRecord,
@@ -66,9 +50,6 @@ export type {
 } from './discovery.js';
 
 export { BrowserStorage, MemoryStorage } from './storage/storage.js';
-
-export { retryOrphanedRevocations } from './connect/restore.js';
-export { STORAGE_KEYS } from './types.js';
 
 export type {
   AuthEvent,
@@ -88,7 +69,6 @@ export type {
   ConnectRequestType,
   ConnectResult,
   ConnectVerificationSymbol,
-  ComputeConnectionStatusOptions,
   ConnectionMonitorOptions,
   ConnectionState,
   ConnectionStatus,
@@ -102,7 +82,6 @@ export type {
   DwnTenantRegistrationResult,
   HandlerConnectOptions,
   HeadlessConnectOptions,
-  IdentityVaultBackup,
   ImportFromPortableOptions,
   LocalNodeEjectOptions,
   LocalNodeEjectResult,

@@ -8,10 +8,10 @@ import { AuthEventEmitter } from '../src/events.js';
 import { createFlowContext } from './helpers/flow-context.js';
 import { MemoryStorage } from '../src/storage/storage.js';
 import { persistLocalDwnPairingRecord } from '../src/discovery.js';
+import { restoreSession as runRestoreSession } from '../src/connect/restore.js';
 import { STORAGE_KEYS } from '../src/types.js';
 import { createMockAgent, createMockIdentity } from './helpers/mock-agent.js';
 import { readPersistedSession, readRevocationRetryEntries } from '../src/connect/session-state.js';
-import { retryOrphanedRevocations, restoreSession as runRestoreSession } from '../src/connect/restore.js';
 import { setStoredRetryContext, setStoredSession } from './helpers/session.js';
 
 function restoreSession(
@@ -933,7 +933,7 @@ describe('restoreSession', () => {
 
   });
 
-  describe('retryOrphanedRevocations', () => {
+  describe('revocation retry maintenance', () => {
     test('clears retry state when entries are empty after load', async () => {
       const storage = new MemoryStorage();
       // An empty array is valid JSON but results in zero entries.
@@ -945,7 +945,13 @@ describe('restoreSession', () => {
       });
       const agent = createMockAgent({ identityList: async () => [identity] });
 
-      await retryOrphanedRevocations(agent, storage);
+      await restoreSession({
+        userAgent       : agent,
+        emitter         : new AuthEventEmitter(),
+        storage,
+        defaultPassword : 'test',
+        defaultSync     : 'off',
+      });
 
       expect(await storage.get(STORAGE_KEYS.REVOCATION_RETRY_CONTEXT)).toBeNull();
     });
@@ -1018,7 +1024,13 @@ describe('restoreSession', () => {
         return { status: { code: 202 } };
       };
 
-      await retryOrphanedRevocations(agent, storage);
+      await restoreSession({
+        userAgent       : agent,
+        emitter         : new AuthEventEmitter(),
+        storage,
+        defaultPassword : 'test',
+        defaultSync     : 'off',
+      });
 
       // Revocation should have been sent to the remote endpoint.
       expect(rpcCalls.length).toBeGreaterThanOrEqual(1);
@@ -1046,7 +1058,13 @@ describe('restoreSession', () => {
         throw new Error('resolution failed');
       };
 
-      await retryOrphanedRevocations(agent, storage);
+      await restoreSession({
+        userAgent       : agent,
+        emitter         : new AuthEventEmitter(),
+        storage,
+        defaultPassword : 'test',
+        defaultSync     : 'off',
+      });
 
       expect(await storage.get(STORAGE_KEYS.REVOCATION_RETRY_CONTEXT)).toBe(retryContext);
     });
@@ -1074,7 +1092,13 @@ describe('restoreSession', () => {
         return ['https://dwn.example.com'];
       };
 
-      await retryOrphanedRevocations(agent, storage);
+      await restoreSession({
+        userAgent       : agent,
+        emitter         : new AuthEventEmitter(),
+        storage,
+        defaultPassword : 'test',
+        defaultSync     : 'off',
+      });
 
       expect(endpointResolutions).toBe(0);
       expect(identityDeletes).toBe(0);

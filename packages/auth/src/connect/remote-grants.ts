@@ -17,6 +17,7 @@ import type { StorageAdapter, SyncRemoteGrantsResult } from '../types.js';
 
 import { PermissionsModule } from '@enbox/dwn-sdk-js';
 
+import { getSessionRevocationTargetGrantId } from './validate-grants.js';
 import { mergePersistedSessionRevocations } from './session-state.js';
 import { deriveActiveSyncScope, processConnectedGrants } from './lifecycle.js';
 
@@ -207,27 +208,18 @@ function extractSessionRevocations(
   const seenRevocationGrantIds = new Set<string>();
 
   for (const { grant } of entries) {
-    const { scope } = grant;
-    if (
-      scope.interface !== 'Records' ||
-      scope.method !== 'Write' ||
-      !('module' in scope) ||
-      scope.module !== PermissionsModule.uri ||
-      !('contextId' in scope) ||
-      typeof scope.contextId !== 'string' ||
-      scope.contextId.length === 0 ||
-      !knownGrantIds.has(scope.contextId)
-    ) {
+    const targetGrantId = getSessionRevocationTargetGrantId(grant.scope);
+    if (targetGrantId === undefined || !knownGrantIds.has(targetGrantId)) {
       continue;
     }
 
-    if (seenGrantIds.has(scope.contextId) || seenRevocationGrantIds.has(grant.id)) {
+    if (seenGrantIds.has(targetGrantId) || seenRevocationGrantIds.has(grant.id)) {
       continue;
     }
-    seenGrantIds.add(scope.contextId);
+    seenGrantIds.add(targetGrantId);
     seenRevocationGrantIds.add(grant.id);
     revocations.push({
-      grantId           : scope.contextId,
+      grantId           : targetGrantId,
       revocationGrantId : grant.id,
     });
   }

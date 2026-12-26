@@ -10,7 +10,7 @@ import type { DidDhtNetworkConfig, PortableDid } from '@enbox/dids';
 
 import type { PasswordProvider } from './password-provider.js';
 
-export type { ComputeConnectionStatusOptions, ConnectionState, ConnectionStatus, ConnectionStatusGrant, GetConnectionStatusOptions } from '@enbox/agent';
+export type { ConnectionState, ConnectionStatus, ConnectionStatusGrant, GetConnectionStatusOptions } from '@enbox/agent';
 
 // Re-export types that consumers will need
 export type {
@@ -26,7 +26,7 @@ export type {
   ConnectVerificationSymbol,
   VerifiedConnectAuthentication,
 } from '@enbox/connect';
-export type { HdIdentityVault, IdentityVaultBackup, LocalDwnStrategy, PortableIdentity } from '@enbox/agent';
+export type { HdIdentityVault, LocalDwnStrategy, PortableIdentity } from '@enbox/agent';
 
 // Re-export EnboxUserAgent so consumers don't need a direct @enbox/agent dep
 export type { EnboxUserAgent } from '@enbox/agent';

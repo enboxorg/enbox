@@ -9,5 +9,5 @@
 
 export * from './shared.js';
 export { createDefaultStorage } from './storage/default-storage.browser.js';
-export { PasswordProvider } from './password-provider-browser.js';
-export type { PasswordContext } from './password-provider-browser.js';
+export { PasswordProvider } from './password-provider-core.js';
+export type { PasswordContext } from './password-provider-core.js';

@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 
 import type { DwnEndpointResolution } from '@enbox/dids';
 import type { ModuleDefinition } from '@enbox/dwn-sdk-js';
-import type { AuthState, ConnectionStatus } from '@enbox/auth';
+import type { AuthEvent, AuthEventHandler, AuthEventMap, AuthState, ConnectionStatus } from '@enbox/auth';
 import type {
   RemoteSyncStatus,
   ReplicationLinkSnapshot,
@@ -15,9 +15,8 @@ import type {
   SyncIdentityStatus,
 } from '@enbox/agent';
 
-import { AuthManager } from '@enbox/auth/auth-manager';
 import { PlatformAgentTestHarness } from '@enbox/agent/test';
-import { AgentSession, AuthEventEmitter, ConnectDeniedError, isConnectDeniedError } from '@enbox/auth';
+import { AgentSession, AuthManager, ConnectDeniedError, isConnectDeniedError } from '@enbox/auth';
 import { EnboxUserAgent, projectReplicationCurrentness } from '@enbox/agent';
 
 import type { ApplicationManifest } from '../src/application-manifest.js';
@@ -274,10 +273,35 @@ function identitySyncStatus(
   };
 }
 
-/** Duck-typed AuthManager driven by a real AuthEventEmitter. */
+class TestAuthEventEmitter {
+  private readonly _listeners = new Map<AuthEvent, Set<AuthEventHandler<AuthEvent>>>();
+
+  public on<E extends AuthEvent>(event: E, handler: AuthEventHandler<E>): () => void {
+    let set = this._listeners.get(event);
+    if (set === undefined) {
+      set = new Set();
+      this._listeners.set(event, set);
+    }
+    set.add(handler as AuthEventHandler<AuthEvent>);
+    return (): void => {
+      set!.delete(handler as AuthEventHandler<AuthEvent>);
+      if (set!.size === 0) {
+        this._listeners.delete(event);
+      }
+    };
+  }
+
+  public emit<E extends AuthEvent>(event: E, payload: AuthEventMap[E]): void {
+    for (const handler of this._listeners.get(event) ?? []) {
+      handler(payload);
+    }
+  }
+}
+
+/** Duck-typed AuthManager driven by a local test event emitter. */
 type FakeAuthManager = {
   agent: EnboxUserAgent;
-  emitter: AuthEventEmitter;
+  emitter: TestAuthEventEmitter;
   state: AuthState;
   session: AgentSession | undefined;
   ownerSyncModuleRoots?: Readonly<[string, ...string[]]>;
@@ -339,7 +363,7 @@ describe('createConnectionStore()', () => {
   });
 
   function createFakeAuth(): FakeAuthManager {
-    const emitter = new AuthEventEmitter();
+    const emitter = new TestAuthEventEmitter();
     const stopMonitorSpy = sinon.spy();
 
     const fake: FakeAuthManager = {

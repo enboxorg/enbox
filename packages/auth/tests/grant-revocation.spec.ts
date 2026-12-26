@@ -16,13 +16,13 @@ import { describe, expect, spyOn, test } from 'bun:test';
 
 import { AuthEventEmitter } from '../src/events.js';
 import { AuthManager } from '../src/auth-manager.js';
+import { FifoMutex } from '../src/fifo-mutex.js';
 import { MemoryStorage } from '../src/storage/storage.js';
 import { persistSessionBinding } from '../src/connect/session-state.js';
-import { retryOrphanedRevocations } from '../src/index.js';
 import { runAuthSessionLifecycle } from '../src/connect/lifecycle.js';
 import { STORAGE_KEYS } from '../src/types.js';
 import { createMockAgent, createMockIdentity } from './helpers/mock-agent.js';
-import { setStoredRetryContext, setStoredSession } from './helpers/session.js';
+import { retryOrphanedRevocations, setStoredRetryContext, setStoredSession } from './helpers/session.js';
 
 function createTestManager(
   agent: any,
@@ -39,7 +39,7 @@ function createTestManager(
   manager._isShutDown = false;
   manager._isShuttingDown = false;
   manager._lifecycleController = new AbortController();
-  manager._lifecycleCommitTail = Promise.resolve();
+  manager._lifecycleCommitMutex = new FifoMutex();
   manager._shutdownPromise = undefined;
   return manager as AuthManager;
 }

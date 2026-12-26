@@ -52,10 +52,9 @@ import type {
   SyncIdentityOptions,
 } from '@enbox/agent';
 
-import { AuthManager } from '@enbox/auth/auth-manager';
-import { isConnectDeniedError } from '@enbox/auth';
 import { Message } from '@enbox/dwn-sdk-js';
 import { omitUndefined } from '@enbox/common';
+import { AuthManager, isConnectDeniedError } from '@enbox/auth';
 import {
   DwnInterface,
   isServiceConfigNoticeDelivery,

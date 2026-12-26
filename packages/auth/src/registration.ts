@@ -11,11 +11,12 @@ import type {
   RegistrationTokenData,
 } from './types.js';
 
-import { Convert } from '@enbox/common';
 import { DwnRegistrar } from '@enbox/dwn-clients';
 import { normalizeDwnEndpointUrls } from '@enbox/dids';
+import { Convert, isHttpUrl } from '@enbox/common';
 
 import { DwnTenantRegistrationError } from './errors.js';
+import { FifoMutex } from './fifo-mutex.js';
 import { STORAGE_KEYS } from './types.js';
 
 /** @internal */
@@ -56,7 +57,7 @@ type RegistrationState = {
   controller: AbortController;
   pairFlights: Map<string, RegistrationFlight<PairRegistrationResult>>;
   tokenFlights: Map<string, RegistrationFlight<void>>;
-  tokenTail: Promise<void>;
+  tokenMutex: FifoMutex;
   callbackTail: Promise<void>;
   credentials: Map<string, RegistrationCredential>;
   seeded: WeakSet<RegistrationOptions>;
@@ -86,7 +87,7 @@ function stateFor(agent: EnboxUserAgent): RegistrationState {
       controller      : new AbortController(),
       pairFlights     : new Map(),
       tokenFlights    : new Map(),
-      tokenTail       : Promise.resolve(),
+      tokenMutex      : new FifoMutex(),
       callbackTail    : Promise.resolve(),
       credentials     : new Map(),
       seeded          : new WeakSet(),
@@ -113,9 +114,7 @@ export function abortPendingRegistrations(agent: EnboxUserAgent): void {
 /** Cancel captured requests and erase credentials after preceding writes, retaining consumed seed tracking. @internal */
 export async function clearRegistrationCredentials(agent: EnboxUserAgent, registration?: RegistrationOptions): Promise<void> {
   const state = stateFor(agent);
-  const previous = state.tokenTail;
-  let release!: () => void;
-  state.tokenTail = new Promise<void>((resolve): void => { release = resolve; });
+  const { ready, release } = state.tokenMutex.reserve();
   const controller = state.controller;
   state.controller = new AbortController();
   state.credentials.clear();
@@ -128,7 +127,7 @@ export async function clearRegistrationCredentials(agent: EnboxUserAgent, regist
   // Reserve deletion before abort listeners can start a new registration.
   controller.abort();
   try {
-    await previous;
+    await ready;
     await agent.secrets.delete(STORAGE_KEYS.REGISTRATION_TOKENS).catch(() => {});
   } finally {
     release();
@@ -226,11 +225,7 @@ function singleFlight<T>(
 async function mutateTokens<T>(ctx: RegistrationContext, operation: () => T | Promise<T>): Promise<T> {
   // Take the manager lifecycle lock before the shared token queue, as erasure does.
   return runMutation(ctx, async (): Promise<T> => {
-    const state = stateFor(ctx.userAgent);
-    const previous = state.tokenTail;
-    let release!: () => void;
-    state.tokenTail = new Promise<void>((resolve): void => { release = resolve; });
-    await previous;
+    const release = await stateFor(ctx.userAgent).tokenMutex.acquire();
     try {
       assertActive(ctx);
       return await operation();
@@ -243,18 +238,6 @@ async function mutateTokens<T>(ctx: RegistrationContext, operation: () => T | Pr
   });
 }
 
-function isHttpUrl(value: unknown): value is string {
-  if (typeof value !== 'string') {
-    return false;
-  }
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' || url.protocol === 'http:';
-  } catch {
-    return false;
-  }
-}
-
 function isTokenData(value: unknown): value is RegistrationTokenData {
   if (value === null || typeof value !== 'object') {
     return false;
@@ -263,7 +246,7 @@ function isTokenData(value: unknown): value is RegistrationTokenData {
   return typeof token.registrationToken === 'string'
     && token.registrationToken.length > 0
     && (token.refreshToken === undefined || typeof token.refreshToken === 'string')
-    && (token.refreshUrl === undefined || isHttpUrl(token.refreshUrl))
+    && (token.refreshUrl === undefined || (typeof token.refreshUrl === 'string' && isHttpUrl(token.refreshUrl)))
     && (token.expiresAt === undefined || (typeof token.expiresAt === 'number' && Number.isFinite(token.expiresAt)));
 }
 

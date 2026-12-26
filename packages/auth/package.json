@@ -49,11 +49,6 @@
       "types": "./dist/types/browser.d.ts",
       "browser": "./dist/browser.mjs",
       "import": "./dist/esm/browser.js"
-    },
-    "./auth-manager": {
-      "types": "./dist/types/auth-manager.d.ts",
-      "browser": "./dist/browser.mjs",
-      "import": "./dist/esm/auth-manager.js"
     }
   },
   "keywords": [

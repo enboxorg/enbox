@@ -8,12 +8,11 @@ import { tmpdir } from 'node:os';
 import { describe, expect, it } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 
-import { AuthManager } from '@enbox/auth/auth-manager';
 import { DidJwk } from '@enbox/dids';
 import { DwnInterface } from '@enbox/agent';
-import { MemoryStorage } from '@enbox/auth';
 import { ModuleReadinessError } from '../src/module-readiness.js';
 import sinon from 'sinon';
+import { AuthManager, MemoryStorage } from '@enbox/auth';
 import { Message, ModulesConfigure } from '@enbox/dwn-sdk-js';
 
 import { createConnectionStore } from '../src/connection-store.js';

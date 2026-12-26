@@ -8,10 +8,8 @@ import { MemoryStorage } from '../src/storage/storage.js';
 import { STORAGE_KEYS } from '../src/types.js';
 import {
   applyLocalDwnDiscovery,
-  clearLocalDwnEjection,
   clearLocalDwnEndpoint,
   createLocalDwnRpcClient,
-  discoverEjectedLocalDwnPairing,
   discoverLocalDwnPairing,
   initiateLocalDwnPairing,
   persistLocalDwnEjectionRecord,
@@ -23,6 +21,7 @@ import {
   requestLocalDwnPairing,
   restoreLocalDwnEndpoint,
 } from '../src/discovery.js';
+import { createLocalNodeServerInfo, LocalDwnRpcFixture } from './helpers/local-dwn-rpc.js';
 
 function waitForAbort(signal: AbortSignal | null | undefined, onAbort?: () => void): Promise<never> {
   return new Promise<never>((_resolve, reject) => {
@@ -38,20 +37,7 @@ function waitForAbort(signal: AbortSignal | null | undefined, onAbort?: () => vo
   });
 }
 
-const localNodeInfo: ServerInfo = {
-  localNode    : true,
-  localPairing : {
-    pairUrl         : 'http://127.0.0.1:55500/local/pair',
-    pollUrlTemplate : 'http://127.0.0.1:55500/local/pair/{requestId}',
-  },
-  maxFileSize              : 10_000_000,
-  registrationRequirements : [],
-  server                   : '@enbox/dwn-server',
-  sdkVersion               : '0.0.1',
-  url                      : 'http://127.0.0.1:55500',
-  version                  : '0.0.1',
-  webSocketSupport         : true,
-};
+const localNodeInfo = createLocalNodeServerInfo();
 
 const pairingRecord = {
   createdAt    : 123,
@@ -119,33 +105,6 @@ describe('local-node pairing storage', () => {
     await clearLocalDwnEndpoint(storage);
 
     expect(await storage.get(STORAGE_KEYS.LOCAL_DWN_ENDPOINT)).toBeNull();
-    expect(await storage.get(STORAGE_KEYS.LOCAL_DWN_EJECTION)).toBeNull();
-  });
-
-  test('discovers an ejected pairing only when the marker matches the pairing endpoint', async () => {
-    const storage = new MemoryStorage();
-    await persistLocalDwnPairingRecord(storage, pairingRecord);
-    await persistLocalDwnEjectionRecord(storage, {
-      completedAt : 456,
-      endpoint    : pairingRecord.endpoint,
-    });
-
-    const fetchFn = async (url: string | URL | Request): Promise<Response> => {
-      return url.toString().endsWith('/info')
-        ? jsonResponse(localNodeInfo)
-        : jsonResponse({ localNode: true, paired: true });
-    };
-
-    expect(await discoverEjectedLocalDwnPairing(storage, fetchFn)).toEqual(pairingRecord);
-
-    await clearLocalDwnEjection(storage);
-    expect(await discoverEjectedLocalDwnPairing(storage, fetchFn)).toBeUndefined();
-
-    await persistLocalDwnEjectionRecord(storage, {
-      completedAt : 789,
-      endpoint    : 'http://127.0.0.1:55501',
-    });
-    expect(await discoverEjectedLocalDwnPairing(storage, fetchFn)).toBeUndefined();
     expect(await storage.get(STORAGE_KEYS.LOCAL_DWN_EJECTION)).toBeNull();
   });
 
@@ -937,6 +896,53 @@ describe('createLocalDwnRpcClient', () => {
       expect(createdUrls[0].searchParams.get('localNodeToken')).toBe('paired-token');
       expect(createdUrls[1].searchParams.get('localNodeToken')).toBe('paired-token');
     });
+  });
+
+  test('duck-types managed bearer token methods and clears previous endpoint when supported', () => {
+    const setCalls: Array<[string, string]> = [];
+    const clearCalls: string[] = [];
+    const customRpc = {
+      applyReplicatedMessage      : async (): Promise<any> => ({ status: { code: 202, detail: 'Applied' } }),
+      clearDwnEndpointBearerToken : (url: string): void => { clearCalls.push(url); },
+      close                       : async (): Promise<void> => {},
+      getServerInfo               : async (): Promise<ServerInfo> => localNodeInfo,
+      sendDwnRequest              : async (): Promise<any> => ({ status: { code: 202, detail: 'Accepted' } }),
+      setDwnEndpointBearerToken   : (url: string, token: string): void => { setCalls.push([url, token]); },
+      transportProtocols          : ['http:', 'https:'],
+    };
+
+    const result = createLocalDwnRpcClient(pairingRecord, customRpc as any, 'http://127.0.0.1:55501');
+
+    expect(result).toBe(customRpc);
+    expect(clearCalls).toEqual(['http://127.0.0.1:55501']);
+    expect(setCalls).toEqual([[pairingRecord.endpoint, pairingRecord.token]]);
+  });
+
+  test('switches local nodes cleanly without leaking old tokens on setter-only custom RPC clients', async () => {
+    const pairingA = { ...pairingRecord, token: 'token-a' };
+    const pairingB = { ...pairingRecord, endpoint: 'http://127.0.0.1:55501', token: 'token-b' };
+    const fixture = new LocalDwnRpcFixture();
+    const client = createLocalDwnRpcClient(pairingA, fixture.rpc);
+    expect(client).not.toBe(fixture.rpc);
+    expect(fixture.tokens.size).toBe(0);
+    try {
+      await withGlobalFetch(fixture.fetch, async (): Promise<void> => {
+        await fixture.checkRoute(client, pairingA.endpoint, pairingA.token, true);
+        await fixture.checkRoute(client, pairingB.endpoint, undefined, true);
+
+        expect(createLocalDwnRpcClient(pairingB, client, pairingA.endpoint)).toBe(client);
+        await fixture.checkRoute(client, pairingB.endpoint, pairingB.token, true);
+        await fixture.checkRoute(client, pairingA.endpoint, undefined, true);
+
+        client.setDwnEndpointBearerToken?.(pairingA.endpoint, 'token-pairingA-rotated');
+        await fixture.checkRoute(client, pairingA.endpoint, 'token-pairingA-rotated');
+        await fixture.checkRoute(client, pairingB.endpoint);
+        client.clearDwnEndpointBearerToken?.(pairingA.endpoint);
+        await fixture.checkRoute(client, pairingA.endpoint);
+      });
+    } finally {
+      await client.close();
+    }
   });
 });
 

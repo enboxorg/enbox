@@ -20,7 +20,7 @@ import { DwnInterface, DwnPermissionGrant } from '@enbox/agent';
 import { AGENT_DID_SYNC_MODULES } from './recovery.js';
 import { applyLocalDwnDiscovery } from '../discovery.js';
 import { STORAGE_KEYS } from '../types.js';
-import { ensureVaultReady, finalizeSession, registerSyncScopeForIdentity, resolveIdentityDids, resolvePassword, runAuthSessionLifecycle, startSyncAndWaitIfEnabled, startSyncInBackgroundIfEnabled } from './lifecycle.js';
+import { ensureVaultReady, finalizeSession, registerSyncScopeForIdentity, resolveIdentityDids, resolvePassword, retireDelegateIdentity, runAuthSessionLifecycle, startSyncAndWaitIfEnabled, startSyncInBackgroundIfEnabled } from './lifecycle.js';
 import { hasSessionBinding, parseRevocationRetryEntries, readPersistedSession, readRevocationRetryEntries, stageRevocationRetryEntry } from './session-state.js';
 
 const SESSION_RESTORE_SYNC_REPAIR_TIMEOUT_MS = 10_000;
@@ -579,30 +579,6 @@ async function persistRetryEntries(storage: StorageAdapter, entries: RetryEntry[
   }
 }
 
-/**
- * Retry durable grant revocations without restoring a session.
- * Disable any matching interrupted session before network work can consume
- * its disconnect journal. The caller owns vault unlock and sync startup.
- */
-export async function retryOrphanedRevocations(
-  userAgent: EnboxUserAgent,
-  storage: StorageAdapter,
-): Promise<void> {
-  await runAuthSessionLifecycle(async (): Promise<void> => {
-    const entries = await readRevocationRetryEntries(storage);
-    const interruptedEntry = await disableInterruptedSession(storage, entries);
-    let settledEntries: SettledRetryEntry[];
-    try {
-      settledEntries = await retryRevocationEntries(userAgent, storage, entries);
-    } finally {
-      if (interruptedEntry !== undefined) {
-        userAgent.dwn.clearDelegateDecryptionKeys(interruptedEntry.delegateDid);
-      }
-    }
-    await retireSettledDelegateIdentities(userAgent, storage, settledEntries);
-  });
-}
-
 async function retryRevocationEntries(
   userAgent: EnboxUserAgent,
   storage: StorageAdapter,
@@ -656,30 +632,13 @@ async function retireSettledDelegateIdentities(
   settledEntries: SettledRetryEntry[],
 ): Promise<void> {
   for (const settled of settledEntries) {
-    await retireSettledDelegateIdentity(userAgent, storage, settled.entry, settled.identity);
-  }
-}
-
-async function retireSettledDelegateIdentity(
-  userAgent: EnboxUserAgent,
-  storage: StorageAdapter,
-  entry: RetryEntry,
-  identity: BearerIdentity,
-): Promise<void> {
-  try {
-    const activeSession = await readPersistedSession(storage);
-    if (activeSession?.delegateDid === entry.delegateDid) {
-      return;
-    }
-    await userAgent.sync.removeIdentity(entry.connectedDid, { expectedDelegateDid: entry.delegateDid, timeout: 0 });
-    await userAgent.did.delete({
-      didUri    : identity.did.uri,
-      tenant    : identity.metadata.tenant,
-      deleteKey : true,
+    await retireDelegateIdentity({
+      userAgent,
+      storage,
+      delegateDid  : settled.entry.delegateDid,
+      connectedDid : settled.entry.connectedDid,
+      identity     : settled.identity,
     });
-    await userAgent.identity.delete({ didUri: identity.did.uri });
-  } catch {
-    // Best-effort local retirement cannot restore remotely settled authority.
   }
 }
 

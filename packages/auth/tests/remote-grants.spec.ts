@@ -10,6 +10,7 @@ import { AgentSession, DwnPermissionGrant } from '@enbox/agent';
 
 import { AuthEventEmitter } from '../src/events.js';
 import { AuthManager } from '../src/auth-manager.js';
+import { FifoMutex } from '../src/fifo-mutex.js';
 import { MemoryStorage } from '../src/storage/storage.js';
 import { setStoredSession } from './helpers/session.js';
 import { createMockAgent, createMockIdentity } from './helpers/mock-agent.js';
@@ -47,7 +48,7 @@ function createTestManager(agent: EnboxUserAgent, options: {
   internals._isShutDown = false;
   internals._isShuttingDown = false;
   internals._lifecycleController = new AbortController();
-  internals._lifecycleCommitTail = Promise.resolve();
+  internals._lifecycleCommitMutex = new FifoMutex();
   internals._shutdownPromise = undefined;
   internals._defaultPassword = 'test-password';
 

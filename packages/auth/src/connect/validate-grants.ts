@@ -66,21 +66,35 @@ export function validateConnectResultGrants(
   }
 }
 
+/**
+ * Extracts the target grant ID (`contextId`) from a session-revocation grant
+ * scope (`Records.Write` scoped to the permissions module with a non-empty
+ * `contextId`), or returns `undefined` if `scope` is not a revocation scope.
+ *
+ * @internal
+ */
+export function getSessionRevocationTargetGrantId(scope: DwnPermissionScope): string | undefined {
+  if (
+    scope.interface !== 'Records' ||
+    scope.method !== 'Write' ||
+    !('module' in scope) ||
+    scope.module !== DwnPermissionsModule.uri ||
+    !('contextId' in scope) ||
+    typeof scope.contextId !== 'string' ||
+    scope.contextId.length === 0
+  ) {
+    return undefined;
+  }
+
+  return scope.contextId;
+}
+
 function isSessionRevocationGrant(
   grant: ReturnType<typeof DwnPermissionGrant.parse>,
   revocationGrantIds: Map<string, string>,
 ): boolean {
   const revokedGrantId = revocationGrantIds.get(grant.id);
-  if (revokedGrantId === undefined) {
-    return false;
-  }
-
-  return grant.scope.interface === 'Records' &&
-    grant.scope.method === 'Write' &&
-    'module' in grant.scope &&
-    grant.scope.module === DwnPermissionsModule.uri &&
-    'contextId' in grant.scope &&
-    grant.scope.contextId === revokedGrantId;
+  return revokedGrantId !== undefined && getSessionRevocationTargetGrantId(grant.scope) === revokedGrantId;
 }
 
 function isRequestedScope(grantScope: DwnPermissionScope, permissionRequests: ConnectPermissionRequest[]): boolean {
