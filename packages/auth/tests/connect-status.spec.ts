@@ -2,11 +2,11 @@ import type { ConnectionStatusGrant } from '../src/types.js';
 
 import { describe, expect, test } from 'bun:test';
 
+import { computeConnectionStatus, reconcileConnectionStatusGrants } from '@enbox/agent';
+
 import {
-  computeConnectionStatus,
   isSessionExpiredError,
   isSessionInvalidError,
-  reconcileConnectionStatusGrants,
   SESSION_EXPIRED_ERROR_CODE,
   SESSION_REVOKED_ERROR_CODE,
 } from '../src/connect/status.js';

@@ -28,10 +28,16 @@ describe('@enbox/auth/browser', () => {
     expect(mod.PasswordProviderUnavailableError).toBe(PasswordProviderUnavailableError);
     expect(mod.WalletConnect).toBeDefined();
     expect(mod.createDefaultStorage).toBeDefined();
-    expect(mod.discoverLocalDwnPairing).toBeDefined();
+    expect(mod.probeLocalDwn).toBeDefined();
+    expect(mod.requestLocalDwnPairing).toBeDefined();
+    expect(mod.discoverLocalDwnPairing).toBeUndefined();
     expect(mod.discoverLocalDwn).toBeUndefined();
+    expect(mod.AuthEventEmitter).toBeUndefined();
+    expect(mod.STORAGE_KEYS).toBeUndefined();
+    expect(mod.retryOrphanedRevocations).toBeUndefined();
     expect(mod.normalizePermissionPolicy).toBeDefined();
     expect(mod.normalizeModuleRequests).toBeDefined();
+    expect(mod.processConnectedGrants).toBeDefined();
   });
 
   it('should export only browser-safe password provider factories', async () => {

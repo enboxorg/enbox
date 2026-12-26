@@ -4,13 +4,6 @@
  * Provides the composable, multi-identity-aware auth system used by Enbox
  * connection stores and advanced direct integrations in browser and CLI environments.
  *
- * NOTE: this file is also exposed as the `@enbox/auth/auth-manager` subpath
- * export so `@enbox/api` can import the AuthManager class without pulling in
- * the full barrel. The subpath is **internal to the monorepo** — external
- * consumers should import from `@enbox/auth` (or `@enbox/browser`) instead;
- * the subpath's file layout is not part of any stability guarantee.
- *
- * @internal
  * @module
  */
 
@@ -55,12 +48,12 @@ import type {
   LocalDwnProbeResult,
 } from './discovery.js';
 
-import { AgentSession, EnboxUserAgent, isDidResolutionUnavailableError } from '@enbox/agent';
+import { AgentSession, EnboxUserAgent, fetchConnectionStatus, isDidResolutionUnavailableError } from '@enbox/agent';
 
 import { AuthEventEmitter } from './events.js';
 import { ConnectDeniedError } from './errors.js';
 import { createDefaultStorage } from './storage/default-storage.js';
-import { fetchConnectionStatus } from './connect/status.js';
+import { FifoMutex } from './fifo-mutex.js';
 import { importFromPortable } from './connect/import.js';
 import { normalizeModuleRequests } from './permissions.js';
 import { STORAGE_KEYS } from './types.js';
@@ -68,7 +61,7 @@ import { validateConnectResultGrants } from './connect/validate-grants.js';
 import { vaultConnect } from './connect/vault.js';
 import { walletConnect } from './connect/wallet.js';
 import { abortPendingRegistrations, clearRegistrationCredentials, registerDwnTenants } from './registration.js';
-import { applyIdentitySyncScope, deriveActiveSyncScope, ensureVaultReady, finalizeDelegateSession, finalizeSession, getOwnerSyncModuleRootsForSession, importDelegateAndSetupSync, processDelegateGrantsForExistingIdentity, resolveIdentityDids, resolvePassword, runAuthSessionLifecycle, startSyncInBackgroundIfEnabled } from './connect/lifecycle.js';
+import { applyIdentitySyncScope, deleteStoredIdentity, deriveActiveSyncScope, ensureVaultReady, finalizeDelegateSession, finalizeSession, getOwnerSyncModuleRootsForSession, importDelegateAndSetupSync, processDelegateGrantsForExistingIdentity, resolveIdentityDids, resolvePassword, retireDelegateIdentity, runAuthSessionLifecycle, startSyncInBackgroundIfEnabled } from './connect/lifecycle.js';
 import {
   clearLocalDwnEjection,
   createLocalDwnRpcClient,
@@ -102,17 +95,6 @@ type ConnectionAttemptGuard = {
 function assertNoRecoveryPhrase(options: unknown, method: 'connect' | 'connectVault'): void {
   if (typeof options === 'object' && options !== null && 'recoveryPhrase' in options) {
     throw new TypeError(`AuthManager.${method}: recoveryPhrase is accepted only by restoreFromPhrase().`);
-  }
-}
-
-function assertModuleOptionNames(options: unknown, method: string): void {
-  if (typeof options !== 'object' || options === null) {
-    return;
-  }
-  for (const key of ['protocols', 'identitySyncProtocols']) {
-    if (key in options) {
-      throw new TypeError(`AuthManager.${method}: '${key}' is not supported; use module-based options.`);
-    }
   }
 }
 
@@ -174,7 +156,7 @@ export class AuthManager {
   private _sessionLifetime?: AbortController;
   private _lifecycleController = new AbortController();
   private _preSessionController?: AbortController;
-  private _lifecycleCommitTail: Promise<void> = Promise.resolve();
+  private readonly _lifecycleCommitMutex = new FifoMutex();
   private _shutdownPromise?: Promise<void>;
   private _remoteGrantSync?: { session: AgentSession; promise: Promise<SyncRemoteGrantsResult> };
   private _lastRemoteGrantSync?: { session: AgentSession; at: number };
@@ -236,7 +218,6 @@ export class AuthManager {
    * @returns A ready-to-use AuthManager instance.
    */
   static async create(options: AuthManagerOptions = {}): Promise<AuthManager> {
-    assertModuleOptionNames(options, 'create');
     if (options.agent !== undefined && options.didDhtNetwork !== undefined) {
       throw new Error('AuthManager: didDhtNetwork cannot be combined with a pre-built agent. Configure the agent directly.');
     }
@@ -347,7 +328,6 @@ export class AuthManager {
    * @throws If handler-based connect is attempted without a handler.
    */
   async connect(options?: ConnectOptions): Promise<AgentSession> {
-    assertModuleOptionNames(options, 'connect');
     assertNoRecoveryPhrase(options, 'connect');
     return this._withConnectionAttempt(async (guard) => {
       // 1. Try to restore a previous session first.
@@ -378,7 +358,6 @@ export class AuthManager {
    * @throws If a connection attempt is already in progress.
    */
   async connectVault(options?: VaultConnectOptions): Promise<AgentSession> {
-    assertModuleOptionNames(options, 'connectVault');
     assertNoRecoveryPhrase(options, 'connectVault');
     return this._withConnectionAttempt((guard) => vaultConnect(this._flowContext(guard), options));
   }
@@ -391,7 +370,6 @@ export class AuthManager {
    * - Different local vault: throws without clearing or replacing the existing vault.
    */
   async restoreFromPhrase(options: RestoreFromPhraseOptions): Promise<AgentSession> {
-    assertModuleOptionNames(options, 'restoreFromPhrase');
     assertRestoreFromPhraseOptions(options);
     return this._withConnectionAttempt((guard) => vaultConnect(this._flowContext(guard), options));
   }
@@ -409,7 +387,6 @@ export class AuthManager {
    * @throws If a connection attempt is already in progress.
    */
   async walletConnect(options: WalletConnectOptions): Promise<AgentSession> {
-    assertModuleOptionNames(options, 'walletConnect');
     return this._withConnectionAttempt((guard) => walletConnect(this._flowContext(guard), options));
   }
 
@@ -419,7 +396,6 @@ export class AuthManager {
    * The portable identity contains the DID's private keys and metadata.
    */
   async importFromPortable(options: ImportFromPortableOptions): Promise<AgentSession> {
-    assertModuleOptionNames(options, 'importFromPortable');
     return this._withConnectionAttempt((guard) => importFromPortable(this._flowContext(guard), options));
   }
 
@@ -430,7 +406,6 @@ export class AuthManager {
    * This replaces the manual `previouslyConnected` localStorage pattern.
    */
   async restoreSession(options?: RestoreSessionOptions): Promise<AgentSession | undefined> {
-    assertModuleOptionNames(options, 'restoreSession');
     return this._withConnectionAttempt((guard) => restoreSession(this._flowContext(guard), options));
   }
 
@@ -470,7 +445,6 @@ export class AuthManager {
    * denied refresh leaves the existing session active.
    */
   async refresh(options: RefreshOptions): Promise<AgentSession> {
-    assertModuleOptionNames(options, 'refresh');
     return this._refresh(options);
   }
 
@@ -655,7 +629,6 @@ export class AuthManager {
    * ```
    */
   async connectHeadless(options?: HeadlessConnectOptions): Promise<AgentSession> {
-    assertModuleOptionNames(options, 'connectHeadless');
     return this._withConnectionAttempt(async (guard) => {
       let password = options?.password ?? this._defaultPassword;
       this._assertConnectionAttemptActive(guard);
@@ -888,7 +861,7 @@ export class AuthManager {
           }
         }
         if (delegateDid !== undefined) {
-          await this._retireDelegateIdentity(delegateDid);
+          await retireDelegateIdentity({ userAgent: this._userAgent, storage: this._storage, delegateDid });
         }
         return;
       }
@@ -902,7 +875,7 @@ export class AuthManager {
       // Retain a delegate identity only while its signing key is required by
       // a durable retry entry.
       if (delegateDid !== undefined && !hasPendingRevocations) {
-        await this._retireDelegateIdentity(delegateDid);
+        await retireDelegateIdentity({ userAgent: this._userAgent, storage: this._storage, delegateDid });
       }
     });
 
@@ -916,33 +889,6 @@ export class AuthManager {
     if (did) {
       this._emitter.emit('session-end', { did });
     }
-  }
-
-  private async _retireDelegateIdentity(delegateDid: string): Promise<void> {
-    try {
-      if ((await readPersistedSession(this._storage))?.delegateDid === delegateDid) {
-        return;
-      }
-      const delegateIdentity = await this._userAgent.identity.get({ didUri: delegateDid });
-      if (delegateIdentity === undefined) {
-        return;
-      }
-      const { connectedDid } = resolveIdentityDids(delegateIdentity);
-      await this._userAgent.sync.removeIdentity(connectedDid, { expectedDelegateDid: delegateDid, timeout: 0 });
-      await this._deleteStoredIdentity(delegateIdentity);
-    } catch {
-      // Best-effort retirement retains metadata for any remaining key material.
-    }
-  }
-
-  /** Preserve metadata for any remaining key material if DID deletion fails. */
-  private async _deleteStoredIdentity(identity: BearerIdentity, didUri = identity.did.uri): Promise<void> {
-    await this._userAgent.did.delete({
-      didUri    : identity.did.uri,
-      tenant    : identity.metadata.tenant,
-      deleteKey : true,
-    });
-    await this._userAgent.identity.delete({ didUri });
   }
 
   /**
@@ -1227,7 +1173,7 @@ export class AuthManager {
           return;
         }
 
-        await this._deleteStoredIdentity(identity, didUri);
+        await deleteStoredIdentity(this._userAgent, identity, { didUri });
       });
       this._invalidateConnectionAttempts();
       removalStarted = false;
@@ -1365,8 +1311,9 @@ export class AuthManager {
       return result;
     }
 
+    const previousEndpoint = this._localDwnPairing?.endpoint;
     this._localDwnPairing = result.pairing;
-    this._userAgent.rpc = createLocalDwnRpcClient(result.pairing, this._userAgent.rpc);
+    this._userAgent.rpc = createLocalDwnRpcClient(result.pairing, this._userAgent.rpc, previousEndpoint);
 
     if (this._userAgent.dwn.isRemoteMode) {
       this._localDwnEndpoint = result.endpoint;
@@ -1403,13 +1350,14 @@ export class AuthManager {
       };
     }
 
+    const previousEndpoint = this._localDwnPairing?.endpoint;
     this._localDwnPairing = pairing;
 
     if (this._userAgent.dwn.isRemoteMode) {
       throw new Error('[@enbox/auth] Local node eject requires an in-process DWN. The current agent is already in remote mode.');
     }
 
-    this._userAgent.rpc = createLocalDwnRpcClient(pairing, this._userAgent.rpc);
+    this._userAgent.rpc = createLocalDwnRpcClient(pairing, this._userAgent.rpc, previousEndpoint);
     const drain = await this._userAgent.sync.drainTo(pairing.endpoint, options);
     if (!drain.completed) {
       await clearLocalDwnEjection(this._storage);
@@ -1819,20 +1767,8 @@ export class AuthManager {
   }
 
   /** Serialize connection mutations against teardown without locking user waits. */
-  private async _acquireLifecycleCommit(): Promise<() => void> {
-    const previous = this._lifecycleCommitTail;
-    let releaseGate!: () => void;
-    const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
-    this._lifecycleCommitTail = previous.then(() => gate);
-    await previous;
-
-    let released = false;
-    return (): void => {
-      if (!released) {
-        released = true;
-        releaseGate();
-      }
-    };
+  private _acquireLifecycleCommit(): Promise<() => void> {
+    return this._lifecycleCommitMutex.acquire();
   }
 
   /** Run a non-terminal connection mutation at the lifecycle linearization point. */

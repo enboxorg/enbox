@@ -5,11 +5,10 @@ import { describe, expect, spyOn, test } from 'bun:test';
 
 import { AuthManager } from '../src/auth-manager.js';
 import { MemoryStorage } from '../src/storage/storage.js';
-import { retryOrphanedRevocations } from '../src/connect/restore.js';
-import { setStoredSession } from './helpers/session.js';
 import { STORAGE_KEYS } from '../src/types.js';
 import { createMockAgent, createMockIdentity } from './helpers/mock-agent.js';
 import { persistSessionBinding, readPersistedSession } from '../src/connect/session-state.js';
+import { retryOrphanedRevocations, setStoredSession } from './helpers/session.js';
 
 const OWNER_A = 'did:dht:owner-a';
 const DELEGATE_A = 'did:dht:delegate-a';

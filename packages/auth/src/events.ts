@@ -55,12 +55,4 @@ export class AuthEventEmitter {
       }
     }
   }
-
-  /**
-   * Remove all listeners for all events.
-   * @internal
-   */
-  removeAllListeners(): void {
-    this._listeners.clear();
-  }
 }

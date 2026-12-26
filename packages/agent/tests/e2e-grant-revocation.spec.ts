@@ -545,12 +545,13 @@ describe('e2e: grant revocation stops future delivery', () => {
     }
   });
 
-  it('should complete auth-layer retryOrphanedRevocations with real storage', async () => {
-    // This calls the ACTUAL retryOrphanedRevocations function from the
-    // auth package with a real agent and real MemoryStorage. Proves the
-    // full auth retry chain: read retry context → read grant as delegate
-    // → create delegated revocation → retry context cleared.
-    const { retryOrphanedRevocations } = await import('../../auth/src/connect/restore.js');
+  it('should complete auth-layer revocation retry maintenance with real storage', async () => {
+    // This calls the ACTUAL auth-layer revocation retry flow with a real
+    // agent and real MemoryStorage. Proves the full auth retry chain:
+    // read retry context → read grant as delegate → create delegated
+    // revocation → retry context cleared.
+    const { disconnectPersistedSessionWithinLifecycle } = await import('../../auth/src/connect/restore.js');
+    const { runAuthSessionLifecycle } = await import('../../auth/src/connect/lifecycle.js');
     const { stageRevocationRetryEntry } = await import('../../auth/src/connect/session-state.js');
     const { MemoryStorage } = await import('../../auth/src/storage/storage.js');
     const ownerDid = ownerIdentity.did.uri;
@@ -668,8 +669,10 @@ describe('e2e: grant revocation stops future delivery', () => {
         revocations  : [{ grantId: sessionGrant.message.recordId, revocationGrantId: revGrant.message.recordId }],
       });
 
-      // Call the REAL auth-layer retry function
-      await retryOrphanedRevocations(delegateHarness.agent as any, storage);
+      // Call the REAL auth-layer retry path
+      await runAuthSessionLifecycle(async (): Promise<void> => {
+        await disconnectPersistedSessionWithinLifecycle(delegateHarness.agent as any, storage, undefined, undefined);
+      });
 
       // Import owner keys to query for the revocation (delegate can't
       // query revocations due to DWN module auth limitation — see #836).

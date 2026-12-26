@@ -40,17 +40,6 @@ describe('normalizeModuleRequests', () => {
     expect(normalizeModuleRequests([])).toEqual([]);
   });
 
-  test('rejects old and mixed definition fields before deriving permission scopes', () => {
-    for (const entry of [
-      { ...TestModule, protocol: TestModule.module },
-      { module: TypedTestModule, protocol: TypedTestModule, permissions: ['read'] },
-      { definition: { ...TestModule, protocol: TestModule.module }, permissions: ['read'] },
-    ]) {
-      expect(() => normalizeModuleRequests([entry as unknown as ModuleRequest]))
-        .toThrow('removed protocol field');
-    }
-  });
-
   test('keeps installation-only dependencies entirely outside granted scopes', () => {
     const requests = normalizeModuleRequests([
       { definition: TestModule, permissions: [], installationOnly: true },
@@ -128,6 +117,73 @@ describe('normalizeModuleRequests', () => {
       `${DwnInterfaceName.Modules}.${DwnMethodName.Query}`,
       `${DwnInterfaceName.Records}.${DwnMethodName.Read}`,
     ].sort());
+  });
+
+  test('normalizes class-instance structural carriers and class-based explicit requests', () => {
+    class ClassCarrier {
+      public readonly definition = TestModule;
+    }
+
+    class ExplicitPolicyRequest {
+      public readonly module: ClassCarrier;
+      public readonly permissions: readonly ['read'];
+      public readonly installationOnly?: true;
+
+      public constructor(module: ClassCarrier, permissions: readonly ['read']) {
+        this.module = module;
+        this.permissions = permissions;
+      }
+    }
+
+    class InstallationOnlyRequest {
+      public readonly definition = OtherModule;
+      public readonly permissions = [] as const;
+      public readonly installationOnly = true as const;
+    }
+
+    const bareCarrierResult = normalizeModuleRequests([new ClassCarrier()]);
+    expect(bareCarrierResult).toHaveLength(1);
+    expect(bareCarrierResult[0].moduleDefinition).toBe(TestModule);
+    expect(scopeKeys(bareCarrierResult[0])).toEqual([
+      `${DwnInterfaceName.Messages}.${DwnMethodName.Read}`,
+      `${DwnInterfaceName.Modules}.${DwnMethodName.Query}`,
+      `${DwnInterfaceName.Records}.${DwnMethodName.Delete}`,
+      `${DwnInterfaceName.Records}.${DwnMethodName.Read}`,
+      `${DwnInterfaceName.Records}.${DwnMethodName.Write}`,
+    ].sort());
+
+    const explicitClassResult = normalizeModuleRequests([
+      new ExplicitPolicyRequest(new ClassCarrier(), ['read']),
+      new InstallationOnlyRequest(),
+    ]);
+    expect(explicitClassResult).toHaveLength(2);
+    expect(explicitClassResult[0].moduleDefinition).toBe(TestModule);
+    expect(scopeKeys(explicitClassResult[0])).toEqual([
+      `${DwnInterfaceName.Messages}.${DwnMethodName.Read}`,
+      `${DwnInterfaceName.Modules}.${DwnMethodName.Query}`,
+      `${DwnInterfaceName.Records}.${DwnMethodName.Read}`,
+    ].sort());
+    expect(explicitClassResult[1]).toEqual({
+      moduleDefinition : OtherModule,
+      permissionScopes : [],
+    });
+  });
+
+  test('rejects non-plain unwrapped definitions even when carried by a class instance', () => {
+    class NonPlainDefinition {
+      public readonly module = TestModule.module;
+      public readonly published = true;
+      public readonly types = TestModule.types;
+      public readonly structure = TestModule.structure;
+    }
+
+    class BadCarrier {
+      public readonly definition = new NonPlainDefinition() as unknown as DwnModuleDefinition;
+    }
+
+    expect(() => normalizeModuleRequests([new BadCarrier()])).toThrow(
+      'normalizeModuleRequests: modules[0] must provide a module definition',
+    );
   });
 
   test('rejects unsupported runtime permission names', () => {

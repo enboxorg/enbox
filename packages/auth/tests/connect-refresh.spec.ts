@@ -10,6 +10,7 @@ import { AuthEventEmitter } from '../src/events.js';
 import { AuthManager } from '../src/auth-manager.js';
 import { Convert } from '@enbox/common';
 import { DidResolutionErrorCause } from '@enbox/dids';
+import { FifoMutex } from '../src/fifo-mutex.js';
 import { MemoryStorage } from '../src/storage/storage.js';
 import { setStoredSession } from './helpers/session.js';
 import { STORAGE_KEYS } from '../src/types.js';
@@ -67,7 +68,7 @@ function createTestManager(agent: EnboxUserAgent, options: {
   internals._isShutDown = false;
   internals._isShuttingDown = false;
   internals._lifecycleController = new AbortController();
-  internals._lifecycleCommitTail = Promise.resolve();
+  internals._lifecycleCommitMutex = new FifoMutex();
   internals._shutdownPromise = undefined;
   internals._connectHandler = options.connectHandler;
   internals._defaultPassword = 'test-password';

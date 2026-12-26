@@ -28,7 +28,8 @@ describe('browser bundle artifacts', () => {
     expectExternalImport(agent, '@enbox/connect');
     expectExternalImport(auth, '@enbox/connect');
     expectExternalImport(api, '@enbox/agent');
-    expectExternalImport(api, '@enbox/auth/auth-manager');
+    expectExternalImport(api, '@enbox/auth');
+    expect(api).not.toContain('@enbox/auth/auth-manager');
     expectExternalImport(browser, '@enbox/api');
     expectExternalImport(browser, '@enbox/auth/browser');
     expectExternalImport(browser, '@enbox/modules');

@@ -1,7 +1,5 @@
 import { DwnErrorCode } from '@enbox/dwn-sdk-js';
 
-export { computeConnectionStatus, fetchConnectionStatus, reconcileConnectionStatusGrants } from '@enbox/agent';
-
 /** DWN error code emitted when an invoked permission grant has expired. */
 export const SESSION_EXPIRED_ERROR_CODE = DwnErrorCode.GrantAuthorizationGrantExpired;
 

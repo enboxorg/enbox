@@ -13,7 +13,6 @@ import type { EnboxUserAgent } from '@enbox/agent';
 import type { ReplicationApplyResult } from '@enbox/dwn-sdk-js';
 import type {
   DwnReplicationApplyRequest,
-  DwnRpcAuthOptions,
   DwnRpcRequest,
   DwnRpcResponse,
   EnboxRpc,
@@ -24,6 +23,7 @@ import type { AuthEventEmitter } from './events.js';
 import type { StorageAdapter } from './types.js';
 
 import { EnboxRpcClient } from '@enbox/dwn-clients';
+import { concatenateUrl, MAX_TIMER_DELAY_MS, normalizeHttpEndpoint, sleep } from '@enbox/common';
 import { localDwnPortCandidates, localDwnServerName, normalizeBaseUrl } from '@enbox/agent';
 
 import { STORAGE_KEYS } from './types.js';
@@ -122,27 +122,32 @@ type LocalDwnServerInfoResult =
   | { status: 'invalid' }
   | { status: 'unavailable' };
 
+const activeLocalDwnEndpoints = new WeakMap<EnboxRpc, string>();
+
+type ManagedBearerTokenRpc = EnboxRpc & Required<Pick<EnboxRpc, 'clearDwnEndpointBearerToken' | 'setDwnEndpointBearerToken'>>;
+
+function supportsManagedBearerTokens(client: EnboxRpc): client is ManagedBearerTokenRpc {
+  return typeof client.setDwnEndpointBearerToken === 'function'
+    && typeof client.clearDwnEndpointBearerToken === 'function';
+}
+
 /**
- * Routes paired-endpoint traffic through an authenticated client while
- * preserving the caller's existing transports for every other endpoint.
+ * Lightweight adapter for custom RPC clients that cannot manage endpoint
+ * bearer token revocation themselves (either lacking `clearDwnEndpointBearerToken`
+ * or lacking both token methods). Owns the active paired-endpoint credential
+ * lifecycle from the first pairing so switching local nodes never leaves a
+ * stale token registered on the underlying client.
  */
-class LocalDwnAuthenticatedRpcClient implements EnboxRpc {
-  private readonly _authenticatedClient: EnboxRpc;
+class LocalDwnRpcAdapter implements EnboxRpc {
+  private readonly _authenticatedClient: EnboxRpcClient;
   private readonly _fallbackClient: EnboxRpc;
-  private readonly _pairing: LocalDwnPairingRecord;
+  private _pairedEndpoint: string;
 
   public constructor(pairing: LocalDwnPairingRecord, fallbackClient: EnboxRpc) {
-    const auth: DwnRpcAuthOptions = {
-      getBearerToken: (dwnUrl: string): string | undefined => {
-        return isSameEndpoint(dwnUrl, pairing.endpoint) ? pairing.token : undefined;
-      },
-    };
-
-    this._authenticatedClient = new EnboxRpcClient([], { auth });
-    this._fallbackClient = fallbackClient instanceof LocalDwnAuthenticatedRpcClient
-      ? fallbackClient._fallbackClient
-      : fallbackClient;
-    this._pairing = pairing;
+    this._authenticatedClient = new EnboxRpcClient();
+    this._authenticatedClient.setDwnEndpointBearerToken(pairing.endpoint, pairing.token);
+    this._fallbackClient = fallbackClient;
+    this._pairedEndpoint = pairing.endpoint;
   }
 
   public get transportProtocols(): string[] {
@@ -152,9 +157,19 @@ class LocalDwnAuthenticatedRpcClient implements EnboxRpc {
     ])];
   }
 
-  public matchesPairing(pairing: LocalDwnPairingRecord): boolean {
-    return pairing.token === this._pairing.token
-      && isSameEndpoint(pairing.endpoint, this._pairing.endpoint);
+  public setDwnEndpointBearerToken(dwnUrl: string, token: string): void {
+    if (this._pairedEndpoint !== '' && !isSameEndpoint(this._pairedEndpoint, dwnUrl)) {
+      this._authenticatedClient.clearDwnEndpointBearerToken(this._pairedEndpoint);
+    }
+    this._authenticatedClient.setDwnEndpointBearerToken(dwnUrl, token);
+    this._pairedEndpoint = dwnUrl;
+  }
+
+  public clearDwnEndpointBearerToken(dwnUrl: string): void {
+    this._authenticatedClient.clearDwnEndpointBearerToken(dwnUrl);
+    if (this._pairedEndpoint !== '' && isSameEndpoint(this._pairedEndpoint, dwnUrl)) {
+      this._pairedEndpoint = '';
+    }
   }
 
   public async close(): Promise<void> {
@@ -165,46 +180,60 @@ class LocalDwnAuthenticatedRpcClient implements EnboxRpc {
   }
 
   public sendDwnRequest(request: DwnRpcRequest): Promise<DwnRpcResponse> {
-    return this.clientFor(request.dwnUrl).sendDwnRequest(request);
+    return this._clientFor(request.dwnUrl).sendDwnRequest(request);
   }
 
   public applyReplicatedMessage(request: DwnReplicationApplyRequest): Promise<ReplicationApplyResult> {
-    return this.clientFor(request.dwnUrl).applyReplicatedMessage(request);
+    return this._clientFor(request.dwnUrl).applyReplicatedMessage(request);
   }
 
   public getServerInfo(dwnUrl: string): Promise<ServerInfo> {
-    return this.clientFor(dwnUrl).getServerInfo(dwnUrl);
+    return this._clientFor(dwnUrl).getServerInfo(dwnUrl);
   }
 
-  private clientFor(dwnUrl: string): EnboxRpc {
-    return isSameEndpoint(dwnUrl, this._pairing.endpoint)
+  private _clientFor(dwnUrl: string): EnboxRpc {
+    return this._pairedEndpoint !== '' && isSameEndpoint(dwnUrl, this._pairedEndpoint)
       ? this._authenticatedClient
       : this._fallbackClient;
   }
 }
 
 /**
- * Creates a DWN RPC client that attaches the pairing token only when requests
- * target the paired local-node endpoint. When a fallback client is supplied,
- * its custom transports and non-local endpoint behavior are preserved.
+ * Configures an RPC client to attach the pairing bearer token when requests
+ * target the paired local-node endpoint.
+ *
+ * When `fallbackClient` supports both `setDwnEndpointBearerToken` and
+ * `clearDwnEndpointBearerToken` (such as `EnboxRpcClient`), the token is
+ * registered directly and any previous paired endpoint is cleared cleanly.
+ * Otherwise, `fallbackClient` is wrapped in a lightweight adapter that owns
+ * the paired-endpoint credential lifecycle without mutating `fallbackClient`.
  */
-export function createLocalDwnRpcClient(pairing: LocalDwnPairingRecord, fallbackClient?: EnboxRpc): EnboxRpc {
-  if (
-    fallbackClient instanceof LocalDwnAuthenticatedRpcClient
-    && fallbackClient.matchesPairing(pairing)
-  ) {
-    return fallbackClient;
+export function createLocalDwnRpcClient(
+  pairing: LocalDwnPairingRecord,
+  fallbackClient?: EnboxRpc,
+  previousEndpoint?: string,
+): EnboxRpc {
+  const target = fallbackClient ?? new EnboxRpcClient();
+  if (!supportsManagedBearerTokens(target)) {
+    const adapter = new LocalDwnRpcAdapter(pairing, target);
+    activeLocalDwnEndpoints.set(adapter, pairing.endpoint);
+    return adapter;
   }
 
-  const auth: DwnRpcAuthOptions = {
-    getBearerToken: (dwnUrl: string): string | undefined => {
-      return isSameEndpoint(dwnUrl, pairing.endpoint) ? pairing.token : undefined;
-    },
-  };
-
-  return fallbackClient === undefined
-    ? new EnboxRpcClient([], { auth })
-    : new LocalDwnAuthenticatedRpcClient(pairing, fallbackClient);
+  const trackedEndpoint = activeLocalDwnEndpoints.get(target);
+  if (trackedEndpoint !== undefined && !isSameEndpoint(trackedEndpoint, pairing.endpoint)) {
+    target.clearDwnEndpointBearerToken(trackedEndpoint);
+  }
+  if (
+    previousEndpoint !== undefined
+    && !isSameEndpoint(previousEndpoint, pairing.endpoint)
+    && (trackedEndpoint === undefined || !isSameEndpoint(trackedEndpoint, previousEndpoint))
+  ) {
+    target.clearDwnEndpointBearerToken(previousEndpoint);
+  }
+  target.setDwnEndpointBearerToken(pairing.endpoint, pairing.token);
+  activeLocalDwnEndpoints.set(target, pairing.endpoint);
+  return target;
 }
 
 /** Reads and validates the persisted local-node pairing record. */
@@ -301,29 +330,6 @@ export async function readLocalDwnEjectionRecordForPairing(
   }
 
   return ejection;
-}
-
-/**
- * Returns the validated pairing only when a successful drain/ejection marker
- * exists for the same endpoint.
- */
-export async function discoverEjectedLocalDwnPairing(
-  storage: StorageAdapter,
-  fetchOption?: FetchLike,
-  probeTimeoutMs?: number,
-): Promise<LocalDwnPairingRecord | undefined> {
-  const pairing = await discoverLocalDwnPairing(storage, fetchOption, probeTimeoutMs);
-  if (pairing === undefined) {
-    await clearLocalDwnEjection(storage);
-    return undefined;
-  }
-
-  const ejection = await readLocalDwnEjectionRecordForPairing(storage, pairing);
-  if (ejection === undefined) {
-    return undefined;
-  }
-
-  return pairing;
 }
 
 /**
@@ -480,7 +486,7 @@ export async function initiateLocalDwnPairing(
   const fetchFn = requireFetch(options.fetch);
   const endpoint = normalizeBaseUrl(options.endpoint);
   const serverInfo = options.serverInfo ?? await requireLocalDwnServerInfo(endpoint, fetchFn);
-  const pairUrl = serverInfo.localPairing?.pairUrl ?? endpointUrl(endpoint, '/local/pair');
+  const pairUrl = serverInfo.localPairing?.pairUrl ?? concatenateUrl(endpoint, '/local/pair');
 
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   attachOriginHeader(headers, options.origin);
@@ -704,11 +710,9 @@ async function fetchLocalDwnServerInfo(
   return result.status === 'found' ? result.serverInfo : undefined;
 }
 
-const maxLocalDwnProbeTimeoutMs = 2_147_483_647;
-
 function resolveProbeTimeoutMs(probeTimeoutMs: number = defaultLocalDwnProbeTimeoutMs): number {
-  if (!Number.isInteger(probeTimeoutMs) || probeTimeoutMs <= 0 || probeTimeoutMs > maxLocalDwnProbeTimeoutMs) {
-    throw new RangeError(`LocalDwnDiscovery: probeTimeoutMs must be a positive integer <= ${maxLocalDwnProbeTimeoutMs}.`);
+  if (!Number.isInteger(probeTimeoutMs) || probeTimeoutMs <= 0 || probeTimeoutMs > MAX_TIMER_DELAY_MS) {
+    throw new RangeError(`LocalDwnDiscovery: probeTimeoutMs must be a positive integer <= ${MAX_TIMER_DELAY_MS}.`);
   }
   return probeTimeoutMs;
 }
@@ -759,7 +763,7 @@ async function fetchLocalDwnServerInfoResult(
   fetchFn: FetchLike,
   probeTimeoutMs: number = defaultLocalDwnProbeTimeoutMs,
 ): Promise<LocalDwnServerInfoResult> {
-  const result = await fetchLocalDwnJson(endpointUrl(endpoint, '/info'), fetchFn, probeTimeoutMs);
+  const result = await fetchLocalDwnJson(concatenateUrl(endpoint, '/info'), fetchFn, probeTimeoutMs);
   if (result.status !== 'ok') {
     return result;
   }
@@ -789,7 +793,7 @@ async function fetchLocalDwnStatus(
   attachOriginHeader(headers, origin);
 
   const result = await fetchLocalDwnJson(
-    endpointUrl(pairing.endpoint, '/local/status'),
+    concatenateUrl(pairing.endpoint, '/local/status'),
     fetchFn,
     probeTimeoutMs,
     headers,
@@ -864,18 +868,13 @@ function isSafari(): boolean {
   return /\bSafari\//.test(userAgent) && !/\b(Chrome|Chromium|CriOS|FxiOS|Firefox|Edg)\//.test(userAgent);
 }
 
-function endpointUrl(endpoint: string, path: string): string {
-  const base = new URL(`${normalizeBaseUrl(endpoint)}/`);
-  return new URL(path.replace(/^\//, ''), base).toString();
-}
-
 function pollUrlForRequest(serverInfo: ServerInfo, endpoint: string, requestId: string): string {
   const template = serverInfo.localPairing?.pollUrlTemplate;
   if (template !== undefined) {
     return template.replace('{requestId}', encodeURIComponent(requestId));
   }
 
-  return endpointUrl(endpoint, `/local/pair/${encodeURIComponent(requestId)}`);
+  return concatenateUrl(endpoint, `/local/pair/${encodeURIComponent(requestId)}`);
 }
 
 function attachOriginHeader(headers: Record<string, string>, origin?: string): void {
@@ -905,15 +904,7 @@ function isSameEndpoint(left: string, right: string): boolean {
 
 function normalizeComparableEndpoint(value: string): string | undefined {
   try {
-    const url = new URL(value);
-    if (url.protocol === 'ws:') {
-      url.protocol = 'http:';
-    } else if (url.protocol === 'wss:') {
-      url.protocol = 'https:';
-    }
-    url.hash = '';
-    url.search = '';
-    return normalizeBaseUrl(url.toString());
+    return normalizeHttpEndpoint(value, { normalizeWebSocketScheme: true });
   } catch {
     return undefined;
   }
@@ -921,10 +912,4 @@ function normalizeComparableEndpoint(value: string): string | undefined {
 
 function isTransientHttpStatus(status: number): boolean {
   return status === 408 || status === 425 || status === 429 || status >= 500;
-}
-
-async function sleep(ms: number): Promise<void> {
-  await new Promise<void>((resolve): void => {
-    setTimeout(resolve, ms);
-  });
 }

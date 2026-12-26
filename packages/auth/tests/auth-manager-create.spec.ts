@@ -11,6 +11,7 @@ import { AuthManager } from '../src/auth-manager.js';
 import { MemoryStorage } from '../src/storage/storage.js';
 import { STORAGE_KEYS } from '../src/types.js';
 import { WalletConnect } from '../src/wallet-connect-client.js';
+import { createLocalNodeServerInfo, LocalDwnRpcFixture } from './helpers/local-dwn-rpc.js';
 import { createMockAgent, createMockIdentity } from './helpers/mock-agent.js';
 import {
   persistLocalDwnEjectionRecord,
@@ -33,23 +34,6 @@ let userAgentCreateStub: sinon.SinonStub;
 function setupStubs(): void {
   initClientStub = sinon.stub(WalletConnect, 'initClient').resolves(createInitClientResult());
   userAgentCreateStub = sinon.stub(EnboxUserAgent, 'create').resolves(createMockAgent() as any);
-}
-
-function localNodeInfo(): any {
-  return {
-    localNode    : true,
-    localPairing : {
-      pairUrl         : 'http://127.0.0.1:55500/local/pair',
-      pollUrlTemplate : 'http://127.0.0.1:55500/local/pair/{requestId}',
-    },
-    maxFileSize              : 10_000_000,
-    registrationRequirements : [],
-    server                   : '@enbox/dwn-server',
-    sdkVersion               : '0.0.1',
-    url                      : 'http://127.0.0.1:55500',
-    version                  : '0.0.1',
-    webSocketSupport         : true,
-  };
 }
 
 function jsonResponse(body: unknown, status: number = 200): Response {
@@ -274,7 +258,7 @@ describe('AuthManager.create()', () => {
     sinon.stub(globalThis, 'fetch').callsFake(async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const href = url.toString();
       if (href.endsWith('/info')) {
-        return jsonResponse(localNodeInfo());
+        return jsonResponse(createLocalNodeServerInfo());
       }
 
       expect((init?.headers as Record<string, string>).authorization).toBe('Bearer paired-token');
@@ -315,7 +299,7 @@ describe('AuthManager.create()', () => {
     sinon.stub(globalThis, 'fetch').callsFake(async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const href = url.toString();
       if (href.endsWith('/info')) {
-        return jsonResponse(localNodeInfo());
+        return jsonResponse(createLocalNodeServerInfo());
       }
 
       expect((init?.headers as Record<string, string>).authorization).toBe('Bearer paired-token');
@@ -371,7 +355,7 @@ describe('AuthManager.create()', () => {
 
     fetchStub.callsFake(async (url: string | URL | Request): Promise<Response> => {
       return url.toString().endsWith('/info')
-        ? jsonResponse(localNodeInfo())
+        ? jsonResponse(createLocalNodeServerInfo())
         : jsonResponse({ localNode: true, paired: true });
     });
     userAgentCreateStub.onSecondCall().resolves(createMockAgent() as any);
@@ -393,7 +377,7 @@ describe('AuthManager.create()', () => {
     sinon.stub(globalThis, 'fetch').callsFake(async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const href = url.toString();
       if (href.endsWith('/info')) {
-        return jsonResponse(localNodeInfo());
+        return jsonResponse(createLocalNodeServerInfo());
       }
 
       if (href.endsWith('/local/pair') && init?.method === 'POST') {
@@ -438,7 +422,7 @@ describe('AuthManager.create()', () => {
   test('enableLocalNode emits unavailable when endpoint is not a local node', async () => {
     const storage = new MemoryStorage();
     userAgentCreateStub.onFirstCall().resolves(createMockAgent() as any);
-    sinon.stub(globalThis, 'fetch').resolves(jsonResponse({ ...localNodeInfo(), localNode: false }));
+    sinon.stub(globalThis, 'fetch').resolves(jsonResponse({ ...createLocalNodeServerInfo(), localNode: false }));
 
     const manager = await AuthManager.create({ storage });
     const unavailableEvents: any[] = [];
@@ -468,7 +452,7 @@ describe('AuthManager.create()', () => {
     sinon.stub(globalThis, 'fetch').callsFake(async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const href = url.toString();
       if (href.endsWith('/info')) {
-        return jsonResponse(localNodeInfo());
+        return jsonResponse(createLocalNodeServerInfo());
       }
 
       if (href.endsWith('/local/pair') && init?.method === 'POST') {
@@ -513,7 +497,7 @@ describe('AuthManager.create()', () => {
     sinon.stub(globalThis, 'fetch').callsFake(async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const href = url.toString();
       if (href.endsWith('/info')) {
-        return jsonResponse(localNodeInfo());
+        return jsonResponse(createLocalNodeServerInfo());
       }
 
       const authorization = (init?.headers as Record<string, string>).authorization;
@@ -604,7 +588,7 @@ describe('AuthManager.create()', () => {
     sinon.stub(globalThis, 'fetch').callsFake(async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const href = url.toString();
       if (href.endsWith('/info')) {
-        return jsonResponse(localNodeInfo());
+        return jsonResponse(createLocalNodeServerInfo());
       }
 
       expect((init?.headers as Record<string, string>).authorization).toBe('Bearer paired-token');
@@ -684,7 +668,7 @@ describe('AuthManager.create()', () => {
     sinon.stub(globalThis, 'fetch').callsFake(async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const href = url.toString();
       if (href.endsWith('/info')) {
-        return jsonResponse(localNodeInfo());
+        return jsonResponse(createLocalNodeServerInfo());
       }
 
       expect((init?.headers as Record<string, string>).authorization).toBe('Bearer paired-token');
@@ -706,6 +690,28 @@ describe('AuthManager.create()', () => {
       '[@enbox/auth] Local node eject requires an in-process DWN. The current agent is already in remote mode.'
     );
     expect(drainCalls).toBe(0);
+  });
+
+  test('enableLocalNode wraps setter-only custom RPC so switching local nodes never leaks stale tokens', async () => {
+    const pairedOrigin = 'https://app.example';
+    const pairingA = { endpoint: 'http://127.0.0.1:55500', token: 'token-a', pairedOrigin, createdAt: 123 };
+    const pairingB = { ...pairingA, endpoint: 'http://127.0.0.1:55501', token: 'token-b' };
+    const fixture = new LocalDwnRpcFixture([pairingA, pairingB]);
+    const agent = createMockAgent();
+    agent.rpc = fixture.rpc;
+    userAgentCreateStub.resolves(agent as any);
+    sinon.stub(globalThis, 'fetch').callsFake(fixture.fetch);
+
+    const manager = await AuthManager.create({ storage: new MemoryStorage() });
+    const options = { origin: pairedOrigin, pollIntervalMs: 0, timeoutMs: 100 };
+    expect((await manager.enableLocalNode({ ...options, endpoint: pairingA.endpoint })).status).toBe('paired');
+    const wrappedRpc = agent.rpc;
+    expect(wrappedRpc).not.toBe(fixture.rpc);
+    expect(fixture.tokens.size).toBe(0);
+    expect((await manager.enableLocalNode({ ...options, endpoint: pairingB.endpoint })).status).toBe('paired');
+    expect(agent.rpc).toBe(wrappedRpc);
+    await fixture.checkRoute(agent.rpc, pairingA.endpoint);
+    await fixture.checkRoute(agent.rpc, pairingB.endpoint, pairingB.token);
   });
 });
 

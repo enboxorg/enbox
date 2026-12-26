@@ -19,6 +19,8 @@ import type {
   Permission,
 } from './types.js';
 
+import { isPlainObject } from '@enbox/common';
+
 import { DEFAULT_PERMISSIONS } from './types.js';
 import { WalletConnect } from './wallet-connect-client.js';
 
@@ -32,9 +34,6 @@ export function normalizeModuleRequests(
   if (!modules || modules.length === 0) { return []; }
 
   const normalized = modules.map((entry, index) => {
-    if (isObjectRecord(entry) && Object.hasOwn(entry, 'protocol')) {
-      throw new TypeError(`normalizeModuleRequests: modules[${index}] uses the removed protocol field.`);
-    }
     const explicit = isModulePermissionRequest(entry);
     const source = explicit
       ? getExplicitModuleSource(entry)
@@ -45,7 +44,7 @@ export function normalizeModuleRequests(
       `normalizeModuleRequests: modules[${index}].permissions`,
     );
 
-    const installationOnly = isObjectRecord(entry) && Object.hasOwn(entry, 'installationOnly');
+    const installationOnly = isObjectLike(entry) && 'installationOnly' in entry && entry.installationOnly !== undefined;
     if (installationOnly && (!explicit || entry.installationOnly !== true || permissions.length !== 0)) {
       throw new TypeError(
         `normalizeModuleRequests: modules[${index}].installationOnly requires true and explicit empty permissions.`,
@@ -132,9 +131,13 @@ function isPermission(value: unknown): value is Permission {
   return value === 'read' || value === 'write' || value === 'delete';
 }
 
+function isObjectLike(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 /** Whether a module request carries an explicit permission policy. */
 function isModulePermissionRequest(entry: ModuleRequest): entry is ModulePermissionRequest {
-  return isObjectRecord(entry) && Object.hasOwn(entry, 'permissions');
+  return isObjectLike(entry) && 'permissions' in entry;
 }
 
 /** Select the definition source from either supported explicit request shape. */
@@ -151,25 +154,21 @@ function getModuleDefinition(
 ): DwnModuleDefinition {
   const candidate: unknown = source;
   let definition: unknown;
-  if (isObjectRecord(candidate)
+  if (isPlainObject(candidate)
     && typeof candidate.module === 'string'
     && Object.hasOwn(candidate, 'types')
     && Object.hasOwn(candidate, 'structure')) {
     definition = candidate;
-  } else if (isObjectRecord(candidate)) {
+  } else if (isObjectLike(candidate)) {
     definition = candidate.definition;
   }
 
-  if (isObjectRecord(definition) && Object.hasOwn(definition, 'protocol')) {
-    throw new TypeError(`normalizeModuleRequests: modules[${moduleIndex}] definition uses the removed protocol field.`);
-  }
-
-  if (!isObjectRecord(definition)
+  if (!isPlainObject(definition)
     || typeof definition.module !== 'string'
     || definition.module === ''
     || typeof definition.published !== 'boolean'
-    || !isObjectRecord(definition.types)
-    || !isObjectRecord(definition.structure)) {
+    || !isPlainObject(definition.types)
+    || !isPlainObject(definition.structure)) {
     throw new TypeError(
       `normalizeModuleRequests: modules[${moduleIndex}] must provide a module definition with ` +
       'a non-empty module URI, boolean published flag, and object-valued types and structure.',
@@ -177,8 +176,4 @@ function getModuleDefinition(
   }
 
   return definition as DwnModuleDefinition;
-}
-
-function isObjectRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }

@@ -6,6 +6,7 @@ import { describe, expect, spyOn, test } from 'bun:test';
 
 import { AuthEventEmitter } from '../src/events.js';
 import { AuthManager } from '../src/auth-manager.js';
+import { FifoMutex } from '../src/fifo-mutex.js';
 import { MemoryStorage } from '../src/storage/storage.js';
 import { PasswordProvider } from '../src/password-provider.js';
 import { setStoredSession } from './helpers/session.js';
@@ -63,7 +64,7 @@ function createTestManager(params: {
   internals._isShutDown = false;
   internals._isShuttingDown = false;
   internals._lifecycleController = new AbortController();
-  internals._lifecycleCommitTail = Promise.resolve();
+  internals._lifecycleCommitMutex = new FifoMutex();
   internals._shutdownPromise = undefined;
   internals._passwordProvider = params.passwordProvider;
   internals._registration = params.registration;
