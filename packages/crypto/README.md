@@ -39,7 +39,6 @@
     - [secp256k1](#secp256k1)
     - [SHA-256](#sha-256)
     - [X25519](#x25519)
-    - [XChaCha20](#xchacha20)
     - [XChaCha20-Poly1305](#xchacha20-poly1305)
   - [Project Resources](#project-resources)
 
@@ -66,7 +65,7 @@ as the library progresses towards a 1.0 release.
 
 | Capability     | Details                                         |
 | -------------- | ----------------------------------------------- |
-| Cipher         | AES-CTR, AES-GCM, XChaCha20, XChaCha20-Poly1305 |
+| Cipher         | AES-CTR, AES-GCM, XChaCha20-Poly1305            |
 | Signature      | ECDSA, EdDSA                                    |
 | Hash           | SHA-256                                         |
 | Key Derivation | ConcatKDF, ECDH, PBKDF2                         |
@@ -92,16 +91,16 @@ import { Ed25519 } from "@enbox/crypto";
 
 ### Web Browsers
 
-A polyfilled distribution is published to [jsdelivr.com][crypto-jsdelivr-browser] and
-[unpkg.com][crypto-unpkg-browser] that can imported in a module `<script>` tag:
+`@enbox/crypto` ships browser-compatible ESM (`dist/esm/index.js`) with no Node.js-only
+dependencies. Import it directly with your bundler (Vite, esbuild, Rollup, Webpack) or from an
+ESM CDN:
 
 ```html
 <!DOCTYPE html>
 <html lang="en">
   <body>
     <script type="module">
-      // Example import from JSDELIVR
-      import { Ed25519 } from "https://cdn.jsdelivr.net/npm/@enbox/crypto/dist/browser.mjs";
+      import { Ed25519 } from "https://esm.sh/@enbox/crypto";
     </script>
   </body>
 </html>
@@ -326,17 +325,18 @@ To persist keys that are generated or imported, an implementation of the
 [`KeyValueStore`](https://github.com/enboxorg/enbox/blob/main/packages/common/src/types.ts)
 interface can be passed.
 
-For example, to use the [LevelDB](https://github.com/Level/level)-backed store from `@enbox/common`:
+For example, to use the [LevelDB](https://github.com/Level/level)-backed store from `@enbox/common/level-store`:
 
 ```ts
-import type { KeyIdentifier, Jwk } from "@enbox/crypto";
+import type { Jwk } from "@enbox/crypto";
 import { Level } from "level";
-import { LevelStore } from "@enbox/common";
+import { LevelStore } from "@enbox/common/level-store";
+import { LocalKeyManager } from "@enbox/crypto";
 
-const db = new Level<KeyIdentifier, Jwk>("db_location", {
+const db = new Level<string, Jwk>("db_location", {
   valueEncoding: "json",
 });
-const keyStore = new LevelStore<KeyIdentifier, Jwk>({ db });
+const keyStore = new LevelStore<string, Jwk>({ db });
 const kms = new LocalKeyManager({ keyStore });
 ```
 
@@ -424,7 +424,7 @@ import { ConcatKdf, CryptoUtils } from "@enbox/crypto";
 const derivedKeyingMaterial = await ConcatKdf.deriveKey({
   sharedSecret: CryptoUtils.randomBytes(32),
   keyDataLen: 128,
-  otherInfo: {
+  fixedInfo: {
     algorithmId: "A128GCM",
     partyUInfo: "Alice",
     partyVInfo: "Bob",
@@ -532,31 +532,6 @@ const sharedSecret = await X25519.sharedSecret({
 });
 ```
 
-#### XChaCha20
-
-```ts
-import { XChaCha20, CryptoUtils } from "@enbox/crypto";
-
-// Key Generation
-const privateKey = await XChaCha20.generateKey();
-
-// Encryption
-const data = new TextEncoder().encode("Message");
-const nonce = CryptoUtils.randomBytes(24);
-const encryptedData = await XChaCha20.encrypt({
-  data,
-  nonce,
-  key: privateKey,
-});
-
-// Decryption
-const decryptedData = await XChaCha20.decrypt({
-  data: encryptedData,
-  nonce,
-  key: privateKey,
-});
-```
-
 #### XChaCha20-Poly1305
 
 ```ts
@@ -604,8 +579,6 @@ const decryptedData = await XChaCha20Poly1305.decrypt({
 [crypto-issues-link]: https://github.com/enboxorg/enbox/issues?q=is%3Aopen+is%3Aissue+label%3A"package%3A+crypto"
 [crypto-repo-link]: https://github.com/enboxorg/enbox/tree/main/packages/crypto
 [crypto-jsdelivr-link]: https://www.jsdelivr.com/package/npm/@enbox/crypto
-[crypto-jsdelivr-browser]: https://cdn.jsdelivr.net/npm/@enbox/crypto/dist/browser.mjs
 [crypto-unpkg-link]: https://unpkg.com/@enbox/crypto
-[crypto-unpkg-browser]: https://unpkg.com/@enbox/crypto/dist/browser.mjs
 [agents-link]: https://github.com/enboxorg/enbox/blob/main/AGENTS.md
 [license-link]: https://github.com/enboxorg/enbox/blob/main/LICENSE

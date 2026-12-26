@@ -165,6 +165,95 @@ describe('preinstalled browser runtime', () => {
   });
 });
 
+describe('CI supply-chain hardening', () => {
+  it('excludes only changeset markdown files from source change detection', () => {
+    const srcFilterStep = workflow.jobs.changes.steps.find(step => step.id === 'src-filter');
+    const filters = Bun.YAML.parse(srcFilterStep.with.filters);
+    expect(filters.src).toContain('!.changeset/*.md');
+    expect(filters.src).not.toContain('!.changeset/**');
+  });
+
+  it('pins the MinIO CI image to an immutable SHA256 digest', () => {
+    expect(workflow.env.MINIO_IMAGE).toMatch(/^sourcemation\/minio@sha256:[a-f0-9]{64}$/);
+    const startMinio = workflow.jobs['test-sql-store'].steps.find(step => step.name === 'Start MinIO');
+    expect(startMinio.run).toContain('"$MINIO_IMAGE"');
+    expect(startMinio.run).not.toContain(':latest');
+  });
+});
+
+const coverageJobs = workflow.jobs.coverage.needs.filter(job => job.startsWith('test-'));
+
+/** Execute the actual coverage-detection shell with substituted upstream job results. */
+async function runHaveCoverageStep(overrides = {}) {
+  const values = Object.fromEntries(coverageJobs.map(job => [`${job}.result`, 'skipped']));
+  Object.assign(values, overrides);
+  const step = workflow.jobs.coverage.steps.find(candidate => candidate.id === 'have_coverage');
+  const script = step.run.replace(/\$\{\{ needs\.([\w.-]+) \}\}/g, (_, key) => {
+    if (!(key in values)) {
+      throw new Error(`unhandled coverage input: ${key}`);
+    }
+    return values[key];
+  });
+  const directory = await mkdtemp(join(tmpdir(), 'enbox-have-coverage-'));
+  try {
+    const output = join(directory, 'output');
+    const child = Bun.spawn(['bash', '-e', '-c', script], {
+      env: { ...process.env, GITHUB_OUTPUT: output }, stdout: 'ignore', stderr: 'ignore',
+    });
+    const code = await child.exited;
+    const text = code === 0 ? (await readFile(output, 'utf8')).trim() : '';
+    return { code, output: text };
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+/** Execute the sonar-pr coverage precondition step with substituted coverage job state. */
+async function runSonarPrCoverageCheck(coverageResult) {
+  const step = workflow.jobs['sonar-pr'].steps.find(candidate => candidate.name === 'Verify coverage merge succeeded');
+  const script = step.run.replaceAll('${{ needs.coverage.result }}', coverageResult);
+  const child = Bun.spawn(['bash', '-e', '-c', script], { stdout: 'ignore', stderr: 'ignore' });
+  return child.exited;
+}
+
+describe('SonarCloud coverage handoff', () => {
+  it('exposes have_coverage from coverage merge and fails closed on failed coverage suites', async () => {
+    expect(workflow.jobs.coverage.outputs).toEqual({
+      have_coverage: '${{ steps.have_coverage.outputs.value }}',
+    });
+
+    // Non-coverage package PR (e.g. electrobun-dwn): all coverage-producing suites skipped.
+    expect(await runHaveCoverageStep()).toEqual({ code: 0, output: 'value=false' });
+
+    // Normal source PR: at least one coverage-producing suite succeeded.
+    expect(await runHaveCoverageStep({ 'test-agent.result': 'success' })).toEqual({ code: 0, output: 'value=true' });
+
+    // Broken test suite: never silently marks run as coverage-free.
+    expect((await runHaveCoverageStep({ 'test-agent.result': 'failure' })).code).not.toBe(0);
+  });
+
+  it('gates merged coverage steps on have_coverage while rejecting failed coverage merges', async () => {
+    expect(await runSonarPrCoverageCheck('success')).toBe(0);
+    expect(await runSonarPrCoverageCheck('failure')).not.toBe(0);
+
+    // Non-gating sonar-main skips at the job level when coverage merge fails.
+    expect(workflow.jobs['sonar-main'].if).toContain("needs.coverage.result == 'success'");
+    expect(workflow.jobs['sonar-main'].if).not.toContain('always()');
+
+    for (const jobName of ['sonar-pr', 'sonar-main']) {
+      const steps = workflow.jobs[jobName].steps;
+      const download = steps.find(step => step.name === 'Download merged coverage');
+      const validate = steps.find(step => step.name === 'Validate merged coverage');
+      const scan = steps.find(step => step.name === 'Run SonarCloud scan');
+
+      expect(download.if).toBe("needs.coverage.outputs.have_coverage == 'true'");
+      expect(validate.if).toBe("needs.coverage.outputs.have_coverage == 'true'");
+      expect(validate.run).toBe('test -s coverage/merged/lcov.info');
+      expect(scan.with.args).toContain("needs.coverage.outputs.have_coverage != 'true' && '-Dsonar.javascript.lcov.reportPaths='");
+    }
+  });
+});
+
 /** Run the browser step against a command that would pass if incorrectly retried. */
 async function runBrowserTests(browser, failFirst) {
   const directory = await mkdtemp(join(tmpdir(), 'enbox-browser-step-'));

@@ -16,6 +16,7 @@ concurrency:
 
 env:
   PKARR_RELAY_IMAGE: synonymsoft/pkarr-relay@sha256:779353eb69f20be93f5c3d740a633045ef80f8a480467085da19cc8ea57251a4
+  MINIO_IMAGE: sourcemation/minio@sha256:49161f4220ddb9326484ec86f167b61cacb16b7e7cb5293da2ebc0a4bfef6982
 
 jobs:
   security:
@@ -68,7 +69,7 @@ jobs:
               - '!**/LICENSE'
               - '!**/CODE_OF_CONDUCT*'
               - '!docs/**'
-              - '!.changeset/**'
+              - '!.changeset/*.md'
 
       # A branch name alone is insufficient: verify the complete diff, including
       # every lockfile resolution, before skipping source tests on release PRs.
@@ -1028,7 +1029,7 @@ jobs:
             -p 9000:9000 \
             -e MINIO_ROOT_USER=minioadmin \
             -e MINIO_ROOT_PASSWORD=minioadmin \
-            sourcemation/minio:latest server /data
+            "$MINIO_IMAGE" server /data
           # Wait for MinIO to be ready.
           for i in $(seq 1 30); do
             curl -sf http://localhost:9000/minio/health/live && break
@@ -1140,6 +1141,8 @@ jobs:
     if: >-
       always() && !cancelled() && needs.changes.outputs.src == 'true' &&
       needs.changes.outputs.release_metadata_only != 'true'
+    outputs:
+      have_coverage: ${{ steps.have_coverage.outputs.value }}
 
     steps:
       - name: Checkout repository
@@ -1153,17 +1156,33 @@ jobs:
           bun-version: 1.4.5
 
       # Merge coverage only when at least one test job actually produced LCOV.
+      # Fail closed if any coverage-producing test job failed and none succeeded
+      # so broken suites never silently skip merged coverage validation.
       - name: Check for coverage-producing test jobs
         id: have_coverage
         run: |
-          if [ "${{ needs.test-lightweight.result }}" = "success" ] || \
-             [ "${{ needs.test-dwn-sdk.result }}" = "success" ] || \
-             [ "${{ needs.test-agent.result }}" = "success" ] || \
-             [ "${{ needs.test-api-clients.result }}" = "success" ] || \
-             [ "${{ needs.test-sql-store.result }}" = "success" ] || \
-             [ "${{ needs.test-dwn-server.result }}" = "success" ] || \
-             [ "${{ needs.test-browser.result }}" = "success" ]; then
+          has_success=false
+          has_failure=false
+          for result in \
+            "${{ needs.test-lightweight.result }}" \
+            "${{ needs.test-dwn-sdk.result }}" \
+            "${{ needs.test-agent.result }}" \
+            "${{ needs.test-api-clients.result }}" \
+            "${{ needs.test-sql-store.result }}" \
+            "${{ needs.test-dwn-server.result }}" \
+            "${{ needs.test-browser.result }}"; do
+            if [ "$result" = "success" ]; then
+              has_success=true
+            elif [ "$result" != "skipped" ]; then
+              has_failure=true
+            fi
+          done
+
+          if [ "$has_success" = "true" ]; then
             echo "value=true" >> "$GITHUB_OUTPUT"
+          elif [ "$has_failure" = "true" ]; then
+            echo "::error::Coverage-producing test job(s) failed; refusing to mark run as coverage-free"
+            exit 1
           else
             echo "value=false" >> "$GITHUB_OUTPUT"
           fi
@@ -1348,13 +1367,22 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-sonar-
 
+      - name: Verify coverage merge succeeded
+        run: |
+          if [ "${{ needs.coverage.result }}" != "success" ]; then
+            echo "::error::Coverage merge job did not succeed (result=${{ needs.coverage.result }})"
+            exit 1
+          fi
+
       - name: Download merged coverage
+        if: needs.coverage.outputs.have_coverage == 'true'
         uses: actions/download-artifact@v8
         with:
           name: coverage-merged
           path: coverage/merged
 
       - name: Validate merged coverage
+        if: needs.coverage.outputs.have_coverage == 'true'
         run: test -s coverage/merged/lcov.info
 
       - name: Validate SonarCloud secrets
@@ -1379,6 +1407,7 @@ jobs:
             -Dsonar.pullrequest.github.repository=${{ github.repository }}
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=300
+            ${{ needs.coverage.outputs.have_coverage != 'true' && '-Dsonar.javascript.lcov.reportPaths=' || '' }}
 
   # ---------------------------------------------------------------------------
   # SonarCloud (main analysis): runs ONLY on pushes to main. It refreshes the
@@ -1394,7 +1423,7 @@ jobs:
     timeout-minutes: 10
     needs: [changes, coverage]
     if: >-
-      always() && !cancelled() &&
+      needs.coverage.result == 'success' &&
       needs.changes.outputs.src == 'true' &&
       github.event_name == 'push' &&
       vars.SONAR_PROJECT_KEY != '' && vars.SONAR_ORG != ''
@@ -1414,12 +1443,14 @@ jobs:
             ${{ runner.os }}-sonar-
 
       - name: Download merged coverage
+        if: needs.coverage.outputs.have_coverage == 'true'
         uses: actions/download-artifact@v8
         with:
           name: coverage-merged
           path: coverage/merged
 
       - name: Validate merged coverage
+        if: needs.coverage.outputs.have_coverage == 'true'
         run: test -s coverage/merged/lcov.info
 
       - name: Validate SonarCloud secrets
@@ -1444,6 +1475,7 @@ jobs:
             -Dsonar.pullrequest.github.repository=${{ github.repository }}
             -Dsonar.qualitygate.wait=false
             -Dsonar.qualitygate.timeout=300
+            ${{ needs.coverage.outputs.have_coverage != 'true' && '-Dsonar.javascript.lcov.reportPaths=' || '' }}
 
   # ---------------------------------------------------------------------------
   # Browser tests: run Vitest browser mode with Playwright.

@@ -76,12 +76,12 @@ const dwn = await Dwn.create({ messageStore, dataStore, resumableTaskStore, tena
 
 ### Custom Signer
 
-Use `PrivateKeySigner` if you have a key available, or implement the `Signer` interface to integrate with an external signing service, HSM, etc.:
+Use `PrivateKeySigner` if you have a key available, or implement the `MessageSigner` interface to integrate with an external signing service, HSM, etc.:
 
 ```ts
-import type { Signer } from '@enbox/dwn-sdk-js';
+import type { MessageSigner } from '@enbox/dwn-sdk-js';
 
-class CustomSigner implements Signer {
+class CustomSigner implements MessageSigner {
   public keyId = 'did:example:alice#key1';
   public algorithm = 'EdDSA';
   public async sign(content: Uint8Array): Promise<Uint8Array> {
