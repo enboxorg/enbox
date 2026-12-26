@@ -1,8 +1,14 @@
 import type { AbstractLevel } from 'abstract-level';
 
-import type { SyncMessageStoreLevelKey } from './sync-message-store-level.js';
+import type { LevelKey, LevelStringSublevel } from './level-store-helpers.js';
 
-import { buildSyncMessageStoreLevelKey, isSyncMessageStoreLevelNotFound, syncMessageStoreLevelTenantKeyRange } from './sync-message-store-level.js';
+import {
+  buildSyncMessageLevelKey,
+  clearTenantPipeEntries,
+  deleteLevelKey,
+  getLevelJson,
+  putLevelJson,
+} from './level-store-helpers.js';
 
 /** Durable retry state for a remote message whose admission is temporarily deferred. */
 export type SyncDeferredPullState = {
@@ -14,13 +20,13 @@ export type SyncDeferredPullState = {
 
 /** Level-backed persistence for temporarily deferred pull admissions. */
 export class SyncDeferredPullStoreLevel {
-  private readonly _db: AbstractLevel<SyncMessageStoreLevelKey>;
+  private readonly _db: AbstractLevel<LevelKey>;
 
-  constructor(db: AbstractLevel<SyncMessageStoreLevelKey>) {
+  constructor(db: AbstractLevel<LevelKey>) {
     this._db = db;
   }
 
-  private get deferredPulls(): AbstractLevel<SyncMessageStoreLevelKey, string, string> {
+  private get deferredPulls(): LevelStringSublevel {
     return this._db.sublevel('deferredPulls');
   }
 
@@ -29,17 +35,14 @@ export class SyncDeferredPullStoreLevel {
   }
 
   public async delete(tenantDid: string, messageCid: string, remoteEndpoint: string): Promise<void> {
-    try {
-      await this.deferredPulls.del(buildSyncMessageStoreLevelKey(tenantDid, messageCid, remoteEndpoint));
-    } catch (error: unknown) {
-      if (!isSyncMessageStoreLevelNotFound(error)) {
-        throw error;
-      }
-    }
+    await deleteLevelKey(
+      this.deferredPulls,
+      buildSyncMessageLevelKey(tenantDid, messageCid, remoteEndpoint),
+    );
   }
 
   public async deleteForTenant(tenantDid: string): Promise<void> {
-    await this.deferredPulls.clear(syncMessageStoreLevelTenantKeyRange(tenantDid));
+    await clearTenantPipeEntries(this.deferredPulls, tenantDid);
   }
 
   public async get(
@@ -47,18 +50,10 @@ export class SyncDeferredPullStoreLevel {
     messageCid: string,
     remoteEndpoint: string,
   ): Promise<SyncDeferredPullState | undefined> {
-    try {
-      const value = await this.deferredPulls.get(buildSyncMessageStoreLevelKey(tenantDid, messageCid, remoteEndpoint));
-      if (value === undefined) {
-        return undefined;
-      }
-      return JSON.parse(value) as SyncDeferredPullState;
-    } catch (error: unknown) {
-      if (isSyncMessageStoreLevelNotFound(error)) {
-        return undefined;
-      }
-      throw error;
-    }
+    return getLevelJson<SyncDeferredPullState>(
+      this.deferredPulls,
+      buildSyncMessageLevelKey(tenantDid, messageCid, remoteEndpoint),
+    );
   }
 
   public async put(
@@ -67,7 +62,7 @@ export class SyncDeferredPullStoreLevel {
     remoteEndpoint: string,
     state: SyncDeferredPullState,
   ): Promise<void> {
-    const key = buildSyncMessageStoreLevelKey(tenantDid, messageCid, remoteEndpoint);
-    await this.deferredPulls.put(key, JSON.stringify(state));
+    const key = buildSyncMessageLevelKey(tenantDid, messageCid, remoteEndpoint);
+    await putLevelJson(this.deferredPulls, key, state);
   }
 }

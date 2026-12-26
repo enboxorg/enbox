@@ -328,48 +328,4 @@ describe('LocalDwnDiscovery', () => {
       expect(endpoint).toBe('http://127.0.0.1:55557');
     });
   });
-
-  // ─── clearCache ───────────────────────────────────────────────
-
-  describe('clearCache', () => {
-    it('should force fresh discovery on the next getEndpoint call', async () => {
-      const clearDwnEndpointBearerToken = sinon.stub();
-      const setDwnEndpointBearerToken = sinon.stub();
-      const rpcClient = {
-        clearDwnEndpointBearerToken,
-        getServerInfo: sinon.stub().resolves({ server: localDwnServerName }),
-        setDwnEndpointBearerToken,
-      } as unknown as EnboxRpc;
-      const discoveryFile = createDiscoveryFileStub({
-        endpoint       : 'http://127.0.0.1:55557',
-        localNodeToken : 'native-local-node-token',
-        pid            : 12345,
-      });
-      const discovery = new LocalDwnDiscovery(rpcClient, 10_000, discoveryFile);
-
-      await discovery.getEndpoint();
-      discovery.clearCache();
-      await discovery.getEndpoint();
-
-      // Two validation calls: one before and one after cache clear.
-      expect((rpcClient.getServerInfo as sinon.SinonStub).callCount).toBe(2);
-      expect(clearDwnEndpointBearerToken.calledOnceWithExactly('http://127.0.0.1:55557')).toBe(true);
-      expect(setDwnEndpointBearerToken.callCount).toBe(2);
-    });
-
-    it('should clear a previously cached positive result', async () => {
-      const rpcClient = createRpcStub('valid');
-      const discovery = new LocalDwnDiscovery(rpcClient);
-
-      // Inject an endpoint via setCachedEndpoint.
-      await discovery.setCachedEndpoint('http://127.0.0.1:55557');
-      const first = await discovery.getEndpoint();
-      expect(first).toBe('http://127.0.0.1:55557');
-
-      // Clear the cache. Without a discovery file, getEndpoint returns undefined.
-      discovery.clearCache();
-      const second = await discovery.getEndpoint();
-      expect(second).toBeUndefined();
-    });
-  });
 });

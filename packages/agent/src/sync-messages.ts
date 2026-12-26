@@ -8,6 +8,7 @@ import type {
   MessagesReadReply,
   ModulesQueryReply,
   ProgressToken,
+  RecordsFilter,
   RecordsQueryReply,
   RecordsReadReply,
   RecordsWriteMessage,
@@ -34,10 +35,9 @@ import {
 } from '@enbox/dwn-sdk-js';
 
 import { DwnInterface } from './types/dwn.js';
-import { isRecordsWrite } from './utils.js';
-import { resolveDelegatePermissionGrantId } from './delegate-permission-grant.js';
 import { runSyncRemoteRequest } from './sync-request-runner.js';
 import { toMessagesPermissionGrantIds } from './sync-permission-grants.js';
+import { buildRoleDependencyFilter, processSignedDependencyRequest } from './sync-dependency-fetcher.js';
 import {
   dependencyKey,
   hasTerminalDependency,
@@ -50,6 +50,7 @@ import {
 import { DwnRpcError, isQuotaExceededError } from '@enbox/dwn-clients';
 import { getRoleKey, orderMessagesForAdmission } from './sync-admission-order.js';
 import { isNonRetryableSyncAuthorizationFailure, syncErrorMessage } from './sync-runtime-errors.js';
+import { isRecordsWrite, mapConcurrent } from './utils.js';
 
 /** Maximum data size (in bytes) to buffer in memory for retry. Larger payloads are re-fetched. */
 const MAX_BUFFER_SIZE = 1_048_576; // 1 MB
@@ -212,16 +213,6 @@ export async function getMessageCid(message: GenericMessage): Promise<string> {
   } catch {
     return 'unknown';
   }
-}
-
-/** Build a single-chunk readable stream over one in-memory byte payload. */
-export function dataStreamFromBytes(bytes: Uint8Array): ReadableStream<Uint8Array> {
-  return new ReadableStream<Uint8Array>({
-    start(controller): void {
-      controller.enqueue(bytes);
-      controller.close();
-    }
-  });
 }
 
 /** Resolve the record id of a RecordsWrite or RecordsDelete message, if any. */
@@ -475,77 +466,72 @@ export async function fetchRemoteMessages({
   agent: EnboxPlatformAgent;
   runRemoteRequest?: SyncRemoteRequestRunner;
 }): Promise<SyncMessageEntry[]> {
-  const results: SyncMessageEntry[] = [];
-
-  // Fetch messages in parallel with bounded concurrency.  Keep this low
+  // Fetch messages in parallel with bounded concurrency. Keep this low
   // to avoid bursting through the remote server's rate limits during sync.
   const CONCURRENCY = 4;
-  let cursor = 0;
+  const fetched = await mapConcurrent(messageCids, CONCURRENCY, async (messageCid): Promise<SyncMessageEntry | undefined> => {
+    const messagesRead = await agent.processDwnRequest({
+      store         : false,
+      author        : did,
+      target        : did,
+      messageType   : DwnInterface.MessagesRead,
+      granteeDid    : delegateDid,
+      messageParams : { messageCid, permissionGrantIds: toMessagesPermissionGrantIds(permissionGrantIds) }
+    });
 
-  while (cursor < messageCids.length) {
-    const batch = messageCids.slice(cursor, cursor + CONCURRENCY);
-    cursor += CONCURRENCY;
-
-    type FetchResult = SyncMessageEntry | undefined;
-    const batchResults = await Promise.all(batch.map(async (messageCid): Promise<FetchResult> => {
-      const messagesRead = await agent.processDwnRequest({
-        store         : false,
-        author        : did,
-        target        : did,
-        messageType   : DwnInterface.MessagesRead,
-        granteeDid    : delegateDid,
-        messageParams : { messageCid, permissionGrantIds: toMessagesPermissionGrantIds(permissionGrantIds) }
-      });
-
-      if (messagesRead.message === undefined) {
-        throw new Error('SyncMessages: MessagesRead did not produce a signed message.');
-      }
-      const readMessage = messagesRead.message;
-
-      let reply: MessagesReadReply;
-      try {
-        reply = await runSyncRemoteRequest(runRemoteRequest, async (signal): Promise<MessagesReadReply> =>
-          await agent.rpc.sendDwnRequest({
-            dwnUrl,
-            targetDid : did,
-            message   : readMessage,
-            ...(signal === undefined ? {} : { signal }),
-          }) as MessagesReadReply
-        );
-      } catch (error: any) {
-        rethrowSyncWorkInterruption(error);
-        console.error(`SyncMessages: pull - failed to read ${messageCid} from ${dwnUrl}:`, error.message ?? error);
-        return undefined;
-      }
-
-      if (reply.status.code !== 200 || !reply.entry?.message) {
-        return undefined;
-      }
-
-      const replyEntry = reply.entry;
-      const replyMessageCid = await Message.getCid(replyEntry.message).catch((): undefined => undefined);
-      if (replyMessageCid !== messageCid) {
-        await replyEntry.data?.cancel().catch((): void => {});
-        return undefined;
-      }
-
-      let dataStream: ReadableStream<Uint8Array> | undefined;
-      if (isRecordsWrite(replyEntry) && replyEntry.data) {
-        dataStream = capRecordsWriteDataStream(replyEntry.message, replyEntry.data);
-      }
-
-      return { message: replyEntry.message, dataStream, verifiedMessageCid: messageCid };
-    }));
-
-    for (const result of batchResults) {
-      if (result) {
-        results.push(result);
-      }
+    if (messagesRead.message === undefined) {
+      throw new Error('SyncMessages: MessagesRead did not produce a signed message.');
     }
-  }
+    const readMessage = messagesRead.message;
 
-  return results;
+    let reply: MessagesReadReply;
+    try {
+      reply = await runSyncRemoteRequest(runRemoteRequest, async (signal): Promise<MessagesReadReply> =>
+        await agent.rpc.sendDwnRequest({
+          dwnUrl,
+          targetDid : did,
+          message   : readMessage,
+          ...(signal === undefined ? {} : { signal }),
+        }) as MessagesReadReply
+      );
+    } catch (error: any) {
+      rethrowSyncWorkInterruption(error);
+      console.error(`SyncMessages: pull - failed to read ${messageCid} from ${dwnUrl}:`, error.message ?? error);
+      return undefined;
+    }
+
+    if (reply.status.code !== 200 || !reply.entry?.message) {
+      return undefined;
+    }
+
+    const replyEntry = reply.entry;
+    const replyMessageCid = await Message.getCid(replyEntry.message).catch((): undefined => undefined);
+    if (replyMessageCid !== messageCid) {
+      await replyEntry.data?.cancel().catch((): void => {});
+      return undefined;
+    }
+
+    let dataStream: ReadableStream<Uint8Array> | undefined;
+    if (isRecordsWrite(replyEntry) && replyEntry.data) {
+      dataStream = capRecordsWriteDataStream(replyEntry.message, replyEntry.data);
+    }
+
+    return { message: replyEntry.message, dataStream, verifiedMessageCid: messageCid };
+  });
+
+  return fetched.filter((entry): entry is SyncMessageEntry => entry !== undefined);
 }
+
+type RemoteApplyPushDeps = {
+  did: string;
+  dwnUrl: string;
+  delegateDid?: string;
+  permissionGrantIds?: string[];
+  agent: EnboxPlatformAgent;
+  permissionsApi?: PermissionsApi;
+  onBeforeApply?: (messageCid: string) => void;
+  runRemoteRequest?: SyncRemoteRequestRunner;
+};
 
 /**
  * Reads local roots and pushes them through the remote DWN replication entry.
@@ -557,65 +543,17 @@ export async function fetchRemoteMessages({
  * dead-letter `Invalid` remote rejections, or mark links for reconciliation.
  */
 export async function pushMessages({
-  did,
-  dwnUrl,
-  delegateDid,
-  permissionGrantIds,
   messageCids,
-  agent,
-  permissionsApi,
-  onBeforeApply,
-}: {
-  did: string;
-  dwnUrl: string;
-  delegateDid?: string;
-  permissionGrantIds?: string[];
-  messageCids: string[];
-  agent: EnboxPlatformAgent;
-  permissionsApi?: PermissionsApi;
-  onBeforeApply?: (messageCid: string) => void;
-}): Promise<PushResult> {
-  const context = new RemoteApplyPushContext({
-    did,
-    dwnUrl,
-    delegateDid,
-    permissionGrantIds,
-    agent,
-    permissionsApi,
-    onBeforeApply,
-  });
-  return context.push(messageCids);
+  ...deps
+}: RemoteApplyPushDeps & { messageCids: string[] }): Promise<PushResult> {
+  return new RemoteApplyPushContext(deps).push(messageCids);
 }
 
 export async function pushMessageEntries({
-  did,
-  dwnUrl,
-  delegateDid,
-  permissionGrantIds,
   entries,
-  agent,
-  permissionsApi,
-  onBeforeApply,
-}: {
-  did: string;
-  dwnUrl: string;
-  delegateDid?: string;
-  permissionGrantIds?: string[];
-  entries: SyncMessageEntry[];
-  agent: EnboxPlatformAgent;
-  permissionsApi?: PermissionsApi;
-  onBeforeApply?: (messageCid: string) => void;
-}): Promise<PushResult> {
-  const context = new RemoteApplyPushContext({
-    did,
-    dwnUrl,
-    delegateDid,
-    permissionGrantIds,
-    agent,
-    permissionsApi,
-    onBeforeApply,
-  });
-  return context.pushEntries(entries);
+  ...deps
+}: RemoteApplyPushDeps & { entries: SyncMessageEntry[] }): Promise<PushResult> {
+  return new RemoteApplyPushContext(deps).pushEntries(entries);
 }
 
 /**
@@ -672,16 +610,7 @@ export class RemoteApplyPushContext {
   private readonly fetchedDependencyEntries = new Map<string, SyncMessageEntry[]>();
   private readonly acknowledgementsByCid = new Map<string, PushSuccessResolution>();
 
-  public constructor(private readonly deps: {
-    did: string;
-    dwnUrl: string;
-    delegateDid?: string;
-    permissionGrantIds?: string[];
-    agent: EnboxPlatformAgent;
-    permissionsApi?: PermissionsApi;
-    onBeforeApply?: (messageCid: string) => void;
-    runRemoteRequest?: SyncRemoteRequestRunner;
-  }) {}
+  public constructor(private readonly deps: RemoteApplyPushDeps) {}
 
   public async push(rootCids: string[]): Promise<PushResult> {
     const failedByRoot = new Map<string, PushFailure>();
@@ -1098,7 +1027,7 @@ export class RemoteApplyPushContext {
     }
   }
 
-  private async fetchDependency(ref: DependencyRef): Promise<FetchDependencyResult> {
+  private fetchDependency(ref: DependencyRef): Promise<FetchDependencyResult> {
     if (ref.messageCid !== undefined) {
       return this.fetchMessageCid(ref.messageCid);
     }
@@ -1118,8 +1047,6 @@ export class RemoteApplyPushContext {
         return this.fetchRecordData(ref);
       case 'EncryptionControl':
         return this.fetchEncryptionControlRecord(ref);
-      default:
-        return unreachable(ref);
     }
   }
 
@@ -1155,17 +1082,10 @@ export class RemoteApplyPushContext {
   }
 
   private async fetchModuleConfig(module: string): Promise<FetchDependencyResult> {
-    const permissionGrantId = await resolveDelegatePermissionGrantId(this.deps, DwnInterface.ModulesQuery, module);
-    const granteeDid = permissionGrantId === undefined ? undefined : this.deps.delegateDid;
-    const { reply } = await this.deps.agent.dwn.processRequest({
-      author        : this.deps.delegateDid ?? this.deps.did,
-      granteeDid,
-      messageParams : {
-        filter: { module },
-        ...(permissionGrantId === undefined ? {} : { permissionGrantId }),
-      },
+    const { reply } = await processSignedDependencyRequest(this.deps, {
+      filter      : { module },
       messageType : DwnInterface.ModulesQuery,
-      target      : this.deps.did,
+      module,
     });
 
     const modulesReply = reply as ModulesQueryReply;
@@ -1182,52 +1102,29 @@ export class RemoteApplyPushContext {
     return { kind: 'fetched', entries };
   }
 
-  private async fetchRecordsByRecordId(recordId: string, module?: string): Promise<FetchDependencyResult> {
-    const permissionGrantId = module === undefined
-      ? undefined
-      : await resolveDelegatePermissionGrantId(this.deps, DwnInterface.RecordsQuery, module);
-    const granteeDid = permissionGrantId === undefined ? undefined : this.deps.delegateDid;
-    const { reply } = await this.deps.agent.dwn.processRequest({
-      author        : this.deps.delegateDid ?? this.deps.did,
-      granteeDid,
-      messageParams : {
-        filter: { recordId, ...(module === undefined ? {} : { module }) },
-        ...(permissionGrantId === undefined ? {} : { permissionGrantId }),
+  private fetchRecordsByRecordId(recordId: string, module?: string): Promise<FetchDependencyResult> {
+    return this.fetchLocalRecords(
+      {
+        recordId,
+        ...(module === undefined ? {} : { module }),
       },
-      messageType : DwnInterface.RecordsQuery,
-      target      : this.deps.did,
-    });
-
-    const recordsReply = reply as RecordsQueryReply;
-    if (recordsReply.status.code !== 200 || recordsReply.entries === undefined) {
-      return {
-        kind            : 'failed',
-        localStatusCode : recordsReply.status.code,
-        detail          : `local records query failed for ${recordId}: ${recordsReply.status.code} ${recordsReply.status.detail ?? ''}`,
-      };
-    }
-
-    return this.entriesFromRecordsQueryEntries(recordsReply.entries);
+      `local records query failed for ${recordId}`,
+    );
   }
 
-  private async fetchRoleRecord(ref: Extract<DependencyRef, { type: 'Role' }>): Promise<FetchDependencyResult> {
-    const permissionGrantId = await resolveDelegatePermissionGrantId(this.deps, DwnInterface.RecordsQuery, ref.module);
-    const granteeDid = permissionGrantId === undefined ? undefined : this.deps.delegateDid;
+  private fetchRoleRecord(ref: Extract<DependencyRef, { type: 'Role' }>): Promise<FetchDependencyResult> {
     const key = getRoleKey(ref.module, ref.modulePath, ref.recipient, ref.contextPrefix);
-    const { reply } = await this.deps.agent.dwn.processRequest({
-      author        : this.deps.delegateDid ?? this.deps.did,
-      granteeDid,
-      messageParams : {
-        filter: {
-          module     : ref.module,
-          modulePath : ref.modulePath,
-          recipient  : ref.recipient,
-          ...(ref.contextPrefix === undefined ? {} : { contextId: ref.contextPrefix }),
-        },
-        ...(permissionGrantId === undefined ? {} : { permissionGrantId }),
-      },
+    return this.fetchLocalRecords(
+      buildRoleDependencyFilter(ref),
+      `local role query failed for ${key}`,
+    );
+  }
+
+  private async fetchLocalRecords(filter: RecordsFilter, errorPrefix: string): Promise<FetchDependencyResult> {
+    const { reply } = await processSignedDependencyRequest(this.deps, {
+      filter,
       messageType : DwnInterface.RecordsQuery,
-      target      : this.deps.did,
+      module      : filter.module,
     });
 
     const recordsReply = reply as RecordsQueryReply;
@@ -1235,7 +1132,7 @@ export class RemoteApplyPushContext {
       return {
         kind            : 'failed',
         localStatusCode : recordsReply.status.code,
-        detail          : `local role query failed for ${key}: ${recordsReply.status.code} ${recordsReply.status.detail ?? ''}`,
+        detail          : `${errorPrefix}: ${recordsReply.status.code} ${recordsReply.status.detail ?? ''}`,
       };
     }
 
@@ -1243,8 +1140,9 @@ export class RemoteApplyPushContext {
   }
 
   private async fetchEncryptionControlRecord(ref: Extract<DependencyRef, { type: 'EncryptionControl' }>): Promise<FetchDependencyResult> {
-    const entries: SyncMessageEntry[] = [];
+    const collected: SyncMessageEntry[] = [];
     let cursor: ProgressToken | undefined;
+
     for (;;) {
       const reply = await queryLocalMessageFeed({
         did                : this.deps.did,
@@ -1255,6 +1153,7 @@ export class RemoteApplyPushContext {
         agent              : this.deps.agent,
       });
       if (reply.status.code !== 200 || reply.entries === undefined) {
+        await releaseUnusedPushPayloads(collected);
         return {
           kind            : 'failed',
           localStatusCode : reply.status.code,
@@ -1269,35 +1168,26 @@ export class RemoteApplyPushContext {
 
         const fetched = await this.fetchMessageFeedEntry(entry);
         if (fetched.kind === 'failed') {
-          await releaseUnusedPushPayloads(entries);
+          await releaseUnusedPushPayloads(collected);
           return fetched;
         }
-        entries.push(...fetched.entries);
+        collected.push(...fetched.entries);
       }
 
-      if (entries.length > 0 || reply.drained === true || reply.cursor === undefined) {
+      if (collected.length > 0 || reply.drained === true || reply.cursor === undefined) {
         break;
       }
       cursor = reply.cursor;
     }
 
-    return { kind: 'fetched', entries };
+    return { kind: 'fetched', entries: collected };
   }
 
   private async fetchRecordData(ref: Extract<DependencyRef, { type: 'RecordData' }>): Promise<FetchDependencyResult> {
-    const permissionGrantId = ref.module === undefined
-      ? undefined
-      : await resolveDelegatePermissionGrantId(this.deps, DwnInterface.RecordsRead, ref.module);
-    const granteeDid = permissionGrantId === undefined ? undefined : this.deps.delegateDid;
-    const { reply } = await this.deps.agent.dwn.processRequest({
-      author        : this.deps.delegateDid ?? this.deps.did,
-      granteeDid,
-      messageParams : {
-        filter: { recordId: ref.recordId },
-        ...(permissionGrantId === undefined ? {} : { permissionGrantId }),
-      },
+    const { reply } = await processSignedDependencyRequest(this.deps, {
+      filter      : { recordId: ref.recordId },
       messageType : DwnInterface.RecordsRead,
-      target      : this.deps.did,
+      module      : ref.module,
     });
 
     const recordsReply = reply as RecordsReadReply;

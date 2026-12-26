@@ -18,6 +18,7 @@ import type { SyncMessageEntry } from './sync-messages.js';
 import type { SyncRemoteRequestRunner } from './sync-request-runner.js';
 
 import {
+  DataStream,
   DwnConstant,
   DwnErrorCode,
   DwnInterfaceName,
@@ -39,8 +40,8 @@ import { DwnInterface } from './types/dwn.js';
 import { isEncryptionControlRecordFor } from './dwn-encryption.js';
 import { isTenantModuleConfig } from './sync-fetch-helpers.js';
 import { runSyncRemoteRequest } from './sync-request-runner.js';
+import { SyncWorkInterruptedError } from './sync-messages.js';
 import { verifyRemoteDwnResponse } from './remote-dwn-response.js';
-import { dataStreamFromBytes, SyncWorkInterruptedError } from './sync-messages.js';
 import { getRecordAuthor, getRecordModuleRole, resolveDwnSubscriptionUrl as resolveDwnWebSocketUrl } from './utils.js';
 
 /** A role-authorized read, its current module definition, and its local-replication prerequisites. */
@@ -209,7 +210,7 @@ async function requestRoleReplicationSupport(
     const reply = await sendRecordsRead(params, requestDwnUrl, message);
     if (reply.status.code === 200 && reply.entry !== undefined) {
       await reply.entry.data?.cancel().catch((): void => {});
-      reply.entry.data = dataStreamFromBytes(params.rootData);
+      reply.entry.data = DataStream.fromBytes(params.rootData);
     }
     return reply;
   }

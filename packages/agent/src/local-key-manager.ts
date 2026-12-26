@@ -3,7 +3,6 @@ import type {
   AsymmetricKeyGenerator,
   Cipher,
   CipherParams,
-  CryptoAlgorithm,
   GetPublicKeyParams,
   Jwk,
   KeyGenerator,
@@ -22,19 +21,12 @@ import type {
   VerifyParams } from '@enbox/crypto';
 
 import {
-  AesGcmAlgorithm,
-  AesKwAlgorithm,
   computeJwkThumbprint,
-  CryptoError,
-  CryptoErrorCode,
   CryptoUtils,
   EcdsaAlgorithm,
-  EdDsaAlgorithm,
   isPrivateJwk,
   KEY_URI_PREFIX_JWK,
-  Sha2Algorithm,
   X25519,
-  X25519Algorithm,
 } from '@enbox/crypto';
 
 import type { PrivateKeyJwk } from '@enbox/dwn-sdk-js';
@@ -46,59 +38,15 @@ import type { AgentKeyManager } from './types/key-manager.js';
 import type { EnboxPlatformAgent } from './types/agent.js';
 
 import { InMemoryKeyStore } from './store-key.js';
+import { CORE_CRYPTO_ALGORITHMS, CryptoAlgorithmRegistry } from './crypto-algorithm-registry.js';
 
-/**
- * `supportedAlgorithms` is an object mapping algorithm names to their respective implementations
- * Each entry in this map specifies the algorithm name and its associated properties, including the
- * implementation class and any relevant names or identifiers for the algorithm. This structure
- * allows for easy retrieval and instantiation of algorithm implementations based on the algorithm
- * name or key specification. It facilitates the support of multiple algorithms within the
- * `LocalKeyManager` class.
- */
 const supportedAlgorithms = {
-  'AES-GCM': {
-    implementation : AesGcmAlgorithm,
-    names          : ['A128GCM', 'A192GCM', 'A256GCM'] as const,
-  },
-  'AES-KW': {
-    implementation : AesKwAlgorithm,
-    names          : ['A128KW', 'A192KW', 'A256KW'] as const,
-  },
-  'Ed25519': {
-    implementation : EdDsaAlgorithm,
-    names          : ['Ed25519'] as const,
-  },
-  'secp256k1': {
-    implementation : EcdsaAlgorithm,
-    names          : ['ES256K', 'secp256k1'] as const,
-  },
+  ...CORE_CRYPTO_ALGORITHMS,
   'secp256r1': {
     implementation : EcdsaAlgorithm,
     names          : ['ES256', 'secp256r1', 'P-256'] as const,
   },
-  'SHA-256': {
-    implementation : Sha2Algorithm,
-    names          : ['SHA-256']
-  },
-  'X25519': {
-    implementation : X25519Algorithm,
-    names          : ['X25519']
-  }
-} satisfies {
-  [key: string]: {
-    implementation : typeof CryptoAlgorithm;
-    names : readonly string[];
-  }
-};
-
-/* Helper type for `supportedAlgorithms`. */
-type SupportedAlgorithm = keyof typeof supportedAlgorithms;
-
-/* Helper type for `supportedAlgorithms` implementations. */
-type AlgorithmConstructor = typeof supportedAlgorithms[SupportedAlgorithm]['implementation'];
-
-/* Commented out but retaining in case it ends up being useful. */
-// type AlgorithmNames = typeof supportedAlgorithms[SupportedAlgorithm]['names'][number];
+} as const;
 
 /* Helper type for supported key generator algorithms. */
 type SupportedKeyGeneratorAlgorithm =
@@ -148,13 +96,7 @@ export class LocalKeyManager implements AgentKeyManager {
    */
   private _agent?: EnboxPlatformAgent;
 
-  /**
-   * A private map that stores instances of cryptographic algorithm implementations. Each key in
-   * this map is an `AlgorithmConstructor`, and its corresponding value is an instance of a class
-   * that implements a specific cryptographic algorithm. This map is used to cache and reuse
-   * instances for performance optimization, ensuring that each algorithm is instantiated only once.
-   */
-  private readonly _algorithmInstances: Map<AlgorithmConstructor, InstanceType<typeof CryptoAlgorithm>> = new Map();
+  private readonly _algorithms = new CryptoAlgorithmRegistry(supportedAlgorithms);
 
   /**
    * The `_keyStore` private variable in `LocalKeyManager` is a {@link AgentDataStore} instance used
@@ -193,19 +135,10 @@ export class LocalKeyManager implements AgentKeyManager {
   public async decrypt({ keyUri, ...params }:
     KmsCipherParams & AesGcmParams
   ): Promise<Uint8Array> {
-    // Get the private key from the key store.
     const privateKey = await this.getPrivateKey({ keyUri });
+    const cipher = this._algorithms.resolveAlgorithm<Cipher<CipherParams, CipherParams>>({ key: privateKey });
 
-    // Determine the algorithm name based on the JWK's `alg` property.
-    const algorithm = this.getAlgorithmName({ key: privateKey });
-
-    // Get the cipher algorithm based on the algorithm name.
-    const cipher = this.getAlgorithm({ algorithm }) as Cipher<CipherParams, CipherParams>;
-
-    // Encrypt the data.
-    const ciphertext = await cipher.decrypt({ key: privateKey, ...params });
-
-    return ciphertext;
+    return await cipher.decrypt({ key: privateKey, ...params });
   }
 
   digest(_params: KmsDigestParams): Promise<Uint8Array> {
@@ -215,19 +148,10 @@ export class LocalKeyManager implements AgentKeyManager {
   public async encrypt({ keyUri, ...params }:
     KmsCipherParams & AesGcmParams
   ): Promise<Uint8Array> {
-    // Get the private key from the key store.
     const privateKey = await this.getPrivateKey({ keyUri });
+    const cipher = this._algorithms.resolveAlgorithm<Cipher<CipherParams, CipherParams>>({ key: privateKey });
 
-    // Determine the algorithm name based on the JWK's `alg` property.
-    const algorithm = this.getAlgorithmName({ key: privateKey });
-
-    // Get the cipher algorithm based on the algorithm name.
-    const cipher = this.getAlgorithm({ algorithm }) as Cipher<CipherParams, CipherParams>;
-
-    // Encrypt the data.
-    const ciphertext = await cipher.encrypt({ key: privateKey, ...params });
-
-    return ciphertext;
+    return await cipher.encrypt({ key: privateKey, ...params });
   }
 
   /**
@@ -277,13 +201,10 @@ export class LocalKeyManager implements AgentKeyManager {
   public async generateKey({ algorithm: algorithmIdentifier }:
     LocalKmsGenerateKeyParams
   ): Promise<string> {
-    // Determine the algorithm name based on the given algorithm identifier.
-    const algorithm = this.getAlgorithmName({ key: { alg: algorithmIdentifier } });
+    const keyGenerator = this._algorithms.resolveAlgorithm<KeyGenerator<LocalKmsGenerateKeyParams, Jwk>>({
+      algorithm: algorithmIdentifier,
+    });
 
-    // Get the key generator implementation based on the algorithm.
-    const keyGenerator = this.getAlgorithm({ algorithm }) as KeyGenerator<LocalKmsGenerateKeyParams, Jwk>;
-
-    // Generate the key.
     const privateKey = await keyGenerator.generateKey({ algorithm: algorithmIdentifier });
 
     // If the key ID is undefined, set it to the JWK thumbprint.
@@ -362,19 +283,12 @@ export class LocalKeyManager implements AgentKeyManager {
   public async getPublicKey({ keyUri }:
     KmsGetPublicKeyParams
   ): Promise<Jwk> {
-    // Get the private key from the key store.
     const privateKey = await this.getPrivateKey({ keyUri });
+    const keyGenerator = this._algorithms.resolveAlgorithm<
+      AsymmetricKeyGenerator<LocalKmsGenerateKeyParams, Jwk, GetPublicKeyParams>
+    >({ key: privateKey });
 
-    // Determine the algorithm name based on the JWK's `alg` and `crv` properties.
-    const algorithm = this.getAlgorithmName({ key: privateKey });
-
-    // Get the key generator based on the algorithm name.
-    const keyGenerator = this.getAlgorithm({ algorithm }) as AsymmetricKeyGenerator<LocalKmsGenerateKeyParams, Jwk, GetPublicKeyParams>;
-
-    // Get the public key properties from the private JWK.
-    const publicKey = await keyGenerator.getPublicKey({ key: privateKey });
-
-    return publicKey;
+    return await keyGenerator.getPublicKey({ key: privateKey });
   }
 
   /**
@@ -483,7 +397,7 @@ export class LocalKeyManager implements AgentKeyManager {
   public async importKey({ key }:
     KmsImportKeyParams
   ): Promise<string> {
-    await CryptoUtils.validateKeyImport(key, (candidate: Jwk): string => this.getAlgorithmName({ key: candidate }));
+    await CryptoUtils.validateKeyImport(key, (candidate: Jwk): string => this._algorithms.getAlgorithmName({ key: candidate }));
 
     // Make a deep copy of the key to avoid mutating the original.
     const privateKey = structuredClone(key);
@@ -532,19 +446,10 @@ export class LocalKeyManager implements AgentKeyManager {
   public async sign({ keyUri, data }:
     KmsSignParams
   ): Promise<Uint8Array> {
-    // Get the private key from the key store.
     const privateKey = await this.getPrivateKey({ keyUri });
+    const signer = this._algorithms.resolveAlgorithm<Signer<SignParams, VerifyParams>>({ key: privateKey });
 
-    // Determine the algorithm name based on the JWK's `alg` and `crv` properties.
-    const algorithm = this.getAlgorithmName({ key: privateKey });
-
-    // Get the signature algorithm based on the algorithm name.
-    const signer = this.getAlgorithm({ algorithm }) as Signer<SignParams, VerifyParams>;
-
-    // Sign the data.
-    const signature = signer.sign({ data, key: privateKey });
-
-    return signature;
+    return signer.sign({ data, key: privateKey });
   }
 
   /**
@@ -575,16 +480,9 @@ export class LocalKeyManager implements AgentKeyManager {
   public async verify({ key, signature, data }:
     KmsVerifyParams
   ): Promise<boolean> {
-    // Determine the algorithm name based on the JWK's `alg` and `crv` properties.
-    const algorithm = this.getAlgorithmName({ key });
+    const signer = this._algorithms.resolveAlgorithm<Signer<SignParams, VerifyParams>>({ key });
 
-    // Get the signature algorithm based on the algorithm name.
-    const signer = this.getAlgorithm({ algorithm }) as Signer<SignParams, VerifyParams>;
-
-    // Verify the signature.
-    const isSignatureValid = signer.verify({ key, signature, data });
-
-    return isSignatureValid;
+    return signer.verify({ key, signature, data });
   }
 
   public async deleteKey({ keyUri }:{ keyUri: string }): Promise<void> {
@@ -595,84 +493,6 @@ export class LocalKeyManager implements AgentKeyManager {
     }
 
     await this._keyStore.delete({ id: keyUri, agent: this.agent });
-  }
-
-  /**
-   * Retrieves an algorithm implementation instance based on the provided algorithm name.
-   *
-   * @remarks
-   * This method checks if the requested algorithm is supported and returns a cached instance
-   * if available. If an instance does not exist, it creates and caches a new one. This approach
-   * optimizes performance by reusing algorithm instances across cryptographic operations.
-   *
-   * @example
-   * ```ts
-   * const signer = this.getAlgorithm({ algorithm: 'Ed25519' });
-   * ```
-   *
-   * @param params - The parameters for retrieving the algorithm implementation.
-   * @param params.algorithm - The name of the algorithm to retrieve.
-   *
-   * @returns An instance of the requested algorithm implementation.
-   *
-   * @throws Error if the requested algorithm is not supported.
-   */
-  private getAlgorithm({ algorithm }: {
-    algorithm: SupportedAlgorithm;
-  }): InstanceType<typeof CryptoAlgorithm> {
-    // Check if algorithm is supported.
-    const AlgorithmImplementation = supportedAlgorithms[algorithm]?.['implementation'];
-    if (!AlgorithmImplementation) {
-      throw new CryptoError(CryptoErrorCode.AlgorithmNotSupported, `Algorithm not supported: ${algorithm}`);
-    }
-
-    // Check if instance already exists for the `AlgorithmImplementation`.
-    if (!this._algorithmInstances.has(AlgorithmImplementation)) {
-      // If not, create a new instance and store it in the cache
-      this._algorithmInstances.set(AlgorithmImplementation, new AlgorithmImplementation());
-    }
-
-    // Return the cached instance
-    return this._algorithmInstances.get(AlgorithmImplementation)!;
-  }
-
-  /**
-   * Determines the algorithm name based on the key's properties.
-   *
-   * @remarks
-   * This method facilitates the identification of the correct algorithm for cryptographic
-   * operations based on the `alg` or `crv` properties of a {@link Jwk | JWK}.
-   *
-   * @example
-   * ```ts
-   * const publicKey = { ... }; // Public key in JWK format
-   * const algorithm = this.getAlgorithmName({ key: publicKey });
-   * ```
-   *
-   * @param params - The parameters for determining the algorithm name.
-   * @param params.key - A JWK containing the `alg` or `crv` properties.
-   *
-   * @returns The algorithm name associated with the key.
-   *
-   * @throws Error if the algorithm name cannot be determined from the provided input.
-   */
-  private getAlgorithmName({ key }: {
-    key: { alg?: string, crv?: string };
-  }): SupportedAlgorithm {
-    const algProperty = key.alg;
-    const crvProperty = key.crv;
-
-    for (const algorithmIdentifier of Object.keys(supportedAlgorithms) as SupportedAlgorithm[]) {
-      const algorithmNames = supportedAlgorithms[algorithmIdentifier].names as readonly string[];
-      if ((algProperty && algorithmNames.includes(algProperty)) || (crvProperty && algorithmNames.includes(crvProperty))) {
-        return algorithmIdentifier;
-      }
-    }
-
-    throw new CryptoError(CryptoErrorCode.AlgorithmNotSupported,
-      `Algorithm not supported based on provided input: alg=${algProperty}, crv=${crvProperty}. ` +
-      'Please check the documentation for the list of supported algorithms.'
-    );
   }
 
   /**

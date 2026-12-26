@@ -1,9 +1,9 @@
 import type { DidResolver } from '@enbox/dids';
 import type { EnboxRpc } from '@enbox/dwn-clients';
-import type { PaginationCursor, RecordsDeleteMessage, RecordsWrite, RecordsWriteMessage } from '@enbox/dwn-sdk-js';
+import type { RecordsDeleteMessage, RecordsWrite, RecordsWriteMessage } from '@enbox/dwn-sdk-js';
 
 import { resolveDwnEndpointStatus } from '@enbox/dids';
-import { DateSort, DwnInterfaceName, DwnMethodName, Jws, Message } from '@enbox/dwn-sdk-js';
+import { DwnInterfaceName, DwnMethodName, Jws, Message } from '@enbox/dwn-sdk-js';
 
 export async function getDwnServiceEndpointUrls(didUri: string, resolver: DidResolver): Promise<string[]> {
   const result = await resolveDwnEndpointStatus(didUri, resolver);
@@ -49,51 +49,6 @@ export function isRecordsWrite(obj: unknown): obj is RecordsWrite {
     'interface' in obj.message.descriptor && obj.message.descriptor.interface === DwnInterfaceName.Records &&
     'method' in obj.message.descriptor && obj.message.descriptor.method === DwnMethodName.Write
   );
-}
-
-/**
- * Get the CID of the given RecordsWriteMessage.
- */
-export function getRecordMessageCid(message: RecordsWriteMessage): Promise<string> {
-  return Message.getCid(message);
-}
-
-/**
- *  Get the pagination cursor for the given RecordsWriteMessage and DateSort.
- *
- * @param message The RecordsWriteMessage for which to get the pagination cursor.
- * @param dateSort The date sort that will be used in the query or subscription to which the cursor will be applied.
- */
-export async function getPaginationCursor(message: RecordsWriteMessage, dateSort: DateSort): Promise<PaginationCursor> {
-  let value: string;
-  switch (dateSort) {
-    case DateSort.CreatedAscending:
-    case DateSort.CreatedDescending:
-      value = message.descriptor.dateCreated;
-      break;
-    case DateSort.PublishedAscending:
-    case DateSort.PublishedDescending:
-      if (message.descriptor.datePublished === undefined) {
-        throw new Error('getPaginationCursor: datePublished is missing from the record descriptor.');
-      }
-      value = message.descriptor.datePublished;
-      break;
-    case DateSort.UpdatedAscending:
-    case DateSort.UpdatedDescending:
-      value = message.descriptor.messageTimestamp;
-      break;
-    default:
-      return unsupportedDateSort(dateSort);
-  }
-
-  return {
-    messageCid: await getRecordMessageCid(message),
-    value
-  };
-}
-
-function unsupportedDateSort(dateSort: never): never {
-  throw new Error(`getPaginationCursor: unsupported date sort '${dateSort}'.`);
 }
 
 /**

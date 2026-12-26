@@ -315,10 +315,10 @@ function rollUpRemoteState(row: RemoteStatusAccumulator): RemoteSyncState {
   return 'healthy';
 }
 
-function earliestTimestamp(current: string | undefined, candidate: string): string {
+export function earliestTimestamp(current: string | undefined, candidate: string): string {
   return current === undefined || lexicographicalCompare(candidate, current) < 0 ? candidate : current;
 }
 
-function latestTimestamp(current: string | undefined, candidate: string): string {
+export function latestTimestamp(current: string | undefined, candidate: string): string {
   return current === undefined || lexicographicalCompare(candidate, current) > 0 ? candidate : current;
 }

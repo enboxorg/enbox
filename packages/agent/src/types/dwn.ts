@@ -1,4 +1,3 @@
-import type { DidService } from '@enbox/dids';
 import type { PublicKeyJwk } from '@enbox/crypto';
 import type { RequireOnly } from '@enbox/common';
 
@@ -52,27 +51,6 @@ import {
   RecordsSubscribe,
   RecordsWrite,
 } from '@enbox/dwn-sdk-js';
-
-/**
- * Represents a Decentralized Web Node (DWN) service in a DID Document.
- *
- * A DWN DID service is a specialized type of DID service with the `type` set to
- * `DecentralizedWebNode`. Encryption and signing keys are resolved from the DID document's
- * verification methods by purpose (`keyAgreement` for encryption,
- * `authentication`/`assertionMethod` for signing), not from the service entry.
- *
- * @example
- * ```ts
- * const service: DwnDidService = {
- *   id: 'did:example:123#dwn',
- *   type: 'DecentralizedWebNode',
- *   serviceEndpoint: 'https://dev.dwn.enbox.id'
- * }
- * ```
- *
- * @see {@link https://github.com/enboxorg/dwn-spec | Enbox DWN Specification}
- */
-export interface DwnDidService extends DidService {}
 
 export enum DwnInterface {
   MessagesQuery = 'MessagesQuery',
@@ -479,10 +457,6 @@ export type DwnMessageWithData<T extends DwnInterface> = {
 // Runtime value re-exports (classes, enums, objects)
 export {
   DateSort as DwnDateSort,
-  DwnConstant,
-  ContentEncryptionAlgorithm as DwnContentEncryptionAlgorithm,
-  KeyAgreementAlgorithm as DwnKeyAgreementAlgorithm,
-  KeyDerivationScheme as DwnKeyDerivationScheme,
   PermissionGrant as DwnPermissionGrant,
   PermissionRequest as DwnPermissionRequest,
   PermissionsModule as DwnPermissionsModule,
@@ -494,18 +468,11 @@ export type {
   ConnectSessionTransport,
   DataEncodedRecordsWriteMessage as DwnDataEncodedRecordsWriteMessage,
   MessageSigner as DwnSigner,
-  MessageSubscription as DwnMessageSubscription,
   MessagesPermissionScope as DwnMessagesPermissionScope,
   PaginationCursor as DwnPaginationCursor,
   PermissionConditions as DwnPermissionConditions,
-  PermissionGrantData as DwnPermissionGrantData,
-  PermissionRequestData as DwnPermissionRequestData,
   PermissionScope as DwnPermissionScope,
   ModuleDefinition as DwnModuleDefinition,
-  ModuleMetadata as DwnModuleMetadata,
-  ModulePermissionScope as DwnModulePermissionScope,
   PublicKeyJwk as DwnPublicKeyJwk,
   RecordsPermissionScope as DwnRecordsPermissionScope,
-  SubscriptionListener as DwnSubscriptionListener,
-  SubscriptionMessage as DwnSubscriptionMessage,
 } from '@enbox/dwn-sdk-js';

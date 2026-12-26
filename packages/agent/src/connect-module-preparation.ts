@@ -43,11 +43,11 @@ import type {
 } from '@enbox/dwn-sdk-js';
 
 import { computeJwkThumbprint } from '@enbox/crypto';
-import { logger } from '@enbox/common';
 import {
   authoredModuleDefinitionsEqual, KeyDerivationScheme, Modules, ModulesConfigure,
   preloadModuleDefinitions, resolveModuleGraph, validateImportedModuleContracts,
 } from '@enbox/dwn-sdk-js';
+import { logger, normalizeHttpEndpoint } from '@enbox/common';
 
 import { DwnInterface } from './types/dwn.js';
 import { mapConcurrentSettled } from './utils.js';
@@ -124,11 +124,7 @@ function containsRequesterManagedEncryptionKeys(value: unknown): boolean {
  */
 function isNormalizedModuleUri(module: string): boolean {
   try {
-    const url = new URL(module);
-    url.search = '';
-    url.hash = '';
-    const normalized = url.href.endsWith('/') ? url.href.slice(0, -1) : url.href;
-    return normalized === module;
+    return normalizeHttpEndpoint(module) === module;
   } catch {
     return false;
   }

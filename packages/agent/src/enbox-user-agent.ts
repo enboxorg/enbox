@@ -65,13 +65,6 @@ export type AgentInitializeParams = {
 
  };
 
-export type AgentStartParams = {
-  /**
-   * The password used to unlock the previously initialized Agent vault.
-   */
-  password: string;
- };
-
 export type AgentParams<TKeyManager extends AgentKeyManager = LocalKeyManager> = {
   /** Optional. The Decentralized Identifier (DID) representing this Enbox User Agent. */
   agentDid?: BearerDid;

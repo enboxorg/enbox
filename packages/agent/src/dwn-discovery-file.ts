@@ -14,10 +14,9 @@
  * @module
  */
 
-import { createNodeDiscoveryFileFs } from './dwn-discovery-file-fs.js';
-import { normalizeBaseUrl } from './local-dwn.js';
+import { isHttpUrl, normalizeHttpEndpoint } from '@enbox/common';
 
-export { createNodeDiscoveryFileFs } from './dwn-discovery-file-fs.js';
+import { createNodeDiscoveryFileFs } from './dwn-discovery-file-fs.js';
 
 // ─── Types ────────────────────────────────────────────────────────
 
@@ -136,7 +135,7 @@ export class DwnDiscoveryFile {
    *
    * Returns the parsed {@link DwnDiscoveryRecord} if:
    * 1. The file exists and contains valid JSON.
-   * 2. The `endpoint` is a non-empty string.
+   * 2. The `endpoint` is a valid HTTP(S) URL.
    * 3. The `pid` is a positive integer whose process is still alive.
    *
    * Returns `undefined` in all other cases (missing file, parse error,
@@ -169,7 +168,7 @@ export class DwnDiscoveryFile {
     }
 
     const result: DwnDiscoveryRecord = {
-      endpoint : normalizeBaseUrl(parsed.endpoint),
+      endpoint : normalizeHttpEndpoint(parsed.endpoint),
       pid      : parsed.pid,
     };
 
@@ -191,7 +190,7 @@ export class DwnDiscoveryFile {
    */
   public async write(record: DwnDiscoveryRecord): Promise<void> {
     const serialized: Record<string, unknown> = {
-      endpoint : normalizeBaseUrl(record.endpoint),
+      endpoint : normalizeHttpEndpoint(record.endpoint),
       pid      : record.pid,
     };
 
@@ -225,7 +224,7 @@ function isValidRecord(value: unknown): value is DwnDiscoveryRecord {
 
   const record = value as Record<string, unknown>;
 
-  if (typeof record.endpoint !== 'string' || record.endpoint.length === 0) {
+  if (typeof record.endpoint !== 'string' || !isHttpUrl(record.endpoint)) {
     return false;
   }
 

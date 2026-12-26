@@ -6,7 +6,6 @@ import type {
   BytesToPublicKeyParams,
   Cipher,
   CipherParams,
-  CryptoAlgorithm,
   CryptoApi,
   DeriveKeyBytesParams,
   DeriveKeyFromBytesParams,
@@ -29,18 +28,15 @@ import type {
   WrapKeyParams } from '@enbox/crypto';
 
 import {
-  AesGcmAlgorithm,
-  AesKwAlgorithm,
   computeJwkThumbprint,
   CryptoError,
   CryptoErrorCode,
-  EcdsaAlgorithm,
-  EdDsaAlgorithm,
   HkdfAlgorithm,
   Pbkdf2Algorithm,
   Sha2Algorithm,
-  X25519Algorithm,
 } from '@enbox/crypto';
+
+import { CORE_CRYPTO_ALGORITHMS, CryptoAlgorithmRegistry } from './crypto-algorithm-registry.js';
 
 export interface CryptoApiBytesToPrivateKeyParams extends BytesToPrivateKeyParams {
   algorithm: KeyConversionAlgorithm;
@@ -136,21 +132,7 @@ export interface CryptoApiGenerateKeyParams extends GenerateKeyParams {
  * `LocalKeyManager` class.
  */
 const supportedAlgorithms = {
-  'AES-GCM': {
-    implementation : AesGcmAlgorithm,
-    names          : ['A128GCM', 'A192GCM', 'A256GCM'],
-    operations     : ['bytesToPrivateKey', 'decrypt', 'encrypt', 'generateKey'],
-  },
-  'AES-KW': {
-    implementation : AesKwAlgorithm,
-    names          : ['A128KW', 'A192KW', 'A256KW'],
-    operations     : ['bytesToPrivateKey', 'generateKey', 'privateKeyToBytes', 'wrapKey', 'unwrapKey'],
-  },
-  'Ed25519': {
-    implementation : EdDsaAlgorithm,
-    names          : ['Ed25519'],
-    operations     : ['bytesToPrivateKey', 'bytesToPublicKey', 'generateKey', 'sign', 'verify'],
-  },
+  ...CORE_CRYPTO_ALGORITHMS,
   'HKDF': {
     implementation : HkdfAlgorithm,
     names          : ['HKDF-256', 'HKDF-384', 'HKDF-512'],
@@ -161,34 +143,15 @@ const supportedAlgorithms = {
     names          : ['PBES2-HS256+A128KW', 'PBES2-HS384+A192KW', 'PBES2-HS512+A256KW'],
     operations     : ['deriveKey', 'deriveKeyBytes'],
   },
-  'secp256k1': {
-    implementation : EcdsaAlgorithm,
-    names          : ['ES256K', 'secp256k1'],
-    operations     : ['bytesToPrivateKey', 'bytesToPublicKey', 'generateKey', 'sign', 'verify'],
-  },
-  'secp256r1': {
-    implementation : EcdsaAlgorithm,
-    names          : ['ES256', 'secp256r1'],
-    operations     : ['bytesToPrivateKey', 'bytesToPublicKey', 'generateKey', 'sign', 'verify'],
-  },
   'SHA-256': {
     implementation : Sha2Algorithm,
     names          : ['SHA-256'],
     operations     : ['digest'],
   },
-  'X25519': {
-    implementation : X25519Algorithm,
-    names          : ['X25519'],
-    operations     : ['bytesToPrivateKey', 'generateKey'],
-  }
 } as const;
 
-/* Helper types for `supportedAlgorithms`. */
-type SupportedAlgorithm = keyof typeof supportedAlgorithms;
+/* Helper type for `supportedAlgorithms`. */
 type SupportedAlgorithms = typeof supportedAlgorithms;
-
-/* Helper type for `supportedAlgorithms` implementations. */
-type AlgorithmConstructor = typeof supportedAlgorithms[SupportedAlgorithm]['implementation'];
 
 type CipherAlgorithms = {
   [K in keyof SupportedAlgorithms]: 'encrypt' extends SupportedAlgorithms[K]['operations'][number] ? K : never
@@ -250,63 +213,40 @@ export class AgentCryptoApi implements CryptoApi<
   WrapKeyParams, UnwrapKeyParams
 > {
 
-  /**
-   * A private map that stores instances of cryptographic algorithm implementations. Each key in
-   * this map is an `AlgorithmConstructor`, and its corresponding value is an instance of a class
-   * that implements a specific cryptographic algorithm. This map is used to cache and reuse
-   * instances for performance optimization, ensuring that each algorithm is instantiated only once.
-   */
-  private readonly _algorithmInstances: Map<AlgorithmConstructor, InstanceType<typeof CryptoAlgorithm>> = new Map();
+  private readonly _algorithms = new CryptoAlgorithmRegistry(supportedAlgorithms);
 
   public async bytesToPrivateKey({ algorithm: algorithmIdentifier, privateKeyBytes }:
     CryptoApiBytesToPrivateKeyParams
   ): Promise<Jwk> {
-    // Determine the algorithm name based on the given algorithm identifier.
-    const algorithm = this.getAlgorithmName({ algorithm: algorithmIdentifier });
+    const keyConverter = this._algorithms.resolveAlgorithm<KeyConverter<CryptoApiBytesToPrivateKeyParams, PrivateKeyToBytesParams>>({
+      algorithm: algorithmIdentifier,
+    });
 
-    // Get the key converter based on the algorithm name.
-    const keyConverter = this.getAlgorithm({ algorithm }) as KeyConverter<CryptoApiBytesToPrivateKeyParams, PrivateKeyToBytesParams>;
-
-    // Convert the byte array to a JWK.
-    const privateKey = await keyConverter.bytesToPrivateKey({ algorithm: algorithmIdentifier, privateKeyBytes });
-
-    return privateKey;
+    return await keyConverter.bytesToPrivateKey({ algorithm: algorithmIdentifier, privateKeyBytes });
   }
 
   public async bytesToPublicKey({ algorithm: algorithmIdentifier, publicKeyBytes }:
     CryptoApiBytesToPublicKeyParams
   ): Promise<Jwk> {
-    // Determine the algorithm name based on the given algorithm identifier.
-    const algorithm = this.getAlgorithmName({ algorithm: algorithmIdentifier });
+    const keyConverter = this._algorithms.resolveAlgorithm<AsymmetricKeyConverter<CryptoApiBytesToPublicKeyParams, PublicKeyToBytesParams>>({
+      algorithm: algorithmIdentifier,
+    });
 
-    // Get the key converter based on the algorithm name.
-    const keyConverter = this.getAlgorithm({ algorithm }) as AsymmetricKeyConverter<CryptoApiBytesToPublicKeyParams, PublicKeyToBytesParams>;
-
-    // Convert the byte array to a JWK.
-    const publicKey = await keyConverter.bytesToPublicKey({ algorithm: algorithmIdentifier, publicKeyBytes });
-
-    return publicKey;
+    return await keyConverter.bytesToPublicKey({ algorithm: algorithmIdentifier, publicKeyBytes });
   }
 
   public async decrypt(params: CryptoApiCipherParams): Promise<Uint8Array> {
-    // Determine the algorithm name based on the JWK's `alg` property.
-    const algorithm = this.getAlgorithmName({ key: params.key });
+    const cipher = this._algorithms.resolveAlgorithm<Cipher<CipherParams, CipherParams>>({ key: params.key });
 
-    // Get the cipher algorithm based on the algorithm name.
-    const cipher = this.getAlgorithm({ algorithm }) as Cipher<CipherParams, CipherParams>;
-
-    // Decrypt the data.
     return await cipher.decrypt(params);
   }
 
   public async deriveKey<T extends DeriveKeyAlgorithm>(
     params: CryptoApiDeriveKeyParams<T>
   ): Promise<Jwk> {
-    // Determine the algorithm name based on the given algorithm identifier.
-    const algorithm = this.getAlgorithmName({ algorithm: params.algorithm });
-
-    // Get the key derivation function based on the algorithm name.
-    const kdf = this.getAlgorithm({ algorithm }) as KeyBytesDeriver<DeriveKeyBytesParams, Uint8Array>;
+    const kdf = this._algorithms.resolveAlgorithm<KeyBytesDeriver<DeriveKeyBytesParams, Uint8Array>>({
+      algorithm: params.algorithm,
+    });
 
     let derivedKeyAlgorithm: CipherAlgorithm | KeyWrappingAlgorithm;
 
@@ -345,16 +285,11 @@ export class AgentCryptoApi implements CryptoApi<
   public async deriveKeyBytes<T extends DeriveKeyAlgorithm>(
     params: CryptoApiDeriveKeyBytesParams<T>
   ): Promise<Uint8Array> {
-    // Determine the algorithm name based on the given algorithm identifier.
-    const algorithm = this.getAlgorithmName({ algorithm: params.algorithm });
+    const kdf = this._algorithms.resolveAlgorithm<KeyBytesDeriver<DeriveKeyBytesParams, Uint8Array>>({
+      algorithm: params.algorithm,
+    });
 
-    // Get the key derivation function based on the algorithm name.
-    const kdf = this.getAlgorithm({ algorithm }) as KeyBytesDeriver<DeriveKeyBytesParams, Uint8Array>;
-
-    // Derive the byte array.
-    const derivedKeyBytes = await kdf.deriveKeyBytes(params);
-
-    return derivedKeyBytes;
+    return await kdf.deriveKeyBytes(params);
   }
 
   /**
@@ -384,35 +319,22 @@ export class AgentCryptoApi implements CryptoApi<
   public async digest({ algorithm, data }:
     CryptoApiDigestParams
   ): Promise<Uint8Array> {
-    // Get the hash function implementation based on the specified `algorithm` parameter.
-    const hasher = this.getAlgorithm({ algorithm }) as Hasher<CryptoApiDigestParams>;
+    const hasher = this._algorithms.getAlgorithm<Hasher<CryptoApiDigestParams>>(algorithm);
 
-    // Compute the hash.
-    const hash = await hasher.digest({ algorithm, data });
-
-    return hash;
+    return await hasher.digest({ algorithm, data });
   }
 
   public async encrypt(params: CryptoApiCipherParams): Promise<Uint8Array> {
-    // If th
-    // Determine the algorithm name based on the JWK's `alg` property.
-    const algorithm = this.getAlgorithmName({ key: params.key });
+    const cipher = this._algorithms.resolveAlgorithm<Cipher<CipherParams, CipherParams>>({ key: params.key });
 
-    // Get the cipher algorithm based on the algorithm name.
-    const cipher = this.getAlgorithm({ algorithm }) as Cipher<CipherParams, CipherParams>;
-
-    // Encrypt the data and return the ciphertext.
     return await cipher.encrypt(params);
   }
 
   public async generateKey(params: CryptoApiGenerateKeyParams): Promise<Jwk> {
-    // Determine the algorithm name based on the given algorithm identifier.
-    const algorithm = this.getAlgorithmName({ algorithm: params.algorithm });
+    const keyGenerator = this._algorithms.resolveAlgorithm<
+      AsymmetricKeyGenerator<CryptoApiGenerateKeyParams, Jwk, GetPublicKeyParams>
+    >({ algorithm: params.algorithm });
 
-    // Get the key generator implementation based on the algorithm.
-    const keyGenerator = this.getAlgorithm({ algorithm }) as AsymmetricKeyGenerator<CryptoApiGenerateKeyParams, Jwk, GetPublicKeyParams>;
-
-    // Generate the key.
     const privateKey = await keyGenerator.generateKey({ algorithm: params.algorithm });
 
     // If the key ID is undefined, set it to the JWK thumbprint.
@@ -424,179 +346,58 @@ export class AgentCryptoApi implements CryptoApi<
   public async getPublicKey({ key }:
     GetPublicKeyParams
   ): Promise<Jwk> {
-    // Determine the algorithm name based on the JWK's `alg` and `crv` properties.
-    const algorithm = this.getAlgorithmName({ key });
+    const keyGenerator = this._algorithms.resolveAlgorithm<
+      AsymmetricKeyGenerator<CryptoApiGenerateKeyParams, Jwk, GetPublicKeyParams>
+    >({ key });
 
-    // Get the key generator based on the algorithm name.
-    const keyGenerator = this.getAlgorithm({ algorithm }) as AsymmetricKeyGenerator<CryptoApiGenerateKeyParams, Jwk, GetPublicKeyParams>;
-
-    // Get the public key properties from the private JWK.
-    const publicKey = await keyGenerator.getPublicKey({ key });
-
-    return publicKey;
+    return await keyGenerator.getPublicKey({ key });
   }
 
   public async privateKeyToBytes({ privateKey }: { privateKey: Jwk; }): Promise<Uint8Array> {
-    // Determine the algorithm name based on the JWK's `alg` property.
-    const algorithm = this.getAlgorithmName({ key: privateKey });
+    const keyConverter = this._algorithms.resolveAlgorithm<KeyConverter<CryptoApiBytesToPrivateKeyParams, PrivateKeyToBytesParams>>({
+      key: privateKey,
+    });
 
-    // Get the key converter based on the algorithm name.
-    const keyConverter = this.getAlgorithm({ algorithm }) as KeyConverter<CryptoApiBytesToPrivateKeyParams, PrivateKeyToBytesParams>;
-
-    // Convert the JWK to a byte array.
-    const privateKeyBytes = await keyConverter.privateKeyToBytes({ privateKey });
-
-    return privateKeyBytes;
+    return await keyConverter.privateKeyToBytes({ privateKey });
   }
 
   public async publicKeyToBytes({ publicKey }: { publicKey: Jwk; }): Promise<Uint8Array> {
-    // Determine the algorithm name based on the JWK's `alg` property.
-    const algorithm = this.getAlgorithmName({ key: publicKey });
+    const keyConverter = this._algorithms.resolveAlgorithm<AsymmetricKeyConverter<CryptoApiBytesToPublicKeyParams, PublicKeyToBytesParams>>({
+      key: publicKey,
+    });
 
-    // Get the key converter based on the algorithm name.
-    const keyConverter = this.getAlgorithm({ algorithm }) as AsymmetricKeyConverter<CryptoApiBytesToPublicKeyParams, PublicKeyToBytesParams>;
-
-    // Convert the JWK to a byte array.
-    const publicKeyBytes = await keyConverter.publicKeyToBytes({ publicKey });
-
-    return publicKeyBytes;
+    return await keyConverter.publicKeyToBytes({ publicKey });
   }
 
   public async sign({ key, data }:
     SignParams
   ): Promise<Uint8Array> {
-    // Determine the algorithm name based on the JWK's `alg` and `crv` properties.
-    const algorithm = this.getAlgorithmName({ key });
+    const signer = this._algorithms.resolveAlgorithm<Signer<SignParams, VerifyParams>>({ key });
 
-    // Get the signature algorithm based on the algorithm name.
-    const signer = this.getAlgorithm({ algorithm }) as Signer<SignParams, VerifyParams>;
-
-    // Sign the data.
-    const signature = signer.sign({ data, key });
-
-    return signature;
+    return signer.sign({ data, key });
   }
 
   public async unwrapKey(params: UnwrapKeyParams): Promise<Jwk> {
-    // Determine the algorithm name based on the JWK's `alg` property.
-    const algorithm = this.getAlgorithmName({ key: params.decryptionKey });
+    const keyWrapper = this._algorithms.resolveAlgorithm<KeyWrapper<WrapKeyParams, UnwrapKeyParams>>({
+      key: params.decryptionKey,
+    });
 
-    // Get the key wrapping algorithm based on the algorithm name.
-    const keyWrapper = this.getAlgorithm({ algorithm }) as KeyWrapper<WrapKeyParams, UnwrapKeyParams>;
-
-    // decrypt the key and return the ciphertext.
     return await keyWrapper.unwrapKey(params);
   }
 
   public async verify({ key, signature, data }:
     VerifyParams
   ): Promise<boolean> {
-    // Determine the algorithm name based on the JWK's `alg` and `crv` properties.
-    const algorithm = this.getAlgorithmName({ key });
+    const signer = this._algorithms.resolveAlgorithm<Signer<SignParams, VerifyParams>>({ key });
 
-    // Get the signature algorithm based on the algorithm name.
-    const signer = this.getAlgorithm({ algorithm }) as Signer<SignParams, VerifyParams>;
-
-    // Verify the signature.
-    const isSignatureValid = signer.verify({ key, signature, data });
-
-    return isSignatureValid;
+    return signer.verify({ key, signature, data });
   }
 
   public async wrapKey(params: WrapKeyParams): Promise<Uint8Array> {
-    // Determine the algorithm name based on the JWK's `alg` property.
-    const algorithm = this.getAlgorithmName({ key: params.encryptionKey });
+    const keyWrapper = this._algorithms.resolveAlgorithm<KeyWrapper<WrapKeyParams, UnwrapKeyParams>>({
+      key: params.encryptionKey,
+    });
 
-    // Get the key wrapping algorithm based on the algorithm name.
-    const keyWrapper = this.getAlgorithm({ algorithm }) as KeyWrapper<WrapKeyParams, UnwrapKeyParams>;
-
-    // Encrypt the key and return the ciphertext.
     return await keyWrapper.wrapKey(params);
-  }
-
-  /**
-   * Retrieves an algorithm implementation instance based on the provided algorithm name.
-   *
-   * @remarks
-   * This method checks if the requested algorithm is supported and returns a cached instance
-   * if available. If an instance does not exist, it creates and caches a new one. This approach
-   * optimizes performance by reusing algorithm instances across cryptographic operations.
-   *
-   * @example
-   * ```ts
-   * const signer = this.getAlgorithm({ algorithm: 'Ed25519' });
-   * ```
-   *
-   * @param params - The parameters for retrieving the algorithm implementation.
-   * @param params.algorithm - The name of the algorithm to retrieve.
-   *
-   * @returns An instance of the requested algorithm implementation.
-   *
-   * @throws Error if the requested algorithm is not supported.
-   */
-  private getAlgorithm({ algorithm }: {
-    algorithm: SupportedAlgorithm;
-  }): InstanceType<typeof CryptoAlgorithm> {
-    // Check if algorithm is supported.
-    const AlgorithmImplementation = supportedAlgorithms[algorithm]?.['implementation'];
-    if (!AlgorithmImplementation) {
-      throw new CryptoError(CryptoErrorCode.AlgorithmNotSupported, `Algorithm not supported: ${algorithm}`);
-    }
-
-    // Check if instance already exists for the `AlgorithmImplementation`.
-    if (!this._algorithmInstances.has(AlgorithmImplementation)) {
-      // If not, create a new instance and store it in the cache
-      this._algorithmInstances.set(AlgorithmImplementation, new AlgorithmImplementation());
-    }
-
-    // Return the cached instance
-    return this._algorithmInstances.get(AlgorithmImplementation)!;
-  }
-
-  /**
-   * Determines the algorithm name based on the key's properties.
-   *
-   * @remarks
-   * This method facilitates the identification of the correct algorithm for cryptographic
-   * operations based on the `alg` or `crv` properties of a {@link Jwk | JWK}.
-   *
-   * @example
-   * ```ts
-   * const key = { ... }; // Public key in JWK format
-   * const algorithm = this.getAlgorithmName({ key });
-   * ```
-   *
-   * @example
-   * ```ts
-   * const algorithm = this.getAlgorithmName({ algorithm: 'ES256' });
-   * ```
-   *
-   * @param params - The parameters for determining the algorithm name.
-   * @param params.key - A JWK containing the `alg` or `crv` properties.
-   *
-   * @returns The algorithm name associated with the key.
-   *
-   * @throws Error if the algorithm name cannot be determined from the provided input.
-   */
-  private getAlgorithmName({ key }: { key: Jwk }): SupportedAlgorithm;
-  private getAlgorithmName({ algorithm }: { algorithm: string }): SupportedAlgorithm;
-  private getAlgorithmName({ algorithm, key }: {
-    algorithm?: string;
-    key?: { alg?: string, crv?: string };
-  }): SupportedAlgorithm {
-    const algProperty = key?.alg ?? algorithm;
-    const crvProperty = key?.crv;
-
-    for (const algorithmIdentifier of Object.keys(supportedAlgorithms) as SupportedAlgorithm[]) {
-      const algorithmNames = supportedAlgorithms[algorithmIdentifier].names as readonly string[];
-      if ((algProperty && algorithmNames.includes(algProperty)) || (crvProperty && algorithmNames.includes(crvProperty))) {
-        return algorithmIdentifier;
-      }
-    }
-
-    throw new CryptoError(CryptoErrorCode.AlgorithmNotSupported,
-      `Algorithm not supported based on provided input: alg=${algProperty}, crv=${crvProperty}. ` +
-      'Please check the documentation for the list of supported algorithms.'
-    );
   }
 }

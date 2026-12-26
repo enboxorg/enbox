@@ -1,7 +1,7 @@
 import type { DwnDataEncodedRecordsWriteMessage } from './types/dwn.js';
 import type { FollowedSyncSource } from './followed-sync-source.js';
 import type { PermissionsApi } from './types/permissions.js';
-import type { SyncEndpointStore } from './sync-endpoint-store.js';
+import type { SyncEndpointStore } from './sync-endpoint-store-level.js';
 import type {
   NonEmptyStringArray,
   ReplicationLinkState,
@@ -9,6 +9,8 @@ import type {
   SyncIdentityOptions,
   SyncScope,
 } from './types/sync.js';
+
+import { normalizeHttpEndpoint } from '@enbox/common';
 
 import { DwnInterface } from './types/dwn.js';
 import { computeAuthorizationEpoch, computeProjectionId, syncScopeFromModules } from './types/sync.js';
@@ -294,8 +296,5 @@ export function normalizeDwnEndpoint(endpoint: string): string {
     throw new Error('SyncEngineLevel: drain endpoint must use http or https.');
   }
 
-  url.hash = '';
-  url.search = '';
-  const normalized = url.toString();
-  return normalized.endsWith('/') ? normalized.slice(0, -1) : normalized;
+  return normalizeHttpEndpoint(endpoint);
 }

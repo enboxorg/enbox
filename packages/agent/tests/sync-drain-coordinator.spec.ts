@@ -5,7 +5,7 @@ import type { SyncDrainCoordinatorOperations } from '../src/sync-drain-coordinat
 import type { SyncDurableFeedReconcileResult } from '../src/sync-durable-feed-reconciler.js';
 import type { SyncQuotaBlockEntry } from '../src/sync-quota-manager.js';
 import type { SyncTarget } from '../src/sync-target-resolver.js';
-import type { SyncIdentityStore, SyncIdentityStoreEntry } from '../src/sync-identity-store.js';
+import type { SyncIdentityStore, SyncIdentityStoreEntry } from '../src/sync-identity-store-level.js';
 
 import sinon from 'sinon';
 

@@ -18,7 +18,7 @@ import type {
 import { AuthManager } from '@enbox/auth/auth-manager';
 import { PlatformAgentTestHarness } from '@enbox/agent/test';
 import { AgentSession, AuthEventEmitter, ConnectDeniedError, isConnectDeniedError } from '@enbox/auth';
-import { EnboxUserAgent, projectReplicationCurrentness, resolveSyncConnectivityState } from '@enbox/agent';
+import { EnboxUserAgent, projectReplicationCurrentness } from '@enbox/agent';
 
 import type { ApplicationManifest } from '../src/application-manifest.js';
 import type { ConnectionSnapshot, ConnectionStore, ConnectionStoreOptions } from '../src/connection-store.js';
@@ -250,12 +250,16 @@ function identitySyncStatus(
     .flatMap(({ lastActivityAt }): string[] => lastActivityAt === undefined ? [] : [lastActivityAt])
     .sort()
     .at(-1);
+  const connectivity: SyncConnectivityState = links.length === 0
+    ? fallbackConnectivity
+    : links.some((link): boolean => link.connectivity === 'online')
+      ? 'online'
+      : links.some((link): boolean => link.connectivity === 'offline')
+        ? 'offline'
+        : 'unknown';
   return {
     registration,
-    connectivity: resolveSyncConnectivityState(
-      links.map(({ connectivity }): SyncConnectivityState => connectivity),
-      fallbackConnectivity,
-    ),
+    connectivity,
     currentness : projectReplicationCurrentness(links),
     health      : {
       connectivity             : 'unknown',

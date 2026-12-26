@@ -21,9 +21,8 @@ import type { SyncScope } from './types/sync.js';
 import { classifySyncMessageScope } from './sync-scope-acceptance.js';
 import { DwnInterface } from './types/dwn.js';
 import { orderMessagesForAdmission } from './sync-admission-order.js';
-import { resolveDelegatePermissionGrantId } from './delegate-permission-grant.js';
 import { runSyncRemoteRequest } from './sync-request-runner.js';
-
+import { buildRoleDependencyFilter, processSignedDependencyRequest } from './sync-dependency-fetcher.js';
 import {
   capRecordsWriteDataStream,
   dedupeSyncMessageEntries,
@@ -34,6 +33,7 @@ import {
   SyncDataSizeLimitExceededError,
   SyncWorkInterruptedError,
 } from './sync-messages.js';
+import { DataStream, DwnInterfaceName, DwnMethodName, Encoder, Message, RecordsWrite } from '@enbox/dwn-sdk-js';
 import {
   dependencyKey,
   hasTerminalDependency,
@@ -43,7 +43,6 @@ import {
   newestModuleConfig,
   recordsWriteRequiresData,
 } from './sync-fetch-helpers.js';
-import { DwnInterfaceName, DwnMethodName, Encoder, Message, RecordsWrite } from '@enbox/dwn-sdk-js';
 
 /** One message whose DWN outcome was Applied, with its CID. */
 export type SyncAppliedEntry = {
@@ -454,7 +453,7 @@ class AdmitClosureContext {
     return fetched;
   }
 
-  private async fetchDependency(ref: DependencyRef): Promise<SyncMessageEntry[]> {
+  private fetchDependency(ref: DependencyRef): Promise<SyncMessageEntry[]> {
     if (ref.messageCid !== undefined) {
       return this.fetchMessageCids([ref.messageCid]);
     }
@@ -462,25 +461,18 @@ class AdmitClosureContext {
     switch (ref.type) {
       case 'Module':
         return this.fetchModuleConfig(ref.module);
+      case 'InitialWrite':
       case 'Parent':
       case 'Ancestor':
-      case 'InitialWrite':
         return this.fetchInitialWriteDependency(ref);
       case 'Role':
-        return this.fetchRecords({
-          module     : ref.module,
-          modulePath : ref.modulePath,
-          recipient  : ref.recipient,
-          ...(ref.contextPrefix === undefined ? {} : { contextId: ref.contextPrefix }),
-        });
+        return this.fetchRecords(buildRoleDependencyFilter(ref));
       case 'Grant':
         return this.fetchRecordsByRecordId(ref.permissionGrantId);
       case 'EncryptionControl':
         return this.fetchEncryptionControlRecord(ref);
       case 'RecordData':
         return this.fetchRecordData(ref);
-      default:
-        return [];
     }
   }
 
@@ -510,25 +502,18 @@ class AdmitClosureContext {
   }
 
   private async fetchRecordsByRecordId(recordId: string, module?: string): Promise<SyncMessageEntry[]> {
-    return this.fetchRecords({ recordId, ...(module === undefined ? {} : { module }) });
+    return this.fetchRecords({
+      recordId,
+      ...(module === undefined ? {} : { module }),
+    });
   }
 
   private async fetchRecords(filter: RecordsFilter): Promise<SyncMessageEntry[]> {
-    const module = filter.module;
-    const permissionGrantId = module === undefined
-      ? undefined
-      : await resolveDelegatePermissionGrantId(this.deps, DwnInterface.RecordsQuery, module);
-    const granteeDid = permissionGrantId === undefined ? undefined : this.deps.delegateDid;
-    const { message } = await this.deps.agent.dwn.processRequest({
-      author        : this.deps.delegateDid ?? this.deps.did,
-      granteeDid,
-      messageParams : {
-        filter,
-        ...(permissionGrantId === undefined ? {} : { permissionGrantId }),
-      },
+    const { message } = await processSignedDependencyRequest(this.deps, {
+      filter,
       messageType : DwnInterface.RecordsQuery,
+      module      : filter.module,
       store       : false,
-      target      : this.deps.did,
     });
     if (message === undefined) {
       throw new Error('SyncAdmitClosure: RecordsQuery did not produce a signed message.');
@@ -546,8 +531,9 @@ class AdmitClosureContext {
   }
 
   private async fetchEncryptionControlRecord(ref: Extract<DependencyRef, { type: 'EncryptionControl' }>): Promise<SyncMessageEntry[]> {
-    const entries: SyncMessageEntry[] = [];
+    const collected: SyncMessageEntry[] = [];
     let cursor: ProgressToken | undefined;
+
     for (;;) {
       const reply = await queryRemoteMessageFeed({
         did                : this.deps.did,
@@ -564,20 +550,18 @@ class AdmitClosureContext {
       }
 
       for (const entry of reply.entries) {
-        if (!matchesEncryptionControlDependency(entry.message, ref)) {
-          continue;
+        if (matchesEncryptionControlDependency(entry.message, ref)) {
+          collected.push(this.entryFromMessageFeedEntry(entry));
         }
-
-        entries.push(this.entryFromMessageFeedEntry(entry));
       }
 
-      if (entries.length > 0 || reply.drained === true || reply.cursor === undefined) {
+      if (collected.length > 0 || reply.drained === true || reply.cursor === undefined) {
         break;
       }
       cursor = reply.cursor;
     }
 
-    const dedupedEntries = await dedupeSyncMessageEntries(entries);
+    const dedupedEntries = await dedupeSyncMessageEntries(collected);
     await this.rememberEntries(dedupedEntries);
     return dedupedEntries;
   }
@@ -641,20 +625,11 @@ class AdmitClosureContext {
   }
 
   private async fetchRecordData(ref: Extract<DependencyRef, { type: 'RecordData' }>): Promise<SyncMessageEntry[]> {
-    const permissionGrantId = ref.module === undefined
-      ? undefined
-      : await resolveDelegatePermissionGrantId(this.deps, DwnInterface.RecordsRead, ref.module);
-    const granteeDid = permissionGrantId === undefined ? undefined : this.deps.delegateDid;
-    const { message } = await this.deps.agent.dwn.processRequest({
-      author        : this.deps.delegateDid ?? this.deps.did,
-      granteeDid,
-      messageParams : {
-        filter: { recordId: ref.recordId },
-        ...(permissionGrantId === undefined ? {} : { permissionGrantId }),
-      },
+    const { message } = await processSignedDependencyRequest(this.deps, {
+      filter      : { recordId: ref.recordId },
       messageType : DwnInterface.RecordsRead,
+      module      : ref.module,
       store       : false,
-      target      : this.deps.did,
     });
     if (message === undefined) {
       throw new Error('SyncAdmitClosure: RecordsRead did not produce a signed message.');
@@ -696,18 +671,11 @@ class AdmitClosureContext {
   }
 
   private async fetchModule(module: string): Promise<ModulesConfigureMessage | undefined> {
-    const permissionGrantId = await resolveDelegatePermissionGrantId(this.deps, DwnInterface.ModulesQuery, module);
-    const granteeDid = permissionGrantId === undefined ? undefined : this.deps.delegateDid;
-    const { message } = await this.deps.agent.dwn.processRequest({
-      author        : this.deps.delegateDid ?? this.deps.did,
-      granteeDid,
-      messageParams : {
-        filter: { module },
-        ...(permissionGrantId === undefined ? {} : { permissionGrantId }),
-      },
+    const { message } = await processSignedDependencyRequest(this.deps, {
+      filter      : { module },
       messageType : DwnInterface.ModulesQuery,
+      module,
       store       : false,
-      target      : this.deps.did,
     });
     if (message === undefined) {
       throw new Error('SyncAdmitClosure: ModulesQuery did not produce a signed message.');
@@ -769,12 +737,7 @@ async function replayableDataStream(entry: SyncMessageEntry): Promise<ReadableSt
     return entry.dataStreamFactory === undefined ? entry.dataStream : entry.dataStreamFactory();
   }
 
-  return new ReadableStream<Uint8Array>({
-    start(controller): void {
-      controller.enqueue(bufferedData);
-      controller.close();
-    }
-  });
+  return DataStream.fromBytes(bufferedData);
 }
 
 function entryRequiresDataBeforeApply(entry: SyncMessageEntry): boolean {

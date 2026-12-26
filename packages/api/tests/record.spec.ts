@@ -1,19 +1,20 @@
 import type { BearerDid, PortableDid } from '@enbox/dids';
-import type { DwnMessage, DwnMessageParams, DwnModuleDefinition, DwnPublicKeyJwk, DwnSigner, ProcessDwnRequest } from '@enbox/agent';
+import type {
+  DwnInterface, DwnMessage, DwnMessageParams, DwnModuleDefinition, DwnPublicKeyJwk, DwnSigner,
+  ProcessDwnRequest,
+} from '@enbox/agent';
 
 import sinon from 'sinon';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 
 import { utils as didUtils } from '@enbox/dids';
-import { PlatformAgentTestHarness } from '@enbox/agent/test';
-import { Stream } from '@enbox/common';
-
 import { Poller } from '@enbox/dwn-sdk-js/testing';
+import { Stream } from '@enbox/common';
 import {
-  createPermissionGrants, DwnConstant, DwnContentEncryptionAlgorithm, DwnInterface, DwnKeyAgreementAlgorithm,
-  DwnKeyDerivationScheme, dwnMessageConstructors, EnboxUserAgent, getRecordAuthor, getRecordModuleRole,
-} from '@enbox/agent';
-import { Jws, Time } from '@enbox/dwn-sdk-js';
+  ContentEncryptionAlgorithm, DwnConstant, Jws, KeyAgreementAlgorithm, KeyDerivationScheme, RecordsWrite, Time,
+} from '@enbox/dwn-sdk-js';
+import { createPermissionGrants, PlatformAgentTestHarness } from '@enbox/agent/test';
+import { EnboxUserAgent, getRecordAuthor, getRecordModuleRole } from '@enbox/agent';
 import { processConnectedGrants, WalletConnect } from '@enbox/auth';
 
 import emailModuleDefinition from './fixtures/module-definitions/email.json' with { type: 'json' };
@@ -498,12 +499,12 @@ describe('Record', () => {
     };
 
     const encryptionInput: DwnMessageParams[DwnInterface.RecordsWrite]['encryptionInput'] = {
-      algorithm            : DwnContentEncryptionAlgorithm.A256CTR,
+      algorithm            : ContentEncryptionAlgorithm.A256CTR,
       initializationVector : TestDataGenerator.randomBytes(16),
       key                  : TestDataGenerator.randomBytes(32),
       keyEncryptionInputs  : [{
-        algorithm        : DwnKeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
-        derivationScheme : DwnKeyDerivationScheme.ModulePath,
+        algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+        derivationScheme : KeyDerivationScheme.ModulePath,
         keyId            : encryptionKeyId,
         publicKey        : encryptionPublicKeyJwk as DwnPublicKeyJwk,
       }]
@@ -515,8 +516,6 @@ describe('Record', () => {
     const schema = moduleDefinition.types.thread.schema;
     const recipient = aliceDid.uri;
     const published = true;
-
-    const RecordsWrite = dwnMessageConstructors[DwnInterface.RecordsWrite];
 
     // Create a parent record to reference in the RecordsWriteMessage used for validation
     const parentRecordsWrite = await RecordsWrite.create({
@@ -560,7 +559,7 @@ describe('Record', () => {
     expect(record.id).toBe(recordsWrite.message.recordId);
     expect(record.encryption).toBeDefined();
     expect(record.encryption).toEqual(recordsWrite.message.encryption);
-    expect(record.encryption!.keyEncryption.find(r => r.derivationScheme === DwnKeyDerivationScheme.ModulePath)).toBeDefined();
+    expect(record.encryption!.keyEncryption.find(r => r.derivationScheme === KeyDerivationScheme.ModulePath)).toBeDefined();
     expect(record.attestation).toBeDefined();
     expect(record.attestation).toHaveProperty('signatures');
 
@@ -1726,12 +1725,12 @@ describe('Record', () => {
       };
 
       const encryptionInput: DwnMessageParams[DwnInterface.RecordsWrite]['encryptionInput'] = {
-        algorithm            : DwnContentEncryptionAlgorithm.A256CTR,
+        algorithm            : ContentEncryptionAlgorithm.A256CTR,
         initializationVector : TestDataGenerator.randomBytes(16),
         key                  : TestDataGenerator.randomBytes(32),
         keyEncryptionInputs  : [{
-          algorithm        : DwnKeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
-          derivationScheme : DwnKeyDerivationScheme.ModulePath,
+          algorithm        : KeyAgreementAlgorithm.X25519HkdfSha256A256Kw,
+          derivationScheme : KeyDerivationScheme.ModulePath,
           keyId            : encryptionKeyId,
           publicKey        : encryptionPublicKeyJwk as DwnPublicKeyJwk,
         }]
@@ -1743,8 +1742,6 @@ describe('Record', () => {
       const schema = moduleDefinition.types.thread.schema;
       const recipient = aliceDid.uri;
       const published = true;
-
-      const RecordsWrite = dwnMessageConstructors[DwnInterface.RecordsWrite];
 
       // Create a parent record to reference in the RecordsWriteMessage used for validation
       const parentRecordsWrite = await RecordsWrite.create({
@@ -1791,7 +1788,7 @@ describe('Record', () => {
       expect(record.id).toBe(recordsWrite.message.recordId);
       expect(record.encryption).toBeDefined();
       expect(record.encryption).toEqual(recordsWrite.message.encryption);
-      expect(record.encryption!.keyEncryption.find(r => r.derivationScheme === DwnKeyDerivationScheme.ModulePath)).toBeDefined();
+      expect(record.encryption!.keyEncryption.find(r => r.derivationScheme === KeyDerivationScheme.ModulePath)).toBeDefined();
       expect(record.attestation).toBeDefined();
       expect(record.attestation).toHaveProperty('signatures');
 

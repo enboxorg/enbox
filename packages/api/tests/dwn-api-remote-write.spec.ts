@@ -5,11 +5,11 @@ import type { DwnMessage, DwnModuleDefinition } from '@enbox/agent';
 import sinon from 'sinon';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 
-import { PlatformAgentTestHarness } from '@enbox/agent/test';
+import { createPermissionGrants, PlatformAgentTestHarness } from '@enbox/agent/test';
 
 import { DwnConstant, Jws } from '@enbox/dwn-sdk-js';
 
-import { createPermissionGrants, DwnInterface, EnboxUserAgent, getRecordAuthor } from '@enbox/agent';
+import { DwnInterface, EnboxUserAgent, getRecordAuthor } from '@enbox/agent';
 import { processConnectedGrants, WalletConnect } from '@enbox/auth';
 
 import photosModuleDefinition from './fixtures/module-definitions/photos.json' with { type: 'json' };

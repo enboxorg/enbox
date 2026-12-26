@@ -1,7 +1,7 @@
 import type { MessagesQueryReplyEntry } from '@enbox/dwn-sdk-js';
 
 import type { SyncDeadLetterStoreLevel } from '../src/sync-dead-letter-store-level.js';
-import type { SyncIdentityStore } from '../src/sync-identity-store.js';
+import type { SyncIdentityStore } from '../src/sync-identity-store-level.js';
 import type { SyncReplicationLinkStoreLevel } from '../src/sync-replication-link-store-level.js';
 import type { SyncTarget } from '../src/sync-target-resolver.js';
 import type { PushFailure, SyncIdentityOptions } from '../src/types/sync.js';

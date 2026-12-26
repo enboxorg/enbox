@@ -1,4 +1,4 @@
-import type { SyncIdentityStoreEntry } from '../src/sync-identity-store.js';
+import type { SyncIdentityStoreEntry } from '../src/sync-identity-store-level.js';
 
 import { Level } from 'level';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';

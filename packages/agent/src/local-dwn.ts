@@ -19,6 +19,8 @@ import type { EnboxRpc } from '@enbox/dwn-clients';
 
 import type { DwnDiscoveryFile } from './dwn-discovery-file.js';
 
+import { normalizeHttpEndpoint } from '@enbox/common';
+
 /**
  * Controls how the agent discovers and routes to a local DWN server.
  *
@@ -56,9 +58,9 @@ export const localDwnPortCandidates = [
   3000,
 ] as const;
 
-/** Strips a trailing slash from a URL so endpoint comparisons are consistent. */
+/** Normalizes a base endpoint URL so endpoint comparisons are consistent. */
 export function normalizeBaseUrl(url: string): string {
-  return url.endsWith('/') ? url.slice(0, -1) : url;
+  return normalizeHttpEndpoint(url);
 }
 
 /**
@@ -143,16 +145,6 @@ export class LocalDwnDiscovery {
       this._setCacheEntry(normalized, Date.now());
     }
     return valid;
-  }
-
-  /**
-   * Clear the in-memory cache, forcing the next {@link getEndpoint} call
-   * to perform a fresh discovery.
-   */
-  public clearCache(): void {
-    this._cachedEndpoint = undefined;
-    this._cacheExpiry = 0;
-    this._clearFileAuthentication();
   }
 
   // ─── Private ──────────────────────────────────────────────────

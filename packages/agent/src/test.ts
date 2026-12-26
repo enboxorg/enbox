@@ -5,3 +5,4 @@
  */
 
 export * from './test-harness.js';
+export { createPermissionGrants } from './connect-approval.js';

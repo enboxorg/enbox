@@ -4,8 +4,8 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'bun:test';
 import { chmod, mkdtemp, rm, stat } from 'node:fs/promises';
 
+import { createNodeDiscoveryFileFs } from '../src/dwn-discovery-file-fs.js';
 import {
-  createNodeDiscoveryFileFs,
   DISCOVERY_DIR,
   DISCOVERY_FILENAME,
   type DiscoveryFileFs,
@@ -144,6 +144,7 @@ describe('DwnDiscoveryFile', () => {
       ['JSON is invalid', 'not valid json {{{'],
       ['endpoint is missing', JSON.stringify({ pid: 123 })],
       ['endpoint is empty', JSON.stringify({ endpoint: '', pid: 123 })],
+      ['endpoint is malformed with a live PID', JSON.stringify({ endpoint: 'invalid-url', pid: process.pid })],
       ['pid is missing', JSON.stringify({ endpoint: 'http://127.0.0.1:55557' })],
     ] as const)('should return undefined and remove the file when %s', async (_name, contents) => {
       const fs = createMemoryFs();
