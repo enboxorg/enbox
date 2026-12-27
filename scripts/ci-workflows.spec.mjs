@@ -8,19 +8,32 @@ import { isReleaseMetadataOnly } from './ci-release-metadata.mjs';
 const workflow = Bun.YAML.parse(await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
 const gate = workflow.jobs['ci-passed'];
 
-/** Execute the actual gate shell with the same dependency values GitHub substitutes. */
-async function checkResults(overrides = {}) {
-  const values = Object.fromEntries(gate.needs.map(job => [`${job}.result`, 'success']));
-  values['changes.outputs.src'] = 'true';
-  Object.assign(values, overrides);
-  const script = gate.steps[0].run.replace(/\$\{\{ needs\.([\w.-]+) \}\}/g, (_, key) => {
+/** Execute a workflow step shell with substituted `${{ needs.* }}` values. */
+async function runNeedsStep(step, values, { captureOutput = false } = {}) {
+  const script = step.run.replace(/\$\{\{ needs\.([\w.-]+) \}\}/g, (_, key) => {
     if (!(key in values)) {
-      throw new Error(`unhandled gate input: ${key}`);
+      throw new Error(`unhandled workflow input: ${key}`);
     }
     return values[key];
   });
-  const child = Bun.spawn(['bash', '-e', '-c', script], { stdout: 'ignore', stderr: 'ignore' });
-  return child.exited;
+  const directory = captureOutput ? await mkdtemp(join(tmpdir(), 'enbox-ci-step-')) : undefined;
+  try {
+    const output = directory ? join(directory, 'output') : undefined;
+    const env = output ? { ...process.env, GITHUB_OUTPUT: output } : process.env;
+    const child = Bun.spawn(['bash', '-e', '-c', script], { env, stdout: 'ignore', stderr: 'ignore' });
+    const code = await child.exited;
+    return captureOutput ? { code, output: code === 0 ? (await readFile(output, 'utf8')).trim() : '' } : code;
+  } finally {
+    if (directory) {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+}
+
+/** Execute the actual gate shell with the same dependency values GitHub substitutes. */
+function checkResults(overrides = {}) {
+  const values = Object.fromEntries(gate.needs.map(job => [`${job}.result`, 'success']));
+  return runNeedsStep(gate.steps[0], { ...values, 'changes.outputs.src': 'true', ...overrides });
 }
 
 describe('required CI gate', () => {
@@ -162,6 +175,70 @@ describe('preinstalled browser runtime', () => {
     expect(browser.container.image.startsWith(prefix)).toBe(true);
     expect(browser.container.image.slice(prefix.length)).toMatch(/^[a-f0-9]{64}$/);
     expect(browser.steps.find(step => step.name === 'Setup Bun').run).toBe(`npm install --global ${manifest.packageManager}`);
+  });
+});
+
+describe('CI supply-chain hardening', () => {
+  it('excludes only changeset markdown files from source change detection', () => {
+    const srcFilterStep = workflow.jobs.changes.steps.find(step => step.id === 'src-filter');
+    const filters = Bun.YAML.parse(srcFilterStep.with.filters);
+    expect(filters.src).toContain('!.changeset/*.md');
+    expect(filters.src).not.toContain('!.changeset/**');
+  });
+
+  it('pins the MinIO CI image to an immutable SHA256 digest', () => {
+    expect(workflow.env.MINIO_IMAGE).toMatch(/^sourcemation\/minio@sha256:[a-f0-9]{64}$/);
+    const startMinio = workflow.jobs['test-sql-store'].steps.find(step => step.name === 'Start MinIO');
+    expect(startMinio.run).toContain('"$MINIO_IMAGE"');
+    expect(startMinio.run).not.toContain(':latest');
+  });
+});
+
+const coverageJobs = workflow.jobs.coverage.needs.filter(job => job.startsWith('test-'));
+const haveCoverageStep = workflow.jobs.coverage.steps.find(candidate => candidate.id === 'have_coverage');
+const runHaveCoverageStep = (overrides = {}) => runNeedsStep(haveCoverageStep, {
+  'build.result': 'success',
+  ...Object.fromEntries(coverageJobs.map(job => [`${job}.result`, 'skipped'])),
+  ...overrides,
+}, { captureOutput: true });
+
+describe('SonarCloud coverage handoff', () => {
+  it('exposes have_coverage from coverage merge and fails closed on failed builds or suites', async () => {
+    expect(workflow.jobs.coverage.needs).toContain('build');
+    expect(workflow.jobs.coverage.outputs).toEqual({
+      have_coverage: '${{ steps.have_coverage.outputs.value }}',
+    });
+
+    expect(await runHaveCoverageStep()).toEqual({ code: 0, output: 'value=false' });
+    expect(await runHaveCoverageStep({ 'test-agent.result': 'success' })).toEqual({ code: 0, output: 'value=true' });
+    expect(await runHaveCoverageStep({
+      'test-agent.result'      : 'success',
+      'test-dwn-server.result' : 'failure',
+    })).toEqual({ code: 0, output: 'value=true' });
+    expect((await runHaveCoverageStep({ 'test-agent.result': 'failure' })).code).not.toBe(0);
+    expect((await runHaveCoverageStep({ 'build.result': 'failure' })).code).not.toBe(0);
+  });
+
+  it('gates merged coverage steps on have_coverage while rejecting failed coverage merges', async () => {
+    const verifyCoverageStep = workflow.jobs['sonar-pr'].steps.find(step => step.name === 'Verify coverage merge succeeded');
+    expect(await runNeedsStep(verifyCoverageStep, { 'coverage.result': 'success' })).toBe(0);
+    expect(await runNeedsStep(verifyCoverageStep, { 'coverage.result': 'failure' })).not.toBe(0);
+
+    // Non-gating sonar-main skips at the job level when coverage merge fails.
+    expect(workflow.jobs['sonar-main'].if).toContain("needs.coverage.result == 'success'");
+    expect(workflow.jobs['sonar-main'].if).not.toContain('always()');
+
+    for (const jobName of ['sonar-pr', 'sonar-main']) {
+      const steps = workflow.jobs[jobName].steps;
+      const download = steps.find(step => step.name === 'Download merged coverage');
+      const validate = steps.find(step => step.name === 'Validate merged coverage');
+      const scan = steps.find(step => step.name === 'Run SonarCloud scan');
+
+      expect(download.if).toBe("needs.coverage.outputs.have_coverage == 'true'");
+      expect(validate.if).toBe("needs.coverage.outputs.have_coverage == 'true'");
+      expect(validate.run).toBe('test -s coverage/merged/lcov.info');
+      expect(scan.with.args).toContain("needs.coverage.outputs.have_coverage != 'true' && '-Dsonar.javascript.lcov.reportPaths='");
+    }
   });
 });
 

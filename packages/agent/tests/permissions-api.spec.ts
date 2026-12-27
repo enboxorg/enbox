@@ -538,15 +538,13 @@ describe('AgentPermissionsApi', () => {
       // stub the processDwnRequest method to return a 400 error
       spyOn(testHarness.agent, 'processDwnRequest').mockResolvedValue({ messageCid: '', reply: { status: { code: 400, detail: 'Bad Request' } } });
 
-      // fetch permission requests
-      try {
-        await testHarness.agent.permissions.fetchGrants({
+      // fetch permission grants
+      await expect(
+        testHarness.agent.permissions.fetchGrants({
           author : aliceDid.uri,
           target : aliceDid.uri,
-        });
-      } catch (error: any) {
-        expect(error.message).toBe('PermissionsApi: Failed to fetch grants: Bad Request');
-      }
+        })
+      ).rejects.toThrow('PermissionsApi: Failed to fetch grants: Bad Request');
     });
 
     it('should filter out revoked grants when checkRevoked is true', async () => {
@@ -913,14 +911,12 @@ describe('AgentPermissionsApi', () => {
       spyOn(testHarness.agent, 'processDwnRequest').mockResolvedValue({ messageCid: '', reply: { status: { code: 400, detail: 'Bad Request' } } });
 
       // fetch permission requests
-      try {
-        await testHarness.agent.permissions.fetchRequests({
+      await expect(
+        testHarness.agent.permissions.fetchRequests({
           author : aliceDid.uri,
           target : aliceDid.uri,
-        });
-      } catch (error: any) {
-        expect(error.message).toBe('PermissionsApi: Failed to fetch requests: Bad Request');
-      }
+        })
+      ).rejects.toThrow('PermissionsApi: Failed to fetch requests: Bad Request');
     });
   });
 
@@ -950,16 +946,14 @@ describe('AgentPermissionsApi', () => {
       // stub the processDwnRequest method to return a 400 error
       spyOn(testHarness.agent, 'processDwnRequest').mockResolvedValue({ messageCid: '', reply: { status: { code: 400, detail: 'Bad Request' } } });
 
-      // create a permission request
-      try {
-        await testHarness.agent.permissions.isGrantRevoked({
+      // check revocation status
+      await expect(
+        testHarness.agent.permissions.isGrantRevoked({
           author        : aliceDid.uri,
           target        : aliceDid.uri,
           grantRecordId : 'grant-record-id'
-        });
-      } catch (error: any) {
-        expect(error.message).toBe('PermissionsApi: Failed to check if grant is revoked: Bad Request');
-      }
+        })
+      ).rejects.toThrow('PermissionsApi: Failed to check if grant is revoked: Bad Request');
     });
 
     it('returns revocation status', async () => {
@@ -1015,18 +1009,16 @@ describe('AgentPermissionsApi', () => {
       // stub the processDwnRequest method to return a 400 error
       spyOn(testHarness.agent, 'processDwnRequest').mockResolvedValue({ messageCid: '', reply: { status: { code: 400, detail: 'Bad Request' } } });
 
-      // create a permission request
-      try {
-        await testHarness.agent.permissions.createGrant({
+      // create a permission grant
+      await expect(
+        testHarness.agent.permissions.createGrant({
           author      : aliceDid.uri,
           grantedTo   : 'did:example:deviceX',
           dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
           store       : true,
           scope       : {} as DwnPermissionScope,
-        });
-      } catch (error: any) {
-        expect(error.message).toBe('PermissionsApi: Failed to create grant: Bad Request');
-      }
+        })
+      ).rejects.toThrow('PermissionsApi: Failed to create grant: Bad Request');
     });
 
     it('creates and stores a grant', async () => {
@@ -1097,18 +1089,16 @@ describe('AgentPermissionsApi', () => {
       // stub the processDwnRequest method to return a 400 error
       spyOn(testHarness.agent, 'processDwnRequest').mockResolvedValue({ messageCid: '', reply: { status: { code: 400, detail: 'Bad Request' } } });
 
-      // create a permission request
-      try {
-        await testHarness.agent.permissions.createRevocation({
+      // create a permission revocation
+      await expect(
+        testHarness.agent.permissions.createRevocation({
           author : aliceDid.uri,
           store  : true,
           grant  : {
             scope: {}
           } as DwnPermissionGrant,
-        });
-      } catch (error: any) {
-        expect(error.message).toBe('PermissionsApi: Failed to create revocation: Bad Request');
-      }
+        })
+      ).rejects.toThrow('PermissionsApi: Failed to create revocation: Bad Request');
 
     });
 
@@ -1218,18 +1208,16 @@ describe('AgentPermissionsApi', () => {
       spyOn(testHarness.agent, 'processDwnRequest').mockResolvedValue({ messageCid: '', reply: { status: { code: 400, detail: 'Bad Request' } } });
 
       // create a permission request
-      try {
-        await testHarness.agent.permissions.createRequest({
+      await expect(
+        testHarness.agent.permissions.createRequest({
           author : aliceDid.uri,
           scope  : {
             interface : DwnInterfaceName.Records,
             method    : DwnMethodName.Write,
             module    : 'http://example.com/module'
           }
-        });
-      } catch (error: any) {
-        expect(error.message).toBe('PermissionsApi: Failed to create request: Bad Request');
-      }
+        })
+      ).rejects.toThrow('PermissionsApi: Failed to create request: Bad Request');
 
     });
 

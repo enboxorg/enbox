@@ -513,17 +513,20 @@ describe('LocalKeyManager', () => {
           // Attempt to unwrap with wrong derivation path
           const wrongPath = ['wrong', 'path'];
 
-          try {
-            await testHarness.agent.keyManager.unwrapContentKey({
-              keyUri,
-              derivationPath     : wrongPath,
-              encryptedKey       : wrapped.encryptedKey,
-              ephemeralPublicKey : wrapped.ephemeralPublicKey,
-            });
-            throw new Error('Expected unwrap to fail with wrong derivation path');
-          } catch (error: any) {
-            expect(error).toBeDefined();
-          }
+          const unwrapError = await testHarness.agent.keyManager.unwrapContentKey({
+            keyUri,
+            derivationPath     : wrongPath,
+            encryptedKey       : wrapped.encryptedKey,
+            ephemeralPublicKey : wrapped.ephemeralPublicKey,
+          }).then(
+            (): never => { expect.unreachable('Expected unwrap to fail with wrong derivation path'); },
+            (error: unknown): Error => error as Error,
+          );
+
+          // WebCrypto AES-KW throws OperationError; the @noble/ciphers fallback throws 'integrity check failed'.
+          expect(
+            unwrapError.name === 'OperationError' || /integrity check failed/i.test(unwrapError.message)
+          ).toBe(true);
         });
       });
 
