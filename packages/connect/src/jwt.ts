@@ -12,9 +12,9 @@
 import type { BearerDid } from '@enbox/dids';
 import type { JoseHeaderParams } from '@enbox/crypto';
 
-import { Convert } from '@enbox/common';
 import { DidJwk } from '@enbox/dids';
 import { EdDsaAlgorithm } from '@enbox/crypto';
+import { Convert, isPlainObject } from '@enbox/common';
 
 /** Result of verifying a connect JWT. */
 export type VerifyJwtResult = {
@@ -135,9 +135,9 @@ export async function verifyJwt({ jwt }: { jwt: string }): Promise<VerifyJwtResu
   }
 
   const decoded: unknown = Convert.base64Url(payloadB64U).toObject();
-  if (typeof decoded !== 'object' || decoded === null || Array.isArray(decoded)) {
+  if (!isPlainObject(decoded)) {
     throw new Error('Connect: JWT verification failed — payload must be a JSON object.');
   }
 
-  return { payload: decoded as Record<string, unknown>, signerDid };
+  return { payload: decoded, signerDid };
 }

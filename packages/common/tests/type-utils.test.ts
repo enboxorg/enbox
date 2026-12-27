@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import { isAsyncIterable, isDefined, universalTypeOf } from '../src/type-utils.js';
+import { isAsyncIterable, universalTypeOf } from '../src/type-utils.js';
 
 describe('Type Utils', () => {
   describe('isAsyncIterable()', () => {
@@ -33,21 +33,6 @@ describe('Type Utils', () => {
     it('should return false for an object with a non-function [Symbol.asyncIterator]', () => {
       const invalidAsyncIterator = { [Symbol.asyncIterator]: 123 };
       expect(isAsyncIterable(invalidAsyncIterator)).toBe(false);
-    });
-  });
-
-  describe('isDefined()', () => {
-    it('should return true for defined non-null values', () => {
-      expect(isDefined('string')).toBe(true);
-      expect(isDefined(42)).toBe(true);
-      expect(isDefined(false)).toBe(true);
-      expect(isDefined({})).toBe(true);
-      expect(isDefined([])).toBe(true);
-    });
-
-    it('should return false for undefined or null', () => {
-      expect(isDefined(undefined)).toBe(false);
-      expect(isDefined(null)).toBe(false);
     });
   });
 

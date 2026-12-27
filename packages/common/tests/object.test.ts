@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
+import { canonicalJsonStringify } from '../src/canonical-json.js';
 import { isEmptyObject, isPlainObject, omitUndefined, removeEmptyObjects, removeUndefinedProperties } from '../src/object.js';
 
 describe('Object', () => {
@@ -171,6 +172,49 @@ describe('Object', () => {
       type Opts = { foo?: string; bar?: number };
       const result: Partial<Opts> = omitUndefined<Opts>({ foo: 'x', bar: undefined });
       expect(result).toEqual({ foo: 'x' });
+    });
+  });
+
+  describe('canonicalJsonStringify()', () => {
+    it('sorts object keys deterministically regardless of insertion order', () => {
+      expect(canonicalJsonStringify({ b: 2, a: 1, c: 3 })).toBe('{"a":1,"b":2,"c":3}');
+      expect(canonicalJsonStringify({ c: 3, a: 1, b: 2 })).toBe(canonicalJsonStringify({ a: 1, b: 2, c: 3 }));
+    });
+
+    it('sorts keys by UTF-16 code unit order rather than locale order', () => {
+      expect(canonicalJsonStringify({ a: 1, _a: 3, Z: 2 })).toBe('{"Z":2,"_a":3,"a":1}');
+    });
+
+    it('canonicalizes nested objects and objects inside arrays without mutating input', () => {
+      const input = {
+        service            : [{ serviceEndpoint: 'https://dwn.example', id: '#dwn', type: 'DecentralizedWebNode' }],
+        id                 : 'did:example:123',
+        verificationMethod : [{ publicKeyJwk: { x: 'abc', kty: 'OKP', crv: 'Ed25519' }, id: '#key-1' }],
+      };
+      const snapshot = structuredClone(input);
+
+      expect(canonicalJsonStringify(input)).toBe(
+        '{"id":"did:example:123",'
+        + '"service":[{"id":"#dwn","serviceEndpoint":"https://dwn.example","type":"DecentralizedWebNode"}],'
+        + '"verificationMethod":[{"id":"#key-1","publicKeyJwk":{"crv":"Ed25519","kty":"OKP","x":"abc"}}]}',
+      );
+      expect(input).toEqual(snapshot);
+    });
+
+    it('strips undefined object properties while preserving null and falsy values', () => {
+      const input = { z: undefined, a: null, b: false, c: 0, d: '', nested: { drop: undefined, keep: null } };
+      expect(canonicalJsonStringify(input)).toBe('{"a":null,"b":false,"c":0,"d":"","nested":{"keep":null}}');
+    });
+
+    it('matches RFC 7638 canonical JWK member serialization for thumbprints', () => {
+      expect(canonicalJsonStringify({ y: 'yVal', x: 'xVal', kty: 'EC', crv: 'P-256' }))
+        .toBe('{"crv":"P-256","kty":"EC","x":"xVal","y":"yVal"}');
+      expect(canonicalJsonStringify({ x: 'xVal', kty: 'OKP', crv: 'Ed25519' }))
+        .toBe('{"crv":"Ed25519","kty":"OKP","x":"xVal"}');
+      expect(canonicalJsonStringify({ kty: 'oct', k: 'kVal' }))
+        .toBe('{"k":"kVal","kty":"oct"}');
+      expect(canonicalJsonStringify({ n: 'nVal', kty: 'RSA', e: 'AQAB' }))
+        .toBe('{"e":"AQAB","kty":"RSA","n":"nVal"}');
     });
   });
 

@@ -9,8 +9,7 @@
   "scripts": {
     "clean": "rm -rf dist",
     "build:esm": "rm -rf dist/esm dist/types && bun tsc -p tsconfig.json",
-    "build:browser": "rm -rf dist/browser.mjs && bun ../../build/browser-bundle.js --extra-entry src/utils.ts:dist/utils.js",
-    "build": "bun run clean && bun run build:esm && bun run build:browser",
+    "build": "bun run clean && bun run build:esm",
     "lint": "eslint . --max-warnings 0",
     "lint:fix": "eslint . --fix",
     "test:node": "bun test .test.ts",
@@ -79,14 +78,10 @@
   "devDependencies": {
     "@types/node": "26.6.12",
     "@types/sinon": "22.0.2",
-    "@typescript-eslint/eslint-plugin": "8.76.0",
-    "@typescript-eslint/parser": "8.76.0",
     "@vitest/browser-playwright": "5.1.2",
     "@vitest/coverage-istanbul": "5.1.2",
-    "eslint": "10.17.0",
     "fast-check": "5.0.1",
     "sinon": "22.1.0",
-    "typescript": "6.0.3",
     "vitest": "5.1.2"
   }
 }

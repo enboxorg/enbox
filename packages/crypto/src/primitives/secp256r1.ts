@@ -846,5 +846,3 @@ export class Secp256r1 {
     return { x, y };
   }
 }
-
-export { Secp256r1 as P256 };

@@ -9,7 +9,6 @@ import { CryptoUtils, X25519 } from '@enbox/crypto';
 
 import { CONNECT_DENIED_TOKEN } from '../src/types.js';
 import { ConnectProvider } from '../src/provider.js';
-import { parseWalletConnectUri } from '../src/uri.js';
 import { randomToken } from '../src/client.js';
 import {
   APP_MANIFEST_WELL_KNOWN_PATH,
@@ -22,8 +21,9 @@ import {
   parseRedirectReturnUri,
   prepareRedirectConnectRequest,
 } from '../src/redirect.js';
-import { assertConnectRequest, assertValidRedirectUri, isSafeConnectOrigin, openResponse, sealResponse } from '../src/envelope.js';
+import { assertConnectRequest, openResponse, sealResponse } from '../src/envelope.js';
 import { assertConnectRequestAuthentication, createOwnerAuthenticationProof } from '../src/owner-authentication.js';
+import { assertValidRedirectUri, isSafeConnectOrigin, parseWalletConnectUri } from '../src/uri.js';
 
 const CONNECT_SERVER_URL = 'https://relay.example/connect';
 const WALLET_URI = 'https://wallet.example/connect/app';

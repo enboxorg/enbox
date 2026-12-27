@@ -1,7 +1,7 @@
 {
   "name": "@enbox/dids",
   "version": "0.1.17",
-  "description": "TBD DIDs library",
+  "description": "Enbox Decentralized Identifier (DID) methods and resolver",
   "type": "module",
   "main": "./dist/esm/index.js",
   "module": "./dist/esm/index.js",
@@ -9,8 +9,7 @@
   "scripts": {
     "clean": "rm -rf dist",
     "build:esm": "rm -rf dist/esm dist/types && bun tsc -p tsconfig.json",
-    "build:browser": "rm -rf dist/browser.mjs && bun ../../build/browser-bundle.js --extra-entry src/utils.ts:dist/utils.js",
-    "build": "bun run clean && bun run build:esm && bun run build:browser",
+    "build": "bun run clean && bun run build:esm",
     "lint": "eslint . --max-warnings 0",
     "lint:fix": "eslint . --fix",
     "test:node": "bun test tests/",
@@ -50,18 +49,12 @@
   ],
   "exports": {
     ".": {
-      "browser": "./dist/browser.mjs",
       "types": "./dist/types/index.d.ts",
       "import": "./dist/esm/index.js"
     },
     "./resolver-cache-level": {
       "types": "./dist/types/resolver/resolver-cache-level.d.ts",
       "import": "./dist/esm/resolver/resolver-cache-level.js"
-    },
-    "./utils": {
-      "browser": "./dist/utils.js",
-      "types": "./dist/types/utils.d.ts",
-      "import": "./dist/esm/utils.js"
     }
   },
   "react-native": "./dist/esm/index.js",
@@ -99,15 +92,11 @@
   },
   "devDependencies": {
     "@types/node": "26.6.12",
-    "@typescript-eslint/eslint-plugin": "8.76.0",
-    "@typescript-eslint/parser": "8.76.0",
     "@vitest/browser-playwright": "5.1.2",
     "@vitest/coverage-istanbul": "5.1.2",
     "abstract-level": "3.1.1",
     "bun-types": "1.4.5",
-    "eslint": "10.17.0",
     "level": "10.0.0",
-    "typescript": "6.0.3",
     "vitest": "5.1.2"
   }
 }

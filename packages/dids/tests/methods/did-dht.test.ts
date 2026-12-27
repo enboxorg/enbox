@@ -6,22 +6,24 @@ import type { Answer, Packet, TxtAnswer } from '@dnsquery/dns-packet';
 import { Convert } from '@enbox/common';
 import { DidResolverCacheMemory } from '../../src/resolver/resolver-cache-memory.js';
 import { Ed25519 } from '@enbox/crypto';
-import { encodeBep44SigningPayload } from '../../src/methods/did-dht-pkarr.js';
 import officialTestVector1 from '../fixtures/test-vectors/did-dht/vector-1.json' with { type: 'json' };
 import officialTestVector2 from '../fixtures/test-vectors/did-dht/vector-2.json' with { type: 'json' };
 import officialTestVector3 from '../fixtures/test-vectors/did-dht/vector-3.json' with { type: 'json' };
 import resolveTestVectors from '../fixtures/web5-spec-vectors/did_dht/resolve.json' with { type: 'json' };
+import { TXT_SEGMENT_MAX_BYTES } from '../../src/methods/did-dht-dns.js';
 import { UniversalResolver } from '../../src/resolver/universal-resolver.js';
+import { validatePreviousDidProof } from '../../src/methods/did-dht-utils.js';
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import {
   createBep44PutMessage,
+  encodeBep44SigningPayload,
+  parseBep44GetMessage,
+} from '../../src/methods/did-dht-pkarr.js';
+import {
   createDidDhtMethod,
   DidDht,
   DidDhtDocument,
   DidDhtRegisteredDidType,
-  parseBep44GetMessage,
-  TXT_SEGMENT_MAX_BYTES,
-  validatePreviousDidProof,
 } from '../../src/methods/did-dht.js';
 import { DidErrorCode, DidResolutionErrorCause } from '../../src/did-error.js';
 
