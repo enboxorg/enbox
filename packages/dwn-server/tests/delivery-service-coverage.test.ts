@@ -10,6 +10,7 @@ import { HTTP_DWN_RPC_MEDIA_TYPE, parseHttpDwnRpcRequestBody } from '@enbox/dwn-
 
 import { config } from '../src/config.js';
 import { DeliveryService } from '../src/delivery-service.js';
+import { echoDwnJsonRpcReply } from './utils.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -127,12 +128,12 @@ function moduleWriteMessage(opts: {
       interface        : DwnInterfaceName.Records,
       method           : DwnMethodName.Write,
       messageTimestamp : new Date().toISOString(),
-      module           : opts.module,
-      modulePath       : opts.modulePath,
-      recipient        : opts.recipient,
+      ...(opts.module !== undefined ? { module: opts.module } : {}),
+      ...(opts.modulePath !== undefined ? { modulePath: opts.modulePath } : {}),
+      ...(opts.recipient !== undefined ? { recipient: opts.recipient } : {}),
     },
-    contextId : opts.contextId,
-    recordId  : opts.recordId ?? 'test-record-id',
+    ...(opts.contextId !== undefined ? { contextId: opts.contextId } : {}),
+    recordId: opts.recordId ?? 'test-record-id',
   } as unknown as GenericMessage;
 }
 
@@ -172,8 +173,8 @@ function recordsDeleteMessage(recordId = 'test-record'): GenericMessage {
       interface        : DwnInterfaceName.Records,
       method           : DwnMethodName.Delete,
       messageTimestamp : new Date().toISOString(),
+      recordId,
     },
-    recordId,
   } as unknown as GenericMessage;
 }
 
@@ -226,8 +227,8 @@ describe('DeliveryService — coverage', () => {
 
   describe('forwarding', () => {
     it('should forward RecordsWrite to peer endpoints (excluding self)', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -255,8 +256,8 @@ describe('DeliveryService — coverage', () => {
     });
 
     it('should forward RecordsDelete messages', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -311,8 +312,8 @@ describe('DeliveryService — coverage', () => {
     });
 
     it('should skip duplicate forwards using deduplication cache', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -325,14 +326,15 @@ describe('DeliveryService — coverage', () => {
 
       const dwn = mockDwn();
       const svc = DeliveryService.create(dwn, resolver, testConfig());
+      const message = recordsWriteMessage('record-1');
 
       // First dispatch — should forward.
-      svc.dispatchIfNeeded(tenant, recordsWriteMessage('record-1'), 202);
+      svc.dispatchIfNeeded(tenant, message, 202);
       await new Promise((resolve): ReturnType<typeof setTimeout> => setTimeout(resolve, 100));
       expect(fetchStub.callCount).toBe(1);
 
-      // Second dispatch with same recordId — should be deduped.
-      svc.dispatchIfNeeded(tenant, recordsWriteMessage('record-1'), 202);
+      // Second dispatch with same message CID — should be deduped.
+      svc.dispatchIfNeeded(tenant, message, 202);
       await new Promise((resolve): ReturnType<typeof setTimeout> => setTimeout(resolve, 100));
       expect(fetchStub.callCount).toBe(1); // Still 1
     });
@@ -363,8 +365,8 @@ describe('DeliveryService — coverage', () => {
     });
 
     it('should use endpoint cache for subsequent resolutions', async () => {
-      sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -416,8 +418,8 @@ describe('DeliveryService — coverage', () => {
     });
 
     it('should retry on non-OK/non-409 response and eventually give up', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 500 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        async (): Promise<Response> => new Response(null, { status: 500 }),
       );
 
       const tenant = 'did:test:alice';
@@ -463,8 +465,8 @@ describe('DeliveryService — coverage', () => {
     }, 15_000);
 
     it('should extract endpoints from service with string endpoint', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -483,8 +485,8 @@ describe('DeliveryService — coverage', () => {
     });
 
     it('should strip multiple trailing slashes from endpoints', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -506,8 +508,8 @@ describe('DeliveryService — coverage', () => {
     });
 
     it('should ignore the unsupported nodes-object endpoint shape', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -575,8 +577,8 @@ describe('DeliveryService — coverage', () => {
 
   describe('forwarding record data', () => {
     it('should attach small record data from the message store as the request body', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const dataBytes = new TextEncoder().encode('{"hello":"world"}');
@@ -610,8 +612,8 @@ describe('DeliveryService — coverage', () => {
     });
 
     it('should stream large record data from the data store with a one-shot body', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const dataSize = DwnConstant.maxDataSizeAllowedToBeEncoded + 1;
@@ -674,7 +676,7 @@ describe('DeliveryService — coverage', () => {
     it('should re-read the data for each retry attempt', async () => {
       const fetchStub = sinon.stub(globalThis, 'fetch');
       fetchStub.onFirstCall().resolves(new Response(null, { status: 500 }));
-      fetchStub.onSecondCall().resolves(new Response(null, { status: 200 }));
+      fetchStub.onSecondCall().callsFake((_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init));
 
       const dataSize = DwnConstant.maxDataSizeAllowedToBeEncoded + 1;
       const dataBytes = new TextEncoder().encode('retry-payload');
@@ -705,8 +707,8 @@ describe('DeliveryService — coverage', () => {
     }, 10_000);
 
     it('should read delivery payload data from the origin tenant while targeting the participant', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -904,8 +906,8 @@ describe('DeliveryService — coverage', () => {
     });
 
     it('should deliver to participants when $delivery is "direct"', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -1005,7 +1007,7 @@ describe('DeliveryService — coverage', () => {
         }
         return { status: { code: 200 }, entries: [{ descriptor: { recipient: path === 'first' ? firstRecipient : secondRecipient } }] };
       });
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(new Response(null, { status: 200 }));
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake((_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init));
       const resolver = fakeResolver({
         [firstRecipient]  : didDocWithDwnService(firstRecipient, ['http://first.example.com']),
         [secondRecipient] : didDocWithDwnService(secondRecipient, ['http://second.example.com']),
@@ -1026,8 +1028,8 @@ describe('DeliveryService — coverage', () => {
     });
 
     it('should deliver to explicit recipient on the record', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -1087,8 +1089,8 @@ describe('DeliveryService — coverage', () => {
     });
 
     it('should deliver to both explicit recipient and role-based targets without duplicates', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -1297,8 +1299,8 @@ describe('DeliveryService — coverage', () => {
     });
 
     it('should deduplicate delivery to the same participant for the same message', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -1342,30 +1344,28 @@ describe('DeliveryService — coverage', () => {
         deliveryEnabled   : true,
       }));
 
-      // First delivery.
-      svc.dispatchIfNeeded(tenant, moduleWriteMessage({
+      const message = moduleWriteMessage({
         module     : 'http://example.com/chat',
         modulePath : 'message',
         recordId   : 'dedup-test',
-      }), 202);
+      });
+
+      // First delivery.
+      svc.dispatchIfNeeded(tenant, message, 202);
       await new Promise((resolve): ReturnType<typeof setTimeout> => setTimeout(resolve, 200));
 
       const firstCount = fetchStub.callCount;
 
-      // Second delivery with same recordId — should be deduped.
-      svc.dispatchIfNeeded(tenant, moduleWriteMessage({
-        module     : 'http://example.com/chat',
-        modulePath : 'message',
-        recordId   : 'dedup-test',
-      }), 202);
+      // Second delivery with same message CID — should be deduped.
+      svc.dispatchIfNeeded(tenant, message, 202);
       await new Promise((resolve): ReturnType<typeof setTimeout> => setTimeout(resolve, 200));
 
       expect(fetchStub.callCount).toBe(firstCount);
     });
 
     it('should handle role query returning recipients in top-level field', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -1500,8 +1500,8 @@ describe('DeliveryService — coverage', () => {
     });
 
     it('should handle role query with nested contextId scoping', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -1609,8 +1609,8 @@ describe('DeliveryService — coverage', () => {
 
   describe('actor-based delivery', () => {
     it('should deliver to the author of the ancestor record (who: "author", of: "friend")', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -1667,8 +1667,8 @@ describe('DeliveryService — coverage', () => {
     });
 
     it('should deliver to the recipient of the ancestor record (who: "recipient", of: "request")', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -1721,8 +1721,8 @@ describe('DeliveryService — coverage', () => {
     });
 
     it('should combine actor-based and role-based targets without duplicates', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -1798,8 +1798,8 @@ describe('DeliveryService — coverage', () => {
     });
 
     it('should deduplicate when actor-based target matches role-based target', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -1959,7 +1959,7 @@ describe('DeliveryService — coverage', () => {
     });
 
     it('should resolve publicly readable foreign roles and actors through a chained attachment', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(async () => new Response(null, { status: 200 }));
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake((_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init));
       const tenant = 'did:test:alice';
       const member = 'did:test:bob';
       const author = 'did:test:carol';
@@ -2066,8 +2066,8 @@ describe('DeliveryService — coverage', () => {
 
   describe('deduplication cache', () => {
     it('should evict expired entries during dedup check', async () => {
-      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-        new Response(null, { status: 200 }),
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> => echoDwnJsonRpcReply(init),
       );
 
       const tenant = 'did:test:alice';
@@ -2084,7 +2084,8 @@ describe('DeliveryService — coverage', () => {
         forwardingDeduplicationTtlSeconds: 0,
       }));
 
-      svc.dispatchIfNeeded(tenant, recordsWriteMessage('evict-1'), 202);
+      const message = recordsWriteMessage('evict-1');
+      svc.dispatchIfNeeded(tenant, message, 202);
       await new Promise((resolve): ReturnType<typeof setTimeout> => setTimeout(resolve, 100));
 
       const firstCount = fetchStub.callCount;
@@ -2094,7 +2095,7 @@ describe('DeliveryService — coverage', () => {
       await new Promise((resolve): ReturnType<typeof setTimeout> => setTimeout(resolve, 50));
 
       // Dispatch again — entry should be expired and not deduped.
-      svc.dispatchIfNeeded(tenant, recordsWriteMessage('evict-1'), 202);
+      svc.dispatchIfNeeded(tenant, message, 202);
       await new Promise((resolve): ReturnType<typeof setTimeout> => setTimeout(resolve, 100));
 
       expect(fetchStub.callCount).toBeGreaterThan(firstCount);

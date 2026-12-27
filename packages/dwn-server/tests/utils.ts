@@ -13,7 +13,7 @@ import path from 'path';
 import { WebSocket } from 'ws';
 import { Cid, DataStream, Jws, Message, ModulesConfigure, RecordsWrite, Replication } from '@enbox/dwn-sdk-js';
 import { createBunSqliteDatabase, SqliteDialect } from '@enbox/dwn-sql-store';
-import { createHttpDwnRpcRequestBody, createJsonRpcRequest, HTTP_DWN_RPC_MEDIA_TYPE, JsonRpcErrorCodes } from '@enbox/dwn-clients';
+import { createHttpDwnRpcRequestBody, createJsonRpcRequest, HTTP_DWN_RPC_MEDIA_TYPE, JsonRpcErrorCodes, parseHttpDwnRpcRequestBody } from '@enbox/dwn-clients';
 
 import { AdminStore } from '../src/admin/admin-store.js';
 import { DwnServerErrorCode } from '../src/dwn-error.js';
@@ -386,4 +386,42 @@ export async function assertQuotaErrorRequestIdEcho(params: {
   } finally {
     await adminStore.close();
   }
+}
+
+/**
+ * Parses the outbound framed JSON-RPC request from a stubbed `fetch` call.
+ * When `init.body` is a one-shot `ReadableStream`, tees it first so later test
+ * assertions inspecting `fetchStub.firstCall.args[1].body` still see an
+ * unconsumed stream.
+ */
+export async function readOutboundDwnRpcRequest(init?: RequestInit): Promise<JsonRpcRequest> {
+  let stream: ReadableStream<Uint8Array>;
+  if (init?.body instanceof ReadableStream) {
+    const [peek, untouched] = (init.body as ReadableStream<Uint8Array>).tee();
+    init.body = untouched;
+    stream = peek;
+  } else {
+    stream = new Response(init?.body).body!;
+  }
+
+  const parsed = await parseHttpDwnRpcRequestBody(stream);
+  void parsed.dataStream?.cancel().catch((): void => {});
+  return parsed.jsonRpcRequest;
+}
+
+/**
+ * Builds an HTTP 200 JSON-RPC 2.0 response carrying a DWN reply status code
+ * that echoes the outbound request's `id`.
+ */
+export async function echoDwnJsonRpcReply(
+  init?: RequestInit,
+  code = 202,
+  detail = 'Accepted',
+): Promise<Response> {
+  const { id } = await readOutboundDwnRpcRequest(init);
+  return Response.json({
+    jsonrpc : '2.0',
+    id,
+    result  : { reply: { status: { code, detail } } },
+  });
 }

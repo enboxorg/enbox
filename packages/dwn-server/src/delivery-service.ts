@@ -1,14 +1,14 @@
 import type { DwnServerConfig } from './config.js';
-import type { JsonRpcRequest } from '@enbox/dwn-clients';
 import type { DidDocument, DidResolver, DidService, DidServiceEndpoint } from '@enbox/dids';
 import type { Dwn, GenericMessage, ModuleDefinition, RecordsQueryReplyEntry, RecordsWriteMessage, ResolvedModuleNode, ResolvedRoleReference } from '@enbox/dwn-sdk-js';
+import type { JsonRpcId, JsonRpcRequest } from '@enbox/dwn-clients';
 import type { MessageProcessedContext, MessageProcessedHook } from './message-processed-hook.js';
 
 import log from 'loglevel';
 
-import { sleep } from '@enbox/common';
-import { createHttpDwnRpcRequestBody, createJsonRpcRequest, HTTP_DWN_RPC_MEDIA_TYPE } from '@enbox/dwn-clients';
+import { createHttpDwnRpcRequestBody, createJsonRpcRequest, HTTP_DWN_RPC_MEDIA_TYPE, JsonRpcErrorCodes } from '@enbox/dwn-clients';
 import { DataStream, DwnConstant, DwnInterfaceName, DwnMethodName, Encoder, getRoleContextPrefix, getRuleSetAtPath, Message, preloadModuleDefinitions, Records, resolveModuleGraph } from '@enbox/dwn-sdk-js';
+import { isPlainObject, sleep } from '@enbox/common';
 
 /** Strips trailing `/` characters without regex (avoids ReDoS scanners). */
 function stripTrailingSlashes(value: string): string {
@@ -51,7 +51,15 @@ type DeliveryTarget = {
   endpoints: DwnEndpoint[];
 };
 
-type SendMessageAttemptResult = 'retry' | 'sent' | 'skipped';
+/**
+ * Pairs a resolved DWN endpoint with the target DID the outbound request is
+ * addressed to (the tenant for forwarding, or a participant DID for delivery).
+ */
+type OutboundDelivery = DwnEndpoint & {
+  targetDid: string;
+};
+
+type SendMessageAttemptResult = 'failed' | 'retry' | 'sent' | 'skipped';
 
 type RequestInitWithDuplex = RequestInit & { duplex?: 'half' };
 
@@ -78,6 +86,17 @@ export class DeliveryService implements MessageProcessedHook {
   static readonly #maxRetries = 2;
   static readonly #retryDelaysMs = [1_000, 5_000] as const;
   static readonly #requestTimeoutMs = 10_000;
+  static readonly #acceptedReplyStatusCodes = new Set<number>([200, 202, 204, 409]);
+  static readonly #permanentJsonRpcErrorCodes = new Set<number>([
+    JsonRpcErrorCodes.ParseError,
+    JsonRpcErrorCodes.InvalidRequest,
+    JsonRpcErrorCodes.MethodNotFound,
+    JsonRpcErrorCodes.InvalidParams,
+    JsonRpcErrorCodes.BadRequest,
+    JsonRpcErrorCodes.Unauthorized,
+    JsonRpcErrorCodes.Forbidden,
+    JsonRpcErrorCodes.Conflict,
+  ]);
 
   readonly #dwn: Dwn;
   readonly #didResolver: DidResolver;
@@ -154,18 +173,16 @@ export class DeliveryService implements MessageProcessedHook {
       return;
     }
 
-    const messageCid = (message as { recordId?: string }).recordId ?? '';
-
     // Schedule forwarding (fire-and-forget).
     if (this.#config.forwardingEnabled) {
-      this.#forwardToEndpoints(tenant, message, messageCid).catch((err: unknown): void => {
+      this.#forwardToEndpoints(tenant, message).catch((err: unknown): void => {
         log.error('DeliveryService: forwarding error', err);
       });
     }
 
     // Schedule delivery (fire-and-forget).
     if (this.#config.deliveryEnabled && method === DwnMethodName.Write) {
-      this.#deliverToParticipants(tenant, message, messageCid).catch((err: unknown): void => {
+      this.#deliverToParticipants(tenant, message).catch((err: unknown): void => {
         log.error('DeliveryService: delivery error', err);
       });
     }
@@ -180,7 +197,7 @@ export class DeliveryService implements MessageProcessedHook {
    * The tenant's DID document is resolved to discover all DWN endpoints,
    * then the message is sent to every endpoint except this server's own URL.
    */
-  async #forwardToEndpoints(tenant: string, message: GenericMessage, messageCid: string): Promise<void> {
+  async #forwardToEndpoints(tenant: string, message: GenericMessage): Promise<void> {
     const endpoints = await this.#resolveDwnEndpoints(tenant);
     if (endpoints.length === 0) {
       return;
@@ -195,6 +212,7 @@ export class DeliveryService implements MessageProcessedHook {
       return;
     }
 
+    const messageCid = await Message.getCid(message);
     const concurrency = this.#config.deliveryMaxConcurrency;
 
     // Deduplicate: skip if this messageCid was recently forwarded to these endpoints.
@@ -206,18 +224,13 @@ export class DeliveryService implements MessageProcessedHook {
     this.#markForwarded(dedupKey);
 
     // Sort full endpoints first — ensure full nodes receive writes before cache nodes.
-    peerEndpoints.sort((a: DwnEndpoint, b: DwnEndpoint): number => {
-      if (a.isFull && !b.isFull) {
-        return -1;
-      }
-      if (!a.isFull && b.isFull) {
-        return 1;
-      }
-      return 0;
-    });
+    const outboundDeliveries: OutboundDelivery[] = peerEndpoints.map(
+      (ep: DwnEndpoint): OutboundDelivery => ({ ...ep, targetDid: tenant }),
+    );
+    DeliveryService.#sortFullEndpointsFirst(outboundDeliveries);
 
     // Send to each peer endpoint with bounded concurrency.
-    await this.#sendToEndpoints(peerEndpoints, tenant, message, concurrency);
+    await this.#sendToEndpoints(outboundDeliveries, tenant, message, concurrency);
   }
 
   // -------------------------------------------------------------------------
@@ -228,7 +241,7 @@ export class DeliveryService implements MessageProcessedHook {
    * Delivers the message to all participant DWN endpoints determined by
    * the module's `$delivery` directive and `$actions` role records.
    */
-  async #deliverToParticipants(tenant: string, message: GenericMessage, messageCid: string): Promise<void> {
+  async #deliverToParticipants(tenant: string, message: GenericMessage): Promise<void> {
     const descriptor = message.descriptor as {
       module?: string;
       modulePath?: string;
@@ -274,35 +287,36 @@ export class DeliveryService implements MessageProcessedHook {
       return;
     }
 
+    const messageCid = await Message.getCid(message);
     const concurrency = this.#config.deliveryMaxConcurrency;
-    const allEndpoints: DwnEndpoint[] = [];
-    const endpointTargetMap = new Map<string, string>(); // url -> target DID
+    const outboundDeliveries: OutboundDelivery[] = [];
 
+    // Deduplicate per target before collecting endpoints so a participant
+    // with multiple endpoints (e.g. full + cache) delivers to all of them,
+    // and pair each endpoint with its target DID so participants sharing a
+    // hosted DWN URL never overwrite each other.
     for (const target of externalTargets) {
+      const dedupKey = `dlv:${target.did}:${messageCid}`;
+      if (this.#isRecentlyForwarded(dedupKey)) {
+        continue;
+      }
+      this.#markForwarded(dedupKey);
+
       for (const ep of target.endpoints) {
-        allEndpoints.push(ep);
-        endpointTargetMap.set(ep.url, target.did);
+        outboundDeliveries.push({ ...ep, targetDid: target.did });
       }
     }
 
-    // Deduplicate per-target.
-    const uniqueEndpoints = allEndpoints.filter((ep: DwnEndpoint): boolean => {
-      const targetDid = endpointTargetMap.get(ep.url)!;
-      const dedupKey = `dlv:${targetDid}:${messageCid}`;
-      if (this.#isRecentlyForwarded(dedupKey)) {
-        return false;
-      }
-      this.#markForwarded(dedupKey);
-      return true;
-    });
-
-    if (uniqueEndpoints.length === 0) {
+    if (outboundDeliveries.length === 0) {
       return;
     }
 
-    // For delivery, the target is the participant DID (not the tenant).
-    // We need to send to each participant's DWN with the *participant* as the target.
-    await this.#sendToEndpointsGrouped(uniqueEndpoints, endpointTargetMap, tenant, message, concurrency);
+    // Sort full endpoints first — ensure full nodes receive writes before cache nodes.
+    DeliveryService.#sortFullEndpointsFirst(outboundDeliveries);
+
+    // For delivery, each endpoint targets its participant DID while record data
+    // is read back from the origin tenant's local stores.
+    await this.#sendToEndpoints(outboundDeliveries, tenant, message, concurrency);
   }
 
   // -------------------------------------------------------------------------
@@ -668,44 +682,22 @@ export class DeliveryService implements MessageProcessedHook {
   // -------------------------------------------------------------------------
 
   /**
-   * Sends a DWN message to multiple endpoints with bounded concurrency.
-   * Used for forwarding where the target DID is the tenant.
+   * Sends a DWN message to multiple `(endpoint, targetDid)` pairs with bounded
+   * concurrency. Record data is always read from `sourceTenant`'s local stores,
+   * while each outbound JSON-RPC envelope targets its paired `targetDid`.
    */
   async #sendToEndpoints(
-    endpoints: DwnEndpoint[],
-    tenant: string,
+    deliveries: OutboundDelivery[],
+    sourceTenant: string,
     message: GenericMessage,
     concurrency: number,
   ): Promise<void> {
     // Process in batches of `concurrency`.
-    for (let i = 0; i < endpoints.length; i += concurrency) {
-      const batch = endpoints.slice(i, i + concurrency);
+    for (let i = 0; i < deliveries.length; i += concurrency) {
+      const batch = deliveries.slice(i, i + concurrency);
       await Promise.allSettled(
-        batch.map((ep: DwnEndpoint): Promise<void> => this.#sendMessage(ep.url, tenant, message, tenant)),
-      );
-    }
-  }
-
-  /**
-   * Sends a DWN message to endpoints grouped by target DID.
-   * Used for delivery where each endpoint maps to a specific participant DID.
-   * The record data still lives in the *origin* tenant's stores, so `tenant`
-   * is threaded through separately from the per-endpoint target DID.
-   */
-  async #sendToEndpointsGrouped(
-    endpoints: DwnEndpoint[],
-    endpointTargetMap: Map<string, string>,
-    tenant: string,
-    message: GenericMessage,
-    concurrency: number,
-  ): Promise<void> {
-    for (let i = 0; i < endpoints.length; i += concurrency) {
-      const batch = endpoints.slice(i, i + concurrency);
-      await Promise.allSettled(
-        batch.map((ep: DwnEndpoint): Promise<void> => {
-          const targetDid = endpointTargetMap.get(ep.url)!;
-          return this.#sendMessage(ep.url, targetDid, message, tenant);
-        }),
+        batch.map((delivery: OutboundDelivery): Promise<void> =>
+          this.#sendMessage(delivery.url, delivery.targetDid, message, sourceTenant)),
       );
     }
   }
@@ -768,7 +760,7 @@ export class DeliveryService implements MessageProcessedHook {
       }
 
       const response = await fetch(endpointUrl, fetchOptions);
-      return DeliveryService.#handleSendResponse(endpointUrl, target, response, attempt);
+      return await DeliveryService.#handleSendResponse(endpointUrl, target, rpcRequest.id, response, attempt);
     } catch (err) {
       log.warn(`DeliveryService: fetch error to ${endpointUrl} (attempt ${attempt + 1}):`, err);
       return 'retry';
@@ -828,20 +820,148 @@ export class DeliveryService implements MessageProcessedHook {
     return Records.isRecordsWrite(message) && message.descriptor.dataSize > 0 ? message : undefined;
   }
 
-  static #handleSendResponse(endpointUrl: string, target: string, response: Response, attempt: number): SendMessageAttemptResult {
-    if (response.ok) {
-      log.debug(`DeliveryService: sent to ${endpointUrl} for ${target} (${response.status})`);
+  /**
+   * Sorts endpoints in place so full nodes are tried before cache nodes.
+   */
+  static #sortFullEndpointsFirst(endpoints: Array<{ isFull: boolean }>): void {
+    endpoints.sort((a: { isFull: boolean }, b: { isFull: boolean }): number => {
+      if (a.isFull === b.isFull) {
+        return 0;
+      }
+      return a.isFull ? -1 : 1;
+    });
+  }
+
+  static async #handleSendResponse(
+    endpointUrl: string,
+    target: string,
+    expectedRequestId: JsonRpcId | undefined,
+    response: Response,
+    attempt: number,
+  ): Promise<SendMessageAttemptResult> {
+    // Non-OK statuses other than HTTP 500 never carry a JSON-RPC error envelope
+    // that changes retry classification: cancel the unread body and classify directly.
+    if (!response.ok && response.status !== 500) {
+      await DeliveryService.#cancelResponseBody(response);
+      return DeliveryService.#classifyStatusCode(endpointUrl, target, 'HTTP', response.status, attempt);
+    }
+
+    // Parse JSON once for both HTTP 2xx replies and HTTP 500 (which real
+    // dwn-server peers use to return JSON-RPC client/protocol errors).
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch (err) {
+      await DeliveryService.#cancelResponseBody(response);
+      if (!response.ok) {
+        log.warn(`DeliveryService: ${endpointUrl} returned HTTP ${response.status} (attempt ${attempt + 1})`);
+        return 'retry';
+      }
+      log.warn(`DeliveryService: ${endpointUrl} returned invalid JSON body (HTTP ${response.status}, attempt ${attempt + 1}):`, err);
+      return 'retry';
+    }
+
+    return DeliveryService.#classifyJsonRpcPayload(endpointUrl, target, expectedRequestId, response, payload, attempt);
+  }
+
+  static #classifyJsonRpcPayload(
+    endpointUrl: string,
+    target: string,
+    expectedRequestId: JsonRpcId | undefined,
+    response: Response,
+    payload: unknown,
+    attempt: number,
+  ): SendMessageAttemptResult {
+    if (!isPlainObject(payload) || payload.jsonrpc !== '2.0') {
+      const detail = response.ok
+        ? `invalid JSON-RPC envelope (HTTP ${response.status}, attempt ${attempt + 1})`
+        : `HTTP ${response.status} (attempt ${attempt + 1})`;
+      log.warn(`DeliveryService: ${endpointUrl} returned ${detail}`);
+      return 'retry';
+    }
+
+    const hasError = payload.error !== undefined && payload.error !== null;
+    if (hasError && payload.result !== undefined) {
+      log.warn(`DeliveryService: ${endpointUrl} returned malformed JSON-RPC response with both result and error (attempt ${attempt + 1})`);
+      return 'retry';
+    }
+
+    if (hasError) {
+      return DeliveryService.#classifyJsonRpcError(endpointUrl, target, expectedRequestId, payload.id, payload.error, attempt);
+    }
+
+    if (!response.ok) {
+      log.warn(`DeliveryService: ${endpointUrl} returned HTTP ${response.status} (attempt ${attempt + 1})`);
+      return 'retry';
+    }
+
+    if (payload.id !== expectedRequestId) {
+      log.warn(`DeliveryService: ${endpointUrl} returned mismatched JSON-RPC response id (attempt ${attempt + 1})`);
+      return 'retry';
+    }
+
+    const replyStatusCode = (payload.result as { reply?: { status?: { code?: unknown } } } | null | undefined)?.reply?.status?.code;
+    if (typeof replyStatusCode !== 'number' || !Number.isInteger(replyStatusCode)) {
+      log.warn(`DeliveryService: ${endpointUrl} returned JSON-RPC response without reply status code (attempt ${attempt + 1})`);
+      return 'retry';
+    }
+
+    return DeliveryService.#classifyStatusCode(endpointUrl, target, 'DWN', replyStatusCode, attempt);
+  }
+
+  static #classifyStatusCode(
+    endpointUrl: string,
+    target: string,
+    layer: 'DWN' | 'HTTP',
+    statusCode: number,
+    attempt: number,
+  ): SendMessageAttemptResult {
+    if (statusCode === 409 || (layer === 'DWN' && DeliveryService.#acceptedReplyStatusCodes.has(statusCode))) {
+      log.debug(`DeliveryService: sent to ${endpointUrl} for ${target} (${layer} ${statusCode})`);
       return 'sent';
     }
 
-    // 409 means duplicate — the remote already has this message. That's success.
-    if (response.status === 409) {
-      log.debug(`DeliveryService: ${endpointUrl} already has message for ${target} (409)`);
-      return 'sent';
+    if (statusCode === 408 || statusCode === 429 || statusCode >= 500) {
+      log.warn(`DeliveryService: ${endpointUrl} returned ${layer} ${statusCode} for ${target} (attempt ${attempt + 1})`);
+      return 'retry';
     }
 
-    log.warn(`DeliveryService: ${endpointUrl} returned ${response.status} (attempt ${attempt + 1})`);
+    log.warn(`DeliveryService: ${endpointUrl} permanently rejected message for ${target} (${layer} ${statusCode})`);
+    return 'failed';
+  }
+
+  static #classifyJsonRpcError(
+    endpointUrl: string,
+    target: string,
+    expectedRequestId: JsonRpcId | undefined,
+    responseId: unknown,
+    error: unknown,
+    attempt: number,
+  ): SendMessageAttemptResult {
+    // JSON-RPC 2.0 allows id: null only for errors where the request id could
+    // not be determined (e.g. ParseError / InvalidRequest); any other mismatch
+    // cannot be trusted to permanently reject this delivery.
+    if (responseId !== expectedRequestId && responseId !== null) {
+      log.warn(`DeliveryService: ${endpointUrl} returned mismatched JSON-RPC error id (attempt ${attempt + 1})`);
+      return 'retry';
+    }
+
+    const errorCode = isPlainObject(error) ? error.code : undefined;
+    if (typeof errorCode === 'number' && DeliveryService.#permanentJsonRpcErrorCodes.has(errorCode)) {
+      log.warn(`DeliveryService: ${endpointUrl} permanently rejected message for ${target} (JSON-RPC error ${errorCode})`);
+      return 'failed';
+    }
+
+    log.warn(`DeliveryService: ${endpointUrl} returned JSON-RPC error ${String(errorCode)} (attempt ${attempt + 1})`);
     return 'retry';
+  }
+
+  static async #cancelResponseBody(response: Response): Promise<void> {
+    if (response.body !== null && !response.bodyUsed) {
+      await response.body.cancel().catch((): void => {
+        // Ignore stream cancellation errors during best-effort cleanup.
+      });
+    }
   }
 
   static async #sleepBeforeRetry(attempt: number): Promise<void> {
