@@ -23,7 +23,7 @@ const LOCAL_REDIRECT_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /** ASCII control characters forbidden in connect URLs. */
 // eslint-disable-next-line no-control-regex
-const ASCII_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/;
+export const ASCII_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/;
 
 function fail(context: string, field: string, reason: string): never {
   throw new Error(`Connect: ${context} — \`${field}\` ${reason}.`);

@@ -1,20 +1,18 @@
-import type { PortableDid } from '@enbox/dids';
-import type { ConnectClientMetadata, ConnectPermissionRequest, ConnectRequestType, ConnectVerificationSymbol } from '@enbox/connect';
+import type { ConnectClientMetadata, ConnectVerificationSymbol } from '@enbox/connect';
 import type { ConnectHandler, ConnectResult, WalletConnectClientOptions } from '@enbox/auth';
 import type { Readable, Writable } from 'node:stream';
 
-import { formatVerificationSymbols } from '@enbox/connect';
 import { WalletConnect } from '@enbox/auth';
+import { fetchWalletWellKnown, formatVerificationSymbols, WALLET_WELL_KNOWN_PATH } from '@enbox/connect';
 
 import { openBrowser as defaultOpenBrowser, promptLine, renderTerminalQr } from './terminal.js';
+
+export { WALLET_WELL_KNOWN_PATH };
 
 export const DEFAULT_CLI_WALLET_URL = 'https://enbox-wallet.pages.dev';
 
 /** Default advisory session TTL requested by CLI connects. */
 export const DEFAULT_CLI_SESSION_TTL_SECONDS = 60 * 60;
-
-/** Well-known path on the wallet origin naming its preferred connect relay. */
-export const WALLET_WELL_KNOWN_PATH = '/.well-known/enbox-connect';
 
 const DEFAULT_WALLET_CONNECT_PATH = '/connect/app';
 const WELL_KNOWN_FETCH_TIMEOUT_MS = 5_000;
@@ -116,12 +114,7 @@ export function CliConnectHandler(options: CliConnectHandlerOptions = {}): Conne
   const walletUrlState: WalletUrlState = {};
 
   return {
-    async requestAccess(params: {
-      permissionRequests: ConnectPermissionRequest[];
-      delegatePortableDid?: PortableDid;
-      requestType?: Exclude<ConnectRequestType, 'authenticate'>;
-      expectedProviderDid?: string;
-    }): Promise<ConnectResult | undefined> {
+    async requestAccess(params): Promise<ConnectResult | undefined> {
       if (params.requestType === 'refresh' && params.delegatePortableDid === undefined) {
         throw new Error('Connect: refresh requests require an existing `delegatePortableDid`.');
       }
@@ -254,32 +247,18 @@ async function discoverWellKnownConnectServerUrl(
   options: CliConnectHandlerOptions,
   walletUrl: string,
 ): Promise<string | undefined> {
-  const wellKnownUrl = new URL(WALLET_WELL_KNOWN_PATH, new URL(walletUrl).origin).toString();
-
-  let payload: unknown;
-  try {
-    const response = await fetch(wellKnownUrl, { signal: AbortSignal.timeout(WELL_KNOWN_FETCH_TIMEOUT_MS) });
-    if (!response.ok) {
-      return undefined;
-    }
-    payload = await response.json();
-  } catch {
+  const document = await fetchWalletWellKnown(walletUrl, {
+    timeoutMs                 : WELL_KNOWN_FETCH_TIMEOUT_MS,
+    onInvalidConnectServerUrl : (url): void => {
+      writeLine(options, `@enbox/cli: ignoring invalid connect relay URL in ${url}.`);
+    },
+  });
+  if (document === undefined) {
     return undefined;
   }
 
-  const connectServerUrl = (payload as { connectServerUrl?: unknown } | null)?.connectServerUrl;
-  if (typeof connectServerUrl !== 'string') {
-    return undefined;
-  }
-
-  const normalized = normalizeUrl(connectServerUrl);
-  if (normalized === undefined) {
-    writeLine(options, `@enbox/cli: ignoring invalid connect relay URL in ${wellKnownUrl}.`);
-    return undefined;
-  }
-
-  writeLine(options, `Using connect relay from wallet: ${normalized}`);
-  return normalized;
+  writeLine(options, `Using connect relay from wallet: ${document.connectServerUrl}`);
+  return document.connectServerUrl;
 }
 
 function normalizeUrl(url: string): string | undefined {

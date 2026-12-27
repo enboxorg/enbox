@@ -13,6 +13,7 @@
  * @module
  */
 
+import { isPlainObject } from '@enbox/common';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { readFile, realpath } from 'node:fs/promises';
 
@@ -128,7 +129,7 @@ async function readLocalSchema(schemasRoot: string, relativePath: string): Promi
   assertPathWithinSchemasRoot(schemaPath, schemasRoot);
   const content = await readFile(schemaPath, 'utf-8');
   const parsed = JSON.parse(content) as unknown;
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (!isPlainObject(parsed)) {
     throw new TypeError(
       `JSON Schema file '${schemaPath}' must contain a non-null object (found ${describeJsonValue(parsed)}).`,
     );

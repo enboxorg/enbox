@@ -1,6 +1,6 @@
 import type { AddressInfo } from 'node:net';
-import type { DwnPermissionScope } from '@enbox/agent';
 import type { Jwk } from '@enbox/crypto';
+import type { PermissionScope } from '@enbox/dwn-sdk-js';
 import type { PortableDid } from '@enbox/dids';
 import type { Writable } from 'node:stream';
 import type { ConnectPermissionRequest, ConnectVerificationSymbol } from '@enbox/connect';
@@ -35,7 +35,7 @@ import {
 
 const delegateDid = 'did:jwk:delegate';
 const connectedDid = 'did:dht:owner';
-const requestedScope: DwnPermissionScope = {
+const requestedScope: PermissionScope = {
   interface : DwnInterfaceName.Records,
   method    : DwnMethodName.Write,
   module    : 'https://example.com/modules/notes',
@@ -523,27 +523,10 @@ describe('CliConnectHandler', () => {
   });
 
   it('should ignore a non-http(s) relay URL in the well-known document and prompt instead', async () => {
-    let capturedOptions: WalletConnectClientOptions | undefined;
-    sinon.stub(WalletConnect, 'initClient').callsFake(async (options: WalletConnectClientOptions): Promise<ConnectResult | undefined> => {
-      capturedOptions = options;
-      return undefined;
-    });
-    sinon.stub(globalThis, 'fetch').resolves(
-      new Response(JSON.stringify({ connectServerUrl: 'ftp://relay.example/connect' }), {
-        status  : 200,
-        headers : { 'Content-Type': 'application/json' },
-      })
-    );
-
-    const output = createWritableBuffer();
-    const handler = CliConnectHandler({
-      output,
-      walletUrl              : 'https://wallet.example',
+    const { capturedOptions, output } = await runWellKnownConnect({
+      response               : jsonWellKnownResponse('ftp://relay.example/connect'),
       connectServerUrlPrompt : async (): Promise<string> => 'https://relay.example/connect',
-      qrRenderer             : async (): Promise<string> => '[qr]',
     });
-
-    await handler.requestAccess({ permissionRequests });
 
     expect(capturedOptions?.connectServerUrl).toBe('https://relay.example/connect');
     expect(output.text()).toContain('ignoring invalid connect relay URL');
@@ -600,27 +583,10 @@ describe('CliConnectHandler', () => {
   });
 
   it('should resolve the connect relay from the wallet well-known document', async () => {
-    let capturedOptions: WalletConnectClientOptions | undefined;
-    sinon.stub(WalletConnect, 'initClient').callsFake(async (options: WalletConnectClientOptions): Promise<ConnectResult | undefined> => {
-      capturedOptions = options;
-      return undefined;
+    const { capturedOptions, fetchStub, output } = await runWellKnownConnect({
+      walletUrl : 'https://wallet.example/connect/app',
+      response  : jsonWellKnownResponse('https://dwn.example/connect'),
     });
-    const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
-      new Response(JSON.stringify({ connectServerUrl: 'https://dwn.example/connect' }), {
-        status  : 200,
-        headers : { 'Content-Type': 'application/json' },
-      })
-    );
-
-    const output = createWritableBuffer();
-    const handler = CliConnectHandler({
-      output,
-      walletUrl              : 'https://wallet.example/connect/app',
-      connectServerUrlPrompt : async (): Promise<string> => { throw new Error('should not prompt'); },
-      qrRenderer             : async (): Promise<string> => '[qr]',
-    });
-
-    await handler.requestAccess({ permissionRequests });
 
     expect(fetchStub.firstCall.args[0]).toBe(`https://wallet.example${WALLET_WELL_KNOWN_PATH}`);
     expect(capturedOptions?.connectServerUrl).toBe('https://dwn.example/connect');
@@ -628,46 +594,39 @@ describe('CliConnectHandler', () => {
   });
 
   it('should fall back to prompting when the well-known document is missing', async () => {
-    let capturedOptions: WalletConnectClientOptions | undefined;
-    sinon.stub(WalletConnect, 'initClient').callsFake(async (options: WalletConnectClientOptions): Promise<ConnectResult | undefined> => {
-      capturedOptions = options;
-      return undefined;
-    });
-    sinon.stub(globalThis, 'fetch').resolves(new Response('not found', { status: 404 }));
-
-    const handler = CliConnectHandler({
-      walletUrl              : 'https://wallet.example',
+    const { capturedOptions } = await runWellKnownConnect({
+      response               : new Response('not found', { status: 404 }),
       connectServerUrlPrompt : async (): Promise<string> => 'https://relay.example/connect',
-      qrRenderer             : async (): Promise<string> => '[qr]',
     });
-
-    await handler.requestAccess({ permissionRequests });
 
     expect(capturedOptions?.connectServerUrl).toBe('https://relay.example/connect');
   });
 
-  it('should ignore an invalid relay URL in the well-known document and prompt instead', async () => {
-    let capturedOptions: WalletConnectClientOptions | undefined;
-    sinon.stub(WalletConnect, 'initClient').callsFake(async (options: WalletConnectClientOptions): Promise<ConnectResult | undefined> => {
-      capturedOptions = options;
-      return undefined;
+  it('should canonicalize uppercase scheme/host and default port from the wallet well-known document', async () => {
+    const { capturedOptions, output } = await runWellKnownConnect({
+      response: jsonWellKnownResponse('HTTPS://DWN.EXAMPLE:443/connect'),
     });
-    sinon.stub(globalThis, 'fetch').resolves(
-      new Response(JSON.stringify({ connectServerUrl: 'http://' }), {
-        status  : 200,
-        headers : { 'Content-Type': 'application/json' },
-      })
-    );
 
-    const output = createWritableBuffer();
-    const handler = CliConnectHandler({
-      output,
-      walletUrl              : 'https://wallet.example',
+    expect(capturedOptions?.connectServerUrl).toBe('https://dwn.example/connect');
+    expect(output.text()).toContain('Using connect relay from wallet: https://dwn.example/connect');
+  });
+
+  it('should reject a well-known relay URL containing ASCII control characters without printing it', async () => {
+    const { capturedOptions, output } = await runWellKnownConnect({
+      response               : jsonWellKnownResponse('https://dwn.example/co\nnnect\r\tINJECTED'),
       connectServerUrlPrompt : async (): Promise<string> => 'https://relay.example/connect',
-      qrRenderer             : async (): Promise<string> => '[qr]',
     });
 
-    await handler.requestAccess({ permissionRequests });
+    expect(capturedOptions?.connectServerUrl).toBe('https://relay.example/connect');
+    expect(output.text()).toContain('ignoring invalid connect relay URL');
+    expect(output.text()).not.toContain('INJECTED');
+  });
+
+  it('should ignore an invalid relay URL in the well-known document and prompt instead', async () => {
+    const { capturedOptions, output } = await runWellKnownConnect({
+      response               : jsonWellKnownResponse('http://'),
+      connectServerUrlPrompt : async (): Promise<string> => 'https://relay.example/connect',
+    });
 
     expect(capturedOptions?.connectServerUrl).toBe('https://relay.example/connect');
     expect(output.text()).toContain('ignoring invalid connect relay URL');
@@ -914,7 +873,7 @@ function createGrant({
 }: {
   grantId?: string;
   grantee?: string;
-  scope: DwnPermissionScope;
+  scope: PermissionScope;
 }): ConnectResult['delegateGrants'][number] {
   return {
     recordId    : grantId,
@@ -956,4 +915,42 @@ function createWritableBuffer(): Writable & { text(): string } {
       return text;
     },
   } as Writable & { text(): string };
+}
+
+function jsonWellKnownResponse(connectServerUrl: string): Response {
+  return new Response(JSON.stringify({ connectServerUrl }), {
+    status  : 200,
+    headers : { 'Content-Type': 'application/json' },
+  });
+}
+
+async function runWellKnownConnect({
+  response,
+  walletUrl = 'https://wallet.example',
+  connectServerUrlPrompt = async (): Promise<string> => { throw new Error('should not prompt'); },
+}: {
+  response: Response;
+  walletUrl?: string;
+  connectServerUrlPrompt?: () => Promise<string>;
+}): Promise<{
+  capturedOptions: WalletConnectClientOptions | undefined;
+  fetchStub: sinon.SinonStub;
+  output: Writable & { text(): string };
+}> {
+  let capturedOptions: WalletConnectClientOptions | undefined;
+  sinon.stub(WalletConnect, 'initClient').callsFake(async (options: WalletConnectClientOptions): Promise<ConnectResult | undefined> => {
+    capturedOptions = options;
+    return undefined;
+  });
+  const fetchStub = sinon.stub(globalThis, 'fetch').resolves(response);
+  const output = createWritableBuffer();
+  const handler = CliConnectHandler({
+    output,
+    walletUrl,
+    connectServerUrlPrompt,
+    qrRenderer: async (): Promise<string> => '[qr]',
+  });
+
+  await handler.requestAccess({ permissionRequests });
+  return { capturedOptions, fetchStub, output };
 }

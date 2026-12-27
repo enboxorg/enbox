@@ -77,7 +77,13 @@ export type {
 //
 // DWeb Connect popup transports, wallet selector, DRL polyfills.
 
-export * from './web-features.js';
+export { activatePolyfills, clearDrlCache, deactivatePolyfills } from './web-features.js';
+export type {
+  ActivatePolyfillsOptions,
+  CacheCheckCallback,
+  CacheCheckResult,
+  DrlFetchEvent,
+} from './web-features.js';
 export { prepareBrowser } from './prepare-browser.js';
 export type { PrepareBrowserOptions } from './prepare-browser.js';
 export { BrowserConnectHandler, DEFAULT_WALLETS } from './browser-connect-handler.js';
@@ -115,7 +121,7 @@ export type {
   StartRedirectConnectOptions,
 } from './redirect-connect.js';
 export { fetchWalletWellKnown, probeWalletWellKnown, WALLET_WELL_KNOWN_PATH } from './ui/wallet-well-known.js';
-export type { WalletWellKnownDocument } from './ui/wallet-well-known.js';
+export type { FetchWalletWellKnownOptions, WalletWellKnownDocument } from './ui/wallet-well-known.js';
 export { discoverWalletConnectServerUrl, runConnectModal } from './ui/connect-modal.js';
 export type { ConnectMethod, ConnectModalDeps, ConnectModalOptions, ConnectModalPalette, ConnectModalTheme } from './ui/connect-modal.js';
 export { RelayConnectCancelledError, runRelayConnect } from './relay-connect-runner.js';
