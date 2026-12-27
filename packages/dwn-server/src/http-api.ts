@@ -89,6 +89,14 @@ function badRequest(message: string, id: JsonRpcId = crypto.randomUUID()): Respo
   );
 }
 
+/** Serializes a value as printable-ASCII JSON safe for HTTP header field values. */
+function serializeHttpHeaderJson(value: unknown): string {
+  return JSON.stringify(value).replace(
+    /[^\x20-\x7e]/g,
+    (char): string => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+}
+
 export class HttpApi {
   #config: DwnServerConfig;
   #packageInfo: { version?: string, sdkVersion?: string, server: string };
@@ -1048,7 +1056,7 @@ export class HttpApi {
       return new Response(responseDataStream, {
         headers: {
           'content-type' : 'application/octet-stream',
-          'dwn-response' : JSON.stringify(jsonRpcResponse),
+          'dwn-response' : serializeHttpHeaderJson(jsonRpcResponse),
         },
       });
     } else {
@@ -1062,7 +1070,7 @@ export class HttpApi {
         return new Response(reply.entry.data, {
           headers: {
             'content-type' : reply.entry.recordsWrite.descriptor.dataFormat,
-            'dwn-response' : JSON.stringify(reply),
+            'dwn-response' : serializeHttpHeaderJson(reply),
           },
         });
       } else {

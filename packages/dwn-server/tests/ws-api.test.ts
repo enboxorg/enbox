@@ -1,4 +1,5 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
+import type { JsonRpcResponse } from '@enbox/dwn-clients';
 import type { SinonFakeTimers } from 'sinon';
 import type { Dwn, MessageEvent, ProgressToken, SubscriptionMessage } from '@enbox/dwn-sdk-js';
 
@@ -13,8 +14,8 @@ import { config } from '../src/config.js';
 import { getTestDwn } from './test-dwn.js';
 import { HttpApi } from '../src/http-api.js';
 import { WsApi } from '../src/ws-api.js';
+import { assertQuotaErrorRequestIdEcho, createRecordsWriteMessage, expectAppliedResultWithPosition, sendHttpMessage, sendWsMessage, waitUntil } from './utils.js';
 import { createJsonRpcAck, createJsonRpcRequest, createJsonRpcSubscriptionRequest, HttpDwnRpcClient, JsonRpcErrorCodes, JsonRpcSocket, WebSocketDwnRpcClient } from '@enbox/dwn-clients';
-import { createRecordsWriteMessage, expectAppliedResultWithPosition, sendHttpMessage, sendWsMessage, waitUntil } from './utils.js';
 
 describe('websocket api', function () {
   let httpApi: HttpApi;
@@ -76,6 +77,21 @@ describe('websocket api', function () {
     const resp = JSON.parse(data.toString());
     expect(resp.error.code).toBe(JsonRpcErrorCodes.BadRequest);
     expect(resp.error.message).toContain('JSON');
+  });
+
+  it('rejects requests with a null id as InvalidRequest', async function () {
+    const data = await sendWsMessage(
+      wsUrl,
+      JSON.stringify(createJsonRpcRequest(null, 'dwn.processMessage', {
+        message : {},
+        target  : 'did:example:alice',
+      })),
+    );
+
+    const resp = JSON.parse(data.toString());
+    expect(resp.id).toBeNull();
+    expect(resp.error.code).toBe(JsonRpcErrorCodes.InvalidRequest);
+    expect(resp.error.message).toBe('request id cannot be null');
   });
 
   it('RecordsWrite messages are not supported', async function () {
@@ -276,6 +292,43 @@ describe('websocket api', function () {
       config.maxRecordDataSize = originalMaxRecordDataSize;
       connection?.close();
     }
+  });
+
+  it('echoes incoming JSON-RPC request id on WebSocket message and storage quota errors', async function () {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+    const payload = new Uint8Array(32).fill(9);
+    const { recordsWrite } = await createRecordsWriteMessage(alice, { data: payload });
+    const encodedData = base64url.baseEncode(payload);
+
+    await assertQuotaErrorRequestIdEcho({
+      baseConfig : config,
+      dialect,
+      dwn,
+      idPrefix   : 'ws',
+      sendBatch  : async (quotaHttpApi, requestIds): Promise<JsonRpcResponse[]> => {
+        const quotaWsApi = new WsApi(quotaHttpApi, dwn);
+        quotaWsApi.start();
+        const quotaWsUrl = `ws://127.0.0.1:${quotaHttpApi.server.port}`;
+        const connection = await JsonRpcSocket.connect(quotaWsUrl);
+        try {
+          const responses: JsonRpcResponse[] = [];
+          for (const requestId of requestIds) {
+            const dwnRequest = createJsonRpcRequest(requestId, 'dwn.applyReplicatedMessage', {
+              encodedData,
+              message : recordsWrite.toJSON(),
+              target  : alice.did,
+            });
+            responses.push(await connection.request(dwnRequest));
+          }
+          return responses;
+        } finally {
+          connection.close();
+          await quotaWsApi.close();
+        }
+      },
+    });
   });
 
   it('subscribes to records and receives updates', async () => {

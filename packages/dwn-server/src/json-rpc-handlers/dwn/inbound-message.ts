@@ -73,7 +73,7 @@ export function validateInboundDwnMessageTransport(params: InboundDwnMessagePara
 }
 
 export async function enforceInboundDwnMessageLimits(params: InboundDwnMessageParams): Promise<HandlerResponse | undefined> {
-  const { context, message, target } = params;
+  const { context, message, requestId, target } = params;
 
   const rateLimitResult = enforceTenantRateLimit(params);
   if (rateLimitResult !== undefined) {
@@ -91,7 +91,7 @@ export async function enforceInboundDwnMessageLimits(params: InboundDwnMessagePa
     message.descriptor.interface === DwnInterfaceName.Records &&
     message.descriptor.method === DwnMethodName.Write
   ) {
-    return enforceQuota(target, message, context);
+    return enforceQuota(target, message, context, requestId);
   }
 }
 
@@ -202,10 +202,10 @@ export async function enforceQuota(
   target: string,
   message: GenericMessage,
   context: Parameters<JsonRpcHandler>[1],
+  requestId: JsonRpcId,
   options: QuotaOptions = {},
 ): Promise<HandlerResponse | undefined> {
   const { config, adminStore, registrationStore } = context;
-  const requestId = (message as { recordId?: string }).recordId ?? crypto.randomUUID();
 
   // Resolve effective quota: per-tenant override > global config > unlimited.
   let maxMessages = config!.quotaMaxMessages ?? 0;

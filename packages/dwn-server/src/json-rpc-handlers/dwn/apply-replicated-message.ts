@@ -326,7 +326,7 @@ async function enforceApplyReplicatedMessageQuota({
     const storageBytesToAdd = hasInboundData
       ? (message.descriptor as { dataSize?: number }).dataSize ?? 0
       : 0;
-    return enforceQuota(target, message, context, {
+    return enforceQuota(target, message, context, requestId, {
       storageBytesToAdd,
       skipMessageCount: storedReplayState === 'completable',
     });

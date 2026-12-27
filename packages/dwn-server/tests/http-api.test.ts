@@ -14,6 +14,8 @@ import {
   DataStream,
   ModulesConfigure,
   RecordsQuery,
+  RecordsRead,
+  RecordsWrite,
   Time,
 } from '@enbox/dwn-sdk-js';
 import sinon, { useFakeTimers } from 'sinon';
@@ -26,16 +28,18 @@ import { LocalNodePairingManager } from '../src/local-node-pairing.js';
 import { RegistrationManager } from '../src/registration/registration-manager.js';
 import { runServerMigrationsIfNeeded } from '../src/storage.js';
 import {
-  createJsonRpcRequest,
-  HTTP_DWN_RPC_MEDIA_TYPE,
-  JsonRpcErrorCodes,
-} from '@enbox/dwn-clients';
-import {
+  assertQuotaErrorRequestIdEcho,
   createRecordsWriteMessage,
   dwnRpcRequestInit,
   getDwnResponse,
   getFileAsReadStream,
 } from './utils.js';
+import {
+  createJsonRpcRequest,
+  HTTP_DWN_RPC_MEDIA_TYPE,
+  HttpDwnRpcClient,
+  JsonRpcErrorCodes,
+} from '@enbox/dwn-clients';
 
 describe('http api', function () {
   let httpApi: HttpApi;
@@ -173,6 +177,21 @@ describe('http api', function () {
       expect(body.error.message).toContain('unsupported HTTP DWN RPC content-type');
     });
 
+    it('responds with a 400 InvalidRequest when the JSON-RPC request id is null', async function () {
+      const response = await postDwnRpc(
+        createJsonRpcRequest(null, 'dwn.processMessage', {
+          message : {},
+          target  : alice.did,
+        }),
+      );
+
+      expect(response.status).toBe(400);
+      const body = (await response.json()) as JsonRpcErrorResponse;
+      expect(body.id).toBeNull();
+      expect(body.error.code).toBe(JsonRpcErrorCodes.InvalidRequest);
+      expect(body.error.message).toBe('request id cannot be null');
+    });
+
     it('processes a framed RPC request without a data tail', async function () {
       const { message } = await TestDataGenerator.generateRecordsQuery({
         author : alice,
@@ -297,6 +316,138 @@ describe('http api', function () {
       // Check if the 'dwn-response' header is listed in 'access-control-expose-headers'
       const exposedHeaders = response.headers.get('access-control-expose-headers');
       expect(exposedHeaders).toContain('dwn-response');
+    });
+
+    it('ASCII-escapes non-ASCII metadata in dwn-response headers for JSON-RPC and REST reads', async function () {
+      const unicodeModule = 'http://example.com/unicode-tags';
+      const moduleConfigure = await ModulesConfigure.create({
+        definition: {
+          module    : unicodeModule,
+          published : true,
+          types     : {
+            note: {},
+          },
+          structure: {
+            note: {
+              $tags: {
+                $allowUndefinedTags: true,
+              },
+            },
+          },
+        },
+        signer: alice.signer,
+      });
+
+      const configureResponse = await postDwnRpc(
+        createJsonRpcRequest(crypto.randomUUID(), 'dwn.processMessage', {
+          message : moduleConfigure.toJSON(),
+          target  : alice.did,
+        }),
+      );
+      expect(configureResponse.status).toBe(200);
+      expect(((await configureResponse.json()) as JsonRpcResponse).result.reply.status.code).toBe(202);
+
+      const unicodeTags = {
+        latin : 'café',
+        cjk   : '日本語',
+        emoji : '🎉',
+      };
+      const payload = new TextEncoder().encode('hello unicode tags');
+      const recordsWrite = await RecordsWrite.create({
+        module     : unicodeModule,
+        modulePath : 'note',
+        dataFormat : 'text/plain',
+        data       : payload,
+        published  : true,
+        tags       : unicodeTags,
+        signer     : alice.signer,
+      });
+
+      const writeResponse = await postDwnRpc(
+        createJsonRpcRequest(crypto.randomUUID(), 'dwn.processMessage', {
+          message : recordsWrite.toJSON(),
+          target  : alice.did,
+        }),
+        new Blob([payload]),
+      );
+      expect(writeResponse.status).toBe(200);
+      expect(((await writeResponse.json()) as JsonRpcResponse).result.reply.status.code).toBe(202);
+
+      const recordsRead = await RecordsRead.create({
+        filter : { recordId: recordsWrite.message.recordId },
+        signer : alice.signer,
+      });
+
+      // 1. JSON-RPC streaming RecordsRead via fetch
+      const rpcRequestId = 'unicode-read-1';
+      const rpcResponse = await postDwnRpc(
+        createJsonRpcRequest(rpcRequestId, 'dwn.processMessage', {
+          message : recordsRead.toJSON(),
+          target  : alice.did,
+        }),
+      );
+      expect(rpcResponse.status).toBe(200);
+      const rawRpcHeader = rpcResponse.headers.get('dwn-response');
+      expect(rawRpcHeader).not.toBeNull();
+      expect(rawRpcHeader!).toMatch(/^[\x20-\x7e]+$/);
+      const parsedRpcHeader = JSON.parse(rawRpcHeader!) as JsonRpcResponse;
+      expect(parsedRpcHeader.id).toBe(rpcRequestId);
+      expect(parsedRpcHeader.result.reply.status.code).toBe(200);
+      expect(parsedRpcHeader.result.reply.entry.recordsWrite.descriptor.tags).toEqual(unicodeTags);
+      expect(new Uint8Array(await rpcResponse.arrayBuffer())).toEqual(payload);
+
+      // 2. JSON-RPC RecordsRead via HttpDwnRpcClient
+      const rpcClientReply = await new HttpDwnRpcClient().sendDwnRequest({
+        dwnUrl    : baseUrl,
+        targetDid : alice.did,
+        message   : recordsRead.toJSON(),
+      });
+      expect(rpcClientReply.status.code).toBe(200);
+      expect(rpcClientReply.entry?.recordsWrite?.descriptor.tags).toEqual(unicodeTags);
+      expect(await DataStream.toBytes(rpcClientReply.entry!.data!)).toEqual(payload);
+
+      // 3. REST GET /:did/read/records/:id (#readReplyToResponse)
+      const restResponse = await fetch(`${baseUrl}/${alice.did}/read/records/${recordsWrite.message.recordId}`);
+      expect(restResponse.status).toBe(200);
+      const rawRestHeader = restResponse.headers.get('dwn-response');
+      expect(rawRestHeader).not.toBeNull();
+      expect(rawRestHeader!).toMatch(/^[\x20-\x7e]+$/);
+      const parsedRestHeader = JSON.parse(rawRestHeader!);
+      expect(parsedRestHeader.status.code).toBe(200);
+      expect(parsedRestHeader.entry.recordsWrite.descriptor.tags).toEqual(unicodeTags);
+      expect(new Uint8Array(await restResponse.arrayBuffer())).toEqual(payload);
+    });
+
+    it('echoes incoming JSON-RPC request id on HTTP message and storage quota errors', async function () {
+      const { dwn: quotaDwn, dialect: quotaDialect } = await getTestDwn({ tenantGate: registrationManager });
+      await TestDataGenerator.installDefaultTestModule(quotaDwn, alice);
+      const payload = new Uint8Array(32).fill(5);
+      const { recordsWrite } = await createRecordsWriteMessage(alice, { data: payload });
+
+      try {
+        await assertQuotaErrorRequestIdEcho({
+          baseConfig : config,
+          dialect    : quotaDialect,
+          dwn        : quotaDwn,
+          idPrefix   : 'http',
+          registrationManager,
+          sendBatch  : async (quotaApi, requestIds): Promise<JsonRpcResponse[]> => {
+            const quotaUrl = `http://localhost:${quotaApi.server.port}`;
+            const responses: JsonRpcResponse[] = [];
+            for (const requestId of requestIds) {
+              const dwnRequest = createJsonRpcRequest(requestId, 'dwn.processMessage', {
+                message : recordsWrite.toJSON(),
+                target  : alice.did,
+              });
+              const response = await fetch(quotaUrl, dwnRpcRequestInit(dwnRequest, new Blob([payload])));
+              responses.push((await response.json()) as JsonRpcResponse);
+            }
+            return responses;
+          },
+        });
+      } finally {
+        await quotaDwn.close();
+      }
     });
 
     it('works fine when no record data tail is provided', async function () {

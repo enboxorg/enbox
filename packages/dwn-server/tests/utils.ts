@@ -1,7 +1,9 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
+import type { DwnServerConfig } from '../src/config.js';
 import type { Persona } from '@enbox/dwn-sdk-js/testing';
-import type { GenericMessage, ReplicationApplyResult, UnionMessageReply } from '@enbox/dwn-sdk-js';
-import type { JsonRpcRequest, JsonRpcResponse } from '@enbox/dwn-clients';
+import type { RegistrationManager } from '../src/registration/registration-manager.js';
+import type { Dwn, GenericMessage, ReplicationApplyResult, UnionMessageReply } from '@enbox/dwn-sdk-js';
+import type { JsonRpcId, JsonRpcRequest, JsonRpcResponse } from '@enbox/dwn-clients';
 
 import { expect } from 'bun:test';
 import { fileURLToPath } from 'url';
@@ -11,9 +13,12 @@ import path from 'path';
 import { WebSocket } from 'ws';
 import { Cid, DataStream, Jws, Message, ModulesConfigure, RecordsWrite, Replication } from '@enbox/dwn-sdk-js';
 import { createBunSqliteDatabase, SqliteDialect } from '@enbox/dwn-sql-store';
-import { createHttpDwnRpcRequestBody, createJsonRpcRequest, HTTP_DWN_RPC_MEDIA_TYPE } from '@enbox/dwn-clients';
+import { createHttpDwnRpcRequestBody, createJsonRpcRequest, HTTP_DWN_RPC_MEDIA_TYPE, JsonRpcErrorCodes } from '@enbox/dwn-clients';
 
+import { AdminStore } from '../src/admin/admin-store.js';
+import { DwnServerErrorCode } from '../src/dwn-error.js';
 import { getDialectFromUrl } from '../src/storage.js';
+import { HttpApi } from '../src/http-api.js';
 import { ProofOfWork } from '../src/registration/proof-of-work.js';
 import { runServerMigrations } from '../src/server-migration-runner.js';
 
@@ -317,5 +322,68 @@ export async function installDefaultTestModuleViaHttp(endpoint: string, persona:
   const { code, detail } = responseBody.result.reply.status;
   if (code !== 202 && code !== 409) {
     throw new Error(`Failed to install default test module via HTTP: ${code} ${detail}`);
+  }
+}
+
+/**
+ * Runs both message-quota and storage-quota scenarios against an `HttpApi`
+ * backed by `AdminStore`, verifying that string and numeric (including `0`)
+ * JSON-RPC request IDs are echoed verbatim on quota errors.
+ */
+export async function assertQuotaErrorRequestIdEcho(params: {
+  baseConfig: DwnServerConfig;
+  dialect: Dialect;
+  dwn: Dwn;
+  idPrefix: string;
+  registrationManager?: RegistrationManager;
+  sendBatch: (quotaApi: HttpApi, requestIds: JsonRpcId[]) => Promise<JsonRpcResponse[]>;
+}): Promise<void> {
+  const adminStore = AdminStore.createFromDialect(params.dialect, 0);
+  const cases: Array<{
+    expectedCode: DwnServerErrorCode;
+    quotas: { quotaMaxMessages: number; quotaMaxStorageBytes: number };
+    requestIds: JsonRpcId[];
+  }> = [
+    // Message quota exceeded (tenant already has the default test module configured = 1 message).
+    {
+      expectedCode : DwnServerErrorCode.TenantMessageQuotaExceeded,
+      quotas       : { quotaMaxMessages: 1, quotaMaxStorageBytes: 0 },
+      requestIds   : [`${params.idPrefix}-msg-quota-id`, 42],
+    },
+    // Storage quota exceeded (payload is 32 bytes, limit is 16 bytes).
+    {
+      expectedCode : DwnServerErrorCode.TenantStorageQuotaExceeded,
+      quotas       : { quotaMaxMessages: 0, quotaMaxStorageBytes: 16 },
+      requestIds   : [`${params.idPrefix}-storage-quota-id`, 0],
+    },
+  ];
+
+  try {
+    for (const { expectedCode, quotas, requestIds } of cases) {
+      const quotaApi = await HttpApi.create(
+        { ...params.baseConfig, ...quotas },
+        params.dwn,
+        params.registrationManager,
+        undefined,
+        undefined,
+        { adminStore, ttlCacheDialect: params.dialect },
+      );
+      await quotaApi.start(0);
+      try {
+        const responses = await params.sendBatch(quotaApi, requestIds);
+        expect(responses).toHaveLength(requestIds.length);
+        for (const [index, requestId] of requestIds.entries()) {
+          const response = responses[index];
+          expect(response.id).toBe(requestId);
+          expect(response.error).toBeDefined();
+          expect(response.error?.code).toBe(JsonRpcErrorCodes.InvalidRequest);
+          expect(response.error?.data).toEqual({ code: expectedCode });
+        }
+      } finally {
+        await quotaApi.close();
+      }
+    }
+  } finally {
+    await adminStore.close();
   }
 }
