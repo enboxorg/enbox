@@ -37,7 +37,7 @@ export class SyncEchoSuppressor {
     this._pushedEntries.clear();
   }
 
-  /** Return whether this link recently pulled the CID and should not push it back. */
+  /** Return whether this link recently pulled the CID and should suppress its live local push wake. */
   public hasRecentlyPulled(tenantDid: string, messageCid: string, remoteEndpoint: string): boolean {
     return this.hasUnexpiredEntry(this._pulledEntries, tenantDid, messageCid, remoteEndpoint);
   }
@@ -47,7 +47,7 @@ export class SyncEchoSuppressor {
     return this.hasUnexpiredEntry(this._pushedEntries, tenantDid, messageCid, remoteEndpoint);
   }
 
-  /** Record a successfully pulled message for endpoint-local push suppression. */
+  /** Record a pulled message for endpoint-local live push wake suppression. */
   public trackPulled(tenantDid: string, messageCid: string, remoteEndpoint: string): void {
     this.track(this._pulledEntries, tenantDid, messageCid, remoteEndpoint);
   }

@@ -4337,6 +4337,16 @@ export class SyncEngineLevel implements SyncEngine {
       return;
     }
 
+    if (message.type === 'event') {
+      const messageCid = message.messageCid ?? message.cursor.messageCid;
+      if (
+        messageCid !== undefined &&
+        this._echoSuppressor.hasRecentlyPulled(controller.link.tenantDid, messageCid, controller.link.remoteEndpoint)
+      ) {
+        return;
+      }
+    }
+
     controller.executor.request('push');
     if (!controller.isReplicationReady) {
       return;
@@ -4950,10 +4960,6 @@ export class SyncEngineLevel implements SyncEngine {
     // are driven independently at the start of target push, because this feed
     // checkpoint is allowed to advance past the omitted CID.
     if (await this._quotaManager.getState(target, entry.messageCid) !== undefined) {
-      return { kind: 'processed' };
-    }
-
-    if (this._echoSuppressor.hasRecentlyPulled(target.did, entry.messageCid, target.dwnUrl)) {
       return { kind: 'processed' };
     }
 
