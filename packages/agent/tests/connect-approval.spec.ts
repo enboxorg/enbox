@@ -1,11 +1,12 @@
 import type { DidResolutionResult } from '@enbox/dids';
-import type { RecordsPermissionScope } from '@enbox/dwn-sdk-js';
 import type { ConnectApproval, ConnectPermissionRequest, ConnectRequest } from '@enbox/connect';
+import type { RecordsPermissionScope, RecordsQueryReplyEntry } from '@enbox/dwn-sdk-js';
 
 import sinon from 'sinon';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
 
+import { createLocalDwnRpc } from './utils/local-dwn-rpc-shim.js';
 import { PlatformAgentTestHarness } from '../src/test-harness.js';
 import { TestAgent } from './utils/test-agent.js';
 import { testDwnUrl } from './utils/test-config.js';
@@ -567,6 +568,92 @@ describe('connect approval ceremony', () => {
       expect(delegate.called).toBe(false);
     });
 
+    it('should reject delegated Modules/Configure scopes upfront before delegate DID or DWN mutations', async () => {
+      const processSpy = sinon.spy(testHarness.agent, 'processDwnRequest');
+      const rpcSendSpy = sinon.spy(testHarness.agent.rpc, 'sendDwnRequest');
+      const delegateCreateSpy = sinon.spy(DidJwk, 'create');
+
+      const otherModule: DwnModuleDefinition = {
+        module    : 'https://example.com/modules/upfront-scope-check',
+        published : false,
+        types     : { item: { schema: 'https://example.com/schemas/item', dataFormats: ['application/json'] } },
+        structure : { item: {} },
+      };
+
+      await expect(executeConnectApproval({
+        agent       : testHarness.agent,
+        providerDid : providerIdentity.did.uri,
+        transport   : 'relay',
+        request     : approvalRequest({
+          permissionRequests: [
+            {
+              moduleDefinition,
+              permissionScopes: [{
+                interface : DwnInterfaceName.Records,
+                method    : DwnMethodName.Read,
+                module    : moduleDefinition.module,
+              }],
+            },
+            {
+              moduleDefinition : otherModule,
+              permissionScopes : [
+                {
+                  interface : DwnInterfaceName.Records,
+                  method    : DwnMethodName.Read,
+                  module    : otherModule.module,
+                },
+                {
+                  interface : DwnInterfaceName.Modules,
+                  method    : DwnMethodName.Configure,
+                  module    : otherModule.module,
+                },
+              ],
+            },
+          ],
+        }),
+      })).rejects.toThrow('Modules.Configure cannot be delegated through connect');
+
+      expect(processSpy.callCount).toBe(0);
+      expect(rpcSendSpy.callCount).toBe(0);
+      expect(delegateCreateSpy.callCount).toBe(0);
+    });
+
+    it('should reject duplicate module URIs upfront when no uses dependencies are declared', async () => {
+      const processSpy = sinon.spy(testHarness.agent, 'processDwnRequest');
+      const rpcSendSpy = sinon.spy(testHarness.agent.rpc, 'sendDwnRequest');
+      const delegateCreateSpy = sinon.spy(DidJwk, 'create');
+
+      await expect(executeConnectApproval({
+        agent       : testHarness.agent,
+        providerDid : providerIdentity.did.uri,
+        transport   : 'relay',
+        request     : approvalRequest({
+          permissionRequests: [
+            {
+              moduleDefinition,
+              permissionScopes: [{
+                interface : DwnInterfaceName.Records,
+                method    : DwnMethodName.Read,
+                module    : moduleDefinition.module,
+              }],
+            },
+            {
+              moduleDefinition : { ...moduleDefinition },
+              permissionScopes : [{
+                interface : DwnInterfaceName.Records,
+                method    : DwnMethodName.Write,
+                module    : moduleDefinition.module,
+              }],
+            },
+          ],
+        }),
+      })).rejects.toThrow(`Connect contains duplicate module '${moduleDefinition.module}'.`);
+
+      expect(processSpy.callCount).toBe(0);
+      expect(rpcSendSpy.callCount).toBe(0);
+      expect(delegateCreateSpy.callCount).toBe(0);
+    });
+
     type ApprovalStubs = {
       capturedSessions: Array<{ createdAt: string; expiresAt: string }>;
       capturedDelegateDids: string[];
@@ -617,12 +704,14 @@ describe('connect approval ceremony', () => {
         endpoints?: string[];
         otherReply?: (request: any) => Promise<{ status: { code: number; detail: string } }> | { status: { code: number; detail: string } };
       } = {},
-    ): Promise<{ processDwnRequest: sinon.SinonStub; rpcSendDwnRequest: sinon.SinonStub }> {
+    ): Promise<{
+      installedDefinitions: Map<string, DwnModuleDefinition>;
+      processDwnRequest: sinon.SinonStub;
+      rpcSendDwnRequest: sinon.SinonStub;
+    }> {
       const installedDefinitions = new Map<string, DwnModuleDefinition>();
       for (const definition of definitions) {
-        const isEncrypted = Object.values(definition.types ?? {})
-          .some((type) => type.encryptionRequired === true);
-        const installedDefinition = isEncrypted
+        const installedDefinition = Modules.requiresKeyAgreement(definition)
           ? await Modules.deriveAndInjectPublicEncryptionKeys(
             definition,
             await testHarness.agent.dwn.getEncryptionKeyDeriver(providerIdentity.did.uri),
@@ -667,7 +756,7 @@ describe('connect approval ceremony', () => {
         return options.otherReply?.(request) ?? { status: { code: 202, detail: 'Accepted' } };
       });
 
-      return { processDwnRequest, rpcSendDwnRequest };
+      return { installedDefinitions, processDwnRequest, rpcSendDwnRequest };
     }
 
     async function stubApprovalDependencies(
@@ -1364,7 +1453,7 @@ describe('connect approval ceremony', () => {
         .resolves({
           messageCid : '',
           reply      : { status: { code: 202, detail: 'OK' } },
-          message    : { descriptor: { interface: 'Modules', method: 'Configure' } } as any,
+          message    : { descriptor: { interface: 'Modules', method: 'Configure', definition: moduleDefinition } } as any,
         });
 
       await executeConnectApproval({
@@ -1635,7 +1724,7 @@ describe('connect approval ceremony', () => {
 
       const { createGrantsStub } = stubApprovalCeremony({ permissionGrants: createdGrants });
       const grantKeyStub = sinon.stub(ConnectCeremony, 'createGrantKeyRecordsForGrants').resolves([]);
-      await stubMissingModulePreparation([moduleDefinition, encryptedModule]);
+      const { installedDefinitions } = await stubMissingModulePreparation([moduleDefinition, encryptedModule]);
 
       await executeConnectApproval({
         agent       : testHarness.agent,
@@ -1649,11 +1738,204 @@ describe('connect approval ceremony', () => {
         }),
       });
 
+      const expectedInstalledEncryptedModule = installedDefinitions.get(encryptedModule.module)!;
+      expect(expectedInstalledEncryptedModule.$keyAgreement).toBeDefined();
       expect(createGrantsStub.calledOnce).toBe(true);
       expect(createGrantsStub.firstCall.args[3]).toEqual([...plainScopes, ...encryptedScopes]);
       expect(grantKeyStub.calledOnce).toBe(true);
       expect(grantKeyStub.firstCall.args[0].grantMessages).toEqual(createdGrants.slice(1));
-      expect(grantKeyStub.firstCall.args[0].moduleDefinitions).toEqual([encryptedModule]);
+      expect(grantKeyStub.firstCall.args[0].moduleDefinitions).toEqual([expectedInstalledEncryptedModule]);
+    });
+
+    async function queryGrantKeysForGrant(
+      recipient: string,
+      moduleUri: string,
+      grantId: string,
+    ): Promise<RecordsQueryReplyEntry[]> {
+      const grantKeysQuery = await testHarness.agent.processDwnRequest({
+        author        : providerIdentity.did.uri,
+        target        : providerIdentity.did.uri,
+        messageType   : DwnInterface.RecordsQuery,
+        messageParams : {
+          filter: {
+            module : EncryptionModule.uri,
+            recipient,
+            tags   : { module: moduleUri },
+          },
+        },
+      });
+      expect(grantKeysQuery.reply.status.code).toBe(200);
+      return (grantKeysQuery.reply.entries ?? [])
+        .filter((entry) => entry.descriptor.tags?.grantId === grantId);
+    }
+
+    it('should create role-path grantKey records for write-only Records/Write grants on a $role module', async () => {
+      const roleWriteModule: DwnModuleDefinition = {
+        module    : 'https://example.com/modules/connect-grant-key-write-role',
+        published : false,
+        types     : {
+          thread      : { schema: 'https://example.com/schemas/thread', dataFormats: ['application/json'], encryptionRequired: true },
+          participant : { schema: 'https://example.com/schemas/participant', dataFormats: ['application/json'] },
+          chat        : { schema: 'https://example.com/schemas/chat', dataFormats: ['text/plain'], encryptionRequired: true },
+        },
+        structure: {
+          thread: {
+            participant : { $role: true },
+            chat        : { $actions: [{ role: 'thread/participant', can: ['create', 'read'] }] },
+          },
+        },
+      };
+
+      sinon.stub(testHarness.agent.dwn, 'getRemoteDwnEndpointUrls').resolves(['https://in-process.example']);
+      const localRpc = createLocalDwnRpc(testHarness.agent.dwn.node);
+      sinon.stub(testHarness.agent.rpc, 'sendDwnRequest').callsFake(localRpc.sendDwnRequest.bind(localRpc));
+
+      // 1. Wallet-minted delegate with a module-wide write-only grant (no Records/Read scope).
+      const mintedResult = await executeConnectApproval({
+        agent       : testHarness.agent,
+        providerDid : providerIdentity.did.uri,
+        transport   : 'relay',
+        request     : approvalRequest({
+          permissionRequests: [{
+            moduleDefinition : roleWriteModule,
+            permissionScopes : [{
+              interface : DwnInterfaceName.Records,
+              method    : DwnMethodName.Write,
+              module    : roleWriteModule.module,
+            }],
+          }],
+        }),
+      });
+
+      const mintedWriteGrant = mintedResult.delegateGrants
+        .map((message) => DwnPermissionGrant.parse(message))
+        .find((grant) => grant.scope.module === roleWriteModule.module && grant.scope.method === DwnMethodName.Write);
+      expect(mintedWriteGrant).toBeDefined();
+
+      const mintedWriteGrantKeys = await queryGrantKeysForGrant(
+        mintedResult.delegateDid,
+        roleWriteModule.module,
+        mintedWriteGrant!.id,
+      );
+      expect(mintedWriteGrantKeys).toHaveLength(1);
+      expect(mintedWriteGrantKeys[0].descriptor.tags?.modulePath).toBe('thread/participant');
+
+      // 2. Pre-supplied delegate with a subtree-scoped write-only grant covering the $role path.
+      const preSuppliedDelegate = await DidJwk.create();
+      const preSuppliedResult = await executeConnectApproval({
+        agent       : testHarness.agent,
+        providerDid : providerIdentity.did.uri,
+        transport   : 'relay',
+        request     : approvalRequest({
+          delegateDid        : preSuppliedDelegate.uri,
+          permissionRequests : [{
+            moduleDefinition : roleWriteModule,
+            permissionScopes : [{
+              interface  : DwnInterfaceName.Records,
+              method     : DwnMethodName.Write,
+              module     : roleWriteModule.module,
+              modulePath : 'thread',
+            }],
+          }],
+        }),
+      });
+
+      const preSuppliedWriteGrant = preSuppliedResult.delegateGrants
+        .map((message) => DwnPermissionGrant.parse(message))
+        .find((grant) => grant.scope.module === roleWriteModule.module && grant.scope.method === DwnMethodName.Write);
+      expect(preSuppliedWriteGrant).toBeDefined();
+
+      const wrappedWriteGrantKeys = await queryGrantKeysForGrant(
+        preSuppliedDelegate.uri,
+        roleWriteModule.module,
+        preSuppliedWriteGrant!.id,
+      );
+      expect(wrappedWriteGrantKeys).toHaveLength(1);
+      expect(wrappedWriteGrantKeys[0].descriptor.modulePath).toBe(EncryptionModule.wrappedGrantKeyPath);
+      expect(wrappedWriteGrantKeys[0].descriptor.tags?.modulePath).toBe('thread/participant');
+
+      // 3. Ineligible (contextId-scoped) and non-role subtree write-only grants skip grantKey delivery.
+      const grantKeySpy = sinon.spy(ConnectCeremony, 'createGrantKeyRecordsForGrants');
+      await executeConnectApproval({
+        agent       : testHarness.agent,
+        providerDid : providerIdentity.did.uri,
+        transport   : 'relay',
+        request     : approvalRequest({
+          permissionRequests: [{
+            moduleDefinition : roleWriteModule,
+            permissionScopes : [
+              {
+                interface : DwnInterfaceName.Records,
+                method    : DwnMethodName.Write,
+                module    : roleWriteModule.module,
+                contextId : 'ctx-1',
+              },
+              {
+                interface  : DwnInterfaceName.Records,
+                method     : DwnMethodName.Write,
+                module     : roleWriteModule.module,
+                modulePath : 'thread/chat',
+              },
+            ],
+          }],
+        }),
+      });
+      expect(grantKeySpy.called).toBe(false);
+    });
+
+    it('should create grantKey records for both the scoped path and referenced $role path on path-scoped Records/Read grants', async () => {
+      const scopedRoleReadModule: DwnModuleDefinition = {
+        module    : 'https://example.com/modules/connect-grant-key-scoped-read-role',
+        published : false,
+        types     : {
+          chat    : { schema: 'https://example.com/schemas/chat', dataFormats: ['application/json'] },
+          member  : { schema: 'https://example.com/schemas/member', dataFormats: ['application/json'] },
+          message : { schema: 'https://example.com/schemas/message', dataFormats: ['text/plain'], encryptionRequired: true },
+        },
+        structure: {
+          chat: {
+            member  : { $role: true },
+            message : {
+              $actions: [{ role: 'chat/member', can: ['create', 'read'] }],
+            },
+          },
+        },
+      };
+
+      sinon.stub(testHarness.agent.dwn, 'getRemoteDwnEndpointUrls').resolves(['https://in-process.example']);
+      const localRpc = createLocalDwnRpc(testHarness.agent.dwn.node);
+      sinon.stub(testHarness.agent.rpc, 'sendDwnRequest').callsFake(localRpc.sendDwnRequest.bind(localRpc));
+
+      const result = await executeConnectApproval({
+        agent       : testHarness.agent,
+        providerDid : providerIdentity.did.uri,
+        transport   : 'relay',
+        request     : approvalRequest({
+          permissionRequests: [{
+            moduleDefinition : scopedRoleReadModule,
+            permissionScopes : [{
+              interface  : DwnInterfaceName.Records,
+              method     : DwnMethodName.Read,
+              module     : scopedRoleReadModule.module,
+              modulePath : 'chat/message',
+            }],
+          }],
+        }),
+      });
+
+      const readGrant = result.delegateGrants
+        .map((message) => DwnPermissionGrant.parse(message))
+        .find((grant) => grant.scope.module === scopedRoleReadModule.module && grant.scope.method === DwnMethodName.Read);
+      expect(readGrant).toBeDefined();
+
+      const readGrantKeys = await queryGrantKeysForGrant(
+        result.delegateDid,
+        scopedRoleReadModule.module,
+        readGrant!.id,
+      );
+      expect(readGrantKeys).toHaveLength(2);
+      expect(readGrantKeys.map((entry) => entry.descriptor.tags?.modulePath).sort())
+        .toEqual(['chat/member', 'chat/message']);
     });
 
     it('should fan out durable grantKey records with their encrypted data during connect', async () => {
@@ -1841,7 +2123,7 @@ describe('connect approval ceremony', () => {
           .resolves({
             messageCid : '',
             reply      : { status: { code: 202, detail: 'OK' } },
-            message    : { descriptor: { interface: 'Modules', method: 'Configure' } } as any,
+            message    : { descriptor: { interface: 'Modules', method: 'Configure', definition: moduleDefinition } } as any,
           });
 
         const start = Date.now();
@@ -1898,7 +2180,7 @@ describe('connect approval ceremony', () => {
           .resolves({
             messageCid : '',
             reply      : { status: { code: 202, detail: 'OK' } },
-            message    : { descriptor: { interface: 'Modules', method: 'Configure' } } as any,
+            message    : { descriptor: { interface: 'Modules', method: 'Configure', definition: moduleDefinition } } as any,
           });
 
         await executeConnectApproval({
@@ -1967,7 +2249,7 @@ describe('connect approval ceremony', () => {
           .resolves({
             messageCid : '',
             reply      : { status: { code: 202, detail: 'OK' } },
-            message    : { descriptor: { interface: 'Modules', method: 'Configure' } } as any,
+            message    : { descriptor: { interface: 'Modules', method: 'Configure', definition: moduleDefinition } } as any,
           });
 
         const start = Date.now();
