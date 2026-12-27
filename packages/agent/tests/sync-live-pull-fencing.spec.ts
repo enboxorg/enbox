@@ -331,7 +331,11 @@ describe('SyncEngineLevel — replication generation fencing', () => {
     expect(await (engine as any).openLocalPushSubscription(fixture.target, controller)).toBe(true);
     controller.markReplicationReady();
 
-    const message = { type: 'event' };
+    const message = {
+      cursor : tokenIn('local', 'epoch-1', '1'),
+      event  : { message: {} as never },
+      type   : 'event' as const,
+    };
     await localHandlers[0](message);
     await localHandlers[1](message);
 
