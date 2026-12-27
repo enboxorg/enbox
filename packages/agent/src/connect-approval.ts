@@ -7,7 +7,7 @@
  * upgrade with fail-closed remote verification — see
  * `./connect-module-preparation.ts`), permission grant creation with scope
  * guards and session metadata, durable grantKey delivery for encrypted read
- * scopes, and per-grant contextId-scoped revocation grants.
+ * and role-based write scopes, and per-grant contextId-scoped revocation grants.
  *
  * The ceremony is transport-agnostic — no envelope, relay, or postMessage
  * code lives here. {@link executeConnectApproval} returns the
@@ -17,6 +17,7 @@
  */
 
 import type { EnboxPlatformAgent } from './types/agent.js';
+import type { ModuleRuleSet } from '@enbox/dwn-sdk-js';
 import type { PrivateKeyJwk } from '@enbox/crypto';
 import type { BearerDid, PortableDid } from '@enbox/dids';
 import type {
@@ -27,13 +28,22 @@ import type {
   PreparedOwnerAuthenticationProof,
   SessionRevocation,
 } from '@enbox/connect';
-import type { ConnectSessionMetadata, ConnectSessionTransport, DwnDataEncodedRecordsWriteMessage, DwnPermissionScope, DwnRecordsPermissionScope } from './types/dwn.js';
+import type { ConnectSessionMetadata, ConnectSessionTransport, DwnDataEncodedRecordsWriteMessage, DwnModuleDefinition, DwnPermissionScope } from './types/dwn.js';
 
 import { Ed25519 } from '@enbox/crypto';
 import { assertConnectPermissionRequests, assertExpectedProviderDid, randomToken } from '@enbox/connect';
 import { Convert, logger, nowMs, timed } from '@enbox/common';
 import { Did, DidJwk } from '@enbox/dids';
-import { DwnInterfaceName, DwnMethodName, Modules, PermissionsModule, Time } from '@enbox/dwn-sdk-js';
+import {
+  DwnInterfaceName,
+  DwnMethodName,
+  FilterUtility,
+  isGrantKeyEligibleRecordsScope,
+  Modules,
+  PermissionsModule,
+  Time,
+  walkModuleRuleSets,
+} from '@enbox/dwn-sdk-js';
 
 import { AgentPermissionsApi } from './permissions-api.js';
 import { createGrantKeyRecordsForGrants } from './dwn-encryption.js';
@@ -333,13 +343,33 @@ function assertConnectGrantScope(scope: DwnPermissionScope): void {
   }
 }
 
-function isConnectReadScope(scope: DwnPermissionScope): scope is DwnRecordsPermissionScope {
-  return isRecordPermissionScope(scope) && scope.method === DwnMethodName.Read;
+function writeScopeCoversRolePath(moduleDefinition: DwnModuleDefinition, scopeModulePath?: string): boolean {
+  let coversRolePath = false;
+  walkModuleRuleSets(moduleDefinition.structure as ModuleRuleSet, (modulePath, ruleSet): boolean | void => {
+    if (
+      ruleSet.$role === true &&
+      (scopeModulePath === undefined || FilterUtility.matchesSubtree(scopeModulePath, modulePath))
+    ) {
+      coversRolePath = true;
+      return false;
+    }
+  });
+  return coversRolePath;
 }
 
 function permissionRequestRequiresGrantKeys(permissionRequest: ConnectPermissionRequest): boolean {
-  return Modules.requiresKeyAgreement(permissionRequest.moduleDefinition) &&
-    permissionRequest.permissionScopes.some(isConnectReadScope);
+  if (!Modules.requiresKeyAgreement(permissionRequest.moduleDefinition)) {
+    return false;
+  }
+
+  return permissionRequest.permissionScopes.some((scope): boolean => {
+    if (!isGrantKeyEligibleRecordsScope(scope)) {
+      return false;
+    }
+
+    return scope.method === DwnMethodName.Read ||
+      writeScopeCoversRolePath(permissionRequest.moduleDefinition, scope.modulePath);
+  });
 }
 
 function validatePermissionRequestModuleUris(permissionRequests: ConnectPermissionRequest[]): void {
@@ -349,6 +379,14 @@ function validatePermissionRequestModuleUris(permissionRequests: ConnectPermissi
     );
     if (!grantsMatchModuleUri) {
       throw new Error('All permission scopes must match the module URI they are provided with.');
+    }
+  }
+}
+
+function validatePermissionRequestGrantScopes(permissionRequests: ConnectPermissionRequest[]): void {
+  for (const { permissionScopes } of permissionRequests) {
+    for (const scope of permissionScopes) {
+      assertConnectGrantScope(scope);
     }
   }
 }
@@ -986,7 +1024,8 @@ async function prepareConnectApprovalAuthentication(
  *    with fail-closed key validation and remote convergence verification.
  * 5. Creates permission grants (scope guards enforced) and delivers them to
  *    every owner DWN endpoint.
- * 6. Creates and fans out durable grantKey records for encrypted read scopes.
+ * 6. Creates and fans out durable grantKey records for encrypted read and
+ *    role-based write scopes.
  * 7. Creates per-grant contextId-scoped revocation grants and fans them out.
  *
  * @param params - The approval parameters.
@@ -1027,6 +1066,7 @@ export async function executeConnectApproval(input: ExecuteConnectApprovalParams
 
   try {
     validatePermissionRequestModuleUris(request.permissionRequests);
+    validatePermissionRequestGrantScopes(request.permissionRequests);
     const preparation = await resolveConnectModulePreparationPlan({
       agent, ownerDid: providerDid, permissionRequests: request.permissionRequests, approvedModuleOverrides,
     });
@@ -1052,7 +1092,7 @@ export async function executeConnectApproval(input: ExecuteConnectApprovalParams
       // requires an X25519 key-agreement key. Appending the derived X25519
       // private key to the PortableDid ensures the delegate agent's KMS has
       // both keys after import; the derived key is also used to wrap grantKeys
-      // for encrypted read scopes.
+      // for encrypted read and role-based write scopes.
       const ensured = await ensureDelegateX25519PrivateKey(await delegateBearerDid.export());
       delegatePortableDid = ensured.portableDid;
       delegateRootPrivateKey = ensured.x25519PrivateKey;
@@ -1085,6 +1125,7 @@ export async function executeConnectApproval(input: ExecuteConnectApprovalParams
       `${CONNECT_PERF_LOG_PREFIX} dwnEndpoints.resolve`,
       () => resolveConnectDwnEndpointUrls(agent, providerDid),
     );
+    const preparedDefinitionsByUri = new Map<string, DwnModuleDefinition>();
     await timed(
       `${CONNECT_PERF_LOG_PREFIX} modules.prepare (n=${numModules})`,
       async () => {
@@ -1095,16 +1136,19 @@ export async function executeConnectApproval(input: ExecuteConnectApprovalParams
         // are still prepared concurrently.
         for (const level of orderPermissionRequestsByUsesDependencies(preparation.permissionRequests)) {
           await Promise.all(level.map(
-            ({ moduleDefinition }) => prepareModule(
-              providerDid,
-              agent,
-              moduleDefinition,
-              {
-                allowDefinitionOverride: !preparation.inferredProviderUris.has(moduleDefinition.module)
-                  && approvedModuleOverrides.has(moduleDefinition.module),
-                resolvedDwnEndpointUrls: dwnEndpointUrls,
-              },
-            )
+            async ({ moduleDefinition }) => {
+              const preparedDefinition = await prepareModule(
+                providerDid,
+                agent,
+                moduleDefinition,
+                {
+                  allowDefinitionOverride: !preparation.inferredProviderUris.has(moduleDefinition.module)
+                    && approvedModuleOverrides.has(moduleDefinition.module),
+                  resolvedDwnEndpointUrls: dwnEndpointUrls,
+                },
+              );
+              preparedDefinitionsByUri.set(moduleDefinition.module, preparedDefinition);
+            }
           ));
         }
       },
@@ -1151,7 +1195,7 @@ export async function executeConnectApproval(input: ExecuteConnectApprovalParams
               ? { granteeRootPrivateKey: delegateRootPrivateKey }
               : { granteeRootPublicKey: preSuppliedDelegateRootPublicKey }),
             grantMessages     : grants,
-            moduleDefinitions : [permissionRequest.moduleDefinition],
+            moduleDefinitions : [preparedDefinitionsByUri.get(permissionRequest.moduleDefinition.module)!],
           });
         }
       ))).flat(),

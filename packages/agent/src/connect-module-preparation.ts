@@ -817,7 +817,9 @@ function selectConfigureDefinition(
 
 /**
  * Prepares one requested module on the provider's DWNs for the approval
- * ceremony. See the module JSDoc for the full contract.
+ * ceremony and returns the installed module definition (including any
+ * owner-derived `$keyAgreement` public keys). See the module JSDoc for the
+ * full contract.
  *
  * @throws Error on an unapproved definition conflict, any key conflict, a
  *         reachable endpoint rejecting the module query, zero reachable
@@ -830,7 +832,7 @@ export async function prepareModule(
   agent: EnboxPlatformAgent,
   moduleDefinition: DwnModuleDefinition,
   options: PrepareModuleOptions = {},
-): Promise<void> {
+): Promise<DwnModuleDefinition> {
   const {
     queryResult,
     existingEntry,
@@ -889,7 +891,7 @@ export async function prepareModule(
     .map((state) => state.dwnUrl);
 
   if (endpointsNeedingConfigure.length === 0) {
-    return;
+    return configureMessage!.descriptor.definition;
   }
 
   // Per-endpoint failure reasons accumulated across the dependency sends,
@@ -934,6 +936,8 @@ export async function prepareModule(
     moduleDefinition,
     endpointFailures,
   );
+
+  return configureMessage!.descriptor.definition;
 }
 
 /**

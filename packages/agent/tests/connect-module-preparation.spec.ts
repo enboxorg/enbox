@@ -15,7 +15,6 @@ import {
 
 /** The signed local ModulesQuery message reused for remote verification. */
 const signedModuleQuery = { descriptor: { interface: 'Modules', method: 'Query' } };
-const signedModuleConfigure = { descriptor: { interface: 'Modules', method: 'Configure' } };
 
 const encryptedModule: DwnModuleDefinition = {
   module    : 'https://example.com/modules/demo',
@@ -49,6 +48,14 @@ const installedEncryptedModule: DwnModuleDefinition = {
     },
   },
 } as DwnModuleDefinition;
+
+const signedModuleConfigure = {
+  descriptor: {
+    interface  : 'Modules',
+    method     : 'Configure',
+    definition : installedEncryptedModule,
+  },
+};
 
 const notesModule: DwnModuleDefinition = {
   module    : 'https://example.com/modules/notes',
@@ -102,12 +109,23 @@ function stubAgent(options: StubAgentOptions = {}): {
     [JSON.stringify([KeyDerivationScheme.ModulePath, encryptedModule.module, 'mint', 'proof']), 'proof-key'],
   ]);
 
-  const processDwnRequest = sinon.stub().callsFake(async (request: { messageType: string }) =>
+  const processDwnRequest = sinon.stub().callsFake(async (request: {
+    messageType: string;
+    messageParams?: { definition?: DwnModuleDefinition };
+  }) =>
     request.messageType === DwnInterface.ModulesConfigure
       ? {
         messageCid : '',
         reply      : { status: options.configureStatus ?? { code: 202, detail: 'Accepted' } },
-        message    : signedModuleConfigure,
+        message    : request.messageParams?.definition?.module === encryptedModule.module
+          ? signedModuleConfigure
+          : {
+            descriptor: {
+              interface  : 'Modules',
+              method     : 'Configure',
+              definition : request.messageParams?.definition,
+            },
+          },
       }
       : {
         messageCid : '',
@@ -329,8 +347,9 @@ describe('connect module preparation', () => {
         remoteBefore : installedEncryptedModule,
       });
 
-      await prepareModule('did:example:owner', agent, encryptedModule);
+      const prepared = await prepareModule('did:example:owner', agent, encryptedModule);
 
+      expect(prepared).toEqual(installedEncryptedModule);
       expect(processDwnRequest.callCount).toBe(1);
       expect(remoteConfigureSends(sendDwnRequest)).toHaveLength(0);
       // Every endpoint was verified with the signed query.
@@ -346,8 +365,9 @@ describe('connect module preparation', () => {
         remoteAfter  : installedEncryptedModule, // converges after fan-out
       });
 
-      await prepareModule('did:example:owner', agent, encryptedModule);
+      const prepared = await prepareModule('did:example:owner', agent, encryptedModule);
 
+      expect(prepared).toEqual(installedEncryptedModule);
       // The upgrade re-configures locally from the definition-owned policy.
       const configures = configureCalls(processDwnRequest);
       expect(configures).toHaveLength(1);
@@ -366,8 +386,9 @@ describe('connect module preparation', () => {
         remoteAfter : installedEncryptedModule,
       });
 
-      await prepareModule('did:example:owner', agent, encryptedModule);
+      const prepared = await prepareModule('did:example:owner', agent, encryptedModule);
 
+      expect(prepared).toEqual(installedEncryptedModule);
       // No re-sign: the single processDwnRequest call is the local query, and
       // the fan-out reuses the stored configure entry from the local reply.
       expect(processDwnRequest.callCount).toBe(1);
@@ -404,10 +425,11 @@ describe('connect module preparation', () => {
         remoteAfter  : notesModule,
       });
 
-      await prepareModule('did:example:owner', agent, notesModule, {
+      const prepared = await prepareModule('did:example:owner', agent, notesModule, {
         allowDefinitionOverride: true,
       });
 
+      expect(prepared).toEqual(notesModule);
       expect(configureCalls(processDwnRequest)).toHaveLength(1);
       expect(remoteConfigureSends(sendDwnRequest)).toHaveLength(1);
     });
