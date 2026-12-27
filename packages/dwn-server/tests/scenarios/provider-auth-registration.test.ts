@@ -5,7 +5,6 @@ import type { JsonRpcResponse, RegistrationData, RegistrationRequest, ServerInfo
 import type { ProviderAuthPlugin, ProviderAuthValidationResult } from '../../src/registration/provider-auth-plugin.js';
 
 import { config } from '../../src/config.js';
-import { createJsonRpcRequest } from '@enbox/dwn-clients';
 import { DwnServer } from '../../src/dwn-server.js';
 import { DwnServerErrorCode } from '../../src/dwn-error.js';
 import { ProofOfWork } from '../../src/registration/proof-of-work.js';
@@ -13,8 +12,12 @@ import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { useFakeTimers } from 'sinon';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { DidDht, DidKey, UniversalResolver } from '@enbox/dids';
-import { dwnRpcRequestInit, generateRecordsWriteJsonRpcRequest } from '../utils.js';
-import { Jws, ModulesConfigure } from '@enbox/dwn-sdk-js';
+import {
+  dwnRpcRequestInit,
+  findQualifiedResponseNonce,
+  generateRecordsWriteJsonRpcRequest,
+  installDefaultTestModuleViaHttp,
+} from '../utils.js';
 
 /**
  * In-memory mock ProviderAuthPlugin for testing.
@@ -332,7 +335,7 @@ describe('Provider auth registration scenarios', () => {
       termsOfServiceHash : ProofOfWork.hashAsHexString([termsOfService]),
     };
 
-    const responseNonce = ProofOfWork.findQualifiedResponseNonce({
+    const responseNonce = findQualifiedResponseNonce({
       challengeNonce,
       maximumAllowedHashValue,
       requestData: JSON.stringify(registrationData),
@@ -370,32 +373,3 @@ describe('Provider auth registration scenarios', () => {
     expect(body.result.reply.status.detail).toBe('Not a registered tenant.');
   });
 });
-
-// ---------------------------------------------------------------------------
-// Helpers (same as registration.test.ts)
-// ---------------------------------------------------------------------------
-
-async function installDefaultTestModuleViaHttp(endpoint: string, persona: Persona): Promise<void> {
-  const modulesConfigure = await ModulesConfigure.create({
-    definition: {
-      module    : 'http://test-module.xyz',
-      published : false,
-      types     : { testRecord: {} },
-      structure : { testRecord: {} },
-    },
-    signer: Jws.createSigner(persona),
-  });
-
-  const requestId = crypto.randomUUID();
-  const jsonRpcRequest = createJsonRpcRequest(requestId, 'dwn.processMessage', {
-    message : modulesConfigure.toJSON(),
-    target  : persona.did,
-  });
-
-  const response = await fetch(endpoint, dwnRpcRequestInit(jsonRpcRequest));
-  const responseBody = await response.json() as JsonRpcResponse;
-  const { code, detail } = responseBody.result.reply.status;
-  if (code !== 202) {
-    throw new Error(`Failed to install default test module via HTTP: ${code} ${detail}`);
-  }
-}

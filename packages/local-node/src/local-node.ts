@@ -426,11 +426,7 @@ export class LocalNode {
   }
 
   async #flushPairingSessionWrites(): Promise<void> {
-    let pendingWrites: Promise<void>;
-    do {
-      pendingWrites = this.#pairingSessionWriteQueue;
-      await pendingWrites;
-    } while (pendingWrites !== this.#pairingSessionWriteQueue);
+    await this.#waitForPairingSessionWrites();
 
     const failure = this.#pairingSessionWriteFailure;
     this.#pairingSessionWriteFailure = undefined;

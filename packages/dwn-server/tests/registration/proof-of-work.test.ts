@@ -81,34 +81,6 @@ describe('ProofOfWork', () => {
     });
   });
 
-  describe('findQualifiedResponseNonce()', () => {
-    it('should find a nonce that satisfies an easy difficulty requirement', () => {
-      // Use a very permissive max hash (first byte must be < 0x80 — ~50% chance per attempt).
-      const easyMaxHash = '7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF';
-
-      const nonce = ProofOfWork.findQualifiedResponseNonce({
-        maximumAllowedHashValue : easyMaxHash,
-        challengeNonce          : 'test-challenge',
-        requestData             : 'did:test:find-nonce',
-      });
-
-      expect(nonce).toBeDefined();
-      expect(typeof nonce).toBe('string');
-      expect(nonce.length).toBeGreaterThan(0);
-
-      // Verify the nonce actually qualifies.
-      const computedHash = ProofOfWork.computeHash({
-        challengeNonce : 'test-challenge',
-        responseNonce  : nonce,
-        requestData    : 'did:test:find-nonce',
-      });
-
-      const hashBigInt = BigInt(`0x${computedHash}`);
-      const maxBigInt = BigInt(`0x${easyMaxHash}`);
-      expect(hashBigInt <= maxBigInt).toBe(true);
-    });
-  });
-
   describe('verifyResponseNonce()', () => {
     it('should not throw when the nonce meets the difficulty requirement', () => {
       const easyMaxHash = 'FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF';

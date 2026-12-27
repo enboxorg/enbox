@@ -1,6 +1,26 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
 
-import { Kysely } from 'kysely';
+import { Kysely, sql } from 'kysely';
+
+/**
+ * Verifies that all required server tables exist by executing a zero-row SELECT.
+ * Throws a clear error directing the caller to run server migrations first.
+ */
+export async function assertServerTablesExist(
+  db: Kysely<any>,
+  storeName: string,
+  tables: readonly string[],
+): Promise<void> {
+  for (const table of tables) {
+    try {
+      await sql`SELECT 1 FROM ${sql.table(table)} LIMIT 0`.execute(db);
+    } catch {
+      throw new Error(
+        `${storeName}: table '${table}' does not exist. Run server migrations before starting.`
+      );
+    }
+  }
+}
 
 /**
  * Escapes SQL LIKE wildcard characters (`%`, `_`, `\`) in user-supplied input

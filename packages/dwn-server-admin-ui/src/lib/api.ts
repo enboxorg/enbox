@@ -3,6 +3,8 @@
  * and base URL logic live in one place.
  */
 
+const PROFILE_MODULE_BASE64URL = 'aHR0cHM6Ly9pZGVudGl0eS5mb3VuZGF0aW9uL3Byb3RvY29scy9wcm9maWxl';
+
 let token: string | null = null;
 
 export function setToken(t: string | null): void {
@@ -145,23 +147,18 @@ export const api = {
 
   // Public profile (no auth — uses DWN convenience routes)
   getProfile: async (did: string): Promise<{ displayName: string; bio?: string; tagline?: string; location?: string; website?: string; pronouns?: string } | null> => {
-    const module = 'aHR0cHM6Ly9pZGVudGl0eS5mb3VuZGF0aW9uL3Byb3RvY29scy9wcm9maWxl';
     try {
-      const res = await fetch(`/${encodeURIComponent(did)}/read/modules/${module}/profile`);
+      const res = await fetch(`/${encodeURIComponent(did)}/read/modules/${PROFILE_MODULE_BASE64URL}/profile`);
       if (!res.ok) { return null; }
       return res.json();
     } catch {
       return null;
     }
   },
-  getProfileAvatarUrl: (did: string): string => {
-    const module = 'aHR0cHM6Ly9pZGVudGl0eS5mb3VuZGF0aW9uL3Byb3RvY29scy9wcm9maWxl';
-    return `/${encodeURIComponent(did)}/read/modules/${module}/profile/avatar`;
-  },
-  getProfileHeroUrl: (did: string): string => {
-    const module = 'aHR0cHM6Ly9pZGVudGl0eS5mb3VuZGF0aW9uL3Byb3RvY29scy9wcm9maWxl';
-    return `/${encodeURIComponent(did)}/read/modules/${module}/profile/hero`;
-  },
+  getProfileAvatarUrl: (did: string): string =>
+    `/${encodeURIComponent(did)}/read/modules/${PROFILE_MODULE_BASE64URL}/profile/avatar`,
+  getProfileHeroUrl: (did: string): string =>
+    `/${encodeURIComponent(did)}/read/modules/${PROFILE_MODULE_BASE64URL}/profile/hero`,
 
   // Validate token — tries /info and returns true if 200.
   validateToken: async (t: string): Promise<boolean> => {

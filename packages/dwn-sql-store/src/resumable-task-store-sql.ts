@@ -4,7 +4,8 @@ import type { ManagedResumableTask, ResumableTaskStore } from '@enbox/dwn-sdk-js
 
 import { Cid } from '@enbox/dwn-sdk-js';
 import { executeWithTransaction } from './utils/transaction.js';
-import { Kysely, sql } from 'kysely';
+import { Kysely } from 'kysely';
+import { assertTablesExist, requireOpenDb } from './utils/store-db.js';
 
 export class ResumableTaskStoreSql implements ResumableTaskStore {
   private static readonly taskTimeoutInSeconds = 60;
@@ -24,21 +25,7 @@ export class ResumableTaskStoreSql implements ResumableTaskStore {
     this.#db = new Kysely<DwnDatabaseType>({ dialect: this.#dialect });
 
     // Fail fast if migrations have not been run — tables must already exist.
-    await this.#assertTablesExist();
-  }
-
-  /**
-   * Verifies that the required tables exist by executing a zero-row SELECT.
-   * Throws a clear error directing the caller to run migrations first.
-   */
-  async #assertTablesExist(): Promise<void> {
-    try {
-      await sql`SELECT 1 FROM ${sql.table('resumableTasks')} LIMIT 0`.execute(this.#db!);
-    } catch {
-      throw new Error(
-        'ResumableTaskStoreSql: table \'resumableTasks\' does not exist. Run DWN store migrations before opening stores.'
-      );
-    }
+    await assertTablesExist(this.#db, 'ResumableTaskStoreSql', ['resumableTasks']);
   }
 
   async close(): Promise<void> {
@@ -47,16 +34,14 @@ export class ResumableTaskStoreSql implements ResumableTaskStore {
   }
 
   async register(task: any, timeoutInSeconds: number): Promise<ManagedResumableTask> {
-    if (!this.#db) {
-      throw new Error('Connection to database not open. Call `open` before using `register`.');
-    }
+    const db = requireOpenDb(this.#db, 'register');
 
     const id = await Cid.computeCid(task);
     const timeout = Date.now() + timeoutInSeconds * 1000;
     const taskString = JSON.stringify(task);
     const retryCount = 0;
     const taskEntryInDatabase: ManagedResumableTask = { id, task: taskString, timeout, retryCount };
-    await this.#db.insertInto('resumableTasks').values(taskEntryInDatabase).execute();
+    await db.insertInto('resumableTasks').values(taskEntryInDatabase).execute();
 
     return {
       id,
@@ -67,9 +52,7 @@ export class ResumableTaskStoreSql implements ResumableTaskStore {
   }
 
   async grab(count: number): Promise<ManagedResumableTask[]> {
-    if (!this.#db) {
-      throw new Error('Connection to database not open. Call `open` before using `grab`.');
-    }
+    const db = requireOpenDb(this.#db, 'grab');
 
     const now = Date.now();
     const newTimeout = now + (ResumableTaskStoreSql.taskTimeoutInSeconds * 1000);
@@ -94,7 +77,7 @@ export class ResumableTaskStoreSql implements ResumableTaskStore {
       }
     };
 
-    await executeWithTransaction(this.#db, operation);
+    await executeWithTransaction(db, operation);
 
     const tasksToReturn = tasks.map((task) => {
       return {
@@ -109,11 +92,9 @@ export class ResumableTaskStoreSql implements ResumableTaskStore {
   }
 
   async read(taskId: string): Promise<ManagedResumableTask | undefined> {
-    if (!this.#db) {
-      throw new Error('Connection to database not open. Call `open` before using `read`.');
-    }
+    const db = requireOpenDb(this.#db, 'read');
 
-    const task = await this.#db
+    const task = await db
       .selectFrom('resumableTasks')
       .selectAll()
       .where('id', '=', taskId)
@@ -131,13 +112,11 @@ export class ResumableTaskStoreSql implements ResumableTaskStore {
   }
 
   async extend(taskId: string, timeoutInSeconds: number): Promise<void> {
-    if (!this.#db) {
-      throw new Error('Connection to database not open. Call `open` before using `extend`.');
-    }
+    const db = requireOpenDb(this.#db, 'extend');
 
     const timeout = Date.now() + (timeoutInSeconds * 1000);
 
-    await this.#db
+    await db
       .updateTable('resumableTasks')
       .set({ timeout })
       .where('id', '=', taskId)
@@ -145,22 +124,18 @@ export class ResumableTaskStoreSql implements ResumableTaskStore {
   }
 
   async delete(taskId: string): Promise<void> {
-    if (!this.#db) {
-      throw new Error('Connection to database not open. Call `open` before using `delete`.');
-    }
+    const db = requireOpenDb(this.#db, 'delete');
 
-    await this.#db
+    await db
       .deleteFrom('resumableTasks')
       .where('id', '=', taskId)
       .execute();
   }
 
   async clear(): Promise<void> {
-    if (!this.#db) {
-      throw new Error('Connection to database not open. Call `open` before using `clear`.');
-    }
+    const db = requireOpenDb(this.#db, 'clear');
 
-    await this.#db
+    await db
       .deleteFrom('resumableTasks')
       .execute();
   }

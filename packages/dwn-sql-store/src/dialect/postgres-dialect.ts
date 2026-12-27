@@ -18,7 +18,6 @@ import {
 
 export class PostgresDialect extends KyselyPostgresDialect implements Dialect {
   name = 'PostgreSQL';
-  isStreamingSupported = true;
 
   async hasTable(db: Kysely<any>, tableName: string): Promise<boolean> {
     const result = await db

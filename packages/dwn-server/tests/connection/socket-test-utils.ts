@@ -1,8 +1,43 @@
-import type { Dwn } from '@enbox/dwn-sdk-js';
+import type { ServerWebSocket } from 'bun';
 import type { WsData } from '../../src/http-api.js';
+import type { Dwn, SubscriptionMessage } from '@enbox/dwn-sdk-js';
 import type { JsonRpcId, JsonRpcRequest } from '@enbox/dwn-clients';
 
+import sinon from 'sinon';
+
 import { SocketConnection } from '../../src/connection/socket-connection.js';
+
+/** Creates a minimal mock of Bun's ServerWebSocket for unit testing. */
+export function createMockSocket(): ServerWebSocket<WsData> {
+  return {
+    data          : { connection: null as any },
+    send          : sinon.stub(),
+    sendText      : sinon.stub(),
+    sendBinary    : sinon.stub(),
+    close         : sinon.stub(),
+    terminate     : sinon.stub(),
+    ping          : sinon.stub(),
+    pong          : sinon.stub(),
+    publish       : sinon.stub(),
+    publishText   : sinon.stub(),
+    publishBinary : sinon.stub(),
+    subscribe     : sinon.stub(),
+    unsubscribe   : sinon.stub(),
+    isSubscribed  : sinon.stub(),
+    cork          : sinon.stub(),
+    remoteAddress : '127.0.0.1',
+    readyState    : 1,
+    binaryType    : 'arraybuffer',
+  } as unknown as ServerWebSocket<WsData>;
+}
+
+/** Creates an EOSE subscription message at the given cursor position for flow-control tests. */
+export function makeMessage(position: string): SubscriptionMessage {
+  return {
+    type   : 'eose',
+    cursor : { streamId: 's1', epoch: 'e1', position },
+  };
+}
 
 export function createGate(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
