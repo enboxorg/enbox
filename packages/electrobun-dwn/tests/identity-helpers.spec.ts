@@ -5,6 +5,7 @@ import {
   errorMessage,
   normalizeEndpointList,
   normalizeOptionalString,
+  parseEndpointText,
 } from '../src/mainview/utils/identity-helpers.js';
 
 describe('identity-helpers', () => {
@@ -45,6 +46,20 @@ describe('identity-helpers', () => {
         'http://b',
         'http://a',
       ])).toEqual(['http://c', 'http://a', 'http://b']);
+    });
+  });
+
+  describe('parseEndpointText', () => {
+    it('should split newline-delimited endpoints, trim whitespace, drop blanks, and deduplicate', () => {
+      expect(parseEndpointText('  https://a.example \r\n\n https://b.example\nhttps://a.example  \n')).toEqual([
+        'https://a.example',
+        'https://b.example',
+      ]);
+    });
+
+    it('should return an empty array for blank input', () => {
+      expect(parseEndpointText('')).toEqual([]);
+      expect(parseEndpointText('   \n\r\n  ')).toEqual([]);
     });
   });
 
