@@ -67,6 +67,17 @@ export class JsonRpcRouter {
     rpcRequest: JsonRpcRequest,
     context: RequestContext,
   ): Promise<HandlerResponse> {
+    if (rpcRequest.id === null) {
+      return {
+        jsonRpcResponse: createJsonRpcErrorResponse(
+          null,
+          JsonRpcErrorCodes.InvalidRequest,
+          'request id cannot be null',
+        ),
+        httpStatus: 400,
+      };
+    }
+
     const handler = this.methodHandlers[rpcRequest.method];
     if (!handler) {
       return {

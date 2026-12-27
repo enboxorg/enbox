@@ -527,6 +527,7 @@ describe('handleDwnApplyReplicatedMessage', () => {
       context,
     );
 
+    expect(jsonRpcResponse.id).toBe(requestId);
     expect(jsonRpcResponse.error).toBeDefined();
     expect(jsonRpcResponse.error.message).toContain(DwnServerErrorCode.TenantMessageQuotaExceeded);
     expect(applySpy).toHaveBeenCalledTimes(0);
@@ -559,6 +560,7 @@ describe('handleDwnApplyReplicatedMessage', () => {
       },
     );
 
+    expect(jsonRpcResponse.id).toBe(dwnRequest.id);
     expect(jsonRpcResponse.error).toBeDefined();
     expect(jsonRpcResponse.error.message).toContain(DwnServerErrorCode.TenantMessageQuotaExceeded);
     expect(applySpy).toHaveBeenCalledTimes(0);
@@ -630,6 +632,7 @@ describe('handleDwnApplyReplicatedMessage', () => {
         initialRequest,
         { ...quotaContext, dataStream: DataStream.fromBytes(data) },
       );
+      expect(blockedApply.jsonRpcResponse.id).toBe(initialRequest.id);
       expect(blockedApply.jsonRpcResponse.error).toBeDefined();
       expect(blockedApply.jsonRpcResponse.error.message).toContain(DwnServerErrorCode.TenantStorageQuotaExceeded);
       expect(await adminStore.getTenantStorageSize(alice.did)).toBe(0);

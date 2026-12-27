@@ -326,6 +326,7 @@ describe('handleDwnProcessMessage', () => {
 
     const { jsonRpcResponse } = await handleDwnProcessMessage(dwnRequest, context);
 
+    expect(jsonRpcResponse.id).toBe(dwnRequest.id);
     expect(jsonRpcResponse.error).toBeDefined();
     expect(jsonRpcResponse.error.message).toContain(DwnServerErrorCode.TenantMessageQuotaExceeded);
     expect(jsonRpcResponse.error.data).toEqual({ code: DwnServerErrorCode.TenantMessageQuotaExceeded });
@@ -363,6 +364,7 @@ describe('handleDwnProcessMessage', () => {
 
     const { jsonRpcResponse } = await handleDwnProcessMessage(dwnRequest, context);
 
+    expect(jsonRpcResponse.id).toBe(dwnRequest.id);
     expect(jsonRpcResponse.error).toBeDefined();
     expect(jsonRpcResponse.error.message).toContain(DwnServerErrorCode.TenantStorageQuotaExceeded);
     expect(jsonRpcResponse.error.data).toEqual({ code: DwnServerErrorCode.TenantStorageQuotaExceeded });
@@ -410,6 +412,7 @@ describe('handleDwnProcessMessage', () => {
     const { jsonRpcResponse } = await handleDwnProcessMessage(dwnRequest, context);
 
     // Per-tenant quota is 2, tenant has 3 messages -> should be rejected.
+    expect(jsonRpcResponse.id).toBe(dwnRequest.id);
     expect(jsonRpcResponse.error).toBeDefined();
     expect(jsonRpcResponse.error.message).toContain(DwnServerErrorCode.TenantMessageQuotaExceeded);
     await dwn.close();
