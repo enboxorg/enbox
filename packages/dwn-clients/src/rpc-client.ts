@@ -5,6 +5,7 @@ import type { DwnServerInfoRpc, ServerInfo } from './server-info-types.js';
 import { HttpDwnRpcClient } from './http-dwn-rpc-client.js';
 import { JsonRpcErrorCodes } from './json-rpc.js';
 import { normalizeHttpEndpoint } from '@enbox/common';
+import { remainingTimeoutMs } from './request-timeout.js';
 import { WebSocketDwnRpcClient } from './web-socket-clients.js';
 import { DwnRpcError, SocketUnavailableError } from './dwn-rpc-error.js';
 
@@ -121,7 +122,7 @@ export class EnboxRpcClient implements EnboxRpc {
     return this.requireTransportClient(url, request.dwnUrl).sendDwnRequest(request);
   }
 
-  /** Routes subscriptions and bounded control requests through an existing connected socket. */
+  /** Routes subscriptions, bounded control requests, and RecordsRead through an existing connected socket. */
   private resolveSocketRoute(request: DwnRpcRequest, url: URL): Promise<DwnRpcResponse> | undefined {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
       return undefined;
@@ -138,17 +139,22 @@ export class EnboxRpcClient implements EnboxRpc {
       return undefined;
     }
 
+    const deadline = request.timeoutMs === undefined ? undefined : performance.now() + request.timeoutMs;
+    let attempted = false;
+    const fallbackToHttp = (deductBudget: boolean): Promise<DwnRpcResponse> =>
+      this.sendDwnRequestOverScheme(deductBudget ? withRemainingTimeout(request, deadline) : request, url);
+
     const socketRequest: DwnRpcRequest = { ...request, dwnUrl: resolved.socketUrl };
-    return resolved.socketClient.sendDwnRequestIfConnected(socketRequest)
-      .then((outcome) => outcome === undefined
-        ? this.sendDwnRequestOverScheme(request, url)
-        : outcome.reply)
-      .catch((error: unknown) => {
-        if (error instanceof SocketUnavailableError) {
-          return this.sendDwnRequestOverScheme(request, url);
-        }
-        throw error;
-      });
+    return resolved.socketClient.sendDwnRequestIfConnected(socketRequest, (): void => { attempted = true; })
+      .then(
+        (outcome) => outcome !== undefined ? outcome.reply : fallbackToHttp(attempted),
+        (error: unknown) => {
+          if (error instanceof SocketUnavailableError) {
+            return fallbackToHttp(true);
+          }
+          throw error;
+        },
+      );
   }
 
   applyReplicatedMessage(request: DwnReplicationApplyRequest): Promise<ReplicationApplyResult> {
@@ -175,8 +181,7 @@ export class EnboxRpcClient implements EnboxRpc {
     request: DwnReplicationApplyRequest,
     url: URL,
   ): Promise<ReplicationApplyResult> | undefined {
-    if (request.includeMaterializationConfirmation === true ||
-      request.signal !== undefined || request.timeoutMs !== undefined) {
+    if (request.includeMaterializationConfirmation === true) {
       return undefined;
     }
 
@@ -185,15 +190,21 @@ export class EnboxRpcClient implements EnboxRpc {
       return undefined;
     }
 
+    const deadline = request.timeoutMs === undefined ? undefined : performance.now() + request.timeoutMs;
+    const fallbackToHttp = (attempted: boolean): Promise<ReplicationApplyResult> =>
+      this.applyReplicatedMessageOverScheme(attempted ? withRemainingTimeout(request, deadline) : request, url);
+
     const socketRequest: DwnReplicationApplyRequest = { ...request, dwnUrl: resolved.socketUrl };
     return resolved.socketClient.applyReplicatedMessageIfConnected(socketRequest)
-      .then((result) => result ?? this.applyReplicatedMessageOverScheme(request, url))
-      .catch((error: unknown) => {
-        if (error instanceof SocketUnavailableError || isUnsupportedAncestrySocketApply(request, error)) {
-          return this.applyReplicatedMessageOverScheme(request, url);
-        }
-        throw error;
-      });
+      .then(
+        (result) => result ?? fallbackToHttp(false),
+        (error: unknown) => {
+          if (error instanceof SocketUnavailableError || isUnsupportedAncestrySocketApply(request, error)) {
+            return fallbackToHttp(true);
+          }
+          throw error;
+        },
+      );
   }
 
   async getServerInfo(dwnUrl: string): Promise<ServerInfo> {
@@ -259,6 +270,14 @@ function toWebSocketUrl(dwnUrl: string, httpProtocol: 'http:' | 'https:'): URL {
   const socketUrl = new URL(dwnUrl);
   socketUrl.protocol = httpProtocol === 'http:' ? 'ws:' : 'wss:';
   return socketUrl;
+}
+
+function withRemainingTimeout<T extends { timeoutMs?: number }>(
+  request: T,
+  deadline: number | undefined,
+): T {
+  const remaining = remainingTimeoutMs(request.timeoutMs, deadline);
+  return remaining === undefined ? request : { ...request, timeoutMs: remaining };
 }
 
 /** Whether an older server definitively rejected ancestry-only apply before DWN admission. */

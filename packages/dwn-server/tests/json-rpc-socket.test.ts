@@ -103,7 +103,8 @@ describe('JsonRpcSocket', () => {
 
     const subscription = await client.subscribe(request, responseListener);
     expect(subscription.response.error).toBeDefined();
-    expect(client['messageHandlers'].size).toBe(0);
+    expect(client['requestHandlers'].size).toBe(0);
+    expect(client['subscriptionHandlers'].size).toBe(0);
   });
 
   it('opens a subscription', async () => {

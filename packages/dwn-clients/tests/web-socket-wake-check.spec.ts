@@ -558,9 +558,13 @@ describe('WebSocketDwnRpcClient wake health checks', () => {
       handler           : ((message): void => { received.push(message); }) as DwnSubscriptionHandler,
       lastCursor        : { streamId: 's1', epoch: 'e1', position: '5', messageCid: 'cid-5' },
       currentId         : 'stub-sub',
-      currentConnection : { socket: {}, subscriptions: new Map(), url: 'wss://stub.example/' },
-      currentClose      : async (): Promise<void> => {},
-      closed            : false,
+      currentConnection : {
+        socket        : { removeSubscriptionListener: (): void => {} },
+        subscriptions : new Map(),
+        url           : 'wss://stub.example/',
+      },
+      currentClose : async (): Promise<void> => {},
+      closed       : false,
     };
     const winner = {
       socket: {
@@ -568,7 +572,8 @@ describe('WebSocketDwnRpcClient wake health checks', () => {
           response : { jsonrpc: '2.0', id: 'id', result: { reply: { status: { code: 410, detail: 'Progress token gap' } } } },
           close    : async (): Promise<void> => {},
         }),
-        send: (): void => {},
+        send                       : (): void => {},
+        removeSubscriptionListener : (): void => {},
       },
       subscriptions : new Map(),
       url           : 'wss://stub.example/',
@@ -595,14 +600,19 @@ describe('WebSocketDwnRpcClient wake health checks', () => {
       message           : {} as GenericMessage,
       handler           : ((message): void => { received.push(message); }) as DwnSubscriptionHandler,
       currentId         : 'stub-sub',
-      currentConnection : { socket: {}, subscriptions: new Map(), url: 'wss://stub.example/' },
-      currentClose      : async (): Promise<void> => {},
-      closed            : false,
+      currentConnection : {
+        socket        : { removeSubscriptionListener: (): void => {} },
+        subscriptions : new Map(),
+        url           : 'wss://stub.example/',
+      },
+      currentClose : async (): Promise<void> => {},
+      closed       : false,
     };
     const winner = {
       socket: {
-        subscribe : async (): Promise<unknown> => { throw new Error('transport failed mid-adoption'); },
-        send      : (): void => {},
+        subscribe                  : async (): Promise<unknown> => { throw new Error('transport failed mid-adoption'); },
+        send                       : (): void => {},
+        removeSubscriptionListener : (): void => {},
       },
       subscriptions : new Map(),
       url           : 'wss://stub.example/',

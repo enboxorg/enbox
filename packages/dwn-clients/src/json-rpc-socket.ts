@@ -4,6 +4,7 @@ import { computeBackoffDelay } from './backoff.js';
 import { isExplicitlyOffline } from '@enbox/common';
 import { SocketUnavailableError } from './dwn-rpc-error.js';
 import { createJsonRpcSubscriptionRequest, JsonRpcErrorCodes, parseJson } from './json-rpc.js';
+import { createTimeoutError, getAbortReason, MAX_TIMEOUT_MS, validateTimeoutMs } from './request-timeout.js';
 
 const textDecoder = new TextDecoder();
 
@@ -22,6 +23,19 @@ function toText(data: unknown): string {
   return String(data);
 }
 
+function parseJsonRpcResponse(data: unknown): JsonRpcResponse | undefined {
+  const parsed: unknown = parseJson(toText(data));
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return undefined;
+  }
+  const response = parsed as JsonRpcResponse;
+  const { id } = response;
+  if (typeof id !== 'string' && typeof id !== 'number' && id !== null) {
+    return undefined;
+  }
+  return response;
+}
+
 // These were arbitrarily chosen, but can be modified via connect options
 const CONNECT_TIMEOUT = 3_000;
 const RESPONSE_TIMEOUT = 30_000;
@@ -37,6 +51,13 @@ const DEFAULT_HEARTBEAT_TIMEOUT = 10_000;
 
 /** Default deadline for an on-demand health probe pong. */
 const DEFAULT_HEALTH_PROBE_TIMEOUT = 5_000;
+
+export type JsonRpcRequestOptions = {
+  /** Optional abort signal that cancels waiting for the response. */
+  signal?: AbortSignal;
+  /** Optional response timeout in milliseconds, overriding the socket default. */
+  timeoutMs?: number;
+};
 
 export interface JsonRpcSocketOptions {
   /** socket connection timeout in milliseconds */
@@ -97,18 +118,24 @@ export interface JsonRpcSocketOptions {
  */
 export class JsonRpcSocket {
   /**
-   * Map of JSON-RPC id → message handler. For one-shot `request()` calls, the
-   * handler is added before sending and removed on response or timeout.
-   * For subscriptions, the handler lives until explicitly closed.
+   * Map of wire JSON-RPC id → parsed-response handler for in-flight one-shot
+   * requests, heartbeat pings, and health probes. Entries are removed on
+   * response, abort, timeout, or disconnect.
    */
-  private readonly messageHandlers: Map<JsonRpcId, (event: { data: any }) => void> = new Map();
+  private readonly requestHandlers = new Map<JsonRpcId, (response: JsonRpcResponse) => void>();
 
   /**
-   * Set of JSON-RPC ids that belong to subscription handlers (as opposed to
-   * one-shot request handlers). Subscription handlers survive reconnection;
-   * one-shot handlers are rejected on unexpected close.
+   * Map of subscription JSON-RPC id → parsed-response handler for active
+   * subscriptions. Subscription handlers survive reconnection until closed.
    */
-  private readonly subscriptionHandlerIds: Set<JsonRpcId> = new Set();
+  private readonly subscriptionHandlers = new Map<JsonRpcId, (response: JsonRpcResponse) => void>();
+
+  /**
+   * Physical WebSocket instances that have already executed
+   * {@link handleSocketDisconnect}, guaranteeing per-socket teardown and
+   * `onclose` fire at most once even if a native `close` event arrives late.
+   */
+  private readonly disconnectedSockets = new WeakSet<WebSocket>();
 
   /** The URL to connect/reconnect to. */
   private readonly url: string;
@@ -192,10 +219,13 @@ export class JsonRpcSocket {
    */
   public close(): void {
     this.closedByUser = true;
-    this._isConnected = false;
-    this.stopHeartbeat();
     this._reconnectWake?.();
-    this.socket.close();
+    const current = this.socket;
+    try {
+      this.handleSocketDisconnect(current);
+    } finally {
+      current.close();
+    }
   }
 
   /**
@@ -240,55 +270,89 @@ export class JsonRpcSocket {
    * connected. The typed pre-transmission boundary lets an explicit WebSocket
    * caller retry without implying any transport fallback policy.
    */
-  public request(request: JsonRpcRequest): Promise<JsonRpcResponse> {
-    return this.requestWithProgress(request);
+  public request(request: JsonRpcRequest, options?: JsonRpcRequestOptions): Promise<JsonRpcResponse> {
+    return this.requestWithProgress(request, undefined, options);
   }
 
   private async requestWithProgress(
     request: JsonRpcRequest,
     onSent?: (refresh: () => void) => void,
+    options?: JsonRpcRequestOptions,
   ): Promise<JsonRpcResponse> {
+    options?.signal?.throwIfAborted();
+    validateTimeoutMs(options?.timeoutMs);
+
+    const responseTimeout = options?.timeoutMs ?? this.responseTimeout;
+    if (Number.isNaN(responseTimeout) || responseTimeout <= 0) {
+      throw createTimeoutError();
+    }
+
     if (!this._isConnected) {
       throw new SocketUnavailableError('JsonRpcSocket: request refused — socket is not connected');
     }
 
+    const callerId = request.id ??= crypto.randomUUID();
+    const wireId = this.allocateWireRequestId();
+
     return new Promise((resolve, reject) => {
-      request.id ??= crypto.randomUUID();
-      let timeout: ReturnType<typeof setTimeout>;
-      let deadline = performance.now() + this.responseTimeout;
-      const refresh = (): void => { deadline = performance.now() + this.responseTimeout; };
+      const signal = options?.signal;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      let deadline = performance.now() + responseTimeout;
+      const refresh = (): void => { deadline = performance.now() + responseTimeout; };
+
+      const cleanup = (): void => {
+        clearTimeout(timeout);
+        timeout = undefined;
+        if (this.requestHandlers.get(wireId) === handleResponse) {
+          this.requestHandlers.delete(wireId);
+        }
+        signal?.removeEventListener('abort', onAbort);
+      };
+
+      const onAbort = (): void => {
+        cleanup();
+        reject(getAbortReason(signal!));
+      };
+
       const expire = (): void => {
         const remaining = deadline - performance.now();
         if (remaining > 0) {
-          timeout = setTimeout(expire, remaining);
+          timeout = setTimeout(expire, Math.min(remaining, MAX_TIMEOUT_MS));
           return;
         }
-        this.messageHandlers.delete(request.id!);
-        reject(new Error('request timed out'));
-      };
-      timeout = setTimeout(expire, this.responseTimeout);
-
-      const handleResponse = (event: { data: any }):void => {
-        const jsonRpsResponse = parseJson(toText(event.data)) as JsonRpcResponse;
-        if (jsonRpsResponse.id === request.id) {
-          // if the incoming response id matches the request id, we will remove the listener and resolve the response
-          this.messageHandlers.delete(request.id);
-          clearTimeout(timeout);
-          return resolve(jsonRpsResponse);
-        }
+        cleanup();
+        reject(createTimeoutError());
       };
 
-      // add the listener to the map of message handlers
-      this.messageHandlers.set(request.id!, handleResponse);
+      const handleResponse = (response: JsonRpcResponse): void => {
+        cleanup();
+        resolve({ ...response, id: callerId });
+      };
+
+      this.requestHandlers.set(wireId, handleResponse);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      timeout = setTimeout(expire, Math.min(responseTimeout, MAX_TIMEOUT_MS));
       try {
-        this.send(request);
+        this.send({ ...request, id: wireId });
         onSent?.(refresh);
       } catch (error) {
-        clearTimeout(timeout);
-        this.messageHandlers.delete(request.id!);
+        cleanup();
         reject(error);
       }
     });
+  }
+
+  /**
+   * Allocates a fresh 36-char UUID wire id not currently in use by any request
+   * or subscription handler, so late replies for aborted/timed-out requests
+   * cannot collide with subsequent requests or subscriptions.
+   */
+  private allocateWireRequestId(): string {
+    let wireId: string;
+    do {
+      wireId = crypto.randomUUID();
+    } while (this.requestHandlers.has(wireId) || this.subscriptionHandlers.has(wireId));
+    return wireId;
   }
 
   /**
@@ -317,30 +381,27 @@ export class JsonRpcSocket {
 
     // Preserve any existing handler for this subscriptionId so that a rejected
     // duplicate-subscribe attempt does not clobber an active subscription.
-    const existingHandler = this.messageHandlers.get(subscriptionId);
+    const existingHandler = this.subscriptionHandlers.get(subscriptionId);
     let refreshTimeout: (() => void) | undefined;
 
     const restoreHandler = (): void => {
-      if (this.messageHandlers.get(subscriptionId) !== socketEventListener) {
+      if (this.subscriptionHandlers.get(subscriptionId) !== socketEventListener) {
         return;
       }
       if (existingHandler !== undefined) {
-        this.messageHandlers.set(subscriptionId, existingHandler);
+        this.subscriptionHandlers.set(subscriptionId, existingHandler);
       } else {
-        this.messageHandlers.delete(subscriptionId);
-        this.subscriptionHandlerIds.delete(subscriptionId);
+        this.subscriptionHandlers.delete(subscriptionId);
       }
     };
 
-    const socketEventListener = (event: { data: any }):void => {
-      const jsonRpcResponse = parseJson(toText(event.data)) as JsonRpcResponse;
+    const socketEventListener = (jsonRpcResponse: JsonRpcResponse): void => {
       if (jsonRpcResponse.id === subscriptionId) {
         // Replay may outlast an ordinary RPC deadline while continuing to make progress.
         refreshTimeout?.();
         if (jsonRpcResponse.error !== undefined) {
           // remove the event listener upon receipt of a JSON RPC Error.
-          this.messageHandlers.delete(subscriptionId);
-          this.subscriptionHandlerIds.delete(subscriptionId);
+          this.subscriptionHandlers.delete(subscriptionId);
           this.closeSubscription(subscriptionId).catch(() => {
             // swallow timeout errors; the subscription is already cleaned up locally.
           });
@@ -349,12 +410,10 @@ export class JsonRpcSocket {
       }
     };
 
-    this.messageHandlers.set(subscriptionId, socketEventListener);
-    this.subscriptionHandlerIds.add(subscriptionId);
+    this.subscriptionHandlers.set(subscriptionId, socketEventListener);
 
     const close = async (): Promise<void> => {
-      this.messageHandlers.delete(subscriptionId);
-      this.subscriptionHandlerIds.delete(subscriptionId);
+      this.subscriptionHandlers.delete(subscriptionId);
       await this.closeSubscription(subscriptionId);
     };
     let response: JsonRpcResponse;
@@ -383,6 +442,15 @@ export class JsonRpcSocket {
       response,
       close
     };
+  }
+
+  /**
+   * Removes only the local subscription response handler for `id` without
+   * sending `rpc.subscribe.close` over the wire. Used when a higher layer
+   * supersedes a dead physical binding on reconnect or connection adoption.
+   */
+  public removeSubscriptionListener(id: JsonRpcId): void {
+    this.subscriptionHandlers.delete(id);
   }
 
   private closeSubscription(id: JsonRpcId): Promise<JsonRpcResponse> {
@@ -442,62 +510,83 @@ export class JsonRpcSocket {
    */
   private wireSocket(ws: WebSocket): void {
     ws.addEventListener('message', (event: { data: any }) => {
-      const jsonRpcResponse = parseJson(toText(event.data)) as JsonRpcResponse;
-      if (jsonRpcResponse === null) {
+      if (ws !== this.socket || !this._isConnected) {
         return;
       }
-      const handler = this.messageHandlers.get(jsonRpcResponse.id);
-      if (handler) {
-        handler(event);
+      const jsonRpcResponse = parseJsonRpcResponse(event.data);
+      if (jsonRpcResponse === undefined) {
+        return;
+      }
+      const handler = this.requestHandlers.get(jsonRpcResponse.id)
+        ?? this.subscriptionHandlers.get(jsonRpcResponse.id);
+      if (typeof handler === 'function') {
+        handler(jsonRpcResponse);
       }
     });
 
     ws.addEventListener('close', () => {
-      this._isConnected = false;
-      this.stopHeartbeat();
-
-      // Reject all pending one-shot request handlers (non-subscription).
-      // A pending request can never complete on a closed socket, so this
-      // applies to user closes too — callers fail fast instead of hanging
-      // until the response timeout.
-      this.rejectPendingRequests();
-
-      if (this.closedByUser) {
-        this.options.onclose?.();
-        return;
-      }
-
-      // Notify the user handler if present.
-      this.options.onclose?.();
-
-      // Attempt reconnection if enabled.
-      const autoReconnect = this.options.autoReconnect ?? true;
-      if (autoReconnect && !this.reconnecting) {
-        this.attemptReconnect();
-      }
-    });
+      this.handleSocketDisconnect(ws);
+    }, { once: true });
 
     ws.addEventListener('error', (error: any) => {
+      if (ws !== this.socket) {
+        return;
+      }
       this.options.onerror?.(error);
     });
   }
 
   /**
-   * Rejects all pending one-shot request handlers (those not in `subscriptionHandlerIds`)
-   * by synthesizing a transport error event.
+   * Idempotently tears down a physical WebSocket once: flips connection state,
+   * stops heartbeats, rejects pending one-shot requests, fires `onclose`, and
+   * starts reconnection when enabled.
+   */
+  private handleSocketDisconnect(ws: WebSocket): void {
+    if (ws !== this.socket || this.disconnectedSockets.has(ws)) {
+      return;
+    }
+
+    this.disconnectedSockets.add(ws);
+    this._isConnected = false;
+    this.stopHeartbeat();
+
+    // Reject all pending one-shot request handlers (non-subscription).
+    // A pending request can never complete on a closed socket, so this
+    // applies to user closes too — callers fail fast instead of hanging
+    // until the response timeout.
+    this.rejectPendingRequests();
+
+    // Notify the user handler once for this disconnected physical socket.
+    try {
+      this.options.onclose?.();
+    } catch {
+      /* isolate observer exceptions from transport cleanup */
+    }
+
+    if (this.closedByUser) {
+      return;
+    }
+
+    // Attempt reconnection if enabled.
+    const autoReconnect = this.options.autoReconnect ?? true;
+    if (autoReconnect && !this.reconnecting) {
+      this.attemptReconnect();
+    }
+  }
+
+  /**
+   * Rejects all pending one-shot request handlers by delivering a synthetic
+   * transport error response directly (leaving subscription handlers intact).
    */
   private rejectPendingRequests(): void {
-    for (const [id, handler] of this.messageHandlers) {
-      if (!this.subscriptionHandlerIds.has(id)) {
-        // Synthesize an error response to reject the pending promise.
-        const errorData = JSON.stringify({
-          jsonrpc : '2.0',
-          id,
-          error   : { code: JsonRpcErrorCodes.TransportError, message: 'WebSocket connection closed unexpectedly' },
-        });
-        handler({ data: errorData });
-        this.messageHandlers.delete(id);
-      }
+    const pending = [...this.requestHandlers.entries()];
+    this.requestHandlers.clear();
+    for (const [id, handler] of pending) {
+      handler({
+        jsonrpc : '2.0',
+        id,
+        error   : { code: JsonRpcErrorCodes.TransportError, message: 'WebSocket connection closed unexpectedly' },
+      });
     }
   }
 
@@ -509,7 +598,7 @@ export class JsonRpcSocket {
    * Starts the heartbeat interval. Sends a JSON-RPC `rpc.ping` every
    * `heartbeatInterval` ms. If no `rpc.pong` response arrives within
    * `heartbeatTimeout` ms, the socket is considered dead and closed
-   * (which triggers reconnection via the `close` handler).
+   * (which triggers reconnection via {@link handleSocketDisconnect}).
    */
   private startHeartbeat(): void {
     this.stopHeartbeat();
@@ -522,6 +611,7 @@ export class JsonRpcSocket {
     this._heartbeatInterval = setInterval(() => {
       if (!this._isConnected || this._awaitingPong) { return; }
 
+      const activeSocket = this.socket;
       this._awaitingPong = true;
 
       // Send a lightweight JSON-RPC request as the ping. The id doubles as
@@ -537,8 +627,8 @@ export class JsonRpcSocket {
       };
 
       // Register a one-shot handler for the pong response.
-      this.messageHandlers.set(pingId, () => {
-        this.messageHandlers.delete(pingId);
+      this.requestHandlers.set(pingId, () => {
+        this.requestHandlers.delete(pingId);
         if (this._heartbeatPingId !== pingId) {
           return;
         }
@@ -554,7 +644,7 @@ export class JsonRpcSocket {
         this.send(pingRequest);
       } catch {
         // Socket may already be closing — the close handler will deal with it.
-        this.messageHandlers.delete(pingId);
+        this.requestHandlers.delete(pingId);
         this._heartbeatPingId = undefined;
         this._awaitingPong = false;
         return;
@@ -563,11 +653,11 @@ export class JsonRpcSocket {
       // If the pong doesn't arrive in time, force-close and reconnect.
       this._heartbeatTimeout = setTimeout(() => {
         this._heartbeatTimeout = undefined;
-        this.messageHandlers.delete(pingId);
+        this.requestHandlers.delete(pingId);
         this._heartbeatPingId = undefined;
         this._awaitingPong = false;
 
-        this.closeDeadConnection();
+        this.closeDeadConnection(activeSocket);
       }, timeout);
     }, interval);
   }
@@ -597,7 +687,7 @@ export class JsonRpcSocket {
       this._heartbeatTimeout = undefined;
     }
     if (this._heartbeatPingId !== undefined) {
-      this.messageHandlers.delete(this._heartbeatPingId);
+      this.requestHandlers.delete(this._heartbeatPingId);
       this._heartbeatPingId = undefined;
     }
     this._awaitingPong = false;
@@ -605,28 +695,28 @@ export class JsonRpcSocket {
 
   /**
    * Sends one out-of-band `rpc.ping` and resolves whether a pong arrived
-   * within the probe deadline. A miss (or send failure) force-closes the
-   * socket so the auto-reconnect path takes over.
+   * within the probe deadline. A miss (or send failure) disconnects and
+   * force-closes the socket so the auto-reconnect path takes over immediately.
    */
   private probeConnection(): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
+      const probedSocket = this.socket;
       const probeId = `hb-probe-${crypto.randomUUID()}`;
       const probeTimeout = this.options.healthProbeTimeout ?? DEFAULT_HEALTH_PROBE_TIMEOUT;
 
       const timeout = setTimeout((): void => {
-        this.messageHandlers.delete(probeId);
-        this.closeDeadConnection();
+        this.requestHandlers.delete(probeId);
+        this.closeDeadConnection(probedSocket);
         resolve(false);
       }, probeTimeout);
 
-      this.messageHandlers.set(probeId, (event: { data: any }): void => {
+      this.requestHandlers.set(probeId, (response: JsonRpcResponse): void => {
         clearTimeout(timeout);
-        this.messageHandlers.delete(probeId);
+        this.requestHandlers.delete(probeId);
 
         // A close while the probe was pending synthesizes a transport-error
         // response for every one-shot handler — that is not a pong.
-        const response = parseJson(toText(event.data)) as JsonRpcResponse | null;
-        if (response?.error !== undefined) {
+        if (response.error !== undefined) {
           resolve(false);
           return;
         }
@@ -639,8 +729,8 @@ export class JsonRpcSocket {
         this.send({ jsonrpc: '2.0', id: probeId, method: 'rpc.ping' });
       } catch {
         clearTimeout(timeout);
-        this.messageHandlers.delete(probeId);
-        this.closeDeadConnection();
+        this.requestHandlers.delete(probeId);
+        this.closeDeadConnection(probedSocket);
         resolve(false);
       }
     });
@@ -650,15 +740,21 @@ export class JsonRpcSocket {
   // Internal: reconnection
   // ---------------------------------------------------------------------------
 
-  /** Idempotently closes a connection after a completed liveness verdict. */
-  private closeDeadConnection(): void {
-    if (this.closedByUser || !this._isConnected) {
+  /** Idempotently disconnects and closes a socket after a completed liveness verdict. */
+  private closeDeadConnection(deadSocket: WebSocket = this.socket): void {
+    if (this.closedByUser || deadSocket !== this.socket || this.disconnectedSockets.has(deadSocket)) {
       return;
     }
 
-    this._isConnected = false;
-    this.stopHeartbeat();
-    try { this.socket.close(); } catch { /* best effort */ }
+    try {
+      this.handleSocketDisconnect(deadSocket);
+    } finally {
+      try {
+        deadSocket.close();
+      } catch {
+        /* best effort */
+      }
+    }
   }
 
   /**
@@ -758,6 +854,7 @@ export class JsonRpcSocket {
           return;
         }
 
+        this.handleSocketDisconnect(this.socket);
         this.socket = newSocket;
         this._isConnected = true;
         this.reconnecting = false;

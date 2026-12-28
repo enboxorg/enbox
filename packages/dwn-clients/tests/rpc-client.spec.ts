@@ -11,7 +11,7 @@ import {
   createJsonRpcRequest, DwnServerInfoCacheMemory, HttpDwnRpcClient, JsonRpcErrorCodes,
   JsonRpcSocket, RateLimitError, SocketUnavailableError, WebSocketDwnRpcClient,
 } from '../src/index.js';
-import { Jws, RecordsWrite } from '@enbox/dwn-sdk-js';
+import { DataStream, DwnConstant, Encoder, Jws, RecordsRead, RecordsWrite } from '@enbox/dwn-sdk-js';
 import { utf8ByteLength, WS_JSON_RPC_ENVELOPE_BYTES } from '../src/ws-payload-size.js';
 
 const testDwnUrl = process.env.TEST_DWN_URL || 'http://localhost:3000';
@@ -147,7 +147,7 @@ describe('RPC Clients', () => {
       expect(sent).toHaveLength(1);
     });
 
-    it('keeps Read messages on HTTP despite a connected socket', async () => {
+    it('keeps MessagesRead on HTTP despite a connected socket', async () => {
       const { client: httpStub, sent } = recordingHttpClient();
       const rpcClient = new EnboxRpcClient([httpStub]);
       const socketRequest = seedConnectedSocket();
@@ -160,6 +160,310 @@ describe('RPC Clients', () => {
 
       expect(socketRequest.called).toBe(false);
       expect(sent).toHaveLength(1);
+    });
+
+    describe('RecordsRead over WebSocket with inline hydration and HTTP fallback', () => {
+      function recordsReadMessage(extraDescriptor: Record<string, unknown> = {}): Record<string, unknown> {
+        return {
+          descriptor: {
+            interface : 'Records',
+            method    : 'Read',
+            filter    : { recordId: 'rec-1' },
+            ...extraDescriptor,
+          },
+        };
+      }
+
+      it('hydrates inline encodedData (non-empty and 0-byte) over WS without HTTP fallback', async () => {
+        const { client: httpStub, sent } = recordingHttpClient();
+        const rpcClient = new EnboxRpcClient([httpStub]);
+        const socketRequest = seedConnectedSocket();
+
+        const payload = new TextEncoder().encode('small inline record');
+        socketRequest.onFirstCall().resolves({
+          result: {
+            reply: {
+              status : { code: 200, detail: 'OK' },
+              entry  : {
+                recordsWrite : { recordId: 'rec-1', descriptor: { interface: 'Records', method: 'Write' } },
+                encodedData  : Encoder.bytesToBase64Url(payload),
+              },
+            },
+          },
+        });
+        socketRequest.onSecondCall().resolves({
+          result: {
+            reply: {
+              status : { code: 200, detail: 'OK' },
+              entry  : {
+                recordsWrite : { recordId: 'rec-empty', descriptor: { interface: 'Records', method: 'Write', dataSize: 0 } },
+                encodedData  : '',
+              },
+            },
+          },
+        });
+
+        const smallReply = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : recordsReadMessage() as never,
+        });
+        expect(smallReply.status.code).toBe(200);
+        expect(smallReply.entry?.data).toBeInstanceOf(ReadableStream);
+        expect('encodedData' in (smallReply.entry as Record<string, unknown>)).toBe(false);
+        expect(await DataStream.toBytes(smallReply.entry!.data!)).toEqual(payload);
+
+        const emptyReply = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : recordsReadMessage({ filter: { recordId: 'rec-empty' } }) as never,
+        });
+        expect(emptyReply.status.code).toBe(200);
+        expect(emptyReply.entry?.data).toBeInstanceOf(ReadableStream);
+        expect('encodedData' in (emptyReply.entry as Record<string, unknown>)).toBe(false);
+        expect(await DataStream.toBytes(emptyReply.entry!.data!)).toEqual(new Uint8Array(0));
+
+        expect(socketRequest.callCount).toBe(2);
+        expect(sent).toHaveLength(0);
+      });
+
+      it('falls back to HTTP with remaining timeoutMs when 200 RecordsRead omits encodedData', async () => {
+        const { client: httpStub, sent } = recordingHttpClient();
+        const rpcClient = new EnboxRpcClient([httpStub]);
+        const clock = sinon.useFakeTimers({ toFake: ['performance'] });
+
+        try {
+          const socketRequest = seedConnectedSocket();
+          socketRequest.callsFake(async (): Promise<unknown> => {
+            clock.tick(1_200);
+            return {
+              result: {
+                reply: {
+                  status : { code: 200, detail: 'OK' },
+                  entry  : {
+                    recordsWrite: { recordId: 'rec-large', descriptor: { interface: 'Records', method: 'Write', dataSize: 64 * 1024 } },
+                  },
+                },
+              },
+            };
+          });
+
+          const reply = await rpcClient.sendDwnRequest({
+            dwnUrl    : httpEndpoint,
+            targetDid : 'did:example:alice',
+            message   : recordsReadMessage({ filter: { recordId: 'rec-large' } }) as never,
+            timeoutMs : 5_000,
+          });
+
+          expect(reply.status.code).toBe(200);
+          expect(socketRequest.calledOnce).toBe(true);
+          expect(socketRequest.firstCall.args[1]).toEqual({ signal: undefined, timeoutMs: 5_000 });
+          expect(sent).toHaveLength(1);
+          expect((sent[0] as { timeoutMs?: number }).timeoutMs).toBe(3_800);
+        } finally {
+          clock.restore();
+        }
+      });
+
+      it('rejects with timeout instead of falling back to HTTP when timeoutMs is exhausted during WS', async () => {
+        const { client: httpStub, sent } = recordingHttpClient();
+        const rpcClient = new EnboxRpcClient([httpStub]);
+        const clock = sinon.useFakeTimers({ toFake: ['performance'] });
+
+        try {
+          const socketRequest = seedConnectedSocket();
+          socketRequest.callsFake(async (): Promise<unknown> => {
+            clock.tick(500);
+            return {
+              result: {
+                reply: {
+                  status : { code: 200, detail: 'OK' },
+                  entry  : {
+                    recordsWrite: { recordId: 'rec-large', descriptor: { interface: 'Records', method: 'Write', dataSize: 64 * 1024 } },
+                  },
+                },
+              },
+            };
+          });
+
+          const caught = await rpcClient.sendDwnRequest({
+            dwnUrl    : httpEndpoint,
+            targetDid : 'did:example:alice',
+            message   : recordsReadMessage() as never,
+            timeoutMs : 500,
+          }).catch((error: unknown) => error);
+
+          expect(caught).toBeInstanceOf(DOMException);
+          expect((caught as DOMException).name).toBe('TimeoutError');
+          expect((caught as DOMException).message).toBe('request timed out');
+          expect(socketRequest.calledOnce).toBe(true);
+          expect(sent).toHaveLength(0);
+        } finally {
+          clock.restore();
+        }
+      });
+
+      it('strips stray non-stream entry.data and falls back to HTTP, and rejects malformed encodedData', async () => {
+        const { client: httpStub, sent } = recordingHttpClient();
+        const rpcClient = new EnboxRpcClient([httpStub]);
+        const socketRequest = seedConnectedSocket();
+
+        // A non-conforming server returning `{}` for entry.data must not skip HTTP fallback.
+        socketRequest.onFirstCall().resolves({
+          result: {
+            reply: {
+              status : { code: 200, detail: 'OK' },
+              entry  : {
+                recordsWrite : { recordId: 'rec-stray-data', descriptor: { interface: 'Records', method: 'Write' } },
+                data         : {},
+              },
+            },
+          },
+        });
+
+        const fallbackReply = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : recordsReadMessage({ filter: { recordId: 'rec-stray-data' } }) as never,
+        });
+        expect(fallbackReply.status.code).toBe(200);
+        expect(socketRequest.callCount).toBe(1);
+        expect(sent).toHaveLength(1);
+
+        // Malformed base64url encodedData rejects cleanly without silently falling back.
+        socketRequest.onSecondCall().resolves({
+          result: {
+            reply: {
+              status : { code: 200, detail: 'OK' },
+              entry  : {
+                recordsWrite : { recordId: 'rec-bad-b64', descriptor: { interface: 'Records', method: 'Write' } },
+                encodedData  : '!!!not-valid-base64url!!!',
+              },
+            },
+          },
+        });
+
+        const decodeErr = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : recordsReadMessage({ filter: { recordId: 'rec-bad-b64' } }) as never,
+        }).catch((error: unknown) => error);
+        expect(decodeErr).toBeInstanceOf(Error);
+        expect((decodeErr as Error).message).toBe('Failed to decode inline RecordsRead encodedData');
+        expect((decodeErr as Error).cause).toBeDefined();
+        expect(sent).toHaveLength(1);
+
+        // Non-RecordsRead messages do not hydrate or fall back even if a reply has an entry-shaped field.
+        socketRequest.onThirdCall().resolves({
+          result: {
+            reply: {
+              status  : { code: 200, detail: 'OK' },
+              entries : [],
+              entry   : {
+                recordsWrite : { recordId: 'unrelated' },
+                encodedData  : Encoder.bytesToBase64Url(new Uint8Array([1, 2, 3])),
+              },
+            },
+          },
+        });
+        const nonReadReply = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : queryMessage() as never,
+        });
+        expect(nonReadReply.entry?.data).toBeUndefined();
+        expect(sent).toHaveLength(1);
+      });
+
+      it('does not fall back when includeReplicationSupport is true and 200 reply omits data', async () => {
+        const { client: httpStub, sent } = recordingHttpClient();
+        const rpcClient = new EnboxRpcClient([httpStub]);
+        const socketRequest = seedConnectedSocket();
+        socketRequest.resolves({
+          result: {
+            reply: {
+              status  : { code: 200, detail: 'OK' },
+              entry   : { recordsWrite: { recordId: 'rec-support' } },
+              support : [],
+            },
+          },
+        });
+
+        const reply = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : recordsReadMessage({ includeReplicationSupport: true }) as never,
+        });
+
+        expect(reply.status.code).toBe(200);
+        expect(reply.entry?.recordsWrite?.recordId).toBe('rec-support');
+        expect(reply.entry?.data).toBeUndefined();
+        expect(socketRequest.calledOnce).toBe(true);
+        expect(sent).toHaveLength(0);
+      });
+
+      it('does not fall back and ignores stray encodedData on 404 (including tombstones) and 401', async () => {
+        const { client: httpStub, sent } = recordingHttpClient();
+        const rpcClient = new EnboxRpcClient([httpStub]);
+        const socketRequest = seedConnectedSocket();
+
+        socketRequest.onFirstCall().resolves({
+          result: {
+            reply: {
+              status : { code: 404, detail: 'Not Found' },
+              entry  : {
+                recordsDelete : { descriptor: { interface: 'Records', method: 'Delete' } },
+                encodedData   : Encoder.bytesToBase64Url(new Uint8Array([1, 2, 3])),
+              },
+            },
+          },
+        });
+        socketRequest.onSecondCall().resolves({
+          result: {
+            reply: {
+              status: { code: 404, detail: 'Not Found' },
+            },
+          },
+        });
+        socketRequest.onThirdCall().resolves({
+          result: {
+            reply: {
+              status : { code: 401, detail: 'Unauthorized' },
+              entry  : {
+                recordsWrite : { recordId: 'rec-unauth' },
+                encodedData  : Encoder.bytesToBase64Url(new Uint8Array([4, 5, 6])),
+              },
+            },
+          },
+        });
+
+        const tombstoneReply = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : recordsReadMessage() as never,
+        });
+        expect(tombstoneReply.status.code).toBe(404);
+        expect(tombstoneReply.entry?.recordsDelete).toBeDefined();
+        expect(tombstoneReply.entry?.data).toBeUndefined();
+
+        const missingReply = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : recordsReadMessage() as never,
+        });
+        expect(missingReply.status.code).toBe(404);
+
+        const unauthReply = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : recordsReadMessage() as never,
+        });
+        expect(unauthReply.status.code).toBe(401);
+        expect(unauthReply.entry?.data).toBeUndefined();
+
+        expect(socketRequest.callCount).toBe(3);
+        expect(sent).toHaveLength(0);
+      });
     });
 
     it('keeps oversized frames on HTTP despite a connected socket', async () => {
@@ -324,28 +628,165 @@ describe('RPC Clients', () => {
       expect(sent).toHaveLength(2);
     });
 
-    it('keeps requests carrying HTTP-only caller semantics on HTTP', async () => {
+    it('routes RecordsQuery and RecordsRead carrying signal or timeoutMs over the connected socket', async () => {
       const { client: httpStub, sent } = recordingHttpClient();
       const rpcClient = new EnboxRpcClient([httpStub]);
       const socketRequest = seedConnectedSocket();
 
+      const querySignal = AbortSignal.timeout(10_000);
       await rpcClient.sendDwnRequest({
         dwnUrl    : httpEndpoint,
         targetDid : 'did:example:alice',
-        message   : queryMessage() as never,
-        signal    : AbortSignal.timeout(10_000),
+        message   : { descriptor: { interface: 'Records', method: 'Query', filter: {} } } as never,
+        signal    : querySignal,
       });
       await rpcClient.sendDwnRequest({
         dwnUrl    : httpEndpoint,
         targetDid : 'did:example:alice',
-        message   : queryMessage() as never,
+        message   : { descriptor: { interface: 'Records', method: 'Query', filter: {} } } as never,
         timeoutMs : 5_000,
       });
 
-      // Abort signals and per-attempt timeouts are honored only by the HTTP
-      // transport — routing them onto the socket would silently drop them.
+      const readSignal = AbortSignal.timeout(8_000);
+      socketRequest.onThirdCall().resolves({
+        result: {
+          reply: {
+            status : { code: 200, detail: 'OK' },
+            entry  : {
+              recordsWrite : { recordId: 'rec-signal' },
+              encodedData  : Encoder.bytesToBase64Url(new Uint8Array([7, 8])),
+            },
+          },
+        },
+      });
+      const readReply = await rpcClient.sendDwnRequest({
+        dwnUrl    : httpEndpoint,
+        targetDid : 'did:example:alice',
+        message   : { descriptor: { interface: 'Records', method: 'Read', filter: { recordId: 'rec-signal' } } } as never,
+        signal    : readSignal,
+        timeoutMs : 3_000,
+      });
+
+      expect(socketRequest.callCount).toBe(3);
+      expect(socketRequest.firstCall.args[1]).toEqual({ signal: querySignal, timeoutMs: undefined });
+      expect(socketRequest.secondCall.args[1]).toEqual({ signal: undefined, timeoutMs: 5_000 });
+      expect(socketRequest.thirdCall.args[1]).toEqual({ signal: readSignal, timeoutMs: 3_000 });
+      expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(new Uint8Array([7, 8]));
+      expect(sent).toHaveLength(0);
+    });
+
+    it('does not intercept HTTP-only requests or disconnected routes with WS timeout accounting', async () => {
+      const { applied, client: httpStub, sent } = recordingHttpClient();
+      const rpcClient = new EnboxRpcClient([httpStub]);
+
+      // Disconnected route: timeoutMs: 0 and -1 must reach HttpDwnRpcClient untouched.
+      await rpcClient.sendDwnRequest({
+        dwnUrl    : httpEndpoint,
+        targetDid : 'did:example:alice',
+        message   : queryMessage() as never,
+        timeoutMs : 0,
+      });
+      await rpcClient.applyReplicatedMessage({
+        dwnUrl    : httpEndpoint,
+        targetDid : 'did:example:alice',
+        message   : replicatedWriteMessage(0) as never,
+        timeoutMs : 0,
+      });
+
+      // Connected socket + HTTP-only requests (RecordsWrite, data-bearing, materialization confirmation):
+      // WS must not run withRemainingTimeout before forwarding to HttpDwnRpcClient.
+      const socketRequest = seedConnectedSocket();
+      await rpcClient.sendDwnRequest({
+        dwnUrl    : httpEndpoint,
+        targetDid : 'did:example:alice',
+        message   : { descriptor: { interface: 'Records', method: 'Write' } } as never,
+        data      : new Blob(['payload']) as never,
+        timeoutMs : 0,
+      });
+      await rpcClient.sendDwnRequest({
+        dwnUrl    : httpEndpoint,
+        targetDid : 'did:example:alice',
+        message   : { descriptor: { interface: 'Records', method: 'Write', dataSize: 4 } } as never,
+        timeoutMs : -1,
+      });
+      await rpcClient.applyReplicatedMessage({
+        dwnUrl                             : httpEndpoint,
+        includeMaterializationConfirmation : true,
+        targetDid                          : 'did:example:alice',
+        message                            : replicatedWriteMessage(0) as never,
+        timeoutMs                          : 0,
+      });
+
       expect(socketRequest.called).toBe(false);
-      expect(sent).toHaveLength(2);
+      expect(sent.map((r) => (r as { timeoutMs?: number }).timeoutMs)).toEqual([0, 0, -1]);
+      expect(applied.map((r) => (r as { timeoutMs?: number }).timeoutMs)).toEqual([0, 0]);
+    });
+
+    it('rejects pre-aborted requests without calling socket or falling back to HTTP', async () => {
+      const { client: httpStub, sent } = recordingHttpClient();
+      const rpcClient = new EnboxRpcClient([httpStub]);
+      const socketRequest = seedConnectedSocket();
+      const controller = new AbortController();
+      const reason = new Error('aborted before dispatch');
+      controller.abort(reason);
+
+      const caught = await rpcClient.sendDwnRequest({
+        dwnUrl    : httpEndpoint,
+        targetDid : 'did:example:alice',
+        message   : queryMessage() as never,
+        signal    : controller.signal,
+      }).catch((error: unknown) => error);
+
+      expect(caught).toBe(reason);
+      expect(socketRequest.called).toBe(false);
+      expect(sent).toHaveLength(0);
+    });
+
+    it('propagates remaining timeoutMs on SocketUnavailableError fallback and does not fall back on mid-flight abort', async () => {
+      const { client: httpStub, sent } = recordingHttpClient();
+      const rpcClient = new EnboxRpcClient([httpStub]);
+      const clock = sinon.useFakeTimers({ toFake: ['performance'] });
+
+      try {
+        const socketRequest = seedConnectedSocket();
+        socketRequest.callsFake(async (): Promise<never> => {
+          clock.tick(400);
+          throw new SocketUnavailableError('socket dropped before send');
+        });
+
+        await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : queryMessage() as never,
+          timeoutMs : 2_000,
+        });
+        expect(sent).toHaveLength(1);
+        expect((sent[0] as { timeoutMs?: number }).timeoutMs).toBe(1_600);
+
+        const timedOut = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : queryMessage() as never,
+          timeoutMs : 400,
+        }).catch((error: unknown) => error);
+        expect(timedOut).toBeInstanceOf(DOMException);
+        expect((timedOut as DOMException).name).toBe('TimeoutError');
+        expect((timedOut as DOMException).message).toBe('request timed out');
+        expect(sent).toHaveLength(1);
+
+        const abortError = new DOMException('The operation was aborted.', 'AbortError');
+        socketRequest.rejects(abortError);
+        const caught = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : queryMessage() as never,
+          signal    : new AbortController().signal,
+        }).catch((error: unknown) => error);
+        expect(caught).toBe(abortError);
+        expect(sent).toHaveLength(1);
+      } finally {
+        clock.restore();
+      }
     });
 
     it('classifies serializable message instances by their wire representation', async () => {
@@ -354,7 +795,7 @@ describe('RPC Clients', () => {
       const socketRequest = seedConnectedSocket();
 
       const readInstance = {
-        toJSON: (): Record<string, unknown> => ({ descriptor: { interface: 'Records', method: 'Read' } }),
+        toJSON: (): Record<string, unknown> => ({ descriptor: { interface: 'Messages', method: 'Read' } }),
       };
       await rpcClient.sendDwnRequest({
         dwnUrl    : httpEndpoint,
@@ -642,16 +1083,17 @@ describe('RPC Clients', () => {
       expect(applied).toHaveLength(3);
     });
 
-    it('keeps replicated applies with HTTP-only caller semantics on HTTP', async () => {
+    it('routes replicated applies carrying signal or timeoutMs over the connected socket', async () => {
       const { applied, client: httpStub } = recordingHttpClient();
       const rpcClient = new EnboxRpcClient([httpStub]);
       const socketRequest = seedConnectedSocket();
 
+      const signal = AbortSignal.timeout(10_000);
       await rpcClient.applyReplicatedMessage({
         dwnUrl    : httpEndpoint,
         targetDid : 'did:example:alice',
         message   : replicatedWriteMessage(0) as never,
-        signal    : AbortSignal.timeout(10_000),
+        signal,
       });
       await rpcClient.applyReplicatedMessage({
         dwnUrl    : httpEndpoint,
@@ -660,8 +1102,85 @@ describe('RPC Clients', () => {
         timeoutMs : 5_000,
       });
 
+      expect(socketRequest.callCount).toBe(2);
+      expect(socketRequest.firstCall.args[1]).toEqual({ signal, timeoutMs: undefined });
+      expect(socketRequest.secondCall.args[1]).toEqual({ signal: undefined, timeoutMs: 5_000 });
+      expect(applied).toHaveLength(0);
+    });
+
+    it('propagates remaining timeoutMs and rejects expired budgets on replicated apply fallback', async () => {
+      const { applied, client: httpStub } = recordingHttpClient();
+      const rpcClient = new EnboxRpcClient([httpStub]);
+      const clock = sinon.useFakeTimers({ toFake: ['performance'] });
+
+      try {
+        const socketRequest = seedConnectedSocket();
+        socketRequest.callsFake(async (): Promise<never> => {
+          clock.tick(750);
+          throw new SocketUnavailableError('socket dropped before send');
+        });
+
+        await rpcClient.applyReplicatedMessage({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : replicatedWriteMessage(0) as never,
+          timeoutMs : 3_000,
+        });
+        expect(applied).toHaveLength(1);
+        expect((applied[0] as { timeoutMs?: number }).timeoutMs).toBe(2_250);
+
+        const timedOut = await rpcClient.applyReplicatedMessage({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : replicatedWriteMessage(0) as never,
+          timeoutMs : 750,
+        }).catch((error: unknown) => error);
+        expect(timedOut).toBeInstanceOf(DOMException);
+        expect((timedOut as DOMException).name).toBe('TimeoutError');
+        expect((timedOut as DOMException).message).toBe('request timed out');
+        expect(applied).toHaveLength(1);
+
+        // If the pooled socket disconnects while encoding replayable Blob data,
+        // fallback still deducts elapsed encoding time from timeoutMs.
+        const slowBlob = new Blob([new Uint8Array([1, 2, 3])]);
+        const realArrayBuffer = slowBlob.arrayBuffer.bind(slowBlob);
+        sinon.stub(slowBlob, 'arrayBuffer').callsFake(async (): Promise<ArrayBuffer> => {
+          clock.tick(400);
+          poolOf().delete(socketKey);
+          return realArrayBuffer();
+        });
+        await rpcClient.applyReplicatedMessage({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : replicatedWriteMessage(slowBlob.size) as never,
+          data      : slowBlob,
+          timeoutMs : 2_000,
+        });
+        expect(applied).toHaveLength(2);
+        expect((applied[1] as { timeoutMs?: number }).timeoutMs).toBe(1_600);
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('rejects pre-aborted replicated applies without calling socket or falling back to HTTP', async () => {
+      const { applied, client: httpStub } = recordingHttpClient();
+      const rpcClient = new EnboxRpcClient([httpStub]);
+      const socketRequest = seedConnectedSocket();
+      const controller = new AbortController();
+      const reason = new Error('aborted replicated apply');
+      controller.abort(reason);
+
+      const caught = await rpcClient.applyReplicatedMessage({
+        dwnUrl    : httpEndpoint,
+        targetDid : 'did:example:alice',
+        message   : replicatedWriteMessage(0) as never,
+        signal    : controller.signal,
+      }).catch((error: unknown) => error);
+
+      expect(caught).toBe(reason);
       expect(socketRequest.called).toBe(false);
-      expect(applied).toHaveLength(2);
+      expect(applied).toHaveLength(0);
     });
 
     it('does not fall back replicated apply after uncertain socket delivery', async () => {
@@ -838,6 +1357,128 @@ describe('RPC Clients', () => {
           'dwn.processMessage',
           'dwn.applyReplicatedMessage',
         ]);
+
+        await subscribeReply.subscription?.close();
+      } finally {
+        await rpcClient.close();
+      }
+    });
+
+    it('reads small and 0-byte records over WebSocket and falls back to HTTP for >30 KB records', async () => {
+      const rpcClient = new EnboxRpcClient();
+      const alice = await TestDataGenerator.generateDidKeyPersona();
+      const httpSend = sinon.spy(HttpDwnRpcClient.prototype, 'sendDwnRequest');
+      const socketRequest = sinon.spy(JsonRpcSocket.prototype, 'request');
+
+      try {
+        // Establish a pooled WebSocket connection via subscription.
+        const { message: subscribeMessage } = await TestDataGenerator.generateMessagesSubscribe({ author: alice });
+        const subscribeReply = await rpcClient.sendDwnRequest({
+          dwnUrl       : testDwnUrl,
+          targetDid    : alice.did,
+          message      : subscribeMessage,
+          subscription : { handler: (): void => {} },
+        });
+        expect(subscribeReply.status.code).toBe(200);
+
+        const moduleDefinition = {
+          module    : 'http://ws-records-read-e2e.example/module',
+          published : true,
+          types     : { blob: { dataFormats: ['application/octet-stream'] } },
+          structure : { blob: {} },
+        };
+        const { message: configureMessage } = await TestDataGenerator.generateModulesConfigure({
+          author: alice,
+          moduleDefinition,
+        });
+        const configureReply = await rpcClient.sendDwnRequest({
+          dwnUrl    : testDwnUrl,
+          targetDid : alice.did,
+          message   : configureMessage,
+        });
+        expect(configureReply.status.code).toBe(202);
+
+        const smallData = new TextEncoder().encode('inline websocket read payload');
+        const emptyData = new Uint8Array(0);
+        const largeData = new Uint8Array(DwnConstant.maxDataSizeAllowedToBeEncoded + 1024);
+        for (let i = 0; i < largeData.length; i++) {
+          largeData[i] = i % 251;
+        }
+
+        const writeRecord = async (data: Uint8Array): Promise<string> => {
+          const write = await RecordsWrite.create({
+            signer     : Jws.createSigner(alice),
+            module     : moduleDefinition.module,
+            modulePath : 'blob',
+            dataFormat : 'application/octet-stream',
+            data,
+          });
+          const reply = await rpcClient.sendDwnRequest({
+            dwnUrl    : testDwnUrl,
+            targetDid : alice.did,
+            message   : write,
+            data      : new Blob([data]) as never,
+          });
+          expect(reply.status.code).toBe(202);
+          return write.message.recordId;
+        };
+
+        const smallRecordId = await writeRecord(smallData);
+        const emptyRecordId = await writeRecord(emptyData);
+        const largeRecordId = await writeRecord(largeData);
+
+        httpSend.resetHistory();
+        socketRequest.resetHistory();
+
+        // (a) Small (<= 30 KB) RecordsRead resolves inline over WebSocket without HTTP fallback.
+        const smallRead = await RecordsRead.create({
+          signer : Jws.createSigner(alice),
+          filter : { recordId: smallRecordId },
+        });
+        const smallReply = await rpcClient.sendDwnRequest({
+          dwnUrl    : testDwnUrl,
+          targetDid : alice.did,
+          message   : smallRead.message,
+        });
+        expect(smallReply.status.code).toBe(200);
+        expect(smallReply.entry?.data).toBeInstanceOf(ReadableStream);
+        expect(smallReply.entry?.encodedData).toBeUndefined();
+        expect(await DataStream.toBytes(smallReply.entry!.data!)).toEqual(smallData);
+        expect(socketRequest.callCount).toBe(1);
+        expect(httpSend.callCount).toBe(0);
+
+        // (a) 0-byte RecordsRead also resolves inline over WebSocket without HTTP fallback.
+        const emptyRead = await RecordsRead.create({
+          signer : Jws.createSigner(alice),
+          filter : { recordId: emptyRecordId },
+        });
+        const emptyReply = await rpcClient.sendDwnRequest({
+          dwnUrl    : testDwnUrl,
+          targetDid : alice.did,
+          message   : emptyRead.message,
+        });
+        expect(emptyReply.status.code).toBe(200);
+        expect(emptyReply.entry?.data).toBeInstanceOf(ReadableStream);
+        expect(emptyReply.entry?.encodedData).toBeUndefined();
+        expect(await DataStream.toBytes(emptyReply.entry!.data!)).toEqual(emptyData);
+        expect(socketRequest.callCount).toBe(2);
+        expect(httpSend.callCount).toBe(0);
+
+        // (b) > 30 KB RecordsRead transparently falls back to HTTP and streams the full payload.
+        const largeRead = await RecordsRead.create({
+          signer : Jws.createSigner(alice),
+          filter : { recordId: largeRecordId },
+        });
+        const largeReply = await rpcClient.sendDwnRequest({
+          dwnUrl    : testDwnUrl,
+          targetDid : alice.did,
+          message   : largeRead.message,
+        });
+        expect(largeReply.status.code).toBe(200);
+        expect(largeReply.entry?.data).toBeInstanceOf(ReadableStream);
+        expect(await DataStream.toBytes(largeReply.entry!.data!)).toEqual(largeData);
+        expect(socketRequest.callCount).toBe(3);
+        expect(httpSend.callCount).toBe(1);
 
         await subscribeReply.subscription?.close();
       } finally {

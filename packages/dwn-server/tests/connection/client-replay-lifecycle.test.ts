@@ -263,7 +263,7 @@ describe('Bundled client replay lifecycle', () => {
       const id = request.subscription!.id;
       await waitUntil(() => !server.connections.values().next().value!.hasSubscription(id));
       expect(connection.subscriptions.size).toBe(0);
-      expect((connection.socket as unknown as { messageHandlers: Map<unknown, unknown> }).messageHandlers.has(id)).toBe(false);
+      expect((connection.socket as unknown as { subscriptionHandlers: Map<unknown, unknown> }).subscriptionHandlers.has(id)).toBe(false);
       released.resolve();
       await finished.promise;
       await server.requests.get(request.id!);
