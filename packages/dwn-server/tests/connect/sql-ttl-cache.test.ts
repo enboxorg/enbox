@@ -139,4 +139,36 @@ describe('SqlTtlCache', () => {
       await cache.delete(key);
     });
   });
+
+  describe('getAndDelete()', () => {
+    it('returns and deletes a live entry once, and returns undefined for missing or expired entries', async () => {
+      expect(await cache.getAndDelete('missing-key')).toBeUndefined();
+
+      const liveKey = 'test-key-get-and-delete-live';
+      await cache.insert(liveKey, 'opaque-jwe-token', 60);
+      expect(await cache.getAndDelete(liveKey)).toBe('opaque-jwe-token');
+      expect(await cache.getAndDelete(liveKey)).toBeUndefined();
+      expect(await cache.get(liveKey)).toBeUndefined();
+
+      const expiredKey = 'test-key-get-and-delete-expired';
+      await cache.insert(expiredKey, { stale: true }, 0);
+      await new Promise((resolve): ReturnType<typeof setTimeout> => setTimeout(resolve, 10));
+      expect(await cache.getAndDelete(expiredKey)).toBeUndefined();
+      expect(await cache.get(expiredKey)).toBeUndefined();
+    });
+
+    it('hands the entry to exactly one caller under concurrent reads', async () => {
+      const key = 'test-key-get-and-delete-race';
+      await cache.insert(key, { singleUse: true }, 60);
+
+      const results = await Promise.all([
+        cache.getAndDelete(key),
+        cache.getAndDelete(key),
+        cache.getAndDelete(key),
+      ]);
+
+      expect(results.filter((r) => r !== undefined)).toEqual([{ singleUse: true }]);
+      expect(results.filter((r) => r === undefined)).toHaveLength(2);
+    });
+  });
 });

@@ -348,4 +348,193 @@ describe('Connect scenarios', () => {
     });
     expect(getConnectRequestResult.status).toBe(404);
   });
+
+  it('enforces atomic single-use reads on concurrent GET /connect/authorize and GET /connect/token', async () => {
+    const parResponse = await postJson(`${connectBaseUrl}/connect/par`, { request: 'sealed-request-jwe' });
+    expect(parResponse.status).toBe(201);
+    expect(parResponse.headers.get('cache-control')).toBe('no-store');
+
+    const { request_uri: rawRequestUrl } = await parResponse.json() as { request_uri: string };
+    const requestUrl = rawRequestUrl.replace(/localhost:\d+/, `localhost:${dwnServer.httpServer.port}`);
+
+    const authorizeResponses = await Promise.all([
+      fetch(requestUrl),
+      fetch(requestUrl),
+      fetch(requestUrl),
+    ]);
+    expect(authorizeResponses.map((r) => r.status).sort((a, b) => a - b)).toEqual([200, 404, 404]);
+    for (const res of authorizeResponses) {
+      expect(res.headers.get('cache-control')).toBe('no-store');
+    }
+    const authorizeWinner = authorizeResponses.find((r) => r.status === 200)!;
+    expect(await authorizeWinner.text()).toBe('sealed-request-jwe');
+
+    const state = `atomic-token-${randomUUID()}`;
+    const callbackResponse = await fetch(`${connectBaseUrl}/connect/callback`, {
+      method  : 'POST',
+      headers : { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body    : new URLSearchParams({ id_token: 'sealed-response-jwe', state }).toString(),
+    });
+    expect(callbackResponse.status).toBe(201);
+    expect(callbackResponse.headers.get('cache-control')).toBe('no-store');
+
+    const tokenUrl = `${connectBaseUrl}/connect/token/${state}.jwt`;
+    const tokenResponses = await Promise.all([
+      fetch(tokenUrl),
+      fetch(tokenUrl),
+      fetch(tokenUrl),
+    ]);
+    expect(tokenResponses.map((r) => r.status).sort((a, b) => a - b)).toEqual([200, 204, 204]);
+    for (const res of tokenResponses) {
+      expect(res.headers.get('cache-control')).toBe('no-store');
+    }
+    const tokenWinner = tokenResponses.find((r) => r.status === 200)!;
+    expect(await tokenWinner.text()).toBe('sealed-response-jwe');
+  });
+
+  it('handles duplicate POST /connect/callback idempotently (201) and rejects conflicting tokens (409)', async () => {
+    const callbackUrl = `${connectBaseUrl}/connect/callback`;
+    const state = `callback-idem-${randomUUID()}`;
+
+    const first = await postJson(callbackUrl, { state, id_token: 'token-a' });
+    expect(first.status).toBe(201);
+    expect(first.headers.get('cache-control')).toBe('no-store');
+
+    const identicalRetry = await fetch(callbackUrl, {
+      method  : 'POST',
+      headers : { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body    : new URLSearchParams({ state, id_token: 'token-a' }).toString(),
+    });
+    expect(identicalRetry.status).toBe(201);
+    expect(identicalRetry.headers.get('cache-control')).toBe('no-store');
+
+    const conflict = await postJson(callbackUrl, { state, id_token: 'token-b' });
+    expect(conflict.status).toBe(409);
+    expect(conflict.headers.get('cache-control')).toBe('no-store');
+
+    // Original token remains intact after rejected conflict.
+    const tokenRes = await fetch(`${connectBaseUrl}/connect/token/${state}.jwt`);
+    expect(tokenRes.status).toBe(200);
+    expect(await tokenRes.text()).toBe('token-a');
+
+    // Object token retries are canonicalized so key reordering stays idempotent (201).
+    const objectState = `callback-obj-${randomUUID()}`;
+    expect((await postJson(callbackUrl, { state: objectState, id_token: { a: 1, b: 2 } })).status).toBe(201);
+    expect((await postJson(callbackUrl, { state: objectState, id_token: { b: 2, a: 1 } })).status).toBe(201);
+    expect((await postJson(callbackUrl, { state: objectState, id_token: { a: 1, b: 3 } })).status).toBe(409);
+
+    // Concurrent identical POSTs both succeed idempotently (201) and conflicting POSTs return [201, 409].
+    const raceSameState = `callback-race-same-${randomUUID()}`;
+    const [s1, s2] = await Promise.all([
+      postJson(callbackUrl, { state: raceSameState, id_token: 'token-a' }),
+      postJson(callbackUrl, { state: raceSameState, id_token: 'token-a' }),
+    ]);
+    expect([s1.status, s2.status]).toEqual([201, 201]);
+
+    const raceState = `callback-race-${randomUUID()}`;
+    const [r1, r2] = await Promise.all([
+      postJson(callbackUrl, { state: raceState, id_token: 'token-a' }),
+      postJson(callbackUrl, { state: raceState, id_token: 'token-b' }),
+    ]);
+    expect([r1.status, r2.status].sort((a, b) => a - b)).toEqual([201, 409]);
+  });
+
+  it('rejects malformed, empty, invalid, and oversized bodies on POST /connect/par and POST /connect/callback', async () => {
+    const parUrl = `${connectBaseUrl}/connect/par`;
+    const callbackUrl = `${connectBaseUrl}/connect/callback`;
+    const validState = `validate-relay-${randomUUID()}`;
+
+    const assertRejected = (res: Response, expectedStatus: number): void => {
+      expect(res.status).toBe(expectedStatus);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+    };
+
+    // Malformed JSON and non-object JSON return 400 (never 500).
+    for (const raw of ['{not-json', 'null', '[]', '"text"', '42']) {
+      assertRejected(await fetch(parUrl, {
+        method  : 'POST',
+        headers : { 'Content-Type': 'application/json' },
+        body    : raw,
+      }), 400);
+      assertRejected(await fetch(callbackUrl, {
+        method  : 'POST',
+        headers : { 'Content-Type': 'application/json' },
+        body    : raw,
+      }), 400);
+    }
+
+    // Invalid/empty PAR request payloads return 400.
+    for (const badBody of [
+      {},
+      { request: null },
+      { request: '' },
+      { request: '   ' },
+      { request: {} },
+      { request: [] },
+      { request: 123 },
+      { request: true },
+      { request: { request_uri: 'https://example.com/disallowed' } },
+      { request: { request_uri: '' } },
+      { request: { request_uri: null } },
+    ]) {
+      assertRejected(await postJson(parUrl, badBody), 400);
+    }
+
+    // Invalid/empty callback payloads (JSON and form-urlencoded) return 400.
+    for (const badBody of [
+      {},
+      { state: validState, id_token: '' },
+      { state: validState, id_token: '   ' },
+      { state: validState, id_token: {} },
+      { state: validState, id_token: [] },
+      { state: validState, id_token: 42 },
+      { state: '', id_token: 'token-ok' },
+      { state: '   ', id_token: 'token-ok' },
+      { state: 'bad/state with spaces', id_token: 'token-ok' },
+    ]) {
+      assertRejected(await postJson(callbackUrl, badBody), 400);
+    }
+    for (const badForm of [
+      new URLSearchParams({ state: validState, id_token: '' }),
+      new URLSearchParams({ state: validState, id_token: '   ' }),
+      new URLSearchParams({ state: '', id_token: 'token-ok' }),
+      new URLSearchParams({ state: 'bad/state', id_token: 'token-ok' }),
+    ]) {
+      assertRejected(await fetch(callbackUrl, {
+        method  : 'POST',
+        headers : { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body    : badForm.toString(),
+      }), 400);
+    }
+
+    // Missing body on form-urlencoded callback returns 400.
+    assertRejected(await fetch(callbackUrl, {
+      method  : 'POST',
+      headers : { 'Content-Type': 'application/x-www-form-urlencoded' },
+    }), 400);
+
+    // Bodies exceeding the 256 KiB relay cap (with or without Content-Length) return 413 with Cache-Control: no-store.
+    const oversized = 'x'.repeat(256 * 1024 + 64);
+    assertRejected(await postJson(parUrl, { request: oversized }), 413);
+    assertRejected(await postJson(callbackUrl, { state: validState, id_token: oversized }), 413);
+    assertRejected(await fetch(callbackUrl, {
+      method  : 'POST',
+      headers : { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body    : new URLSearchParams({ state: validState, id_token: oversized }).toString(),
+    }), 413);
+    const chunkedOversized = new ReadableStream<Uint8Array>({
+      start(controller): void {
+        const chunk = new Uint8Array(128 * 1024).fill(0x78);
+        controller.enqueue(chunk);
+        controller.enqueue(chunk);
+        controller.enqueue(new Uint8Array(64).fill(0x78));
+        controller.close();
+      },
+    });
+    assertRejected(await fetch(parUrl, {
+      method  : 'POST',
+      headers : { 'Content-Type': 'application/json' },
+      body    : chunkedOversized,
+    }), 413);
+  });
 });
