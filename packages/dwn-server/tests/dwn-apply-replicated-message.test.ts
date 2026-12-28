@@ -1349,4 +1349,31 @@ describe('handleDwnApplyReplicatedMessage', () => {
     }
     await dwn.close();
   });
+
+  it('cancels the capped inbound data stream when dwn.applyReplicatedMessage throws mid-read', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const { recordsWrite } = await createRecordsWriteMessage(alice, { data: new Uint8Array([1, 2, 3, 4]) });
+    const { dwn } = await getTestDwn();
+    const spy = createSpyByteStream([new Uint8Array([1, 2]), new Uint8Array([3, 4])]);
+
+    spyOn(dwn, 'applyReplicatedMessage').mockImplementation(async (_target, _message, options) => {
+      const reader = options!.dataStream!.getReader();
+      await reader.read();
+      reader.releaseLock();
+      throw new Error('simulated replicated mid-read failure');
+    });
+
+    const { jsonRpcResponse } = await handleDwnApplyReplicatedMessage(
+      createJsonRpcRequest('rep-mid-read-err', 'dwn.applyReplicatedMessage', {
+        message : recordsWrite.toJSON(),
+        target  : alice.did,
+      }),
+      { dwn, transport: 'http', dataStream: spy.stream, config: { maxRecordDataSize: 100 } as any },
+    );
+
+    expect(jsonRpcResponse.error?.code).toBe(JsonRpcErrorCodes.InternalError);
+    expect(spy.getPulls()).toBe(1);
+    expect(spy.isCancelled()).toBe(true);
+    await dwn.close();
+  });
 });

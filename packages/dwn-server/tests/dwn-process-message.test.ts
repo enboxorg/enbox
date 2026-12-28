@@ -596,6 +596,46 @@ describe('handleDwnProcessMessage', () => {
     expect(badMethodStatus).toBe(400);
     expect(badMethodRes.id).toBe('bad-method');
     expect(badMethodRes.error?.code).toBe(JsonRpcErrorCodes.InvalidRequest);
+
+    for (const invalidId of [true, {}, [], Number.NaN, Number.POSITIVE_INFINITY]) {
+      const res = await router.handle({ jsonrpc: '2.0', id: invalidId, method: 'rpc.ping' } as any, context);
+      expect(res.httpStatus).toBe(400);
+      expect(res.jsonRpcResponse.id).toBeNull();
+      expect(res.jsonRpcResponse.error?.code).toBe(JsonRpcErrorCodes.InvalidRequest);
+    }
+
+    // Omitted id falls back to a generated UUID rather than failing validation.
+    const omittedIdRes = await router.handle({ jsonrpc: '2.0', method: 'unknown.method' } as any, context);
+    expect(omittedIdRes.httpStatus).toBe(400);
+    expect(typeof omittedIdRes.jsonRpcResponse.id).toBe('string');
+    expect(omittedIdRes.jsonRpcResponse.error?.code).toBe(JsonRpcErrorCodes.MethodNotFound);
+    await dwn.close();
+  });
+
+  it('cancels the capped inbound data stream when dwn.processMessage throws mid-read', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const { recordsWrite } = await createRecordsWriteMessage(alice, { data: new Uint8Array([1, 2, 3, 4]) });
+    const { dwn } = await getTestDwn();
+    const spy = createSpyByteStream([new Uint8Array([1, 2]), new Uint8Array([3, 4])]);
+
+    spyOn(dwn, 'processMessage').mockImplementation(async (_target, _message, options) => {
+      const reader = options!.dataStream!.getReader();
+      await reader.read();
+      reader.releaseLock();
+      throw new Error('simulated mid-read failure');
+    });
+
+    const { jsonRpcResponse } = await handleDwnProcessMessage(
+      createJsonRpcRequest('mid-read-err', 'dwn.processMessage', {
+        message : recordsWrite.toJSON(),
+        target  : alice.did,
+      }),
+      { dwn, transport: 'http', dataStream: spy.stream, config: { maxRecordDataSize: 100 } as any },
+    );
+
+    expect(jsonRpcResponse.error?.code).toBe(JsonRpcErrorCodes.InternalError);
+    expect(spy.getPulls()).toBe(1);
+    expect(spy.isCancelled()).toBe(true);
     await dwn.close();
   });
 });

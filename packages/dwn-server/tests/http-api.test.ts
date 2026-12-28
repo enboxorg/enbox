@@ -481,6 +481,10 @@ describe('http api', function () {
         createJsonRpcRequest('sub-close', 'rpc.subscribe.close', {}),
         createJsonRpcRequest('sub-other', 'rpc.subscribe.unknown', {}),
         createJsonRpcRequest('sub-ack', 'rpc.ack', {}),
+        createJsonRpcRequest('sub-msg', 'dwn.processMessage', {
+          target  : alice.did,
+          message : { descriptor: { interface: 'Records', method: 'Subscribe' } },
+        }),
       ];
 
       for (const req of cases) {
@@ -506,6 +510,14 @@ describe('http api', function () {
         expect(res.status).toBe(400);
         const body = (await res.json()) as JsonRpcErrorResponse;
         expect(body.error.code).toBe(JsonRpcErrorCodes.BadRequest);
+      }
+
+      for (const badId of [true, {}, []]) {
+        const res = await postDwnRpc({ jsonrpc: '2.0', id: badId, method: 'rpc.ping' } as unknown as JsonRpcRequest);
+        expect(res.status).toBe(400);
+        const body = (await res.json()) as JsonRpcErrorResponse;
+        expect(body.id).toBeNull();
+        expect(body.error.code).toBe(JsonRpcErrorCodes.InvalidRequest);
       }
 
       for (const badEnvelope of [
@@ -610,6 +622,15 @@ describe('http api', function () {
         const body = (await res.json()) as { error?: string };
         expect(typeof body.error).toBe('string');
       }
+
+      const oversizedRes = await fetch(`${baseUrl}/registration`, {
+        method  : 'POST',
+        headers : { 'content-type': 'application/json' },
+        body    : JSON.stringify({ pad: 'x'.repeat(65 * 1024) }),
+      });
+      expect(oversizedRes.status).toBe(413);
+      const oversizedBody = (await oversizedRes.json()) as { error?: string };
+      expect(typeof oversizedBody.error).toBe('string');
     });
   });
 

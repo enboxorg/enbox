@@ -45,6 +45,7 @@ export const handleDwnApplyReplicatedMessage: JsonRpcHandler = async (
     return invalidParamsResponse(requestId, 'message.encodedData is not supported; use params.encodedData');
   }
   const hasInboundData = encodedData !== undefined || dataStream !== undefined;
+  let dataStreamForApply: ReadableStream<Uint8Array> | undefined;
 
   try {
     const confirmationValidation = validateMaterializationConfirmationRequest({ includeMaterializationConfirmation, context, requestId });
@@ -110,7 +111,7 @@ export const handleDwnApplyReplicatedMessage: JsonRpcHandler = async (
       return quotaResult;
     }
 
-    const dataStreamForApply = getDataStreamForApply({
+    dataStreamForApply = getDataStreamForApply({
       dataStream,
       encodedData       : encodedData as string | undefined,
       maxRecordDataSize : context.config?.maxRecordDataSize,
@@ -132,6 +133,7 @@ export const handleDwnApplyReplicatedMessage: JsonRpcHandler = async (
       jsonRpcResponse: createJsonRpcSuccessResponse(requestId, { result }),
     };
   } catch (error) {
+    await cancelStreamBestEffort(dataStreamForApply ?? dataStream);
     log.error('handleDwnApplyReplicatedMessage error', error);
 
     return {

@@ -190,7 +190,7 @@ export function capDataStreamAtDescriptorSize(
       });
       reader.releaseLock();
     },
-  });
+  }, { highWaterMark: 0 });
 }
 
 /**
@@ -234,12 +234,7 @@ export function validateInboundDwnMessageTransport(params: InboundDwnMessagePara
       return undefined;
     }
 
-    const jsonRpcResponse = createJsonRpcErrorResponse(
-      requestId,
-      JsonRpcErrorCodes.InvalidParams,
-      `RecordsWrite is not supported via ${context.transport}`
-    );
-    return { jsonRpcResponse };
+    return invalidParamsResponse(requestId, `RecordsWrite is not supported via ${context.transport}`);
   }
 }
 

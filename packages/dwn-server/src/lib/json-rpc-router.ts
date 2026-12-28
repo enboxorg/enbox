@@ -53,6 +53,10 @@ export type JsonRpcHandler = (
   context: RequestContext,
 ) => Promise<HandlerResponse>;
 
+function isValidJsonRpcId(id: unknown): id is string | number {
+  return typeof id === 'string' || (typeof id === 'number' && Number.isFinite(id));
+}
+
 export class JsonRpcRouter {
   private methodHandlers: { [method: string]: JsonRpcHandler };
 
@@ -90,9 +94,18 @@ export class JsonRpcRouter {
       };
     }
 
-    const requestId: JsonRpcId = typeof rpcRequest.id === 'string' || typeof rpcRequest.id === 'number'
-      ? rpcRequest.id
-      : crypto.randomUUID();
+    if (rpcRequest.id !== undefined && !isValidJsonRpcId(rpcRequest.id)) {
+      return {
+        jsonRpcResponse: createJsonRpcErrorResponse(
+          null,
+          JsonRpcErrorCodes.InvalidRequest,
+          'request id must be a string or number',
+        ),
+        httpStatus: 400,
+      };
+    }
+
+    const requestId: JsonRpcId = rpcRequest.id ?? crypto.randomUUID();
 
     if (typeof rpcRequest.method !== 'string') {
       return {

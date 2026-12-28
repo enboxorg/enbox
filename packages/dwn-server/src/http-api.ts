@@ -1253,22 +1253,24 @@ export class HttpApi {
     return null;
   }
 
+  static readonly #MAX_REGISTRATION_BODY_BYTES = 64 * 1024;
+
   async #handleBuiltInRegistrationPost(req: Request): Promise<Response> {
-    let requestBody: unknown;
-    try {
-      requestBody = await req.json();
-    } catch {
+    const parsedBody = await this.#readBoundedJsonBody(req, HttpApi.#MAX_REGISTRATION_BODY_BYTES);
+    if (parsedBody.status === 'too-large') {
+      return Response.json({ error: 'Registration request body exceeds maximum size.' }, { status: 413 });
+    }
+    if (parsedBody.status !== 'ok') {
       return Response.json({ error: 'Invalid JSON request body.' }, { status: 400 });
     }
-
-    if (!isPlainObject(requestBody)) {
+    if (!isPlainObject(parsedBody.value)) {
       return Response.json({ error: 'Registration request body must be a JSON object.' }, { status: 400 });
     }
 
     log.info('Registration request received');
 
     try {
-      await this.registrationManager.handleRegistrationRequest(requestBody as unknown as RegistrationRequest);
+      await this.registrationManager.handleRegistrationRequest(parsedBody.value as unknown as RegistrationRequest);
       return Response.json({ success: true }, { status: 200 });
     } catch (error) {
       const dwnServerError = error as DwnServerError;
