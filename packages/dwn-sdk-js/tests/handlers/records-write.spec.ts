@@ -2230,6 +2230,7 @@ export function testRecordsWriteHandler(): void {
             modulePath        : PermissionsModule.revocationPath,
             parentContextId   : parentGrant.recordsWrite.message.recordId,
             permissionGrantId : authGrantId,
+            recipient         : bob.did,
             signer            : Jws.createSigner(bob),
             tags              : { module: grantedModule },
           });
