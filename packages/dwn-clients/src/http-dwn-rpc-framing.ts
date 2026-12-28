@@ -1,5 +1,6 @@
 import type { JsonRpcRequest } from './json-rpc.js';
 
+import { isPlainObject } from '@enbox/common';
 import { readerToReadableStream } from './readable-stream.js';
 
 /** Vendor media type used for DWN JSON-RPC HTTP body framing. */
@@ -125,7 +126,7 @@ export async function parseHttpDwnRpcRequestBody(
     }
 
     const envelopeBytes = await readExactly(envelopeLength);
-    const jsonRpcRequest = JSON.parse(textDecoder.decode(envelopeBytes)) as JsonRpcRequest;
+    const jsonRpcRequest = parseJsonRpcEnvelope(envelopeBytes);
 
     if ((flags & FRAME_DATA_FOLLOWS_FLAG) === 0) {
       if (remainder !== undefined && remainder.byteLength > 0) {
@@ -153,4 +154,12 @@ export async function parseHttpDwnRpcRequestBody(
     reader.releaseLock();
     throw error;
   }
+}
+
+function parseJsonRpcEnvelope(envelopeBytes: Uint8Array): JsonRpcRequest {
+  const parsed: unknown = JSON.parse(textDecoder.decode(envelopeBytes));
+  if (!isPlainObject(parsed)) {
+    throw new Error('HTTP DWN RPC envelope must be a JSON object');
+  }
+  return parsed as unknown as JsonRpcRequest;
 }

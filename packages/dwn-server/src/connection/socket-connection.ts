@@ -15,6 +15,7 @@ import type { JsonRpcErrorResponse, JsonRpcId, JsonRpcRequest, JsonRpcResponse, 
 import log from 'loglevel';
 
 import { DwnMethodName } from '@enbox/dwn-sdk-js';
+import { isPlainObject } from '@enbox/common';
 import { jsonRpcRouter } from '../json-rpc-api.js';
 import { requestCounter } from '../metrics.js';
 import { createJsonRpcErrorResponse, JsonRpcErrorCodes } from '@enbox/dwn-clients';
@@ -261,9 +262,9 @@ export class SocketConnection {
       ));
     }
 
-    let jsonRequest: JsonRpcRequest;
+    let parsedRequest: unknown;
     try {
-      jsonRequest = JSON.parse(requestData);
+      parsedRequest = JSON.parse(requestData);
     } catch (error) {
       const errorResponse = createJsonRpcErrorResponse(
         crypto.randomUUID(),
@@ -273,13 +274,23 @@ export class SocketConnection {
       return this.send(errorResponse);
     }
 
+    if (!isPlainObject(parsedRequest)) {
+      return this.send(createJsonRpcErrorResponse(
+        crypto.randomUUID(),
+        JsonRpcErrorCodes.BadRequest,
+        'JSON-RPC request must be a JSON object'
+      ));
+    }
+
+    const jsonRequest = parsedRequest as unknown as JsonRpcRequest;
     const requestContext = await this.buildRequestContext(jsonRequest);
     const { jsonRpcResponse } = await jsonRpcRouter.handle(jsonRequest, requestContext);
+    const metricMethod = typeof jsonRequest.method === 'string' ? jsonRequest.method : 'unknown';
     if (jsonRpcResponse.error) {
-      requestCounter.inc({ method: jsonRequest.method, error: 1 });
+      requestCounter.inc({ method: metricMethod, error: 1 });
     } else {
       requestCounter.inc({
-        method : jsonRequest.method,
+        method : metricMethod,
         status : jsonRpcResponse?.result?.reply?.status?.code || 0,
       });
     }
@@ -342,11 +353,11 @@ export class SocketConnection {
     };
 
     // methods that expect a long-running subscription begin with `rpc.subscribe.`
-    if (method === 'rpc.subscribe.dwn.processMessage' && subscription) {
+    if (method === 'rpc.subscribe.dwn.processMessage' && isPlainObject(subscription)) {
       const message = (params as { message?: GenericMessage } | undefined)?.message;
       if (message?.descriptor?.method === DwnMethodName.Subscribe) {
         requestContext.subscriptionRequest = {
-          id: subscription.id,
+          id: subscription.id as JsonRpcId,
         };
       }
     }

@@ -12,11 +12,17 @@ import { DwnMethodName } from '@enbox/dwn-sdk-js';
 import { invokeMessageProcessedHooks } from './message-processed-hooks.js';
 import { requestDataBytesTotal } from '../../metrics.js';
 import {
+  cancelStreamBestEffort,
+  capDataStreamAtDescriptorSize,
+  enforceInboundDwnMessageLimits,
+  extractInboundDwnMessageParams,
+  validateInboundDwnMessageTransport,
+} from './inbound-message.js';
+import {
   createJsonRpcErrorResponse,
   createJsonRpcSuccessResponse,
   JsonRpcErrorCodes,
 } from '@enbox/dwn-clients';
-import { enforceInboundDwnMessageLimits, validateInboundDwnMessageTransport } from './inbound-message.js';
 
 /**
  * Validates subscription-specific preconditions for a `RecordsSubscribe` /
@@ -105,20 +111,23 @@ export const handleDwnProcessMessage: JsonRpcHandler = async (
   context,
 ) => {
   const { dwn, dataStream, subscriptionRequest, socketConnection, transport } = context;
-  const { target, message } = dwnRequest.params as { target: string, message: GenericMessage };
   const requestId = dwnRequest.id ?? crypto.randomUUID();
+  const extracted = extractInboundDwnMessageParams(dwnRequest.params, requestId);
+  if ('errorResponse' in extracted) {
+    await cancelStreamBestEffort(dataStream);
+    return extracted.errorResponse;
+  }
+
+  const { target, message } = extracted;
   let subscription: SocketSubscription | undefined;
   let keepSubscription = false;
 
   try {
-    const transportResult = validateInboundDwnMessageTransport({ context, message, requestId, target });
-    if (transportResult !== undefined) {
-      return transportResult;
-    }
-
-    const subscriptionResult = checkSubscriptionRequestPreconditions(context, message, requestId);
-    if (subscriptionResult !== undefined) {
-      return subscriptionResult;
+    const precheckResult = validateInboundDwnMessageTransport({ context, message, requestId, target })
+      ?? checkSubscriptionRequestPreconditions(context, message, requestId);
+    if (precheckResult !== undefined) {
+      await cancelStreamBestEffort(dataStream);
+      return precheckResult;
     }
 
     if (subscriptionRequest !== undefined) {
@@ -127,12 +136,13 @@ export const handleDwnProcessMessage: JsonRpcHandler = async (
 
     const limitsResult = await enforceInboundDwnMessageLimits({ context, message, requestId, target });
     if (limitsResult !== undefined) {
+      await cancelStreamBestEffort(dataStream);
       return limitsResult;
     }
 
     subscription?.signal.throwIfAborted();
     const reply = await dwn.processMessage(target, message, {
-      dataStream,
+      dataStream          : capDataStreamAtDescriptorSize(message, dataStream, context.config?.maxRecordDataSize),
       subscriptionHandler : subscription?.subscriptionHandler,
       subscriptionSignal  : subscription?.signal,
     });
@@ -142,7 +152,7 @@ export const handleDwnProcessMessage: JsonRpcHandler = async (
     // RecordsRead or MessagesRead messages optionally return data as a stream to accommodate large amounts of data.
     // Remove it from the serialized reply; HTTP returns it as the response body, while WebSocket releases it below.
     let recordDataStream: ReadableStream<Uint8Array> | undefined;
-    if (entry !== undefined && entry.data !== undefined) {
+    if (entry?.data !== undefined) {
       recordDataStream = entry.data;
       delete reply.entry!.data; // not serializable via JSON
     }

@@ -1,4 +1,4 @@
-import type { JsonRpcId, JsonRpcRequest, ServerInfo } from '@enbox/dwn-clients';
+import type { JsonRpcId, JsonRpcRequest, RegistrationRequest, ServerInfo } from '@enbox/dwn-clients';
 import type { Server, ServerWebSocket } from 'bun';
 
 import type { Dialect } from '@enbox/dwn-sql-store';
@@ -28,9 +28,9 @@ import type {
 
 import log from 'loglevel';
 
-import { Convert } from '@enbox/common';
 import { isX25519PublicJwk } from '@enbox/crypto';
 import { register } from '@prometheus-io/client';
+import { Convert, isPlainObject } from '@enbox/common';
 import {
   createJsonRpcErrorResponse,
   isHttpDwnRpcContentType,
@@ -965,7 +965,7 @@ export class HttpApi {
     if (dwnRpcRequest.method === 'dwn.applyReplicatedMessage') {
       return true;
     }
-    if (dwnRpcRequest.method !== 'dwn.processMessage' && dwnRpcRequest.method !== 'rpc.subscribe.dwn.processMessage') {
+    if (dwnRpcRequest.method !== 'dwn.processMessage') {
       return false;
     }
     const message = (dwnRpcRequest.params as { message?: unknown } | undefined)?.message;
@@ -1016,9 +1016,10 @@ export class HttpApi {
     }
     const { jsonRpcResponse, dataStream: responseDataStream, httpStatus } = routerResult;
     const shouldFlushEventBus = this.#eventBus?.flush !== undefined && HttpApi.#shouldFlushEventBus(dwnRpcRequest);
+    const metricMethod = typeof dwnRpcRequest.method === 'string' ? dwnRpcRequest.method : 'unknown';
 
     if (jsonRpcResponse.error) {
-      requestCounter.inc({ method: dwnRpcRequest.method, error: 1 });
+      requestCounter.inc({ method: metricMethod, error: 1 });
 
       // Flush pending wakes if an unexpected internal error happened after a
       // mutating write already committed to the message store (skip pre-write
@@ -1044,7 +1045,7 @@ export class HttpApi {
     }
 
     requestCounter.inc({
-      method : dwnRpcRequest.method,
+      method : metricMethod,
       status : jsonRpcResponse?.result?.reply?.status?.code || 0,
     });
 
@@ -1253,11 +1254,21 @@ export class HttpApi {
   }
 
   async #handleBuiltInRegistrationPost(req: Request): Promise<Response> {
-    const requestBody = await req.json();
+    let requestBody: unknown;
+    try {
+      requestBody = await req.json();
+    } catch {
+      return Response.json({ error: 'Invalid JSON request body.' }, { status: 400 });
+    }
+
+    if (!isPlainObject(requestBody)) {
+      return Response.json({ error: 'Registration request body must be a JSON object.' }, { status: 400 });
+    }
+
     log.info('Registration request received');
 
     try {
-      await this.registrationManager.handleRegistrationRequest(requestBody);
+      await this.registrationManager.handleRegistrationRequest(requestBody as unknown as RegistrationRequest);
       return Response.json({ success: true }, { status: 200 });
     } catch (error) {
       const dwnServerError = error as DwnServerError;

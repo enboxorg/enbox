@@ -149,6 +149,13 @@ describe('HTTP DWN RPC request body framing', () => {
     expect(cancellationReason).toBe('no longer needed');
   });
 
+  it('should reject non-object JSON envelopes', async () => {
+    for (const payload of [null, [], 'hello', 42, true]) {
+      const body = createHttpDwnRpcRequestBody(payload as unknown as JsonRpcRequest);
+      await expect(parseHttpDwnRpcRequestBody(bodyStream(body))).rejects.toThrow('must be a JSON object');
+    }
+  });
+
   it('should identify the exact DWN RPC media type without parameters', () => {
     expect(isHttpDwnRpcContentType(HTTP_DWN_RPC_MEDIA_TYPE)).toBe(true);
     expect(isHttpDwnRpcContentType('Application/Vnd.Enbox.Dwn-Rpc')).toBe(true);
