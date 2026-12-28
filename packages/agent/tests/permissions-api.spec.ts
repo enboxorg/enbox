@@ -374,7 +374,7 @@ describe('AgentPermissionsApi', () => {
       expect(fetchGrantSpy.mock.calls).toHaveLength(1);
     });
 
-    it('skips revocation reads for expired grants when populating the permission catalog', async () => {
+    it('skips revocation queries for expired grants when populating the permission catalog', async () => {
       const moduleUri = 'http://example.com/catalog-active-only';
       const scope = {
         interface : DwnInterfaceName.Records,
@@ -395,10 +395,13 @@ describe('AgentPermissionsApi', () => {
       });
       expect(matched.message.recordId).toBe(activeGrant.message.recordId);
 
-      const revocationReads = processDwnRequestSpy.mock.calls
-        .filter(([request]) => request.messageType === DwnInterface.RecordsRead)
+      const revocationQueries = processDwnRequestSpy.mock.calls
+        .filter(([request]) =>
+          request.messageType === DwnInterface.RecordsQuery &&
+          (request.messageParams.filter as Record<string, unknown>).modulePath === PermissionsModule.revocationPath
+        )
         .map(([request]) => (request.messageParams.filter as Record<string, unknown>).parentId);
-      expect(revocationReads).toEqual([activeGrant.message.recordId]);
+      expect(revocationQueries).toEqual([[activeGrant.message.recordId]]);
     });
   });
 
@@ -423,7 +426,7 @@ describe('AgentPermissionsApi', () => {
       expect(sendDwnRequestStub).toHaveBeenCalled();
     });
 
-    it('should fall back to single-grant remote revocation reads when checking remote grants', async () => {
+    it('should batch remote revocation checks into a single RecordsQuery when checking remote grants', async () => {
       const writeGrant = await testHarness.agent.permissions.createGrant({
         store       : false,
         author      : aliceDid.uri,
@@ -459,13 +462,17 @@ describe('AgentPermissionsApi', () => {
           };
         }
 
-        const status = filter.parentId === writeGrant.message.recordId
-          ? { code: 200, detail: 'OK' }
-          : { code: 404, detail: 'Not Found' };
-        return {
-          messageCid : '',
-          reply      : { status }
-        };
+        if (request.messageType === DwnInterface.RecordsQuery && filter.modulePath === PermissionsModule.revocationPath) {
+          return {
+            messageCid : '',
+            reply      : {
+              entries : [{ descriptor: { parentId: writeGrant.message.recordId } }],
+              status  : { code: 200, detail: 'OK' },
+            }
+          };
+        }
+
+        throw new Error(`Unexpected request: ${request.messageType}`);
       });
 
       const grants = await testHarness.agent.permissions.fetchGrants({
@@ -480,13 +487,16 @@ describe('AgentPermissionsApi', () => {
       expect(grants[0].message.recordId).toBe(readGrant.message.recordId);
 
       const revocationFilters = sendDwnRequestStub.mock.calls
+        .filter(([request]) => request.messageType === DwnInterface.RecordsQuery)
         .map(([request]) => ('messageParams' in request ? request.messageParams.filter as Record<string, unknown> : {}))
         .filter(filter => filter.modulePath === PermissionsModule.revocationPath);
-      expect(revocationFilters).toHaveLength(2);
-      expect(revocationFilters.some(filter => filter.parentId === writeGrant.message.recordId)).toBe(true);
-      expect(revocationFilters.some(filter => filter.parentId === readGrant.message.recordId)).toBe(true);
-      expect(revocationFilters.every(filter => filter.contextId === undefined)).toBe(true);
-      expect(revocationFilters.every(filter => !Array.isArray(filter.parentId))).toBe(true);
+      expect(revocationFilters).toHaveLength(1);
+      expect((revocationFilters[0].parentId as string[]).slice().sort()).toEqual([
+        writeGrant.message.recordId,
+        readGrant.message.recordId,
+      ].sort());
+      expect(revocationFilters[0].module).toBe(PermissionsModule.uri);
+      expect(revocationFilters[0].contextId).toBeUndefined();
     });
 
     it('filter by module', async () => {
@@ -640,7 +650,7 @@ describe('AgentPermissionsApi', () => {
       expect(grants[0].grant.id).toBe(grant.grant.id);
     });
 
-    it('should check revocations through one message-path read per grant when checkRevoked is true', async () => {
+    it('should check revocations through a batched RecordsQuery when checkRevoked is true', async () => {
       const writeGrant = await testHarness.agent.permissions.createGrant({
         store       : true,
         author      : aliceDid.uri,
@@ -683,17 +693,20 @@ describe('AgentPermissionsApi', () => {
       expect(grants[0].message.recordId).toBe(readGrant.message.recordId);
 
       const revocationFilters = processDwnRequestSpy.mock.calls
-        .filter(([request]) => request.messageType === DwnInterface.RecordsRead)
+        .filter(([request]) =>
+          request.messageType === DwnInterface.RecordsQuery &&
+          (request.messageParams.filter as Record<string, unknown>).modulePath === PermissionsModule.revocationPath
+        )
         .map(([request]) => request.messageParams.filter as Record<string, unknown>);
-      expect(revocationFilters).toHaveLength(2);
+      expect(revocationFilters).toHaveLength(1);
+      expect(processDwnRequestSpy.mock.calls.filter(([request]) => request.messageType === DwnInterface.RecordsRead)).toHaveLength(0);
 
-      expect(revocationFilters.map(filter => filter.parentId).sort()).toEqual([
+      expect((revocationFilters[0].parentId as string[]).slice().sort()).toEqual([
         readGrant.message.recordId,
         writeGrant.message.recordId,
       ].sort());
-      expect(revocationFilters.every(filter => filter.module === PermissionsModule.uri)).toBe(true);
-      expect(revocationFilters.every(filter => filter.modulePath === PermissionsModule.revocationPath)).toBe(true);
-      expect(revocationFilters.every(filter => !Array.isArray(filter.parentId))).toBe(true);
+      expect(revocationFilters[0].module).toBe(PermissionsModule.uri);
+      expect(revocationFilters[0].modulePath).toBe(PermissionsModule.revocationPath);
 
       const grantsAgain = await testHarness.agent.permissions.fetchGrants({
         author       : aliceDid.uri,
@@ -705,59 +718,13 @@ describe('AgentPermissionsApi', () => {
       expect(grantsAgain[0].message.recordId).toBe(readGrant.message.recordId);
 
       const repeatedRevocationFilters = processDwnRequestSpy.mock.calls
-        .filter(([request]) => request.messageType === DwnInterface.RecordsRead)
+        .filter(([request]) =>
+          request.messageType === DwnInterface.RecordsQuery &&
+          (request.messageParams.filter as Record<string, unknown>).modulePath === PermissionsModule.revocationPath
+        )
         .map(([request]) => request.messageParams.filter as Record<string, unknown>);
-      expect(repeatedRevocationFilters).toHaveLength(3);
-      expect(repeatedRevocationFilters[2].parentId).toBe(readGrant.message.recordId);
-    });
-
-    it('should use the message path for cross-tenant local revocation checks', async () => {
-      const writeGrant = await testHarness.agent.permissions.createGrant({
-        store       : false,
-        author      : aliceDid.uri,
-        grantedTo   : bobDid.uri,
-        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
-        scope       : {
-          interface : DwnInterfaceName.Records,
-          method    : DwnMethodName.Write,
-          module    : 'http://example.com/cross-tenant-revocation-test'
-        }
-      });
-      const processDwnRequestStub = spyOn(testHarness.agent, 'processDwnRequest').mockImplementation(async (request) => {
-        const filter = 'messageParams' in request
-          ? request.messageParams.filter as Record<string, unknown>
-          : {};
-
-        if (request.messageType === DwnInterface.RecordsQuery && filter.modulePath === PermissionsModule.grantPath) {
-          return {
-            messageCid : '',
-            reply      : { entries: [writeGrant.message], status: { code: 200, detail: 'OK' } }
-          };
-        }
-
-        return {
-          messageCid : '',
-          reply      : { status: { code: 404, detail: 'Not Found' } }
-        };
-      });
-
-      const grants = await testHarness.agent.permissions.fetchGrants({
-        author       : bobDid.uri,
-        target       : aliceDid.uri,
-        module       : 'http://example.com/cross-tenant-revocation-test',
-        checkRevoked : true,
-      });
-
-      expect(grants).toHaveLength(1);
-
-      const revocationFilters = processDwnRequestStub.mock.calls
-        .filter(([request]) => request.messageType === DwnInterface.RecordsRead)
-        .map(([request]) => request.messageParams.filter as Record<string, unknown>);
-      expect(revocationFilters).toEqual([{
-        parentId   : writeGrant.message.recordId,
-        module     : PermissionsModule.uri,
-        modulePath : PermissionsModule.revocationPath,
-      }]);
+      expect(repeatedRevocationFilters).toHaveLength(2);
+      expect(repeatedRevocationFilters[1].parentId).toEqual([readGrant.message.recordId]);
     });
 
     it('should use only 1 DWN roundtrip when checkRevoked is false', async () => {
@@ -774,7 +741,7 @@ describe('AgentPermissionsApi', () => {
       expect(processDwnRequestSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('should skip revocation reads for expired grants when activeOnly is true', async () => {
+    it('should skip revocation checks for expired grants when activeOnly is true', async () => {
       const moduleUri = 'http://example.com/active-only-revocation-test';
       const createTestGrant = (method: DwnMethodName, offsetSeconds: number): Promise<PermissionGrantEntry> =>
         testHarness.agent.permissions.createGrant({
@@ -806,11 +773,14 @@ describe('AgentPermissionsApi', () => {
       expect(activeGrants).toHaveLength(1);
       expect(activeGrants[0].message.recordId).toBe(activeGrant.message.recordId);
 
-      const revocationReadParents = processDwnRequestSpy.mock.calls
-        .filter(([request]) => request.messageType === DwnInterface.RecordsRead)
-        .map(([request]) => (request.messageParams.filter as Record<string, unknown>).parentId)
-        .sort();
-      expect(revocationReadParents).toEqual([
+      const revocationQueryFilters = processDwnRequestSpy.mock.calls
+        .filter(([request]) =>
+          request.messageType === DwnInterface.RecordsQuery &&
+          (request.messageParams.filter as Record<string, unknown>).modulePath === PermissionsModule.revocationPath
+        )
+        .map(([request]) => request.messageParams.filter as Record<string, unknown>);
+      expect(revocationQueryFilters).toHaveLength(1);
+      expect((revocationQueryFilters[0].parentId as string[]).slice().sort()).toEqual([
         activeGrant.message.recordId,
         revokedActiveGrant.message.recordId,
       ].sort());
@@ -1002,6 +972,840 @@ describe('AgentPermissionsApi', () => {
       });
       expect(isRevoked).toBe(true);
     });
+
+    it('cancels the unconsumed entry.data stream when revocation is found (200)', async () => {
+      const cancelledStreams: string[] = [];
+      const stream1 = new ReadableStream<Uint8Array>({
+        cancel(): void {
+          cancelledStreams.push('ok');
+        },
+      });
+      const stream2 = new ReadableStream<Uint8Array>({
+        cancel(): Promise<void> {
+          cancelledStreams.push('error');
+          return Promise.reject(new Error('stream already closed'));
+        },
+      });
+
+      const processDwnRequestStub = spyOn(testHarness.agent, 'processDwnRequest');
+      processDwnRequestStub.mockResolvedValueOnce({
+        messageCid : '',
+        reply      : {
+          status : { code: 200, detail: 'OK' },
+          entry  : { data: stream1 },
+        },
+      } as any);
+      processDwnRequestStub.mockResolvedValueOnce({
+        messageCid : '',
+        reply      : {
+          status : { code: 200, detail: 'OK' },
+          entry  : { data: stream2 },
+        },
+      } as any);
+
+      const isRevoked = await testHarness.agent.permissions.isGrantRevoked({
+        author        : aliceDid.uri,
+        target        : aliceDid.uri,
+        grantRecordId : 'revoked-grant-with-stream',
+      });
+      expect(isRevoked).toBe(true);
+
+      // A failing cancel() must not cause isGrantRevoked() to reject.
+      const isRevokedAfterCancelError = await testHarness.agent.permissions.isGrantRevoked({
+        author        : aliceDid.uri,
+        target        : aliceDid.uri,
+        grantRecordId : 'revoked-grant-cancel-error',
+      });
+      expect(isRevokedAfterCancelError).toBe(true);
+      expect(cancelledStreams).toEqual(['ok', 'error']);
+    });
+
+    it('resolves immediately and updates cache without waiting for tee-backed or delayed stream cancel()', async () => {
+      const raceWithTimeout = async <T>(promise: Promise<T>, timeoutMs: number): Promise<T | 'timed-out'> => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([
+            promise,
+            new Promise<'timed-out'>((resolve): void => {
+              timer = setTimeout((): void => resolve('timed-out'), timeoutMs);
+            }),
+          ]);
+        } finally {
+          if (timer !== undefined) {
+            clearTimeout(timer);
+          }
+        }
+      };
+
+      // Case 1: ReadableStream.tee() branch with an idle open sibling branch.
+      // Per WHATWG Streams, branch1.cancel() stays pending until branch2 also cancels.
+      let sourceCancelled = false;
+      const teeSource = new ReadableStream<Uint8Array>({
+        cancel(): void {
+          sourceCancelled = true;
+        },
+      });
+      const [branch1, branch2] = teeSource.tee();
+      const branch1CancelSpy = spyOn(branch1, 'cancel');
+
+      // Case 2: Stream with a delayed async cancel() promise that settles (and rejects) later.
+      let delayedCancelCalled = false;
+      let rejectDelayedCancel!: (reason?: unknown) => void;
+      const delayedStream = new ReadableStream<Uint8Array>({
+        cancel(): Promise<void> {
+          delayedCancelCalled = true;
+          return new Promise<void>((_resolve, reject): void => {
+            rejectDelayedCancel = reject;
+          });
+        },
+      });
+
+      // Case 3: Custom stream wrapper whose cancel() throws synchronously.
+      let syncThrowCancelCalled = false;
+      const syncThrowStream = {
+        cancel(): Promise<void> {
+          syncThrowCancelCalled = true;
+          throw new Error('synchronous cancel failure');
+        },
+      };
+
+      const processDwnRequestStub = spyOn(testHarness.agent, 'processDwnRequest');
+      processDwnRequestStub.mockResolvedValueOnce({
+        messageCid : '',
+        reply      : {
+          status : { code: 200, detail: 'OK' },
+          entry  : { data: branch1 },
+        },
+      } as any);
+      processDwnRequestStub.mockResolvedValueOnce({
+        messageCid : '',
+        reply      : {
+          status : { code: 200, detail: 'OK' },
+          entry  : { data: delayedStream },
+        },
+      } as any);
+      processDwnRequestStub.mockResolvedValueOnce({
+        messageCid : '',
+        reply      : {
+          status : { code: 200, detail: 'OK' },
+          entry  : { data: syncThrowStream },
+        },
+      } as any);
+
+      // Tee-backed branch settles immediately while the sibling branch remains open.
+      const teeResult = await raceWithTimeout(
+        testHarness.agent.permissions.isGrantRevoked({
+          author        : aliceDid.uri,
+          target        : aliceDid.uri,
+          grantRecordId : 'revoked-grant-tee-branch',
+        }),
+        50,
+      );
+      expect(teeResult).toBe(true);
+      expect(branch1CancelSpy).toHaveBeenCalledTimes(1);
+      expect(sourceCancelled).toBe(false);
+
+      // Cache must already be updated so a repeated lookup makes no extra DWN request.
+      expect(await testHarness.agent.permissions.isGrantRevoked({
+        author        : aliceDid.uri,
+        target        : aliceDid.uri,
+        grantRecordId : 'revoked-grant-tee-branch',
+      })).toBe(true);
+      expect(processDwnRequestStub).toHaveBeenCalledTimes(1);
+
+      // Cancelling the idle sibling now propagates cancellation to the shared source,
+      // proving branch1 was genuinely cancelled (cancelling only branch2 would not cancel teeSource).
+      await branch2.cancel();
+      expect(sourceCancelled).toBe(true);
+
+      // Delayed async cancel() settles immediately while the cancel promise is still pending.
+      const delayedResult = await raceWithTimeout(
+        testHarness.agent.permissions.isGrantRevoked({
+          author        : aliceDid.uri,
+          target        : aliceDid.uri,
+          grantRecordId : 'revoked-grant-delayed-cancel',
+        }),
+        50,
+      );
+      expect(delayedResult).toBe(true);
+      expect(delayedCancelCalled).toBe(true);
+
+      // Cache must already contain the delayed-cancel grant as well.
+      expect(await testHarness.agent.permissions.isGrantRevoked({
+        author        : aliceDid.uri,
+        target        : aliceDid.uri,
+        grantRecordId : 'revoked-grant-delayed-cancel',
+      })).toBe(true);
+      expect(processDwnRequestStub).toHaveBeenCalledTimes(2);
+
+      // Rejecting the delayed cancel promise later must be swallowed without an unhandled rejection.
+      rejectDelayedCancel(new Error('late cancel failure'));
+      await new Promise<void>((resolve): void => {
+        setTimeout(resolve, 10);
+      });
+
+      // Synchronous throws from custom stream wrappers must not break resolution or caching.
+      expect(await testHarness.agent.permissions.isGrantRevoked({
+        author        : aliceDid.uri,
+        target        : aliceDid.uri,
+        grantRecordId : 'revoked-grant-sync-throw-cancel',
+      })).toBe(true);
+      expect(syncThrowCancelCalled).toBe(true);
+      expect(await testHarness.agent.permissions.isGrantRevoked({
+        author        : aliceDid.uri,
+        target        : aliceDid.uri,
+        grantRecordId : 'revoked-grant-sync-throw-cancel',
+      })).toBe(true);
+      expect(processDwnRequestStub).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  describe('fetchRevokedGrantIds', () => {
+    it('batches queries, deduplicates IDs, and short-circuits empty or cached inputs', async () => {
+      const processDwnRequestSpy = spyOn(testHarness.agent, 'processDwnRequest').mockResolvedValue({
+        messageCid : '',
+        reply      : {
+          status  : { code: 200, detail: 'OK' },
+          entries : [{ descriptor: { parentId: 'grant-1' } }],
+        },
+      } as any);
+
+      // Empty input returns immediately with zero DWN queries.
+      expect(await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : aliceDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : [],
+      })).toEqual(new Set());
+      expect(processDwnRequestSpy).toHaveBeenCalledTimes(0);
+
+      // Duplicate IDs are deduplicated into one RecordsQuery.
+      const firstResult = await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : aliceDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : ['grant-1', 'grant-2', 'grant-1', 'grant-2'],
+      });
+      expect(firstResult).toEqual(new Set(['grant-1']));
+      expect(processDwnRequestSpy).toHaveBeenCalledTimes(1);
+      expect(processDwnRequestSpy.mock.calls[0][0].messageType).toBe(DwnInterface.RecordsQuery);
+      expect((processDwnRequestSpy.mock.calls[0][0].messageParams as { filter: Record<string, unknown> }).filter).toEqual({
+        parentId   : ['grant-1', 'grant-2'],
+        module     : PermissionsModule.uri,
+        modulePath : PermissionsModule.revocationPath,
+      });
+
+      // All-cached input short-circuits with zero additional DWN queries.
+      const cachedResult = await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : aliceDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : ['grant-1', 'grant-1'],
+      });
+      expect(cachedResult).toEqual(new Set(['grant-1']));
+      expect(processDwnRequestSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('chunks more than 100 grant IDs and paginates cursor replies', async () => {
+      const grantIds = Array.from({ length: 205 }, (_, i): string => `grant-${i}`);
+      const seenBatches: string[][] = [];
+      const seenCursors: unknown[] = [];
+
+      const sendDwnRequestStub = spyOn(testHarness.agent, 'sendDwnRequest').mockImplementation(async (request) => {
+        const messageParams = ('messageParams' in request ? request.messageParams : {}) as {
+          filter: { parentId: string[] };
+          pagination?: { cursor?: { messageCid: string; value: string } };
+        };
+        const batch = messageParams.filter.parentId;
+        const cursor = messageParams.pagination?.cursor;
+        seenBatches.push(batch);
+        seenCursors.push(cursor);
+
+        // Simulate 2 pages on the first batch (grant-0..grant-99).
+        if (batch[0] === 'grant-0' && cursor === undefined) {
+          return {
+            messageCid : '',
+            reply      : {
+              status  : { code: 200, detail: 'OK' },
+              entries : [{ descriptor: { parentId: 'grant-0' } }],
+              cursor  : { messageCid: 'cid-page-1', value: 'cursor-1' },
+            },
+          } as any;
+        }
+        if (batch[0] === 'grant-0' && cursor?.messageCid === 'cid-page-1') {
+          return {
+            messageCid : '',
+            reply      : {
+              status  : { code: 200, detail: 'OK' },
+              entries : [{ descriptor: { parentId: 'grant-99' } }],
+            },
+          } as any;
+        }
+        if (batch[0] === 'grant-100') {
+          return {
+            messageCid : '',
+            reply      : {
+              status  : { code: 200, detail: 'OK' },
+              entries : [{ descriptor: { parentId: 'grant-150' } }],
+            },
+          } as any;
+        }
+        return {
+          messageCid : '',
+          reply      : {
+            status  : { code: 200, detail: 'OK' },
+            entries : [{ descriptor: { parentId: 'grant-204' } }],
+          },
+        } as any;
+      });
+
+      const revoked = await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : aliceDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : grantIds,
+        remote         : true,
+      });
+
+      expect(revoked).toEqual(new Set(['grant-0', 'grant-99', 'grant-150', 'grant-204']));
+      expect(sendDwnRequestStub).toHaveBeenCalledTimes(4);
+      expect(seenBatches.map((batch): number => batch.length)).toEqual([100, 100, 100, 5]);
+      expect(seenCursors).toEqual([
+        undefined,
+        { messageCid: 'cid-page-1', value: 'cursor-1' },
+        undefined,
+        undefined,
+      ]);
+    });
+
+    it('throws with status cause when a revocation query returns non-200', async () => {
+      const errorStatus = { code: 500, detail: 'Internal Server Error' };
+      spyOn(testHarness.agent, 'processDwnRequest').mockResolvedValue({
+        messageCid : '',
+        reply      : { status: errorStatus },
+      } as any);
+
+      let thrown: unknown;
+      try {
+        await testHarness.agent.permissions.fetchRevokedGrantIds({
+          author         : aliceDid.uri,
+          target         : aliceDid.uri,
+          grantRecordIds : ['grant-error'],
+        });
+      } catch (error) {
+        thrown = error;
+      }
+
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as Error).message).toContain('Internal Server Error');
+      expect((thrown as Error).cause).toEqual(errorStatus);
+    });
+
+    it('fences cache writes across clear()', async () => {
+      let resolveFirstQuery!: (response: unknown) => void;
+      const firstQuery = new Promise((resolve): void => {
+        resolveFirstQuery = resolve;
+      });
+
+      let callCount = 0;
+      spyOn(testHarness.agent, 'processDwnRequest').mockImplementation(async () => {
+        callCount++;
+        if (callCount === 1) {
+          return firstQuery as any;
+        }
+        return {
+          messageCid : '',
+          reply      : { status: { code: 200, detail: 'OK' }, entries: [] },
+        } as any;
+      });
+
+      const pending = testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : aliceDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : ['grant-fenced'],
+      });
+
+      await testHarness.agent.permissions.clear();
+      resolveFirstQuery({
+        messageCid : '',
+        reply      : {
+          status  : { code: 200, detail: 'OK' },
+          entries : [{ descriptor: { parentId: 'grant-fenced' } }],
+        },
+      });
+
+      expect(await pending).toEqual(new Set(['grant-fenced']));
+
+      // Because clear() bumped the cache generation before the query resolved,
+      // 'grant-fenced' must NOT have been cached and a fresh call must re-query.
+      const afterClear = await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : aliceDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : ['grant-fenced'],
+      });
+      expect(afterClear).toEqual(new Set());
+      expect(callCount).toBe(2);
+    });
+
+    it('rejects stuck or repeated pagination cursors and cursors returned on empty pages', async () => {
+      const sendDwnRequestStub = spyOn(testHarness.agent, 'sendDwnRequest');
+
+      // Case 1: Empty page carrying a cursor must throw immediately instead of looping.
+      sendDwnRequestStub.mockResolvedValueOnce({
+        messageCid : '',
+        reply      : {
+          status  : { code: 200, detail: 'OK' },
+          entries : [],
+          cursor  : { messageCid: 'cid-empty', value: 'cursor-empty' },
+        },
+      } as any);
+
+      await expect(testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : aliceDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : ['grant-empty-cursor'],
+        remote         : true,
+      })).rejects.toThrow('empty page');
+      expect(sendDwnRequestStub).toHaveBeenCalledTimes(1);
+
+      // Case 2: Repeated / cyclic cursor must throw instead of looping forever.
+      sendDwnRequestStub.mockClear();
+      sendDwnRequestStub.mockResolvedValueOnce({
+        messageCid : '',
+        reply      : {
+          status  : { code: 200, detail: 'OK' },
+          entries : [{ descriptor: { parentId: 'grant-cycle-1' } }],
+          cursor  : { messageCid: 'cid-1', value: 'v1' },
+        },
+      } as any);
+      sendDwnRequestStub.mockResolvedValueOnce({
+        messageCid : '',
+        reply      : {
+          status  : { code: 200, detail: 'OK' },
+          entries : [{ descriptor: { parentId: 'grant-cycle-2' } }],
+          cursor  : { messageCid: 'cid-2', value: 'v2' },
+        },
+      } as any);
+      sendDwnRequestStub.mockResolvedValueOnce({
+        messageCid : '',
+        reply      : {
+          status  : { code: 200, detail: 'OK' },
+          entries : [{ descriptor: { parentId: 'grant-cycle-2' } }],
+          cursor  : { messageCid: 'cid-1', value: 'v1' },
+        },
+      } as any);
+
+      await expect(testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : aliceDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : ['grant-cycle-1', 'grant-cycle-2'],
+        remote         : true,
+      })).rejects.toThrow('cursor did not advance');
+      expect(sendDwnRequestStub).toHaveBeenCalledTimes(3);
+    });
+
+    it('ignores empty strings in grantRecordIds and unexpected parentIds in replies', async () => {
+      const moduleUri = 'http://example.com/empty-string-grant-id-test';
+      const revokedGrant = await testHarness.agent.permissions.createGrant({
+        store       : true,
+        author      : aliceDid.uri,
+        grantedTo   : bobDid.uri,
+        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
+        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Read, module: moduleUri },
+      });
+      const activeGrant = await testHarness.agent.permissions.createGrant({
+        store       : true,
+        author      : aliceDid.uri,
+        grantedTo   : bobDid.uri,
+        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
+        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: moduleUri },
+      });
+      await testHarness.agent.permissions.createRevocation({
+        store  : true,
+        author : aliceDid.uri,
+        grant  : revokedGrant.grant,
+      });
+      await testHarness.agent.permissions.clear();
+
+      const processDwnRequestSpy = spyOn(testHarness.agent, 'processDwnRequest');
+
+      // Only empty strings short-circuits with zero DWN queries.
+      expect(await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : aliceDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : ['', ''],
+      })).toEqual(new Set());
+      expect(processDwnRequestSpy).toHaveBeenCalledTimes(0);
+
+      // Empty strings mixed with valid IDs are filtered out before hitting records-filter.json (minLength: 1).
+      const revoked = await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : bobDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : ['', revokedGrant.grant.id, '', activeGrant.grant.id],
+      });
+      expect(revoked).toEqual(new Set([revokedGrant.grant.id]));
+      expect(processDwnRequestSpy).toHaveBeenCalledTimes(1);
+      expect((processDwnRequestSpy.mock.calls[0][0].messageParams as { filter: { parentId: string[] } }).filter.parentId).toEqual([
+        revokedGrant.grant.id,
+        activeGrant.grant.id,
+      ]);
+
+      // Unexpected parentIds not in the queried batch are ignored and never cached.
+      processDwnRequestSpy.mockResolvedValueOnce({
+        messageCid : '',
+        reply      : {
+          status  : { code: 200, detail: 'OK' },
+          entries : [
+            { descriptor: { parentId: 'unexpected-other-grant' } },
+            { descriptor: { parentId: '' } },
+            { descriptor: { parentId: activeGrant.grant.id } },
+          ],
+        },
+      } as any);
+      const filtered = await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : bobDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : [activeGrant.grant.id],
+      });
+      expect(filtered).toEqual(new Set([activeGrant.grant.id]));
+      expect(filtered.has('unexpected-other-grant')).toBe(false);
+    });
+
+    it('supports delegated createRevocation() against a real DWN and queries via fetchRevokedGrantIds()', async () => {
+      const carol = await testHarness.agent.identity.create({ didMethod: 'jwk', metadata: { name: 'Carol' } });
+      const moduleUri = 'http://example.com/delegated-revocation-test';
+
+      const sessionGrant = await testHarness.agent.permissions.createGrant({
+        store       : true,
+        author      : aliceDid.uri,
+        grantedTo   : bobDid.uri,
+        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
+        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Read, module: moduleUri },
+      });
+      const revocationAuthGrant = await testHarness.agent.permissions.createGrant({
+        store       : true,
+        delegated   : true,
+        author      : aliceDid.uri,
+        grantedTo   : bobDid.uri,
+        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
+        scope       : {
+          interface : DwnInterfaceName.Records,
+          method    : DwnMethodName.Write,
+          module    : PermissionsModule.uri,
+          contextId : sessionGrant.grant.id,
+        },
+      });
+
+      const revocation = await testHarness.agent.permissions.createRevocation({
+        store             : true,
+        author            : aliceDid.uri,
+        grant             : sessionGrant.grant,
+        granteeDid        : bobDid.uri,
+        permissionGrantId : revocationAuthGrant.grant.id,
+      });
+      expect(revocation.message.descriptor.recipient).toBe(bobDid.uri);
+
+      await testHarness.agent.permissions.clear();
+
+      // Both owner (Alice) and delegate/grantee (Bob) see the delegated revocation; unrelated Carol does not.
+      expect(await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : aliceDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : [sessionGrant.grant.id],
+      })).toEqual(new Set([sessionGrant.grant.id]));
+
+      expect(await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : bobDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : [sessionGrant.grant.id],
+      })).toEqual(new Set([sessionGrant.grant.id]));
+
+      expect(await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : carol.did.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : [sessionGrant.grant.id],
+      })).toEqual(new Set());
+    });
+
+    it('works against real DWN stores with cross-author cache isolation and mixed cached/uncached inputs', async () => {
+      const carol = await testHarness.agent.identity.create({ didMethod: 'jwk', metadata: { name: 'Carol' } });
+      const moduleUri = 'http://example.com/batch-revocation-integration';
+
+      const bobGrant1 = await testHarness.agent.permissions.createGrant({
+        store       : true,
+        author      : aliceDid.uri,
+        grantedTo   : bobDid.uri,
+        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
+        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Read, module: moduleUri },
+      });
+      const bobGrant2 = await testHarness.agent.permissions.createGrant({
+        store       : true,
+        author      : aliceDid.uri,
+        grantedTo   : bobDid.uri,
+        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
+        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: moduleUri },
+      });
+      const carolGrant = await testHarness.agent.permissions.createGrant({
+        store       : true,
+        author      : aliceDid.uri,
+        grantedTo   : carol.did.uri,
+        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
+        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Read, module: moduleUri },
+      });
+
+      await testHarness.agent.permissions.createRevocation({
+        store  : true,
+        author : aliceDid.uri,
+        grant  : bobGrant1.grant,
+      });
+      await testHarness.agent.permissions.createRevocation({
+        store  : true,
+        author : aliceDid.uri,
+        grant  : carolGrant.grant,
+      });
+
+      // Immediately after createRevocation(store: true) WITHOUT clear():
+      // - Carol gets a cache hit for her own grant, while Bob does NOT see Carol's revocation from cache.
+      const processDwnRequestSpy = spyOn(testHarness.agent, 'processDwnRequest');
+      expect(await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : carol.did.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : [carolGrant.grant.id],
+      })).toEqual(new Set([carolGrant.grant.id]));
+      expect(processDwnRequestSpy).toHaveBeenCalledTimes(0);
+
+      expect(await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : bobDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : [carolGrant.grant.id],
+      })).toEqual(new Set());
+      expect(processDwnRequestSpy).toHaveBeenCalledTimes(1);
+
+      await testHarness.agent.permissions.clear();
+      processDwnRequestSpy.mockClear();
+
+      // Owner (Alice) querying Alice's DWN sees revocations for both Bob and Carol's grants.
+      const ownerRevoked = await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : aliceDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : [bobGrant1.grant.id, bobGrant2.grant.id, carolGrant.grant.id],
+      });
+      expect(ownerRevoked).toEqual(new Set([bobGrant1.grant.id, carolGrant.grant.id]));
+
+      // Delegate/grantee (Bob) querying Alice's DWN WITHOUT clear() sees only Bob's revoked grants
+      // (Alice's owner cache entry for carolGrant must not bleed into Bob's query).
+      const delegateRevoked = await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : bobDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : [bobGrant1.grant.id, bobGrant2.grant.id, carolGrant.grant.id],
+      });
+      expect(delegateRevoked).toEqual(new Set([bobGrant1.grant.id]));
+
+      // Mixed cached (bobGrant1) + uncached (bobGrant2) queries only the uncached ID while returning cached revoked IDs.
+      processDwnRequestSpy.mockClear();
+      const mixedRevoked = await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : bobDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : [bobGrant1.grant.id, bobGrant2.grant.id],
+      });
+      expect(mixedRevoked).toEqual(new Set([bobGrant1.grant.id]));
+      expect(processDwnRequestSpy).toHaveBeenCalledTimes(1);
+      expect((processDwnRequestSpy.mock.calls[0][0].messageParams as { filter: { parentId: string[] } }).filter.parentId).toEqual([
+        bobGrant2.grant.id,
+      ]);
+
+      // fetchGrants({ checkRevoked: true }) as delegate (author !== target) returns only Bob's active grant.
+      await testHarness.agent.permissions.clear();
+      const bobActiveGrants = await testHarness.agent.permissions.fetchGrants({
+        author       : bobDid.uri,
+        target       : aliceDid.uri,
+        module       : moduleUri,
+        checkRevoked : true,
+      });
+      expect(bobActiveGrants.map((entry): string => entry.grant.id)).toEqual([bobGrant2.grant.id]);
+    });
+
+    it('honors owner-partition revocations across delegate-partition fetchGrants() while preserving cross-author isolation', async () => {
+      const carol = await testHarness.agent.identity.create({ didMethod: 'jwk', metadata: { name: 'Carol' } });
+      const revokedModuleUri = 'http://example.com/messages-sync-revoked';
+      const activeModuleUri = 'http://example.com/messages-sync-active';
+
+      // Create two Messages.Read grants in the owner's (Alice's) partition and mirror both into the delegate's (Bob's) partition.
+      const revokedGrant = await testHarness.agent.permissions.createGrant({
+        store       : true,
+        author      : aliceDid.uri,
+        grantedTo   : bobDid.uri,
+        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
+        scope       : { interface: DwnInterfaceName.Messages, method: DwnMethodName.Read, module: revokedModuleUri },
+      });
+      const activeGrant = await testHarness.agent.permissions.createGrant({
+        store       : true,
+        author      : aliceDid.uri,
+        grantedTo   : bobDid.uri,
+        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
+        scope       : { interface: DwnInterfaceName.Messages, method: DwnMethodName.Read, module: activeModuleUri },
+      });
+
+      for (const entry of [revokedGrant, activeGrant]) {
+        const { encodedData, ...grantMessage } = entry.message;
+        const copyReply = await testHarness.agent.processDwnRequest({
+          target      : bobDid.uri,
+          author      : bobDid.uri,
+          signAsOwner : true,
+          messageType : DwnInterface.RecordsWrite,
+          rawMessage  : grantMessage,
+          dataStream  : new Blob([ Convert.base64Url(encodedData).toUint8Array() ]),
+        });
+        expect(copyReply.reply.status.code).toBe(202);
+      }
+
+      // Revoke only in Alice's owner partition; do NOT mirror the revocation into Bob's delegate partition.
+      await testHarness.agent.permissions.createRevocation({
+        store  : true,
+        author : aliceDid.uri,
+        grant  : revokedGrant.grant,
+      });
+
+      // Clear caches so the revocation is not pre-seeded by createRevocation(store: true).
+      await testHarness.agent.permissions.clear();
+
+      // Before Bob queries Alice's partition, Bob's local partition still contains both grants and no revocation record.
+      const beforeDiscovery = await testHarness.agent.permissions.fetchGrants({
+        author       : bobDid.uri,
+        target       : bobDid.uri,
+        grantor      : aliceDid.uri,
+        grantee      : bobDid.uri,
+        checkRevoked : true,
+        activeOnly   : true,
+      });
+      expect(beforeDiscovery.map((entry): string => entry.grant.id).sort()).toEqual(
+        [activeGrant.grant.id, revokedGrant.grant.id].sort(),
+      );
+
+      // Prime getPermissionForRequest() catalog cache so we also verify matchGrantForRequest() honors the learned revocation.
+      expect((await testHarness.agent.permissions.getPermissionForRequest({
+        connectedDid : aliceDid.uri,
+        delegateDid  : bobDid.uri,
+        messageType  : DwnInterface.MessagesRead,
+        module       : revokedModuleUri,
+      })).grant.id).toBe(revokedGrant.grant.id);
+
+      // Bob discovers the revocation via the owner partition.
+      const ownerPartitionGrants = await testHarness.agent.permissions.fetchGrants({
+        author       : bobDid.uri,
+        target       : aliceDid.uri,
+        grantor      : aliceDid.uri,
+        grantee      : bobDid.uri,
+        checkRevoked : true,
+      });
+      expect(ownerPartitionGrants.map((entry): string => entry.grant.id)).toEqual([activeGrant.grant.id]);
+
+      // Subsequent delegate-partition query (as used by deriveActiveSyncScope / resolveMessagesScopes)
+      // must exclude the revoked grant even though the revocation record only exists in Alice's partition.
+      const delegatePartitionGrants = await testHarness.agent.permissions.fetchGrants({
+        author       : bobDid.uri,
+        target       : bobDid.uri,
+        grantor      : aliceDid.uri,
+        grantee      : bobDid.uri,
+        checkRevoked : true,
+        activeOnly   : true,
+      });
+      expect(delegatePartitionGrants.map((entry): string => entry.grant.id)).toEqual([activeGrant.grant.id]);
+
+      // Cached grant lookup via getPermissionForRequest() must also reject the revoked grant.
+      await expect(testHarness.agent.permissions.getPermissionForRequest({
+        connectedDid : aliceDid.uri,
+        delegateDid  : bobDid.uri,
+        messageType  : DwnInterface.MessagesRead,
+        module       : revokedModuleUri,
+      })).rejects.toBeInstanceOf(PermissionGrantNotFoundError);
+
+      // Cross-author isolation: Bob's learned revocation must NOT leak to an unrelated author (Carol).
+      expect(await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : carol.did.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : [revokedGrant.grant.id],
+      })).toEqual(new Set());
+    });
+
+    it('constructs a real signed RecordsQuery and passes verifyRemoteDwnResponse() with parentId: string[]', async () => {
+      const remoteOwner = await testHarness.createIdentity({
+        name        : 'RemoteOwner',
+        publish     : false,
+        testDwnUrls : ['https://dwn.example.test'],
+      });
+      await testHarness.didResolverCache.set(remoteOwner.did.uri, {
+        didDocument           : remoteOwner.did.document,
+        didDocumentMetadata   : remoteOwner.did.metadata,
+        didResolutionMetadata : {},
+      });
+
+      const carol = await testHarness.agent.identity.create({ didMethod: 'jwk', metadata: { name: 'Carol' } });
+      const moduleUri = 'http://example.com/remote-verified-revocation-query';
+
+      const bobGrant1 = await testHarness.agent.permissions.createGrant({
+        store       : true,
+        author      : remoteOwner.did.uri,
+        grantedTo   : bobDid.uri,
+        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
+        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Read, module: moduleUri },
+      });
+      const bobGrant2 = await testHarness.agent.permissions.createGrant({
+        store       : true,
+        author      : remoteOwner.did.uri,
+        grantedTo   : bobDid.uri,
+        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
+        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: moduleUri },
+      });
+      const carolGrant = await testHarness.agent.permissions.createGrant({
+        store       : true,
+        author      : remoteOwner.did.uri,
+        grantedTo   : carol.did.uri,
+        dateExpires : Time.createOffsetTimestamp({ seconds: 60 }),
+        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Read, module: moduleUri },
+      });
+
+      const bobRevocation = await testHarness.agent.permissions.createRevocation({
+        store  : true,
+        author : remoteOwner.did.uri,
+        grant  : bobGrant1.grant,
+      });
+      await testHarness.agent.permissions.createRevocation({
+        store  : true,
+        author : remoteOwner.did.uri,
+        grant  : carolGrant.grant,
+      });
+      await testHarness.agent.permissions.clear();
+
+      // Route remote RPC through the real local DWN so AgentDwnApi constructs a real signed RecordsQuery
+      // and runs verifyRemoteDwnResponse() over the returned signed revocation entries.
+      const rpcStub = spyOn(testHarness.agent.rpc, 'sendDwnRequest').mockImplementation(
+        async ({ targetDid, message }): Promise<any> => testHarness.dwn.processMessage(targetDid, message),
+      );
+
+      const revoked = await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : bobDid.uri,
+        target         : remoteOwner.did.uri,
+        grantRecordIds : [bobGrant1.grant.id, bobGrant2.grant.id, carolGrant.grant.id],
+        remote         : true,
+      });
+      expect(revoked).toEqual(new Set([bobGrant1.grant.id]));
+      expect(rpcStub).toHaveBeenCalledTimes(1);
+      const sentMessage = rpcStub.mock.calls[0][0].message as { descriptor: { filter: Record<string, unknown> } };
+      expect(sentMessage.descriptor.filter).toEqual({
+        parentId   : [bobGrant1.grant.id, bobGrant2.grant.id, carolGrant.grant.id],
+        module     : PermissionsModule.uri,
+        modulePath : PermissionsModule.revocationPath,
+      });
+
+      // Returning a signed revocation whose parentId is outside the queried parentId[] must fail verifyRemoteDwnResponse().
+      rpcStub.mockResolvedValueOnce({
+        status  : { code: 200, detail: 'OK' },
+        entries : [bobRevocation.message],
+      } as any);
+      await expect(testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : bobDid.uri,
+        target         : remoteOwner.did.uri,
+        grantRecordIds : [bobGrant2.grant.id],
+        remote         : true,
+      })).rejects.toThrow();
+    });
   });
 
   describe('createGrant', () => {
@@ -1137,11 +1941,12 @@ describe('AgentPermissionsApi', () => {
       expect(isRevoked).toBe(false);
 
       // create a revocation for the grant
-      await testHarness.agent.permissions.createRevocation({
+      const revocation = await testHarness.agent.permissions.createRevocation({
         author : aliceDid.uri,
         store  : true,
         grant  : writeGrant,
       });
+      expect(revocation.message.descriptor.recipient).toBe(aliceDeviceX.did.uri);
 
       // check if the grant is revoked again, should be true
       isRevoked = await testHarness.agent.permissions.isGrantRevoked({
@@ -1187,10 +1992,11 @@ describe('AgentPermissionsApi', () => {
       expect(isRevoked).toBe(false);
 
       // create a revocation for the grant without storing it
-      await testHarness.agent.permissions.createRevocation({
+      const revocation = await testHarness.agent.permissions.createRevocation({
         author : aliceDid.uri,
         grant  : writeGrant,
       });
+      expect(revocation.message.descriptor.recipient).toBe(aliceDeviceX.did.uri);
 
       // check if the grant is revoked again, should be true
       isRevoked = await testHarness.agent.permissions.isGrantRevoked({
