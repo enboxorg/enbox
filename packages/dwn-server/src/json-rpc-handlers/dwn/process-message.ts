@@ -139,6 +139,7 @@ export const handleDwnProcessMessage: JsonRpcHandler = async (
     cappedDataStream = capDataStreamAtDescriptorSize(message, dataStream, context.config?.maxRecordDataSize);
     const reply = await dwn.processMessage(target, message, {
       dataStream          : cappedDataStream,
+      inlineDataOnly      : transport === 'ws',
       subscriptionHandler : subscription?.subscriptionHandler,
       subscriptionSignal  : subscription?.signal,
     });

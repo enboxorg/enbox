@@ -28,6 +28,7 @@ import type {
   RecordsQueryReply,
   RecordsQueryReplyEntry,
   RecordsReadMessage,
+  RecordsReadMessageOptions,
   RecordsReadReply,
   RecordsSubscribeMessage,
   RecordsSubscribeMessageOptions,
@@ -280,7 +281,8 @@ export class Dwn {
   public async processMessage(tenant: string, rawMessage: RecordsQueryMessage): Promise<RecordsQueryReply>;
   public async processMessage(
     tenant: string, rawMessage: RecordsSubscribeMessage, options: RecordsSubscribeMessageOptions): Promise<RecordsSubscribeReply>;
-  public async processMessage(tenant: string, rawMessage: RecordsReadMessage): Promise<RecordsReadReply>;
+  public async processMessage(
+    tenant: string, rawMessage: RecordsReadMessage, options?: RecordsReadMessageOptions): Promise<RecordsReadReply>;
   public async processMessage(tenant: string, rawMessage: RecordsWriteMessage, options?: RecordsWriteMessageOptions): Promise<GenericMessageReply>;
   public async processMessage(tenant: string, rawMessage: unknown, options?: MessageOptions): Promise<UnionMessageReply>;
   public async processMessage(tenant: string, rawMessage: GenericMessage, options: MessageOptions = {}): Promise<UnionMessageReply> {
@@ -289,13 +291,14 @@ export class Dwn {
       return errorMessageReply;
     }
 
-    const { dataStream, subscriptionHandler, subscriptionSignal } = options;
+    const { dataStream, inlineDataOnly, subscriptionHandler, subscriptionSignal } = options;
 
     const handlerKey = rawMessage.descriptor.interface + rawMessage.descriptor.method;
     const methodHandlerReply = await this.methodHandlers[handlerKey].handle({
       tenant,
       message: rawMessage,
       dataStream,
+      inlineDataOnly,
       subscriptionHandler,
       subscriptionSignal,
     });
@@ -770,6 +773,13 @@ export class Dwn {
  */
 export interface MessageOptions {
   dataStream?: ReadableStream<Uint8Array>;
+  /**
+   * When `true` on a `RecordsRead`, returns inline-stored data (`<= DwnConstant.maxDataSizeAllowedToBeEncoded`) in
+   * `entry.encodedData` instead of streaming `entry.data`. Records larger than that threshold or with evicted/missing
+   * blobs return `200 OK` without `entry.encodedData` or `entry.data` and skip `DataStore.get` (avoiding `410`).
+   * `includeReplicationSupport: true` takes precedence.
+   */
+  inlineDataOnly?: boolean;
   subscriptionHandler?: SubscriptionListener;
   /** Local lifetime for subscription setup and delivery; never serialized into a DWN message. */
   subscriptionSignal?: AbortSignal;

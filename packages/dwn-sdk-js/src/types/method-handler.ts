@@ -18,6 +18,7 @@ export interface MethodHandler {
     tenant: string;
     message: GenericMessage;
     dataStream?: ReadableStream<Uint8Array>;
+    inlineDataOnly?: boolean;
     subscriptionHandler?: SubscriptionListener;
     subscriptionSignal?: AbortSignal;
   }): Promise<GenericMessageReply>;
