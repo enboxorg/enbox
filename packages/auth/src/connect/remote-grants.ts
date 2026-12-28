@@ -59,6 +59,9 @@ export async function syncRemoteDelegateGrants(
 ): Promise<SyncRemoteGrantsResult> {
   const { userAgent, storage, connectedDid, delegateDid, runCommit } = params;
 
+  // Defer revocation checks until after diffing against local grants so steady-state
+  // polls issue zero revocation queries; revocations of already-local grants are
+  // tracked via sync rather than remote grant polling.
   const remoteEntries = await userAgent.permissions.fetchGrants({
     author       : delegateDid,
     target       : connectedDid,
@@ -66,7 +69,7 @@ export async function syncRemoteDelegateGrants(
     grantee      : delegateDid,
     remote       : true,
     activeOnly   : true,
-    checkRevoked : true,
+    checkRevoked : false,
   });
   if (remoteEntries.length === 0) {
     return createEmptySyncRemoteGrantsResult();
@@ -112,12 +115,59 @@ export async function syncRemoteDelegateGrants(
     return createEmptySyncRemoteGrantsResult();
   }
 
+  const grantIdsToCheck = new Set<string>();
+  for (const { grant } of candidateEntries) {
+    grantIdsToCheck.add(grant.id);
+    const targetGrantId = getSessionRevocationTargetGrantId(grant.scope);
+    if (targetGrantId !== undefined) {
+      grantIdsToCheck.add(targetGrantId);
+    }
+  }
+
+  const revokedGrantIds = await userAgent.permissions.fetchRevokedGrantIds({
+    author         : delegateDid,
+    target         : connectedDid,
+    grantRecordIds : [...grantIdsToCheck],
+    remote         : true,
+  });
+
+  const survivingPrimaryGrantIds = new Set<string>();
+  for (const { grant } of candidateEntries) {
+    if (
+      getSessionRevocationTargetGrantId(grant.scope) === undefined &&
+      !revokedGrantIds.has(grant.id)
+    ) {
+      survivingPrimaryGrantIds.add(grant.id);
+    }
+  }
+
+  const activeCandidateEntries = candidateEntries.filter(({ grant }): boolean => {
+    if (revokedGrantIds.has(grant.id)) {
+      return false;
+    }
+
+    const targetGrantId = getSessionRevocationTargetGrantId(grant.scope);
+    if (targetGrantId === undefined) {
+      return true;
+    }
+
+    if (revokedGrantIds.has(targetGrantId)) {
+      return false;
+    }
+
+    return localGrantIds.has(targetGrantId) || survivingPrimaryGrantIds.has(targetGrantId);
+  });
+
+  if (activeCandidateEntries.length === 0) {
+    return createEmptySyncRemoteGrantsResult();
+  }
+
   const committed = await runCommit(async (): Promise<SyncRemoteGrantsResult> => {
     const importedEntries = await importRemoteGrantEntries({
       userAgent,
       connectedDid,
       delegateDid,
-      entries: candidateEntries,
+      entries: activeCandidateEntries,
     });
     if (importedEntries.length === 0) {
       return createEmptySyncRemoteGrantsResult();

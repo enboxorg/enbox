@@ -1,18 +1,29 @@
 import type { ConnectionStatus, SyncRemoteGrantsResult } from '../src/types.js';
 import type { DwnDataEncodedRecordsWriteMessage, EnboxUserAgent, PermissionGrantEntry } from '@enbox/agent';
+import type { DwnRpcRequest, DwnRpcResponse } from '@enbox/dwn-clients';
 
 import sinon from 'sinon';
+
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtemp, rm } from 'node:fs/promises';
 
 import { Convert } from '@enbox/common';
-import { PermissionsModule } from '@enbox/dwn-sdk-js';
 import { AgentSession, DwnPermissionGrant } from '@enbox/agent';
+import { DwnInterfaceName, DwnMethodName, PermissionsModule, Time } from '@enbox/dwn-sdk-js';
+
+import { createLocalDwnRpc } from '../../agent/tests/utils/local-dwn-rpc-shim.js';
+import { DwnInterface } from '../../agent/src/types/dwn.js';
+import { PlatformAgentTestHarness } from '../../agent/src/test-harness.js';
+import { EnboxUserAgent as RealEnboxUserAgent } from '../../agent/src/enbox-user-agent.js';
 
 import { AuthEventEmitter } from '../src/events.js';
 import { AuthManager } from '../src/auth-manager.js';
 import { FifoMutex } from '../src/fifo-mutex.js';
 import { MemoryStorage } from '../src/storage/storage.js';
 import { setStoredSession } from './helpers/session.js';
+import { syncRemoteDelegateGrants } from '../src/connect/remote-grants.js';
 import { createMockAgent, createMockIdentity } from './helpers/mock-agent.js';
 import { mergePersistedSessionRevocations, readPersistedSession } from '../src/connect/session-state.js';
 
@@ -193,6 +204,7 @@ describe('AuthManager remote delegate grant synchronization', () => {
     });
 
     const permissionsClear = sinon.spy(async (): Promise<void> => {});
+    const permissionsFetchRevokedGrantIds = sinon.spy(async (): Promise<Set<string>> => new Set());
     const syncEnsureIdentityOptions = sinon.spy(async (): Promise<boolean> => true);
 
     const agent = createMockAgent({
@@ -203,6 +215,7 @@ describe('AuthManager remote delegate grant synchronization', () => {
       processDwnRequest,
       dwnProcessRawMessage,
       permissionsFetchGrants,
+      permissionsFetchRevokedGrantIds,
       permissionsClear,
       syncEnsureIdentityOptions,
     });
@@ -228,6 +241,18 @@ describe('AuthManager remote delegate grant synchronization', () => {
     });
     expect(delegateWrites.sort()).toEqual(['grant-places-sync', 'grant-places-write', 'revocation-places-write']);
     expect(connectedWrites.sort()).toEqual(['grant-places-sync', 'grant-places-write', 'revocation-places-write']);
+    expect(permissionsFetchGrants.firstCall.args[0]).toMatchObject({
+      remote       : true,
+      activeOnly   : true,
+      checkRevoked : false,
+    });
+    expect(permissionsFetchRevokedGrantIds.calledOnce).toBe(true);
+    expect(permissionsFetchRevokedGrantIds.firstCall.args[0]).toEqual({
+      author         : DELEGATE_DID,
+      target         : OWNER_DID,
+      grantRecordIds : ['grant-places-write', 'grant-places-sync', 'revocation-places-write'],
+      remote         : true,
+    });
     expect(permissionsClear.calledOnce).toBe(true);
     expect(syncEnsureIdentityOptions.calledOnce).toBe(true);
     expect(syncEnsureIdentityOptions.firstCall.args[0]).toEqual({
@@ -250,7 +275,7 @@ describe('AuthManager remote delegate grant synchronization', () => {
       { grantId: 'grant-places-write', revocationGrantId: 'revocation-places-write' },
     ]);
 
-    // Second run is a clean idempotent no-op.
+    // Second run is a clean idempotent no-op with zero revocation queries.
     const second = await manager.syncRemoteGrants();
     expect(second).toEqual({
       importedCount    : 0,
@@ -258,6 +283,7 @@ describe('AuthManager remote delegate grant synchronization', () => {
       addedRevocations : 0,
       syncScopeUpdated : false,
     });
+    expect(permissionsFetchRevokedGrantIds.calledOnce).toBe(true);
     expect(permissionsClear.calledOnce).toBe(true);
     expect(syncEnsureIdentityOptions.calledOnce).toBe(true);
     expect(events).toHaveLength(1);
@@ -606,6 +632,560 @@ describe('AuthManager remote delegate grant synchronization', () => {
       stop();
     } finally {
       clock.restore();
+    }
+  });
+
+  test('drops a revoked new primary grant along with its companion session-revocation grant', async () => {
+    const activeGrant = createGrantEntry({
+      id    : 'grant-active-notes',
+      scope : { interface: 'Messages', method: 'Read', module: NOTES_MODULE },
+    });
+    const revokedPrimary = createGrantEntry({
+      id    : 'grant-revoked-places',
+      scope : { interface: 'Records', method: 'Write', module: PLACES_MODULE },
+    });
+    const companionRevocation = createGrantEntry({
+      id    : 'revocation-for-revoked-places',
+      scope : {
+        interface : 'Records',
+        method    : 'Write',
+        module    : PermissionsModule.uri,
+        contextId : 'grant-revoked-places',
+      },
+    });
+
+    let currentLocalGrants: PermissionGrantEntry[] = [];
+    const importedIds: string[] = [];
+    const permissionsFetchRevokedGrantIds = sinon.spy(async (): Promise<Set<string>> => new Set(['grant-revoked-places']));
+
+    const agent = createMockAgent({
+      permissionsFetchGrants: async (params: any): Promise<PermissionGrantEntry[]> =>
+        params.remote === true ? [activeGrant, revokedPrimary, companionRevocation] : currentLocalGrants,
+      permissionsFetchRevokedGrantIds,
+      processDwnRequest: async (params: any): Promise<any> => {
+        if (params.messageType === 'RecordsWrite') {
+          importedIds.push(params.rawMessage.recordId);
+          currentLocalGrants = [...currentLocalGrants, activeGrant];
+        }
+        return { reply: { status: { code: 202, detail: 'Accepted' } } };
+      },
+    });
+
+    const storage = new MemoryStorage();
+    await setStoredSession(storage, OWNER_DID, DELEGATE_DID, []);
+
+    const result = await syncRemoteDelegateGrants({
+      userAgent    : agent,
+      storage,
+      connectedDid : OWNER_DID,
+      delegateDid  : DELEGATE_DID,
+      runCommit    : async <T>(operation: () => Promise<T>): Promise<T> => operation(),
+    });
+
+    expect(importedIds).toEqual(['grant-active-notes']);
+    expect(result).toEqual({
+      importedCount    : 1,
+      addedModules     : [NOTES_MODULE],
+      addedRevocations : 0,
+      syncScopeUpdated : true,
+    });
+    expect((await readPersistedSession(storage))?.revocations).toEqual([]);
+  });
+
+  test('drops a revoked companion session-revocation grant while still importing its non-revoked primary grant', async () => {
+    const primaryGrant = createGrantEntry({
+      id    : 'grant-places-primary',
+      scope : { interface: 'Messages', method: 'Read', module: PLACES_MODULE },
+    });
+    const revokedCompanion = createGrantEntry({
+      id    : 'revocation-places-revoked',
+      scope : {
+        interface : 'Records',
+        method    : 'Write',
+        module    : PermissionsModule.uri,
+        contextId : 'grant-places-primary',
+      },
+    });
+
+    let currentLocalGrants: PermissionGrantEntry[] = [];
+    const importedIds: string[] = [];
+    const permissionsFetchRevokedGrantIds = sinon.spy(async (): Promise<Set<string>> => new Set(['revocation-places-revoked']));
+
+    const agent = createMockAgent({
+      permissionsFetchGrants: async (params: any): Promise<PermissionGrantEntry[]> =>
+        params.remote === true ? [primaryGrant, revokedCompanion] : currentLocalGrants,
+      permissionsFetchRevokedGrantIds,
+      processDwnRequest: async (params: any): Promise<any> => {
+        if (params.messageType === 'RecordsWrite') {
+          importedIds.push(params.rawMessage.recordId);
+          currentLocalGrants = [...currentLocalGrants, primaryGrant];
+        }
+        return { reply: { status: { code: 202, detail: 'Accepted' } } };
+      },
+    });
+
+    const storage = new MemoryStorage();
+    await setStoredSession(storage, OWNER_DID, DELEGATE_DID, []);
+
+    const result = await syncRemoteDelegateGrants({
+      userAgent    : agent,
+      storage,
+      connectedDid : OWNER_DID,
+      delegateDid  : DELEGATE_DID,
+      runCommit    : async <T>(operation: () => Promise<T>): Promise<T> => operation(),
+    });
+
+    expect(importedIds).toEqual(['grant-places-primary']);
+    expect(result).toEqual({
+      importedCount    : 1,
+      addedModules     : [PLACES_MODULE],
+      addedRevocations : 0,
+      syncScopeUpdated : true,
+    });
+    expect((await readPersistedSession(storage))?.revocations).toEqual([]);
+  });
+
+  test('returns empty result without calling runCommit when all new candidates are revoked', async () => {
+    const revokedPrimary = createGrantEntry({
+      id    : 'grant-revoked-only',
+      scope : { interface: 'Records', method: 'Write', module: PLACES_MODULE },
+    });
+    const companionRevocation = createGrantEntry({
+      id    : 'revocation-for-revoked-only',
+      scope : {
+        interface : 'Records',
+        method    : 'Write',
+        module    : PermissionsModule.uri,
+        contextId : 'grant-revoked-only',
+      },
+    });
+
+    const permissionsFetchRevokedGrantIds = sinon.spy(async (): Promise<Set<string>> => new Set(['grant-revoked-only']));
+    const runCommit = sinon.spy(async <T>(operation: () => Promise<T>): Promise<T> => operation());
+
+    const agent = createMockAgent({
+      permissionsFetchGrants: async (params: any): Promise<PermissionGrantEntry[]> =>
+        params.remote === true ? [revokedPrimary, companionRevocation] : [],
+      permissionsFetchRevokedGrantIds,
+    });
+
+    const result = await syncRemoteDelegateGrants({
+      userAgent    : agent,
+      storage      : new MemoryStorage(),
+      connectedDid : OWNER_DID,
+      delegateDid  : DELEGATE_DID,
+      runCommit,
+    });
+
+    expect(permissionsFetchRevokedGrantIds.calledOnce).toBe(true);
+    expect(permissionsFetchRevokedGrantIds.firstCall.args[0]).toEqual({
+      author         : DELEGATE_DID,
+      target         : OWNER_DID,
+      grantRecordIds : ['grant-revoked-only', 'revocation-for-revoked-only'],
+      remote         : true,
+    });
+    expect(result).toEqual({
+      importedCount    : 0,
+      addedModules     : [],
+      addedRevocations : 0,
+      syncScopeUpdated : false,
+    });
+    expect(runCommit.called).toBe(false);
+  });
+
+  test('drops a new companion revocation grant when its already-local target grant was revoked remotely', async () => {
+    const existingLocalPrimary = createGrantEntry({
+      id    : 'grant-local-primary',
+      scope : { interface: 'Messages', method: 'Read', module: NOTES_MODULE },
+    });
+    const newCompanionRevocation = createGrantEntry({
+      id    : 'revocation-for-local-primary',
+      scope : {
+        interface : 'Records',
+        method    : 'Write',
+        module    : PermissionsModule.uri,
+        contextId : 'grant-local-primary',
+      },
+    });
+
+    const permissionsFetchRevokedGrantIds = sinon.spy(async (): Promise<Set<string>> => new Set(['grant-local-primary']));
+    const runCommit = sinon.spy(async <T>(operation: () => Promise<T>): Promise<T> => operation());
+    const agent = createMockAgent({
+      permissionsFetchGrants: async (params: any): Promise<PermissionGrantEntry[]> =>
+        params.remote === true ? [existingLocalPrimary, newCompanionRevocation] : [existingLocalPrimary],
+      permissionsFetchRevokedGrantIds,
+    });
+
+    const storage = new MemoryStorage();
+    await setStoredSession(storage, OWNER_DID, DELEGATE_DID, []);
+
+    const result = await syncRemoteDelegateGrants({
+      userAgent    : agent,
+      storage,
+      connectedDid : OWNER_DID,
+      delegateDid  : DELEGATE_DID,
+      runCommit,
+    });
+
+    expect(permissionsFetchRevokedGrantIds.calledOnce).toBe(true);
+    expect(permissionsFetchRevokedGrantIds.firstCall.args[0]).toEqual({
+      author         : DELEGATE_DID,
+      target         : OWNER_DID,
+      grantRecordIds : ['revocation-for-local-primary', 'grant-local-primary'],
+      remote         : true,
+    });
+    expect(result).toEqual({
+      importedCount    : 0,
+      addedModules     : [],
+      addedRevocations : 0,
+      syncScopeUpdated : false,
+    });
+    expect(runCommit.called).toBe(false);
+    expect((await readPersistedSession(storage))?.revocations).toEqual([]);
+  });
+
+  test('drops an orphan companion revocation grant whose target is neither local nor a surviving primary candidate', async () => {
+    const expiredPrimary = createGrantEntry({
+      id          : 'grant-expired-primary',
+      dateExpires : '2020-01-01T00:00:00.000000Z',
+      scope       : { interface: 'Records', method: 'Write', module: PLACES_MODULE },
+    });
+    const orphanCompanion = createGrantEntry({
+      id    : 'revocation-for-expired-primary',
+      scope : {
+        interface : 'Records',
+        method    : 'Write',
+        module    : PermissionsModule.uri,
+        contextId : 'grant-expired-primary',
+      },
+    });
+
+    const permissionsFetchRevokedGrantIds = sinon.spy(async (): Promise<Set<string>> => new Set());
+    const runCommit = sinon.spy(async <T>(operation: () => Promise<T>): Promise<T> => operation());
+    const agent = createMockAgent({
+      permissionsFetchGrants: async (params: any): Promise<PermissionGrantEntry[]> =>
+        params.remote === true ? [expiredPrimary, orphanCompanion] : [],
+      permissionsFetchRevokedGrantIds,
+    });
+
+    const result = await syncRemoteDelegateGrants({
+      userAgent    : agent,
+      storage      : new MemoryStorage(),
+      connectedDid : OWNER_DID,
+      delegateDid  : DELEGATE_DID,
+      runCommit,
+    });
+
+    expect(result).toEqual({
+      importedCount    : 0,
+      addedModules     : [],
+      addedRevocations : 0,
+      syncScopeUpdated : false,
+    });
+    expect(runCommit.called).toBe(false);
+  });
+
+  test('propagates fetchRevokedGrantIds errors without calling runCommit or starting AuthManager cooldown', async () => {
+    const newGrant = createGrantEntry({
+      id    : 'grant-places-retry',
+      scope : { interface: 'Messages', method: 'Read', module: PLACES_MODULE },
+    });
+
+    const directRunCommit = sinon.spy(async <T>(operation: () => Promise<T>): Promise<T> => operation());
+    const directAgent = createMockAgent({
+      permissionsFetchGrants: async (params: any): Promise<PermissionGrantEntry[]> =>
+        params.remote === true ? [newGrant] : [],
+      permissionsFetchRevokedGrantIds: async (): Promise<Set<string>> => {
+        throw new Error('remote revocation query failed');
+      },
+    });
+
+    await expect(syncRemoteDelegateGrants({
+      userAgent    : directAgent,
+      storage      : new MemoryStorage(),
+      connectedDid : OWNER_DID,
+      delegateDid  : DELEGATE_DID,
+      runCommit    : directRunCommit,
+    })).rejects.toThrow('remote revocation query failed');
+    expect(directRunCommit.called).toBe(false);
+
+    // Through AuthManager.syncRemoteGrants(), a revocation-check failure must not start cooldown.
+    const clock = sinon.useFakeTimers({ now: 1_000_000 });
+    try {
+      let revocationChecks = 0;
+      let currentLocalGrants: PermissionGrantEntry[] = [];
+      const processDwnRequest = sinon.spy(async (params: any): Promise<any> => {
+        if (params.messageType === 'RecordsWrite') {
+          currentLocalGrants = [...currentLocalGrants, newGrant];
+        }
+        return { reply: { status: { code: 202, detail: 'Accepted' } } };
+      });
+      const permissionsFetchRevokedGrantIds = sinon.spy(async (): Promise<Set<string>> => {
+        revocationChecks++;
+        if (revocationChecks === 1) {
+          throw new Error('remote revocation query failed');
+        }
+        return new Set();
+      });
+
+      const manager = createTestManager(createMockAgent({
+        permissionsFetchGrants: async (params: any): Promise<PermissionGrantEntry[]> =>
+          params.remote === true ? [newGrant] : currentLocalGrants,
+        permissionsFetchRevokedGrantIds,
+        processDwnRequest,
+      }));
+
+      await expect(manager.syncRemoteGrants({ cooldownMs: 60_000 })).rejects.toThrow('remote revocation query failed');
+      expect(processDwnRequest.called).toBe(false);
+
+      // Immediate retry within the 60s window executes and succeeds because cooldown was not recorded.
+      const retryResult = await manager.syncRemoteGrants({ cooldownMs: 60_000 });
+      expect(permissionsFetchRevokedGrantIds.calledTwice).toBe(true);
+      expect(retryResult).toEqual({
+        importedCount    : 1,
+        addedModules     : [PLACES_MODULE],
+        addedRevocations : 0,
+        syncScopeUpdated : true,
+      });
+    } finally {
+      clock.restore();
+    }
+  });
+
+  test('integrates syncRemoteDelegateGrants with real AgentPermissionsApi and DWN revocations', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'enbox-remote-grants-'));
+    const harness = await PlatformAgentTestHarness.setup({
+      agentClass       : RealEnboxUserAgent,
+      agentStores      : 'memory',
+      testDataLocation : directory,
+    });
+
+    try {
+      await harness.createAgentDid({ publish: false });
+      const agent = harness.agent;
+      const owner = await harness.createIdentity({
+        name        : 'Owner',
+        publish     : false,
+        testDwnUrls : ['http://localhost:9999'],
+      });
+      const delegate = await agent.identity.create({
+        didMethod : 'jwk',
+        metadata  : { name: 'Delegate', connectedDid: owner.did.uri },
+      });
+
+      const recordedRpcRequests: DwnRpcRequest[] = [];
+      const rpc = createLocalDwnRpc(harness.dwn);
+      const sendRpc = rpc.sendDwnRequest.bind(rpc);
+      rpc.sendDwnRequest = async (request: DwnRpcRequest): Promise<DwnRpcResponse> => {
+        recordedRpcRequests.push(request);
+        return sendRpc(request);
+      };
+      agent.rpc = rpc;
+
+      const ensureIdentityOptions = sinon.stub(agent.sync, 'ensureIdentityOptions').resolves(true);
+      const storeGrantLocallyForDelegate = async (grantMessage: DwnDataEncodedRecordsWriteMessage): Promise<void> => {
+        const { encodedData, ...rawMessage } = grantMessage;
+        const { reply } = await agent.processDwnRequest({
+          target      : delegate.did.uri,
+          author      : delegate.did.uri,
+          signAsOwner : true,
+          messageType : DwnInterface.RecordsWrite,
+          rawMessage,
+          dataStream  : new Blob([Convert.base64Url(encodedData).toUint8Array() as BlobPart]),
+        });
+        expect(reply.status.code).toBe(202);
+      };
+
+      const expires = Time.createOffsetTimestamp({ seconds: 3600 });
+
+      // Phase 1: steady state when the only remote grant is already stored locally -> 0 revocation queries.
+      const localActiveGrant = await agent.permissions.createGrant({
+        store       : true,
+        author      : owner.did.uri,
+        grantedTo   : delegate.did.uri,
+        delegated   : true,
+        dateExpires : expires,
+        scope       : { interface: DwnInterfaceName.Messages, method: DwnMethodName.Read, module: NOTES_MODULE },
+      });
+      await storeGrantLocallyForDelegate(localActiveGrant.message);
+      await agent.permissions.clear();
+
+      const storage = new MemoryStorage();
+      await setStoredSession(storage, owner.did.uri, delegate.did.uri, []);
+      const steadyRunCommit = sinon.spy(async <T>(operation: () => Promise<T>): Promise<T> => operation());
+
+      const steadyResult = await syncRemoteDelegateGrants({
+        userAgent    : agent as unknown as EnboxUserAgent,
+        storage,
+        connectedDid : owner.did.uri,
+        delegateDid  : delegate.did.uri,
+        runCommit    : steadyRunCommit,
+      });
+
+      expect(steadyResult).toEqual({
+        importedCount    : 0,
+        addedModules     : [],
+        addedRevocations : 0,
+        syncScopeUpdated : false,
+      });
+      expect(steadyRunCommit.called).toBe(false);
+      expect(recordedRpcRequests).toHaveLength(1);
+      expect((recordedRpcRequests[0].message as any).descriptor.filter.modulePath).toBe(PermissionsModule.grantPath);
+
+      // Phase 2: real batched fetchRevokedGrantIds() against PR #1993 revocations (recipient: grant.grantee).
+      const activePlacesGrant = await agent.permissions.createGrant({
+        store       : true,
+        author      : owner.did.uri,
+        grantedTo   : delegate.did.uri,
+        delegated   : true,
+        dateExpires : expires,
+        scope       : { interface: DwnInterfaceName.Messages, method: DwnMethodName.Read, module: PLACES_MODULE },
+      });
+      const activePlacesCompanion = await agent.permissions.createGrant({
+        store       : true,
+        author      : owner.did.uri,
+        grantedTo   : delegate.did.uri,
+        delegated   : true,
+        dateExpires : expires,
+        scope       : {
+          interface : DwnInterfaceName.Records,
+          method    : DwnMethodName.Write,
+          module    : PermissionsModule.uri,
+          contextId : activePlacesGrant.grant.id,
+        },
+      });
+
+      const revokedPlacesGrant = await agent.permissions.createGrant({
+        store       : true,
+        author      : owner.did.uri,
+        grantedTo   : delegate.did.uri,
+        delegated   : true,
+        dateExpires : expires,
+        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: PLACES_MODULE },
+      });
+      const revokedPlacesCompanion = await agent.permissions.createGrant({
+        store       : true,
+        author      : owner.did.uri,
+        grantedTo   : delegate.did.uri,
+        delegated   : true,
+        dateExpires : expires,
+        scope       : {
+          interface : DwnInterfaceName.Records,
+          method    : DwnMethodName.Write,
+          module    : PermissionsModule.uri,
+          contextId : revokedPlacesGrant.grant.id,
+        },
+      });
+      const primaryRevocation = await agent.permissions.createRevocation({
+        store  : true,
+        author : owner.did.uri,
+        grant  : revokedPlacesGrant.grant,
+      });
+      expect(primaryRevocation.message.descriptor.recipient).toBe(delegate.did.uri);
+
+      // Already-local grant revoked remotely, plus a newly discovered companion targeting it.
+      const localRevokedGrant = await agent.permissions.createGrant({
+        store       : true,
+        author      : owner.did.uri,
+        grantedTo   : delegate.did.uri,
+        delegated   : true,
+        dateExpires : expires,
+        scope       : { interface: DwnInterfaceName.Records, method: DwnMethodName.Write, module: NOTES_MODULE },
+      });
+      await storeGrantLocallyForDelegate(localRevokedGrant.message);
+      const localRevocation = await agent.permissions.createRevocation({
+        store  : true,
+        author : owner.did.uri,
+        grant  : localRevokedGrant.grant,
+      });
+      expect(localRevocation.message.descriptor.recipient).toBe(delegate.did.uri);
+
+      const companionForLocalRevoked = await agent.permissions.createGrant({
+        store       : true,
+        author      : owner.did.uri,
+        grantedTo   : delegate.did.uri,
+        delegated   : true,
+        dateExpires : expires,
+        scope       : {
+          interface : DwnInterfaceName.Records,
+          method    : DwnMethodName.Write,
+          module    : PermissionsModule.uri,
+          contextId : localRevokedGrant.grant.id,
+        },
+      });
+
+      // Clear permission caches so revocation checks must hit the real DWN over RPC.
+      await agent.permissions.clear();
+      recordedRpcRequests.length = 0;
+
+      const syncResult = await syncRemoteDelegateGrants({
+        userAgent    : agent as unknown as EnboxUserAgent,
+        storage,
+        connectedDid : owner.did.uri,
+        delegateDid  : delegate.did.uri,
+        runCommit    : async <T>(operation: () => Promise<T>): Promise<T> => operation(),
+      });
+
+      expect(syncResult).toEqual({
+        importedCount    : 2,
+        addedModules     : [PLACES_MODULE],
+        addedRevocations : 1,
+        syncScopeUpdated : true,
+      });
+      expect((await readPersistedSession(storage))?.revocations).toEqual([{
+        grantId           : activePlacesGrant.grant.id,
+        revocationGrantId : activePlacesCompanion.grant.id,
+      }]);
+
+      const localAfter = await agent.permissions.fetchGrants({
+        author  : delegate.did.uri,
+        target  : delegate.did.uri,
+        grantor : owner.did.uri,
+        grantee : delegate.did.uri,
+        remote  : false,
+      });
+      expect(localAfter.map(({ grant }): string => grant.id).sort()).toEqual([
+        localActiveGrant.grant.id,
+        localRevokedGrant.grant.id,
+        activePlacesGrant.grant.id,
+        activePlacesCompanion.grant.id,
+      ].sort());
+
+      const queryRequests = recordedRpcRequests.filter((req): boolean =>
+        (req.message as any).descriptor.interface === DwnInterfaceName.Records &&
+        (req.message as any).descriptor.method === DwnMethodName.Query
+      );
+      const readRequests = recordedRpcRequests.filter((req): boolean =>
+        (req.message as any).descriptor.interface === DwnInterfaceName.Records &&
+        (req.message as any).descriptor.method === DwnMethodName.Read
+      );
+      expect(readRequests).toHaveLength(0);
+      expect(queryRequests).toHaveLength(2);
+
+      const revocationQuery = queryRequests.find((req): boolean =>
+        (req.message as any).descriptor.filter.modulePath === PermissionsModule.revocationPath
+      );
+      expect(revocationQuery).toBeDefined();
+      expect([...((revocationQuery!.message as any).descriptor.filter.parentId as string[])].sort()).toEqual([
+        activePlacesGrant.grant.id,
+        activePlacesCompanion.grant.id,
+        revokedPlacesGrant.grant.id,
+        revokedPlacesCompanion.grant.id,
+        companionForLocalRevoked.grant.id,
+        localRevokedGrant.grant.id,
+      ].sort());
+
+      expect(ensureIdentityOptions.calledOnce).toBe(true);
+      expect(ensureIdentityOptions.firstCall.args[0]).toEqual({
+        did     : owner.did.uri,
+        options : {
+          delegateDid : delegate.did.uri,
+          modules     : [NOTES_MODULE, PLACES_MODULE],
+        },
+      });
+    } finally {
+      await harness.closeStorage();
+      await rm(directory, { recursive: true, force: true });
     }
   });
 });

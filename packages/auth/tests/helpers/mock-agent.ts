@@ -90,6 +90,7 @@ export interface MockAgentOverrides {
   processDwnRequest?: (params: any) => Promise<any>;
   permissionsClear?: () => Promise<void>;
   permissionsFetchGrants?: (params: any) => Promise<any[]>;
+  permissionsFetchRevokedGrantIds?: (params: any) => Promise<Set<string>>;
   permissionsIsGrantRevoked?: (params: any) => Promise<boolean>;
   rpcGetServerInfo?: (url: string) => Promise<any>;
   rpcSendDwnRequest?: (params: any) => Promise<any>;
@@ -231,9 +232,10 @@ export function createMockAgent(overrides: MockAgentOverrides = {}): EnboxUserAg
     processDwnRequest,
 
     permissions: {
-      clear          : overrides.permissionsClear ?? (async (): Promise<void> => {}),
-      fetchGrants    : permissionsFetchGrants,
-      isGrantRevoked : overrides.permissionsIsGrantRevoked ?? (async (): Promise<boolean> => false),
+      clear                : overrides.permissionsClear ?? (async (): Promise<void> => {}),
+      fetchGrants          : permissionsFetchGrants,
+      fetchRevokedGrantIds : overrides.permissionsFetchRevokedGrantIds ?? (async (): Promise<Set<string>> => new Set()),
+      isGrantRevoked       : overrides.permissionsIsGrantRevoked ?? (async (): Promise<boolean> => false),
     },
 
     rpc: {
