@@ -33,7 +33,7 @@ export type ExtractedInboundDwnMessageParams =
     errorResponse: HandlerResponse;
   };
 
-function invalidParamsResponse(requestId: JsonRpcId, message: string): HandlerResponse {
+export function invalidParamsResponse(requestId: JsonRpcId, message: string): HandlerResponse {
   return {
     jsonRpcResponse : createJsonRpcErrorResponse(requestId, JsonRpcErrorCodes.InvalidParams, message),
     httpStatus      : 400,

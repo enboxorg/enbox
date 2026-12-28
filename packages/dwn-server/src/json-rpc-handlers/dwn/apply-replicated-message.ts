@@ -13,6 +13,7 @@ import {
   enforceTenantRateLimit,
   enforceWritePolicyGate,
   extractInboundDwnMessageParams,
+  invalidParamsResponse,
   validateInboundDwnMessageTransport,
 } from './inbound-message.js';
 import { createJsonRpcErrorResponse, createJsonRpcSuccessResponse, JsonRpcErrorCodes } from '@enbox/dwn-clients';
@@ -41,7 +42,7 @@ export const handleDwnApplyReplicatedMessage: JsonRpcHandler = async (
   };
   if ((message as { encodedData?: unknown }).encodedData !== undefined) {
     await cancelStreamBestEffort(dataStream);
-    return invalidReplicationOptionResponse(requestId, 'message.encodedData is not supported; use params.encodedData');
+    return invalidParamsResponse(requestId, 'message.encodedData is not supported; use params.encodedData');
   }
   const hasInboundData = encodedData !== undefined || dataStream !== undefined;
 
@@ -153,13 +154,13 @@ function validateMaterializationConfirmationRequest({
   requestId: Parameters<typeof createJsonRpcErrorResponse>[0];
 }): HandlerResponse | undefined {
   if (includeMaterializationConfirmation !== undefined && typeof includeMaterializationConfirmation !== 'boolean') {
-    return invalidReplicationOptionResponse(requestId, 'includeMaterializationConfirmation must be a boolean when present');
+    return invalidParamsResponse(requestId, 'includeMaterializationConfirmation must be a boolean when present');
   }
   if (includeMaterializationConfirmation !== true) {
     return undefined;
   }
   if (context.transport !== 'http') {
-    return invalidReplicationOptionResponse(requestId, 'includeMaterializationConfirmation requires HTTP transport');
+    return invalidParamsResponse(requestId, 'includeMaterializationConfirmation requires HTTP transport');
   }
   if (context.isLocalNodeAuthenticated !== true) {
     return {
@@ -196,7 +197,7 @@ async function validateAncestryOnlyRequest({
     descriptor.dataSize >= 0;
 
   if (ancestryOnly !== undefined && ancestryOnly !== true) {
-    return invalidReplicationOptionResponse(requestId, 'ancestryOnly must be true when present');
+    return invalidParamsResponse(requestId, 'ancestryOnly must be true when present');
   }
   if (ancestryOnly === true) {
     let isInitialWrite = false;
@@ -206,23 +207,13 @@ async function validateAncestryOnlyRequest({
       // Malformed messages carrying the marker are invalid input, not server failures.
     }
     if (!isInitialWrite || hasInboundData) {
-      return invalidReplicationOptionResponse(
+      return invalidParamsResponse(
         requestId,
         'ancestryOnly requires a data-less initial RecordsWrite with a payload descriptor',
       );
     }
     return undefined;
   }
-}
-
-function invalidReplicationOptionResponse(
-  requestId: Parameters<typeof createJsonRpcErrorResponse>[0],
-  message: string,
-): HandlerResponse {
-  return {
-    jsonRpcResponse : createJsonRpcErrorResponse(requestId, JsonRpcErrorCodes.InvalidParams, message),
-    httpStatus      : 400,
-  };
 }
 
 function getDataStreamForApply({
@@ -425,17 +416,17 @@ function validateEncodedData({
   }
 
   if (typeof encodedData !== 'string') {
-    return invalidReplicationOptionResponse(requestId, 'encodedData must be valid base64url data');
+    return invalidParamsResponse(requestId, 'encodedData must be valid base64url data');
   }
 
   const decodedLength = base64UrlDecodedLength(encodedData);
   if (decodedLength === undefined) {
-    return invalidReplicationOptionResponse(requestId, 'encodedData must be valid base64url data');
+    return invalidParamsResponse(requestId, 'encodedData must be valid base64url data');
   }
 
   const descriptor = message.descriptor as { dataSize?: unknown };
   if (typeof descriptor.dataSize === 'number' && decodedLength !== descriptor.dataSize) {
-    return invalidReplicationOptionResponse(
+    return invalidParamsResponse(
       requestId,
       `encodedData length ${decodedLength} does not match descriptor dataSize ${descriptor.dataSize}`,
     );
@@ -443,7 +434,7 @@ function validateEncodedData({
 
   const maxRecordDataSize = context.config?.maxRecordDataSize;
   if (maxRecordDataSize !== undefined && decodedLength > maxRecordDataSize) {
-    return invalidReplicationOptionResponse(
+    return invalidParamsResponse(
       requestId,
       `encodedData length ${decodedLength} exceeds max record data size ${maxRecordDataSize}`,
     );

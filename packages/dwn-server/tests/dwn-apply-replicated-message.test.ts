@@ -8,7 +8,7 @@ import { handleDwnApplyReplicatedMessage } from '../src/json-rpc-handlers/dwn/ap
 import { RateLimiter } from '../src/rate-limiter.js';
 import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { createJsonRpcRequest, JsonRpcErrorCodes } from '@enbox/dwn-clients';
-import { createRecordsWriteMessage, expectAppliedResultWithPosition } from './utils.js';
+import { createRecordsWriteMessage, createSpyByteStream, expectAppliedResultWithPosition } from './utils.js';
 import { DataStream, DwnErrorCode, Encoder, Jws, Message, RecordsDelete, RecordsRead, RecordsWrite, Time } from '@enbox/dwn-sdk-js';
 import { describe, expect, it, spyOn } from 'bun:test';
 
@@ -1294,33 +1294,21 @@ describe('handleDwnApplyReplicatedMessage', () => {
     const { dwn } = await getTestDwn();
     await TestDataGenerator.installDefaultTestModule(dwn, alice);
     const applySpy = spyOn(dwn, 'applyReplicatedMessage');
-
-    let cancelled = false;
-    let pulls = 0;
-    const oversizedStream = new ReadableStream<Uint8Array>({
-      pull(controller): void {
-        pulls++;
-        controller.enqueue(oversizedData);
-        controller.close();
-      },
-      cancel(): void {
-        cancelled = true;
-      },
-    }, { highWaterMark: 0 });
+    const spy = createSpyByteStream([oversizedData]);
 
     const rejected = await handleDwnApplyReplicatedMessage(
       createJsonRpcRequest('rep-over', 'dwn.applyReplicatedMessage', {
         message : oversizedWrite.toJSON(),
         target  : alice.did,
       }),
-      { dwn, transport: 'http', dataStream: oversizedStream, config: { maxRecordDataSize: 8 } as any },
+      { dwn, transport: 'http', dataStream: spy.stream, config: { maxRecordDataSize: 8 } as any },
     );
     expect(rejected.httpStatus).toBe(400);
     expect(rejected.jsonRpcResponse.error?.code).toBe(JsonRpcErrorCodes.InvalidParams);
     expect(rejected.jsonRpcResponse.error?.message).toContain('exceeds max record data size');
     expect(applySpy).toHaveBeenCalledTimes(0);
-    expect(pulls).toBe(0);
-    expect(cancelled).toBe(true);
+    expect(spy.getPulls()).toBe(0);
+    expect(spy.isCancelled()).toBe(true);
 
     // Dataless ancestry-only write above the lowered limit remains unaffected.
     const dataless = await handleDwnApplyReplicatedMessage(

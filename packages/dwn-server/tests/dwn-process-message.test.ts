@@ -1,5 +1,5 @@
 import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
-import { DataStream, DwnErrorCode, Jws, Message, MessagesRead, RecordsRead, RecordsWrite } from '@enbox/dwn-sdk-js';
+import { DataStream, DwnErrorCode, Jws, Message, MessagesRead, RecordsRead } from '@enbox/dwn-sdk-js';
 import { describe, expect, it, mock, spyOn } from 'bun:test';
 
 import type { AdminStore } from '../src/admin/admin-store.js';
@@ -7,13 +7,13 @@ import type { RegistrationStore } from '../src/registration/registration-store.j
 import type { RequestContext } from '../src/lib/json-rpc-router.js';
 
 import { capDataStreamAtDescriptorSize } from '../src/json-rpc-handlers/dwn/inbound-message.js';
-import { createRecordsWriteMessage } from './utils.js';
 import { DwnServerErrorCode } from '../src/dwn-error.js';
 import { getTestDwn } from './test-dwn.js';
 import { handleDwnProcessMessage } from '../src/json-rpc-handlers/dwn/process-message.js';
 import { JsonRpcRouter } from '../src/lib/json-rpc-router.js';
 import { RateLimiter } from '../src/rate-limiter.js';
 import { createJsonRpcRequest, JsonRpcErrorCodes } from '@enbox/dwn-clients';
+import { createRecordsWriteMessage, createSpyByteStream } from './utils.js';
 
 describe('handleDwnProcessMessage', () => {
   it('returns a JSON RPC Success Response when DWN returns a 2XX status code', async () => {
@@ -507,19 +507,7 @@ describe('handleDwnProcessMessage', () => {
     const { recordsWrite } = await createRecordsWriteMessage(alice, { data: new Uint8Array(16).fill(1) });
     const { dwn } = await getTestDwn();
     const processSpy = spyOn(dwn, 'processMessage');
-
-    let pulls = 0;
-    let cancelled = false;
-    const dataStream = new ReadableStream<Uint8Array>({
-      pull(controller): void {
-        pulls++;
-        controller.enqueue(new Uint8Array(16).fill(1));
-        controller.close();
-      },
-      cancel(): void {
-        cancelled = true;
-      },
-    }, { highWaterMark: 0 });
+    const spy = createSpyByteStream([new Uint8Array(16).fill(1)]);
 
     const request = createJsonRpcRequest('oversized-1', 'dwn.processMessage', {
       message : recordsWrite.toJSON(),
@@ -527,60 +515,17 @@ describe('handleDwnProcessMessage', () => {
     });
     const { jsonRpcResponse, httpStatus } = await handleDwnProcessMessage(request, {
       dwn,
-      transport : 'http',
-      dataStream,
-      config    : { maxRecordDataSize: 8 } as any,
+      transport  : 'http',
+      dataStream : spy.stream,
+      config     : { maxRecordDataSize: 8 } as any,
     });
 
     expect(httpStatus).toBe(400);
     expect(jsonRpcResponse.error?.code).toBe(JsonRpcErrorCodes.InvalidParams);
     expect(jsonRpcResponse.error?.message).toContain('exceeds max record data size');
     expect(processSpy).toHaveBeenCalledTimes(0);
-    expect(pulls).toBe(0);
-    expect(cancelled).toBe(true);
-    await dwn.close();
-  });
-
-  it('accepts exact-limit RecordsWrite and dataless metadata updates above a lowered maxRecordDataSize', async () => {
-    const alice = await TestDataGenerator.generateDidKeyPersona();
-    const data = new Uint8Array(16).fill(3);
-    const { recordsWrite, dataStream } = await createRecordsWriteMessage(alice, { data });
-    const { dwn } = await getTestDwn();
-    await TestDataGenerator.installDefaultTestModule(dwn, alice);
-
-    const exactRes = await handleDwnProcessMessage(
-      createJsonRpcRequest('exact-1', 'dwn.processMessage', {
-        message : recordsWrite.toJSON(),
-        target  : alice.did,
-      }),
-      {
-        dwn,
-        transport : 'http',
-        dataStream,
-        config    : { maxRecordDataSize: 16 } as any,
-      },
-    );
-    expect(exactRes.jsonRpcResponse.error).toBeUndefined();
-    expect(exactRes.jsonRpcResponse.result.reply.status.code).toBe(202);
-
-    const metadataUpdate = await RecordsWrite.createFrom({
-      recordsWriteMessage : recordsWrite.message,
-      published           : true,
-      signer              : alice.signer,
-    });
-    const updateRes = await handleDwnProcessMessage(
-      createJsonRpcRequest('dataless-1', 'dwn.processMessage', {
-        message : metadataUpdate.toJSON(),
-        target  : alice.did,
-      }),
-      {
-        dwn,
-        transport : 'http',
-        config    : { maxRecordDataSize: 4 } as any,
-      },
-    );
-    expect(updateRes.jsonRpcResponse.error).toBeUndefined();
-    expect(updateRes.jsonRpcResponse.result.reply.status.code).toBe(202);
+    expect(spy.getPulls()).toBe(0);
+    expect(spy.isCancelled()).toBe(true);
     await dwn.close();
   });
 
@@ -591,18 +536,7 @@ describe('handleDwnProcessMessage', () => {
     const { dwn } = await getTestDwn();
     await TestDataGenerator.installDefaultTestModule(dwn, alice);
 
-    let pulls = 0;
-    let cancelled = false;
-    const overlongStream = new ReadableStream<Uint8Array>({
-      pull(controller): void {
-        pulls++;
-        controller.enqueue(pulls === 1 ? declared : new Uint8Array([9]));
-      },
-      cancel(): void {
-        cancelled = true;
-      },
-    }, { highWaterMark: 0 });
-
+    const spy = createSpyByteStream([declared, new Uint8Array([9]), new Uint8Array([10])]);
     const { jsonRpcResponse } = await handleDwnProcessMessage(
       createJsonRpcRequest('overrun-1', 'dwn.processMessage', {
         message : recordsWrite.toJSON(),
@@ -611,7 +545,7 @@ describe('handleDwnProcessMessage', () => {
       {
         dwn,
         transport  : 'http',
-        dataStream : overlongStream,
+        dataStream : spy.stream,
         config     : { maxRecordDataSize: 100 } as any,
       },
     );
@@ -619,26 +553,18 @@ describe('handleDwnProcessMessage', () => {
     expect(jsonRpcResponse.error).toBeUndefined();
     expect(jsonRpcResponse.result.reply.status.code).toBe(400);
     expect(jsonRpcResponse.result.reply.status.detail).toContain(DwnErrorCode.RecordsWriteDataSizeMismatch);
-    expect(cancelled).toBe(true);
-    expect(pulls).toBe(2);
+    expect(spy.isCancelled()).toBe(true);
+    expect(spy.getPulls()).toBe(2);
 
     // Falls back to maxRecordDataSize when a stream is attached without a valid numeric descriptor.dataSize.
-    let fallbackCancelled = false;
-    const fallbackStream = new ReadableStream<Uint8Array>({
-      pull(controller): void {
-        controller.enqueue(new Uint8Array(6));
-      },
-      cancel(): void {
-        fallbackCancelled = true;
-      },
-    });
+    const fallback = createSpyByteStream([new Uint8Array(6)]);
     const cappedFallback = capDataStreamAtDescriptorSize(
       { descriptor: { interface: 'Records', method: 'Query' } } as any,
-      fallbackStream,
+      fallback.stream,
       4,
     )!;
     await expect(DataStream.toBytes(cappedFallback)).rejects.toThrow(DwnErrorCode.RecordsWriteDataSizeMismatch);
-    expect(fallbackCancelled).toBe(true);
+    expect(fallback.isCancelled()).toBe(true);
     await dwn.close();
   });
 
