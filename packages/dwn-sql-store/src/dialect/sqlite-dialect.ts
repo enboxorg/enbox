@@ -9,12 +9,15 @@ import type {
   RawBuilder,
   SelectExpression,
   Selection,
+  SqlBool,
   Transaction } from 'kysely';
 
 import {
   SqliteDialect as KyselySqliteDialect,
   sql,
 } from 'kysely';
+
+const JSON_EACH_IN_LIST_THRESHOLD = 4;
 
 export class SqliteDialect extends KyselySqliteDialect implements Dialect {
   name = 'SQLite';
@@ -101,6 +104,21 @@ export class SqliteDialect extends KyselySqliteDialect implements Dialect {
 
   byteStableText(columnReference: string): RawBuilder<string | null> {
     return sql<string | null>`${sql.ref(columnReference)} COLLATE BINARY`;
+  }
+
+  inListPredicate(columnReference: string, values: readonly (string | number)[]): RawBuilder<SqlBool> | undefined {
+    // Fall back to native `IN (?, ...)` for small lists and whenever any number is outside JS's
+    // safe integer range (or non-finite): `JSON.stringify` rounds large IEEE-754 floats (e.g.
+    // `1e18 + 128` -> `"1000000000000000100"`), which SQLite's `json_each` parses as an exact
+    // 64-bit integer that no longer matches the bound IEEE-754 value.
+    if (
+      values.length <= JSON_EACH_IN_LIST_THRESHOLD ||
+      values.some((value) => typeof value === 'number' && (!Number.isFinite(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER))
+    ) {
+      return undefined;
+    }
+
+    return sql<SqlBool>`${sql.ref(columnReference)} IN (SELECT value FROM json_each(${JSON.stringify(values)}))`;
   }
 
 }
