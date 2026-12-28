@@ -9,12 +9,15 @@ import type {
   RawBuilder,
   SelectExpression,
   Selection,
+  SqlBool,
   Transaction } from 'kysely';
 
 import {
   SqliteDialect as KyselySqliteDialect,
   sql,
 } from 'kysely';
+
+const JSON_EACH_IN_LIST_THRESHOLD = 4;
 
 export class SqliteDialect extends KyselySqliteDialect implements Dialect {
   name = 'SQLite';
@@ -101,6 +104,14 @@ export class SqliteDialect extends KyselySqliteDialect implements Dialect {
 
   byteStableText(columnReference: string): RawBuilder<string | null> {
     return sql<string | null>`${sql.ref(columnReference)} COLLATE BINARY`;
+  }
+
+  inListPredicate(columnReference: string, values: readonly (string | number)[]): RawBuilder<SqlBool> | undefined {
+    if (values.length <= JSON_EACH_IN_LIST_THRESHOLD) {
+      return undefined;
+    }
+
+    return sql<SqlBool>`${sql.ref(columnReference)} IN (SELECT value FROM json_each(${JSON.stringify(values)}))`;
   }
 
 }
