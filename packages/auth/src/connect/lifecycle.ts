@@ -93,14 +93,36 @@ export interface FlowContext {
 // ─── resolvePassword ─────────────────────────────────────────────
 
 /**
+ * Policy options for {@link resolvePassword}.
+ *
+ * @internal
+ */
+export type ResolvePasswordOptions = {
+  /**
+   * Whether falling back to {@link INSECURE_DEFAULT_PASSWORD} when no password
+   * or provider was configured should emit a console security warning.
+   *
+   * Defaults to `true` (required for local owner vaults protecting a root
+   * BIP-39 recovery phrase). Delegated session flows whose local vault only
+   * holds ephemeral delegated keys pass `false`. Explicit empty strings (`''`),
+   * an explicitly supplied `INSECURE_DEFAULT_PASSWORD`, or a configured
+   * `passwordProvider` that throws still emit the warning.
+   */
+  warnOnDefault?: boolean;
+};
+
+/**
  * Resolve a password through the standard chain:
  * explicit option → manager default → provider → insecure fallback.
  *
- * Emits a console warning when the insecure default is used.
+ * Emits a console warning when an empty string is supplied, when a configured
+ * provider fails and falls back, when `INSECURE_DEFAULT_PASSWORD` is explicitly
+ * provided, or when `warnOnDefault` is `true` (default) and no password is set.
  *
- * @param ctx          - The flow context (provides `defaultPassword` and `passwordProvider`).
- * @param explicit     - An explicit password from the caller (highest priority).
+ * @param ctx           - The flow context (provides `defaultPassword` and `passwordProvider`).
+ * @param explicit      - An explicit password from the caller (highest priority).
  * @param isFirstLaunch - Whether the vault has never been initialized.
+ * @param options       - Warning policy options.
  * @returns The resolved password string.
  *
  * @internal
@@ -109,8 +131,11 @@ export async function resolvePassword(
   ctx: Pick<FlowContext, 'defaultPassword' | 'passwordProvider'>,
   explicit: string | undefined,
   isFirstLaunch: boolean,
+  options: ResolvePasswordOptions = {},
 ): Promise<string> {
+  const { warnOnDefault = true } = options;
   let password = explicit ?? ctx.defaultPassword;
+  let providerFailed = false;
 
   if (!password && ctx.passwordProvider) {
     try {
@@ -118,6 +143,7 @@ export async function resolvePassword(
         reason: isFirstLaunch ? 'create' : 'unlock',
       });
     } catch (error: unknown) {
+      providerFailed = true;
       // Log the provider error so developers can distinguish "provider
       // threw" from "no provider configured".  We still fall through to
       // the insecure default because the vault must be unlockable for the
@@ -126,13 +152,21 @@ export async function resolvePassword(
     }
   }
 
+  const fellBackToDefault = password === undefined;
   password ??= INSECURE_DEFAULT_PASSWORD;
 
-  // Two cases reach this branch: no password was supplied at any level
-  // (and we fell through to the insecure default), or the caller explicitly
-  // supplied an empty string. Both produce a vault with effectively zero
-  // password protection — surface a single warning in both cases.
-  if (password === INSECURE_DEFAULT_PASSWORD || password.length === 0) {
+  // Emit a security warning whenever:
+  // - the effective password is an empty string (on any flow),
+  // - the insecure default was explicitly supplied or returned by a provider,
+  // - a configured passwordProvider threw and we fell back to the default, or
+  // - an owner/local-vault flow (`warnOnDefault: true`) omitted a password.
+  // Delegated session flows (`warnOnDefault: false`) skip the default warning
+  // when no password/provider is configured because their local vault only
+  // stores ephemeral delegated keys, never a root BIP-39 recovery phrase.
+  const shouldWarn = password.length === 0
+    || (password === INSECURE_DEFAULT_PASSWORD && (warnOnDefault || !fellBackToDefault || providerFailed));
+
+  if (shouldWarn) {
     console.warn(
       '[@enbox/auth] SECURITY WARNING: No password set (or an empty string was supplied). ' +
       'Using an insecure default; this leaves the identity vault unprotected. ' +

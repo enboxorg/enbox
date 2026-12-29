@@ -336,7 +336,9 @@ export interface AuthManagerOptions {
 
   /**
    * Default password for vault operations.
-   * If not provided, an insecure default is used (with a console warning).
+   * If not provided, an insecure default is used (emitting a console security
+   * warning for local owner-vault flows; delegated wallet sessions omit the
+   * warning unless an empty string is explicitly supplied).
    *
    * For more flexible password acquisition (env vars, TTY prompts,
    * chained fallbacks), use {@link passwordProvider} instead.

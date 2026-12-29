@@ -56,7 +56,12 @@ export async function restoreSession(
     return undefined;
   }
 
-  const password = await resolveRestorePassword(ctx, options);
+  // Delegated sessions (and delegate-only revocation retry maintenance when no
+  // session is persisted) use the local vault only for ephemeral delegated keys,
+  // never a root BIP-39 recovery phrase.
+  const isDelegatedSession = persistedSession === null || persistedSession.delegateDid !== undefined;
+
+  const password = await resolveRestorePassword(ctx, options, isDelegatedSession);
   if (password === undefined) {
     return undefined;
   }
@@ -126,6 +131,7 @@ export async function restoreSession(
 async function resolveRestorePassword(
   ctx: FlowContext,
   options: RestoreSessionOptions,
+  isDelegatedSession: boolean,
 ): Promise<string | undefined> {
   const { userAgent, storage } = ctx;
 
@@ -150,7 +156,9 @@ async function resolveRestorePassword(
     return undefined;
   }
 
-  const password = await resolvePassword(ctx, explicitPassword, false);
+  const password = await resolvePassword(ctx, explicitPassword, false, {
+    warnOnDefault: !isDelegatedSession,
+  });
   ctx.assertActive();
   return password;
 }

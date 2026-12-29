@@ -1410,15 +1410,17 @@ export class AuthManager {
   /**
    * Run a handler-based (delegated) connect flow.
    *
-   * Handler resolution happens BEFORE any vault I/O so a misconfigured call
-   * (no handler reachable) fails fast without mutating on-disk state.
+   * Handler resolution, request normalization, wallet approval, and grant
+   * validation all run BEFORE any vault I/O so misconfigured calls, cancelled
+   * prompts, or invalid grant bundles never mutate on-disk vault state.
    *
    * 1. Resolve the connect handler (fast-fail when none is reachable).
-   * 2. Initialize the vault (agent-only, no identity).
-   * 3. Normalize module permission requests.
-   * 4. Delegate to the connect handler for credential acquisition.
-   * 5. Import the delegate DID, process grants, set up sync.
-   * 6. Finalize and return the AgentSession.
+   * 2. Normalize module permission requests.
+   * 3. Delegate to the connect handler for credential acquisition.
+   * 4. Validate the returned grants against the requested scopes.
+   * 5. Initialize/unlock the local vault (agent-only, no identity).
+   * 6. Import the delegate DID, process grants, set up sync.
+   * 7. Finalize and return the AgentSession.
    */
   private async _handlerConnect(
     options: HandlerConnectOptions | undefined,
@@ -1428,8 +1430,7 @@ export class AuthManager {
     const { userAgent, emitter, storage } = ctx;
     const sync = options?.sync ?? ctx.defaultSync;
 
-    // 1. Resolve the handler FIRST. Anything past this point may mutate the
-    //    vault on disk, so misconfiguration must fail before that happens.
+    // 1. Resolve the handler FIRST so misconfiguration fails fast.
     const handler = options?.connectHandler ?? this._connectHandler;
     if (!handler) {
       throw new Error(
@@ -1440,34 +1441,37 @@ export class AuthManager {
     }
     this._assertConnectionAttemptActive(guard);
 
-    // 2. Initialize vault (agent-only, no identity). The per-call password
-    //    (when supplied via `HandlerConnectOptions.password`) wins over the
-    //    manager default, matching the behavior of the vault-connect flow.
-    const isFirstLaunch = await userAgent.firstLaunch();
-    this._assertConnectionAttemptActive(guard);
-    const password = await resolvePassword(ctx, options?.password, isFirstLaunch);
-    this._assertConnectionAttemptActive(guard);
-    await this._runConnectionMutation(
-      guard,
-      () => ensureVaultReady({ userAgent, emitter, password, isFirstLaunch }),
-    );
-
-    // 3. Normalize module requests.
+    // 2. Normalize module requests.
     const permissionRequests = normalizeModuleRequests(options?.modules);
 
-    // 4. Delegate to the handler.
+    // 3. Delegate to the handler BEFORE touching the local vault so a
+    //    cancelled or denied connect never mutates on-disk state.
     const result = await handler.requestAccess({ permissionRequests });
     this._assertConnectionAttemptActive(guard);
     if (!result) {
       throw new ConnectDeniedError('[@enbox/auth] Connect was denied or cancelled by the user.');
     }
 
-    return this._commitConnectionResult(guard, async (): Promise<AgentSession> => {
-      // 5. Validate the returned grants against the request before importing
-      //    anything — grantee must be the delegate DID and every scope must
-      //    have been requested.
-      validateConnectResultGrants(result, permissionRequests);
+    // 4. Validate the returned grants against the request before any vault or
+    //    identity mutation — grantee must be the delegate DID and every scope
+    //    must have been requested.
+    validateConnectResultGrants(result, permissionRequests);
 
+    // 5. Initialize/unlock the local vault (agent-only, no identity) now that
+    //    approval has succeeded. The per-call password (when supplied via
+    //    `HandlerConnectOptions.password`) wins over the manager default.
+    const isFirstLaunch = await userAgent.firstLaunch();
+    this._assertConnectionAttemptActive(guard);
+    const password = await resolvePassword(ctx, options?.password, isFirstLaunch, {
+      warnOnDefault: false,
+    });
+    this._assertConnectionAttemptActive(guard);
+    await this._runConnectionMutation(
+      guard,
+      () => ensureVaultReady({ userAgent, emitter, password, isFirstLaunch }),
+    );
+
+    return this._commitConnectionResult(guard, async (): Promise<AgentSession> => {
       // 6. Import delegate DID, process grants, set up sync.
       const {
         delegatePortableDid, connectedDid, delegateGrants, sessionRevocations,

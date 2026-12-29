@@ -396,6 +396,98 @@ describe('walletConnect', () => {
     expect((caught as Error).message).toBe('[@enbox/auth] Connection was denied by the wallet.');
   });
 
+  test('denied walletConnect does not initialize the vault or emit a security warning', async () => {
+    const warnStub = sinon.stub(console, 'warn');
+    const emitter = new AuthEventEmitter();
+    const storage = new MemoryStorage();
+    let initializeCalled = false;
+    let startCalled = false;
+    const agent = createMockAgent({
+      firstLaunch : async () => true,
+      initialize  : async () => { initializeCalled = true; return 'phrase'; },
+      start       : async () => { startCalled = true; },
+    });
+
+    initClientStub.onFirstCall().resolves(undefined);
+
+    await expect(
+      walletConnect(
+        { userAgent: agent, emitter, storage, defaultSync: '15s' },
+        {
+          displayName         : 'Test App',
+          connectServerUrl    : 'https://relay.example.com',
+          permissionRequests  : [],
+          onWalletUriReady    : () => {},
+          onVerificationReady : () => {},
+        },
+      )
+    ).rejects.toBeInstanceOf(ConnectDeniedError);
+
+    expect(initializeCalled).toBe(false);
+    expect(startCalled).toBe(false);
+    expect(warnStub.called).toBe(false);
+  });
+
+  test('omitted password does not emit security warning on delegated walletConnect', async () => {
+    const warnStub = sinon.stub(console, 'warn');
+    const emitter = new AuthEventEmitter();
+    const storage = new MemoryStorage();
+    const identity = createMockIdentity({
+      did      : { uri: 'did:dht:delegate123' },
+      metadata : { name: 'Default', tenant: 'did:dht:testagent', connectedDid: 'did:dht:connected456' },
+    });
+    const agent = createMockAgent({
+      firstLaunch    : async () => true,
+      identityImport : async () => identity,
+    });
+
+    initClientStub.onFirstCall().resolves(createInitClientResult());
+
+    const session = await walletConnect(
+      { userAgent: agent, emitter, storage, defaultSync: 'off' },
+      {
+        displayName         : 'Test App',
+        connectServerUrl    : 'https://relay.example.com',
+        permissionRequests  : [],
+        onWalletUriReady    : () => {},
+        onVerificationReady : () => {},
+      },
+    );
+
+    expect(session.did).toBe('did:dht:connected456');
+    expect(warnStub.called).toBe(false);
+  });
+
+  test('explicit empty defaultPassword still emits security warning on walletConnect', async () => {
+    const warnStub = sinon.stub(console, 'warn');
+    const emitter = new AuthEventEmitter();
+    const storage = new MemoryStorage();
+    const identity = createMockIdentity({
+      did      : { uri: 'did:dht:delegate123' },
+      metadata : { name: 'Default', tenant: 'did:dht:testagent', connectedDid: 'did:dht:connected456' },
+    });
+    const agent = createMockAgent({
+      firstLaunch    : async () => true,
+      identityImport : async () => identity,
+    });
+
+    initClientStub.onFirstCall().resolves(createInitClientResult());
+
+    await walletConnect(
+      { userAgent: agent, emitter, storage, defaultPassword: '', defaultSync: 'off' },
+      {
+        displayName         : 'Test App',
+        connectServerUrl    : 'https://relay.example.com',
+        permissionRequests  : [],
+        onWalletUriReady    : () => {},
+        onVerificationReady : () => {},
+      },
+    );
+
+    expect(warnStub.calledOnce).toBe(true);
+    expect(String(warnStub.firstCall.args[0])).toContain('SECURITY WARNING');
+  });
+
   test('successful wallet connect creates session', async () => {
     const emitter = new AuthEventEmitter();
     const storage = new MemoryStorage();

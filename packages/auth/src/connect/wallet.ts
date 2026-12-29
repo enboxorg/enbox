@@ -32,17 +32,8 @@ export async function walletConnect(
   const sync = options.sync ?? ctx.defaultSync;
   ctx.assertActive();
 
-  // Ensure the agent is initialized and started before the relay flow.
-  const isFirstLaunch = await userAgent.firstLaunch();
-  ctx.assertActive();
-  const password = await resolvePassword(ctx, undefined, isFirstLaunch);
-  ctx.assertActive();
-  const prepareAgent = (): Promise<string | undefined> => ensureVaultReady({
-    userAgent, emitter, password, isFirstLaunch,
-  });
-  await ctx.runMutation(prepareAgent);
-
-  // Run the Enbox Connect relay flow.
+  // Run the Enbox Connect relay flow BEFORE touching the local vault so a
+  // denied/cancelled flow or invalid grant bundle never mutates on-disk state.
   const result = await WalletConnect.initClient({
     displayName                : options.displayName,
     appIcon                    : options.appIcon,
@@ -60,14 +51,27 @@ export async function walletConnect(
     pollIntervalMs             : options.pollIntervalMs,
   });
 
+  ctx.assertActive();
+
   if (!result) {
     throw new ConnectDeniedError('[@enbox/auth] Connection was denied by the wallet.');
   }
 
-  ctx.assertActive();
-
   // Validate the returned grants before any local or provider-side mutation.
   validateConnectResultGrants(result, options.permissionRequests);
+
+  // Initialize/unlock the local agent vault now that wallet approval succeeded.
+  const isFirstLaunch = await userAgent.firstLaunch();
+  ctx.assertActive();
+  const password = await resolvePassword(ctx, undefined, isFirstLaunch, {
+    warnOnDefault: false,
+  });
+  ctx.assertActive();
+  const prepareAgent = (): Promise<string | undefined> => ensureVaultReady({
+    userAgent, emitter, password, isFirstLaunch,
+  });
+  await ctx.runMutation(prepareAgent);
+
   const {
     delegatePortableDid, connectedDid, delegateGrants, sessionRevocations,
   } = result;

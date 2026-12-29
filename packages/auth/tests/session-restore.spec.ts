@@ -272,20 +272,104 @@ describe('restoreSession', () => {
     expect(setCalls).toEqual(['http://127.0.0.1:55557']);
   });
 
-  test('uses insecure default password when none provided', async () => {
-    const emitter = new AuthEventEmitter();
-    const storage = new MemoryStorage();
-    await setStoredSession(storage, 'did:dht:testuser123');
-    const startCalls: any[] = [];
+  test('uses insecure default password and emits security warning for local owner session when none provided', async () => {
+    const warnStub = sinon.stub(console, 'warn');
+    try {
+      const emitter = new AuthEventEmitter();
+      const storage = new MemoryStorage();
+      await setStoredSession(storage, 'did:dht:testuser123');
+      const startCalls: any[] = [];
 
-    const agent = createMockAgent({
-      firstLaunch : async () => false,
-      start       : async (params) => { startCalls.push(params); },
-    });
+      const agent = createMockAgent({
+        firstLaunch : async () => false,
+        start       : async (params) => { startCalls.push(params); },
+      });
 
-    await restoreSession({ userAgent: agent, emitter, storage });
+      await restoreSession({ userAgent: agent, emitter, storage });
 
-    expect(startCalls[0].password).toBe('insecure-static-phrase');
+      expect(startCalls[0].password).toBe('insecure-static-phrase');
+      expect(warnStub.calledOnce).toBe(true);
+      expect(String(warnStub.firstCall.args[0])).toContain('SECURITY WARNING');
+    } finally {
+      warnStub.restore();
+    }
+  });
+
+  test('does not emit security warning when restoring a delegated session with omitted password', async () => {
+    const warnStub = sinon.stub(console, 'warn');
+    try {
+      const emitter = new AuthEventEmitter();
+      const storage = new MemoryStorage();
+      await setStoredSession(storage, 'did:dht:external', 'did:dht:testuser123');
+      const startCalls: any[] = [];
+      const identity = createMockIdentity({
+        metadata: { name: 'Wallet', tenant: 'did:dht:testagent', connectedDid: 'did:dht:external' },
+      });
+
+      const agent = createMockAgent({
+        firstLaunch : async () => false,
+        identityGet : async () => identity,
+        start       : async (params) => { startCalls.push(params); },
+      });
+
+      const session = await restoreSession({ userAgent: agent, emitter, storage });
+
+      expect(session).toBeDefined();
+      expect(session!.delegateDid).toBe('did:dht:testuser123');
+      expect(startCalls[0].password).toBe('insecure-static-phrase');
+      expect(warnStub.called).toBe(false);
+    } finally {
+      warnStub.restore();
+    }
+  });
+
+  test('still emits security warning when restoring a delegated session with explicit empty password', async () => {
+    const warnStub = sinon.stub(console, 'warn');
+    try {
+      const emitter = new AuthEventEmitter();
+      const storage = new MemoryStorage();
+      await setStoredSession(storage, 'did:dht:external', 'did:dht:testuser123');
+      const identity = createMockIdentity({
+        metadata: { name: 'Wallet', tenant: 'did:dht:testagent', connectedDid: 'did:dht:external' },
+      });
+
+      const agent = createMockAgent({
+        firstLaunch : async () => false,
+        identityGet : async () => identity,
+      });
+
+      await restoreSession({ userAgent: agent, emitter, storage }, { password: '' });
+
+      expect(warnStub.calledOnce).toBe(true);
+      expect(String(warnStub.firstCall.args[0])).toContain('SECURITY WARNING');
+    } finally {
+      warnStub.restore();
+    }
+  });
+
+  test('does not emit security warning for delegate-only revocation retry maintenance with omitted password', async () => {
+    const warnStub = sinon.stub(console, 'warn');
+    try {
+      const emitter = new AuthEventEmitter();
+      const storage = new MemoryStorage();
+      await setStoredRetryContext(storage, JSON.stringify([{
+        delegateDid  : 'did:jwk:delegate1',
+        connectedDid : 'did:dht:owner1',
+        revocations  : [{ grantId: 'grant-1', revocationGrantId: 'rev-grant-1' }],
+      }]));
+
+      const agent = createMockAgent({
+        firstLaunch  : async () => false,
+        identityList : async () => [],
+      });
+
+      const session = await restoreSession({ userAgent: agent, emitter, storage, defaultSync: 'off' });
+
+      expect(session).toBeUndefined();
+      expect(warnStub.called).toBe(false);
+    } finally {
+      warnStub.restore();
+    }
   });
 
   test('rejects an identity that disagrees with its stored delegate binding', async () => {
