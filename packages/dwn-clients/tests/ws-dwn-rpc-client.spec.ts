@@ -968,6 +968,28 @@ describe('WebSocketDwnRpcClient', () => {
         })).rejects.toThrow('malformed dwn.applyReplicatedMessage result');
       });
 
+      function seedPooledSocket(requestHandler: (request: any) => Promise<any>): void {
+        const connectionKey = connectionKeyForDwnUrl(socketDwnUrl);
+        (WebSocketDwnRpcClient as any)['connections'].set(connectionKey, {
+          socket        : { isConnected: true, request: requestHandler },
+          subscriptions : new Map(),
+          url           : socketDwnUrl,
+        });
+      }
+
+      function seedAppliedSocket(): any[] {
+        const requests: any[] = [];
+        seedPooledSocket(async (request: any): Promise<any> => {
+          requests.push(request);
+          return {
+            jsonrpc : '2.0',
+            id      : request.id,
+            result  : { result: { kind: 'Applied' } },
+          };
+        });
+        return requests;
+      }
+
       it('returns ReplicationApplyResult | undefined directly from applyReplicatedMessageIfConnected', async () => {
         const { message } = await TestDataGenerator.generateRecordsWrite({ author: alice, data: new Uint8Array([1, 2, 3]) });
 
@@ -981,20 +1003,7 @@ describe('WebSocketDwnRpcClient', () => {
         expect(disconnectedResult).toBeUndefined();
 
         // With a connected pooled socket, returns ReplicationApplyResult directly (unwrapped).
-        const socket = {
-          isConnected : true,
-          request     : async (request: any): Promise<any> => ({
-            jsonrpc : '2.0',
-            id      : request.id,
-            result  : { result: { kind: 'Applied' } },
-          }),
-        };
-        const connectionKey = connectionKeyForDwnUrl(socketDwnUrl);
-        (WebSocketDwnRpcClient as any)['connections'].set(connectionKey, {
-          socket,
-          subscriptions : new Map(),
-          url           : socketDwnUrl,
-        });
+        seedAppliedSocket();
 
         const connectedResult = await client.applyReplicatedMessageIfConnected({
           dwnUrl    : socketDwnUrl,
@@ -1007,24 +1016,7 @@ describe('WebSocketDwnRpcClient', () => {
       });
 
       it('concatenates multi-chunk ReadableStreams and cancels mid-stream stalls on abort', async () => {
-        const requests: any[] = [];
-        const socket = {
-          isConnected : true,
-          request     : async (request: any): Promise<any> => {
-            requests.push(request);
-            return {
-              jsonrpc : '2.0',
-              id      : request.id,
-              result  : { result: { kind: 'Applied' } },
-            };
-          },
-        };
-        const connectionKey = connectionKeyForDwnUrl(socketDwnUrl);
-        (WebSocketDwnRpcClient as any)['connections'].set(connectionKey, {
-          socket,
-          subscriptions : new Map(),
-          url           : socketDwnUrl,
-        });
+        const requests = seedAppliedSocket();
         const { message } = await TestDataGenerator.generateRecordsWrite({ author: alice });
 
         const multiChunkStream = new ReadableStream<Uint8Array>({
@@ -1080,32 +1072,19 @@ describe('WebSocketDwnRpcClient', () => {
       });
 
       it('rejects and unlocks immediately on abort or short timeoutMs when stream cancel() stalls or a tee sibling remains open', async () => {
-        const requests: any[] = [];
-        const socket = {
-          isConnected : true,
-          request     : async (request: any): Promise<any> => {
-            requests.push(request);
-            return {
-              jsonrpc : '2.0',
-              id      : request.id,
-              result  : { result: { kind: 'Applied' } },
-            };
-          },
-        };
-        const connectionKey = connectionKeyForDwnUrl(socketDwnUrl);
-        (WebSocketDwnRpcClient as any)['connections'].set(connectionKey, {
-          socket,
-          subscriptions : new Map(),
-          url           : socketDwnUrl,
-        });
+        const requests = seedAppliedSocket();
         const { message } = await TestDataGenerator.generateRecordsWrite({ author: alice });
 
-        // 1. Delayed cancel() callback (unresolved promise) + explicit abort.
-        {
+        const createDelayedCancelStream = (): {
+          stream: ReadableStream<Uint8Array>;
+          wasCancelled: () => boolean;
+          getCancelReason: () => unknown;
+          release: () => void;
+        } => {
           let cancelCalled = false;
           let cancelReason: unknown;
-          let releaseCancel!: () => void;
-          const delayedCancelStream = new ReadableStream<Uint8Array>({
+          let releaseCancel: (() => void) | undefined;
+          const stream = new ReadableStream<Uint8Array>({
             start(): void {
               // intentionally stalls
             },
@@ -1115,6 +1094,39 @@ describe('WebSocketDwnRpcClient', () => {
               return new Promise<void>((resolve) => { releaseCancel = resolve; });
             },
           });
+          return {
+            stream,
+            wasCancelled    : (): boolean => cancelCalled,
+            getCancelReason : (): unknown => cancelReason,
+            release         : (): void => { releaseCancel?.(); },
+          };
+        };
+
+        const createTeedStalledStream = (): {
+          uploadBranch: ReadableStream<Uint8Array>;
+          siblingBranch: ReadableStream<Uint8Array>;
+          wasSourceCancelled: () => boolean;
+        } => {
+          let sourceCancelCalled = false;
+          const source = new ReadableStream<Uint8Array>({
+            start(): void {
+              // intentionally stalls
+            },
+            cancel(): void {
+              sourceCancelCalled = true;
+            },
+          });
+          const [uploadBranch, siblingBranch] = source.tee();
+          return {
+            uploadBranch,
+            siblingBranch,
+            wasSourceCancelled: (): boolean => sourceCancelCalled,
+          };
+        };
+
+        // 1. Delayed cancel() callback (unresolved promise) + explicit abort.
+        {
+          const delayed = createDelayedCancelStream();
           const controller = new AbortController();
           const abortReason = new Error('abort with stalled cancel');
           try {
@@ -1122,45 +1134,33 @@ describe('WebSocketDwnRpcClient', () => {
               dwnUrl    : socketDwnUrl,
               targetDid : alice.did,
               message,
-              data      : delayedCancelStream,
+              data      : delayed.stream,
               signal    : controller.signal,
             }).catch((error: unknown) => error);
-            await waitForCondition(() => delayedCancelStream.locked);
+            await waitForCondition(() => delayed.stream.locked);
             controller.abort(abortReason);
 
             // Must reject and unlock immediately while cancel() remains unresolved.
             const err = await pending;
             expect(err).toBe(abortReason);
-            expect(cancelCalled).toBe(true);
-            expect(cancelReason).toBe(abortReason);
-            expect(delayedCancelStream.locked).toBe(false);
+            expect(delayed.wasCancelled()).toBe(true);
+            expect(delayed.getCancelReason()).toBe(abortReason);
+            expect(delayed.stream.locked).toBe(false);
             expect(requests).toHaveLength(0);
           } finally {
-            releaseCancel?.();
+            delayed.release();
           }
         }
 
         // 2. Delayed cancel() callback (unresolved promise) + short real timeoutMs (20ms).
         {
-          let cancelCalled = false;
-          let cancelReason: unknown;
-          let releaseCancel!: () => void;
-          const delayedCancelStream = new ReadableStream<Uint8Array>({
-            start(): void {
-              // intentionally stalls
-            },
-            cancel(reason: unknown): Promise<void> {
-              cancelCalled = true;
-              cancelReason = reason;
-              return new Promise<void>((resolve) => { releaseCancel = resolve; });
-            },
-          });
+          const delayed = createDelayedCancelStream();
           try {
             const err = await client.applyReplicatedMessage({
               dwnUrl    : socketDwnUrl,
               targetDid : alice.did,
               message,
-              data      : delayedCancelStream,
+              data      : delayed.stream,
               timeoutMs : 20,
             }).catch((error: unknown) => error);
 
@@ -1168,27 +1168,18 @@ describe('WebSocketDwnRpcClient', () => {
             expect(err).toBeInstanceOf(DOMException);
             expect((err as DOMException).name).toBe('TimeoutError');
             expect((err as DOMException).message).toBe('request timed out');
-            expect(cancelCalled).toBe(true);
-            expect(cancelReason).toBe(err);
-            expect(delayedCancelStream.locked).toBe(false);
+            expect(delayed.wasCancelled()).toBe(true);
+            expect(delayed.getCancelReason()).toBe(err);
+            expect(delayed.stream.locked).toBe(false);
             expect(requests).toHaveLength(0);
           } finally {
-            releaseCancel?.();
+            delayed.release();
           }
         }
 
         // 3. ReadableStream.tee() with an idle uncancelled sibling branch + explicit abort.
         {
-          let sourceCancelCalled = false;
-          const source = new ReadableStream<Uint8Array>({
-            start(): void {
-              // intentionally stalls
-            },
-            cancel(): void {
-              sourceCancelCalled = true;
-            },
-          });
-          const [uploadBranch, siblingBranch] = source.tee();
+          const teed = createTeedStalledStream();
           const controller = new AbortController();
           const abortReason = new Error('abort tee branch');
           try {
@@ -1196,49 +1187,40 @@ describe('WebSocketDwnRpcClient', () => {
               dwnUrl    : socketDwnUrl,
               targetDid : alice.did,
               message,
-              data      : uploadBranch,
+              data      : teed.uploadBranch,
               signal    : controller.signal,
             }).catch((error: unknown) => error);
-            await waitForCondition(() => uploadBranch.locked);
+            await waitForCondition(() => teed.uploadBranch.locked);
             controller.abort(abortReason);
 
             // Must reject and unlock while the sibling branch stays open and uncancelled.
             const err = await pending;
             expect(err).toBe(abortReason);
-            expect(uploadBranch.locked).toBe(false);
-            expect(siblingBranch.locked).toBe(false);
-            expect(sourceCancelCalled).toBe(false);
+            expect(teed.uploadBranch.locked).toBe(false);
+            expect(teed.siblingBranch.locked).toBe(false);
+            expect(teed.wasSourceCancelled()).toBe(false);
             expect(requests).toHaveLength(0);
 
             // Cancelling the sibling now completes underlying source cancellation,
             // proving the upload branch really initiated cancellation.
-            await siblingBranch.cancel();
-            expect(sourceCancelCalled).toBe(true);
+            await teed.siblingBranch.cancel();
+            expect(teed.wasSourceCancelled()).toBe(true);
           } finally {
-            if (!sourceCancelCalled) {
-              await siblingBranch.cancel().catch((): void => {});
+            if (!teed.wasSourceCancelled()) {
+              await teed.siblingBranch.cancel().catch((): void => {});
             }
           }
         }
 
         // 4. ReadableStream.tee() with an idle uncancelled sibling branch + short real timeoutMs (20ms).
         {
-          let sourceCancelCalled = false;
-          const source = new ReadableStream<Uint8Array>({
-            start(): void {
-              // intentionally stalls
-            },
-            cancel(): void {
-              sourceCancelCalled = true;
-            },
-          });
-          const [uploadBranch, siblingBranch] = source.tee();
+          const teed = createTeedStalledStream();
           try {
             const err = await client.applyReplicatedMessage({
               dwnUrl    : socketDwnUrl,
               targetDid : alice.did,
               message,
-              data      : uploadBranch,
+              data      : teed.uploadBranch,
               timeoutMs : 20,
             }).catch((error: unknown) => error);
 
@@ -1246,16 +1228,16 @@ describe('WebSocketDwnRpcClient', () => {
             expect(err).toBeInstanceOf(DOMException);
             expect((err as DOMException).name).toBe('TimeoutError');
             expect((err as DOMException).message).toBe('request timed out');
-            expect(uploadBranch.locked).toBe(false);
-            expect(siblingBranch.locked).toBe(false);
-            expect(sourceCancelCalled).toBe(false);
+            expect(teed.uploadBranch.locked).toBe(false);
+            expect(teed.siblingBranch.locked).toBe(false);
+            expect(teed.wasSourceCancelled()).toBe(false);
             expect(requests).toHaveLength(0);
 
-            await siblingBranch.cancel();
-            expect(sourceCancelCalled).toBe(true);
+            await teed.siblingBranch.cancel();
+            expect(teed.wasSourceCancelled()).toBe(true);
           } finally {
-            if (!sourceCancelCalled) {
-              await siblingBranch.cancel().catch((): void => {});
+            if (!teed.wasSourceCancelled()) {
+              await teed.siblingBranch.cancel().catch((): void => {});
             }
           }
         }
@@ -1307,24 +1289,16 @@ describe('WebSocketDwnRpcClient', () => {
         expect(attempted).toBe(false);
 
         // With a connected socket returning 200 without inline data, returns undefined after invoking onAttempt.
-        const connectionKey = connectionKeyForDwnUrl(socketDwnUrl);
-        (WebSocketDwnRpcClient as any)['connections'].set(connectionKey, {
-          socket: {
-            isConnected : true,
-            request     : async (request: any): Promise<any> => ({
-              jsonrpc : '2.0',
-              id      : request.id,
-              result  : {
-                reply: {
-                  status : { code: 200, detail: 'OK' },
-                  entry  : { recordsWrite: { recordId: 'rec-large-fallback' } },
-                },
-              },
-            }),
+        seedPooledSocket(async (request: any): Promise<any> => ({
+          jsonrpc : '2.0',
+          id      : request.id,
+          result  : {
+            reply: {
+              status : { code: 200, detail: 'OK' },
+              entry  : { recordsWrite: { recordId: 'rec-large-fallback' } },
+            },
           },
-          subscriptions : new Map(),
-          url           : socketDwnUrl,
-        });
+        }));
 
         const fallbackOutcome = await client.sendDwnRequestIfConnected({
           dwnUrl    : socketDwnUrl,

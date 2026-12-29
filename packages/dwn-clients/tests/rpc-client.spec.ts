@@ -402,7 +402,7 @@ describe('RPC Clients', () => {
         expect(sent).toHaveLength(0);
       });
 
-      it('does not fall back and ignores stray encodedData on 404 (including tombstones) and 401', async () => {
+      it('does not fall back and ignores stray encodedData on 404 (including tombstones), 401, and 410', async () => {
         const { client: httpStub, sent } = recordingHttpClient();
         const rpcClient = new EnboxRpcClient([httpStub]);
         const socketRequest = seedConnectedSocket();
@@ -436,6 +436,17 @@ describe('RPC Clients', () => {
             },
           },
         });
+        socketRequest.onCall(3).resolves({
+          result: {
+            reply: {
+              status : { code: 410, detail: 'Record data not available' },
+              entry  : {
+                recordsWrite : { recordId: 'rec-evicted' },
+                encodedData  : Encoder.bytesToBase64Url(new Uint8Array([7, 8, 9])),
+              },
+            },
+          },
+        });
 
         const tombstoneReply = await rpcClient.sendDwnRequest({
           dwnUrl    : httpEndpoint,
@@ -461,7 +472,16 @@ describe('RPC Clients', () => {
         expect(unauthReply.status.code).toBe(401);
         expect(unauthReply.entry?.data).toBeUndefined();
 
-        expect(socketRequest.callCount).toBe(3);
+        const goneReply = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : recordsReadMessage({ filter: { recordId: 'rec-evicted' } }) as never,
+        });
+        expect(goneReply.status.code).toBe(410);
+        expect(goneReply.entry?.recordsWrite?.recordId).toBe('rec-evicted');
+        expect(goneReply.entry?.data).toBeUndefined();
+
+        expect(socketRequest.callCount).toBe(4);
         expect(sent).toHaveLength(0);
       });
     });
