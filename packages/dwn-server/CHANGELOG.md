@@ -1,5 +1,14 @@
 # @enbox/dwn-server
 
+## 0.1.55
+
+### Patch Changes
+
+- Updated dependencies [[`bedaee8`](https://github.com/enboxorg/enbox/commit/bedaee81950ce8464a30567d686fc1ec19ab2bc9)]:
+  - @enbox/dwn-sdk-js@0.5.3
+  - @enbox/dwn-clients@0.4.47
+  - @enbox/dwn-sql-store@0.1.3
+
 ## 0.1.54
 
 ### Patch Changes

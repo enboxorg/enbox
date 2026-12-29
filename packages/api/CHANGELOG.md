@@ -1,5 +1,15 @@
 # @enbox/api
 
+## 0.6.105
+
+### Patch Changes
+
+- Updated dependencies [[`8211732`](https://github.com/enboxorg/enbox/commit/821173234cdc0fba1e6aa09a1ba6b9ecedab9680), [`bedaee8`](https://github.com/enboxorg/enbox/commit/bedaee81950ce8464a30567d686fc1ec19ab2bc9)]:
+  - @enbox/auth@0.6.109
+  - @enbox/dwn-sdk-js@0.5.3
+  - @enbox/agent@0.8.61
+  - @enbox/dwn-clients@0.4.47
+
 ## 0.6.104
 
 ### Patch Changes
