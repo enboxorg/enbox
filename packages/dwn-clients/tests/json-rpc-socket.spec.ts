@@ -1419,57 +1419,6 @@ describe('JsonRpcSocket', () => {
         client.close();
       }
     });
-
-    it('discards the replacement socket when onclose calls close() during attemptReconnect', async () => {
-      const onclose = mock((): void => {
-        client.close();
-      });
-      const onreconnected = mock((): void => {});
-
-      const client = await JsonRpcSocket.connect(socketDwnUrl, {
-        autoReconnect      : false,
-        baseReconnectDelay : 10,
-        maxReconnectDelay  : 10,
-        heartbeatInterval  : 100,
-        onclose,
-        onreconnected,
-      });
-
-      const originalSocket = client['socket'];
-      const socketClass = JsonRpcSocket as unknown as {
-        createWebSocket(url: string, timeout: number): Promise<WebSocket>;
-      };
-      const originalCreate = socketClass.createWebSocket;
-      const createdSockets: WebSocket[] = [];
-      socketClass.createWebSocket = async (url: string, timeout: number): Promise<WebSocket> => {
-        const ws = await originalCreate.call(JsonRpcSocket, url, timeout);
-        createdSockets.push(ws);
-        return ws;
-      };
-
-      try {
-        // Trigger attemptReconnect() before originalSocket has executed handleSocketDisconnect(),
-        // so completeReconnect() fires onclose — which synchronously calls client.close().
-        client['attemptReconnect']();
-        while (createdSockets.length === 0 || client['reconnecting']) {
-          await sleepWhileWaitingForEvents(10);
-        }
-
-        expect(onclose).toHaveBeenCalledTimes(1);
-        expect(client.isConnected).toBe(false);
-        expect(client['closedByUser']).toBe(true);
-        expect(client['reconnecting']).toBe(false);
-        expect(client['socket']).toBe(originalSocket);
-        expect(client['_heartbeatInterval']).toBeUndefined();
-        expect(onreconnected).not.toHaveBeenCalled();
-        expect(createdSockets).toHaveLength(1);
-        expect(createdSockets[0].readyState).toBeGreaterThanOrEqual(WebSocket.CLOSING);
-        expect(originalSocket.readyState).toBeGreaterThanOrEqual(WebSocket.CLOSING);
-      } finally {
-        socketClass.createWebSocket = originalCreate;
-        client.close();
-      }
-    }, 10_000);
   });
 
   describe('connect timeout', () => {

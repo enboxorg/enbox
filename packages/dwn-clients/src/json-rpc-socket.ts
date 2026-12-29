@@ -224,7 +224,7 @@ export class JsonRpcSocket {
     try {
       this.handleSocketDisconnect(current);
     } finally {
-      current.close();
+      JsonRpcSocket.closeSocketBestEffort(current);
     }
   }
 
@@ -489,7 +489,7 @@ export class JsonRpcSocket {
 
       const timer = setTimeout(() => {
         cleanup();
-        ws.close();
+        JsonRpcSocket.closeSocketBestEffort(ws);
         reject(new Error('connect timed out'));
       }, connectTimeout);
 
@@ -869,24 +869,13 @@ export class JsonRpcSocket {
   }
 
   private completeReconnect(newSocket: WebSocket): void {
-    const oldSocket = this.socket;
-    const oldWasDisconnected = this.disconnectedSockets.has(oldSocket);
-    if (!this.closedByUser) {
-      this.handleSocketDisconnect(oldSocket);
-    }
-
-    // close() may have raced connection establishment or run inside onclose.
-    // A user-closed socket must stay closed: discard the fresh WebSocket
-    // without assigning it, wiring handlers, restarting the heartbeat, or
-    // announcing a reconnection.
+    // close() may have raced connection establishment. A user-closed socket
+    // must stay closed: discard the fresh WebSocket without assigning it,
+    // wiring handlers, restarting the heartbeat, or announcing a reconnection.
     if (this.closedByUser) {
       this.reconnecting = false;
       JsonRpcSocket.closeSocketBestEffort(newSocket);
       return;
-    }
-
-    if (!oldWasDisconnected) {
-      JsonRpcSocket.closeSocketBestEffort(oldSocket);
     }
 
     this.socket = newSocket;

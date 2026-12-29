@@ -6,8 +6,9 @@ import { HttpDwnRpcClient } from './http-dwn-rpc-client.js';
 import { JsonRpcErrorCodes } from './json-rpc.js';
 import { normalizeHttpEndpoint } from '@enbox/common';
 import { remainingTimeoutMs } from './request-timeout.js';
-import { WebSocketDwnRpcClient } from './web-socket-clients.js';
+import { DwnInterfaceName, DwnMethodName } from '@enbox/dwn-sdk-js';
 import { DwnRpcError, SocketUnavailableError } from './dwn-rpc-error.js';
+import { toWireDwnMessage, WebSocketDwnRpcClient } from './web-socket-clients.js';
 
 export interface EnboxRpc extends DwnRpc, DwnServerInfoRpc {
   /** Removes a previously registered endpoint bearer token. */
@@ -139,22 +140,35 @@ export class EnboxRpcClient implements EnboxRpc {
       return undefined;
     }
 
-    const deadline = request.timeoutMs === undefined ? undefined : performance.now() + request.timeoutMs;
-    let attempted = false;
-    const fallbackToHttp = (deductBudget: boolean): Promise<DwnRpcResponse> =>
-      this.sendDwnRequestOverScheme(deductBudget ? withRemainingTimeout(request, deadline) : request, url);
+    return this.sendViaConnectedSocket(resolved.socketClient, resolved.socketUrl, request, url);
+  }
 
-    const socketRequest: DwnRpcRequest = { ...request, dwnUrl: resolved.socketUrl };
-    return resolved.socketClient.sendDwnRequestIfConnected(socketRequest, (): void => { attempted = true; })
-      .then(
-        (outcome) => outcome !== undefined ? outcome.reply : fallbackToHttp(attempted),
-        (error: unknown) => {
-          if (error instanceof SocketUnavailableError) {
-            return fallbackToHttp(true);
-          }
-          throw error;
-        },
-      );
+  /** Sends an eligible request over a connected socket, falling back to HTTP when required. */
+  private async sendViaConnectedSocket(
+    socketClient: WebSocketDwnRpcClient,
+    socketUrl: string,
+    request: DwnRpcRequest,
+    httpUrl: URL,
+  ): Promise<DwnRpcResponse> {
+    const deadline = request.timeoutMs === undefined ? undefined : performance.now() + request.timeoutMs;
+    const socketRequest: DwnRpcRequest = { ...request, dwnUrl: socketUrl };
+    let outcome: { reply: DwnRpcResponse } | undefined;
+    try {
+      outcome = await socketClient.sendDwnRequestIfConnected(socketRequest);
+    } catch (error: unknown) {
+      if (error instanceof SocketUnavailableError) {
+        return this.sendDwnRequestOverScheme(withRemainingTimeout(request, deadline), httpUrl);
+      }
+      throw error;
+    }
+
+    if (outcome === undefined) {
+      return this.sendDwnRequestOverScheme(request, httpUrl);
+    }
+    if (needsHttpRecordsReadFallback(request.message, outcome.reply)) {
+      return this.sendDwnRequestOverScheme(withRemainingTimeout(request, deadline), httpUrl);
+    }
+    return outcome.reply;
   }
 
   applyReplicatedMessage(request: DwnReplicationApplyRequest): Promise<ReplicationApplyResult> {
@@ -278,6 +292,25 @@ function withRemainingTimeout<T extends { timeoutMs?: number }>(
 ): T {
   const remaining = remainingTimeoutMs(request.timeoutMs, deadline);
   return remaining === undefined ? request : { ...request, timeoutMs: remaining };
+}
+
+/** Whether a WebSocket `RecordsRead` reply omitted non-inline data and must fall back to HTTP. */
+function needsHttpRecordsReadFallback(
+  message: DwnRpcRequest['message'],
+  reply: DwnRpcResponse,
+): boolean {
+  const wireMessage = toWireDwnMessage(message);
+  const descriptor = wireMessage?.descriptor as {
+    interface?: unknown;
+    method?: unknown;
+    includeReplicationSupport?: unknown;
+  } | undefined;
+  return descriptor?.interface === DwnInterfaceName.Records &&
+    descriptor.method === DwnMethodName.Read &&
+    descriptor.includeReplicationSupport !== true &&
+    reply.status?.code === 200 &&
+    reply.entry?.recordsWrite !== undefined &&
+    !(reply.entry.data instanceof ReadableStream);
 }
 
 /** Whether an older server definitively rejected ancestry-only apply before DWN admission. */
