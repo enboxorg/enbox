@@ -223,13 +223,6 @@ export class PermissionsModule implements CoreModule {
       return;
     }
 
-    if (message.descriptor.recipient === undefined) {
-      throw new DwnError(
-        DwnErrorCode.PermissionsModuleValidateRevocationRecipientMismatch,
-        'Permission revocation must specify a recipient matching the grant grantee'
-      );
-    }
-
     // fetch the parent grant to compare the scoped module and grantee against the revocation
     const permissionGrantId = message.descriptor.parentId!;
     const grant = await validationStateReader.fetchGrant(tenant, permissionGrantId);
