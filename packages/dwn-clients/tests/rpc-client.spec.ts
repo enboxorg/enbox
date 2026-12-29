@@ -312,6 +312,178 @@ describe('RPC Clients', () => {
         expect(sent).toHaveLength(2);
       });
 
+      it('falls back to HTTP when a stalled WS RecordsRead hits TimeoutError unless aborted by caller signal', async () => {
+        const { client: httpStub, sent } = recordingHttpClient();
+        const rpcClient = new EnboxRpcClient([httpStub]);
+        const socketRequest = seedConnectedSocket();
+        socketRequest.rejects(new DOMException('request timed out', 'TimeoutError'));
+
+        // Stalled socket timeout without signal falls back to HTTP.
+        const reply = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : recordsReadMessage() as never,
+        });
+        expect(reply.status.code).toBe(200);
+        expect(sent).toHaveLength(1);
+
+        // Stalled socket timeout with a non-aborted signal also falls back to HTTP.
+        const liveController = new AbortController();
+        const liveReply = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : recordsReadMessage() as never,
+          signal    : liveController.signal,
+        });
+        expect(liveReply.status.code).toBe(200);
+        expect(sent).toHaveLength(2);
+
+        // Caller signal aborting with TimeoutError (e.g. AbortSignal.timeout) must NOT fall back to HTTP.
+        const timeoutController = new AbortController();
+        const signalTimeout = new DOMException('The operation timed out.', 'TimeoutError');
+        socketRequest.callsFake(async (): Promise<never> => {
+          timeoutController.abort(signalTimeout);
+          throw signalTimeout;
+        });
+        const signalError = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : recordsReadMessage() as never,
+          signal    : timeoutController.signal,
+        }).catch((error: unknown) => error);
+        expect(signalError).toBe(signalTimeout);
+        expect(sent).toHaveLength(2);
+
+        // Non-RecordsRead hitting socket TimeoutError must NOT fall back to HTTP.
+        const socketTimeout = new DOMException('request timed out', 'TimeoutError');
+        socketRequest.rejects(socketTimeout);
+        const queryError = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : queryMessage() as never,
+        }).catch((error: unknown) => error);
+        expect(queryError).toBe(socketTimeout);
+        expect(sent).toHaveLength(2);
+      });
+
+      it('does not start an HTTP fallback when EnboxRpcClient.close() cancels an in-flight pooled RecordsRead and stays reusable', async () => {
+        const rpcClient = new EnboxRpcClient();
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+
+        try {
+          // Establish a real pooled socket to the local test DWN server.
+          const { message: subscribeMessage } = await TestDataGenerator.generateMessagesSubscribe({ author: alice });
+          const subscribeReply = await rpcClient.sendDwnRequest({
+            dwnUrl       : testDwnUrl,
+            targetDid    : alice.did,
+            message      : subscribeMessage,
+            subscription : { handler: (): void => {} },
+          });
+          expect(subscribeReply.status.code).toBe(200);
+
+          const wsUrl = new URL(testDwnUrl);
+          wsUrl.protocol = wsUrl.protocol === 'http:' ? 'ws:' : 'wss:';
+          const key = wsUrl.toString().replace(/\/$/, '');
+          const pooledConnection = poolOf().get(key) as { socket: JsonRpcSocket };
+          expect(pooledConnection).toBeDefined();
+
+          // Hold the outgoing RecordsRead in flight on the real pooled socket.
+          const originalSend = pooledConnection.socket.send.bind(pooledConnection.socket);
+          let readTransmitted = false;
+          sinon.stub(pooledConnection.socket, 'send').callsFake((req): void => {
+            if (req.method === 'dwn.processMessage') {
+              readTransmitted = true;
+              return;
+            }
+            originalSend(req);
+          });
+
+          const httpSend = sinon.spy(HttpDwnRpcClient.prototype, 'sendDwnRequest');
+          const { message: readMessage } = await RecordsRead.create({
+            signer : Jws.createSigner(alice),
+            filter : { recordId: 'rec-in-flight-close' },
+          });
+
+          const readPromise = rpcClient.sendDwnRequest({
+            dwnUrl    : testDwnUrl,
+            targetDid : alice.did,
+            message   : readMessage,
+          }).catch((error: unknown) => error);
+
+          while (!readTransmitted) {
+            await Bun.sleep(5);
+          }
+
+          // Explicit shutdown rejects the pending read without triggering any HTTP call.
+          await rpcClient.close();
+          const readError = await readPromise;
+          await Bun.sleep(20);
+
+          expect(readError).toBeInstanceOf(DwnRpcError);
+          expect((readError as DwnRpcError).code).toBe(JsonRpcErrorCodes.TransportError);
+          expect(httpSend.callCount).toBe(0);
+
+          // EnboxRpcClient remains reusable after close().
+          const afterCloseReply = await rpcClient.sendDwnRequest({
+            dwnUrl    : testDwnUrl,
+            targetDid : alice.did,
+            message   : readMessage,
+          });
+          expect(afterCloseReply.status.code).toBe(404);
+          expect(httpSend.callCount).toBe(1);
+        } finally {
+          await rpcClient.close();
+        }
+      });
+
+      it('does not retry an HTTP TransportError on RecordsRead or HTTP errors on applyReplicatedMessage', async () => {
+        const httpTransportError = new DwnRpcError(JsonRpcErrorCodes.TransportError, 'simulated HTTP transport failure');
+        const httpSendStub = sinon.stub(HttpDwnRpcClient.prototype, 'sendDwnRequest').rejects(httpTransportError);
+        const httpApplyStub = sinon.stub(HttpDwnRpcClient.prototype, 'applyReplicatedMessage').rejects(
+          new DwnRpcError(JsonRpcErrorCodes.InvalidParams, 'RecordsWrite is not supported via ws'),
+        );
+        const rpcClient = new EnboxRpcClient();
+
+        // 1. Disconnected (no pooled socket): HTTP TransportError makes only 1 HTTP call.
+        const disconnectedErr = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : recordsReadMessage() as never,
+        }).catch((error: unknown) => error);
+        expect(disconnectedErr).toBe(httpTransportError);
+        expect(httpSendStub.callCount).toBe(1);
+
+        // 2. After WS RecordsRead returned 200 without inline data: HTTP TransportError makes only 1 HTTP call.
+        const socketRequest = seedConnectedSocket();
+        socketRequest.resolves({
+          result: {
+            reply: {
+              status : { code: 200, detail: 'OK' },
+              entry  : { recordsWrite: { recordId: 'rec-large' } },
+            },
+          },
+        });
+        const omittedErr = await rpcClient.sendDwnRequest({
+          dwnUrl    : httpEndpoint,
+          targetDid : 'did:example:alice',
+          message   : recordsReadMessage() as never,
+        }).catch((error: unknown) => error);
+        expect(omittedErr).toBe(httpTransportError);
+        expect(socketRequest.callCount).toBe(1);
+        expect(httpSendStub.callCount).toBe(2);
+
+        // 3. Disconnected ancestry-only replicated apply whose HTTP call rejects with the legacy WS error makes only 1 HTTP call.
+        poolOf().delete(socketKey);
+        const applyErr = await rpcClient.applyReplicatedMessage({
+          ancestryOnly : true,
+          dwnUrl       : httpEndpoint,
+          targetDid    : 'did:example:alice',
+          message      : replicatedWriteMessage(3) as never,
+        }).catch((error: unknown) => error);
+        expect(applyErr).toBeInstanceOf(DwnRpcError);
+        expect(httpApplyStub.callCount).toBe(1);
+      });
+
       it('does not fall back when includeReplicationSupport is true and 200 reply omits data', async () => {
         const { client: httpStub, sent } = recordingHttpClient();
         const rpcClient = new EnboxRpcClient([httpStub]);

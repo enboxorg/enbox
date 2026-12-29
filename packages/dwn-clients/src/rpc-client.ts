@@ -6,7 +6,6 @@ import { HttpDwnRpcClient } from './http-dwn-rpc-client.js';
 import { JsonRpcErrorCodes } from './json-rpc.js';
 import { normalizeHttpEndpoint } from '@enbox/common';
 import { WebSocketDwnRpcClient } from './web-socket-clients.js';
-import { DwnInterfaceName, DwnMethodName } from '@enbox/dwn-sdk-js';
 import { DwnRpcError, SocketUnavailableError } from './dwn-rpc-error.js';
 
 export interface EnboxRpc extends DwnRpc, DwnServerInfoRpc {
@@ -140,16 +139,17 @@ export class EnboxRpcClient implements EnboxRpc {
     }
 
     const socketRequest: DwnRpcRequest = { ...request, dwnUrl: resolved.socketUrl };
-    return resolved.socketClient.sendDwnRequestIfConnected(socketRequest)
-      .then((outcome) => outcome === undefined
+    return resolved.socketClient.sendDwnRequestIfConnected(socketRequest).then(
+      (outcome) => outcome === undefined
         ? this.sendDwnRequestOverScheme(request, url)
-        : outcome.reply)
-      .catch((error: unknown) => {
-        if (error instanceof SocketUnavailableError || isRecordsReadTransportError(request, error)) {
+        : outcome.reply,
+      (error: unknown) => {
+        if (error instanceof SocketUnavailableError) {
           return this.sendDwnRequestOverScheme(request, url);
         }
         throw error;
-      });
+      },
+    );
   }
 
   applyReplicatedMessage(request: DwnReplicationApplyRequest): Promise<ReplicationApplyResult> {
@@ -186,14 +186,15 @@ export class EnboxRpcClient implements EnboxRpc {
     }
 
     const socketRequest: DwnReplicationApplyRequest = { ...request, dwnUrl: resolved.socketUrl };
-    return resolved.socketClient.applyReplicatedMessageIfConnected(socketRequest)
-      .then((result) => result ?? this.applyReplicatedMessageOverScheme(request, url))
-      .catch((error: unknown) => {
+    return resolved.socketClient.applyReplicatedMessageIfConnected(socketRequest).then(
+      (result) => result ?? this.applyReplicatedMessageOverScheme(request, url),
+      (error: unknown) => {
         if (error instanceof SocketUnavailableError || isUnsupportedAncestrySocketApply(request, error)) {
           return this.applyReplicatedMessageOverScheme(request, url);
         }
         throw error;
-      });
+      },
+    );
   }
 
   async getServerInfo(dwnUrl: string): Promise<ServerInfo> {
@@ -259,21 +260,6 @@ function toWebSocketUrl(dwnUrl: string, httpProtocol: 'http:' | 'https:'): URL {
   const socketUrl = new URL(dwnUrl);
   socketUrl.protocol = httpProtocol === 'http:' ? 'ws:' : 'wss:';
   return socketUrl;
-}
-
-/** Whether a `RecordsRead` failed due to a mid-request WebSocket drop and is safe to retry over HTTP. */
-function isRecordsReadTransportError(request: DwnRpcRequest, error: unknown): boolean {
-  if (!(error instanceof DwnRpcError) || error.code !== JsonRpcErrorCodes.TransportError) {
-    return false;
-  }
-  const candidate = request.message as {
-    toJSON?: () => { descriptor?: { interface?: unknown; method?: unknown } };
-    descriptor?: { interface?: unknown; method?: unknown };
-  } | undefined;
-  const wire = typeof candidate?.toJSON === 'function' ? candidate.toJSON() : candidate;
-  const descriptor = wire?.descriptor;
-  return descriptor?.interface === DwnInterfaceName.Records &&
-    descriptor.method === DwnMethodName.Read;
 }
 
 /** Whether an older server definitively rejected ancestry-only apply before DWN admission. */

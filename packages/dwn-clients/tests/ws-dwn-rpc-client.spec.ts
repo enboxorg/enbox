@@ -533,7 +533,7 @@ describe('WebSocketDwnRpcClient', () => {
         expect(await infoPending).toBe(infoReason);
         releaseInfo(testServerInfo());
 
-        // 2. Abort while dataToBase64Url awaits a stalled ReadableStream.
+        // 2. Abort while dataToBase64Url awaits a stalled ReadableStream: cancels and unlocks without manual close.
         (client.getServerInfo as sinon.SinonStub).resolves(testServerInfo());
         const socketRequest = sinon.stub().resolves({
           jsonrpc : '2.0',
@@ -545,10 +545,15 @@ describe('WebSocketDwnRpcClient', () => {
           subscriptions : new Map(),
           url           : socketDwnUrl,
         });
-        let releaseStream!: () => void;
+        let cancelCalled = false;
+        let cancelReason: unknown;
         const stalledStream = new ReadableStream<Uint8Array>({
-          start(controller): void {
-            releaseStream = (): void => { controller.close(); };
+          start(): void {
+            // Intentionally stalled — never enqueues or closes on its own.
+          },
+          cancel(reason: unknown): void {
+            cancelCalled = true;
+            cancelReason = reason;
           },
         });
         const streamAbort = new AbortController();
@@ -564,8 +569,54 @@ describe('WebSocketDwnRpcClient', () => {
         const streamAbortErr = await streamPending;
         expect(streamAbortErr).toBeInstanceOf(DOMException);
         expect((streamAbortErr as DOMException).name).toBe('AbortError');
+        expect(cancelCalled).toBe(true);
+        expect(cancelReason).toBe(streamAbortErr);
+        expect(stalledStream.locked).toBe(false);
         expect(socketRequest.called).toBe(false);
-        releaseStream();
+
+        // 3. Abort a ReadableStream.tee() branch with an idle sibling: does not hang on cancel() and unlocks the branch.
+        const teeSource = new ReadableStream<Uint8Array>({
+          start(): void {},
+        });
+        const [teeBranchA, teeBranchB] = teeSource.tee();
+        const teeAbort = new AbortController();
+        const teePending = client.applyReplicatedMessage({
+          dwnUrl    : socketDwnUrl,
+          targetDid : alice.did,
+          message   : writeMessage,
+          data      : teeBranchA,
+          signal    : teeAbort.signal,
+        }).catch((error: unknown) => error);
+        await waitForCondition(() => teeBranchA.locked);
+        teeAbort.abort();
+        const teeAbortErr = await teePending;
+        expect(teeAbortErr).toBeInstanceOf(DOMException);
+        expect((teeAbortErr as DOMException).name).toBe('AbortError');
+        expect(teeBranchA.locked).toBe(false);
+        expect(teeBranchB.locked).toBe(false);
+        expect(socketRequest.called).toBe(false);
+        await teeBranchB.cancel();
+
+        // 4. Multi-chunk ReadableStream with a live signal encodes all chunks accurately.
+        const multiChunk = new ReadableStream<Uint8Array>({
+          start(controller): void {
+            controller.enqueue(new Uint8Array([1, 2]));
+            controller.enqueue(new Uint8Array([3, 4, 5]));
+            controller.close();
+          },
+        });
+        const applied = await client.applyReplicatedMessage({
+          dwnUrl    : socketDwnUrl,
+          targetDid : alice.did,
+          message   : writeMessage,
+          data      : multiChunk,
+          signal    : new AbortController().signal,
+        });
+        expect(applied).toEqual({ kind: 'Applied' });
+        expect(socketRequest.calledOnce).toBe(true);
+        expect(socketRequest.firstCall.args[0].params.encodedData).toBe(
+          Encoder.bytesToBase64Url(new Uint8Array([1, 2, 3, 4, 5])),
+        );
       });
     });
 
