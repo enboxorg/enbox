@@ -56,7 +56,14 @@ export async function restoreSession(
     return undefined;
   }
 
-  const password = await resolveRestorePassword(ctx, options);
+  // Delegated sessions (and delegate-only revocation retry maintenance when no
+  // session is persisted) rely on the external wallet to retain the user's
+  // owner recovery phrase while the dapp persists local credentials (the
+  // delegated identity for session restore and the local agent DID), so omit
+  // the owner-vault default-password warning.
+  const isDelegatedSession = persistedSession === null || persistedSession.delegateDid !== undefined;
+
+  const password = await resolveRestorePassword(ctx, options, isDelegatedSession);
   if (password === undefined) {
     return undefined;
   }
@@ -126,6 +133,7 @@ export async function restoreSession(
 async function resolveRestorePassword(
   ctx: FlowContext,
   options: RestoreSessionOptions,
+  isDelegatedSession: boolean,
 ): Promise<string | undefined> {
   const { userAgent, storage } = ctx;
 
@@ -150,7 +158,9 @@ async function resolveRestorePassword(
     return undefined;
   }
 
-  const password = await resolvePassword(ctx, explicitPassword, false);
+  const password = await resolvePassword(ctx, explicitPassword, false, {
+    warnOnDefault: !isDelegatedSession,
+  });
   ctx.assertActive();
   return password;
 }

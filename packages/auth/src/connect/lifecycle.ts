@@ -96,11 +96,16 @@ export interface FlowContext {
  * Resolve a password through the standard chain:
  * explicit option → manager default → provider → insecure fallback.
  *
- * Emits a console warning when the insecure default is used.
+ * Emits a console warning when the insecure default or an empty string is used,
+ * unless `warnOnDefault` is `false` (used by delegated flows where the external
+ * wallet retains the user's owner recovery phrase while the dapp persists local
+ * credentials such as the delegated identity for session restore and the local
+ * agent DID).
  *
- * @param ctx          - The flow context (provides `defaultPassword` and `passwordProvider`).
- * @param explicit     - An explicit password from the caller (highest priority).
+ * @param ctx           - The flow context (provides `defaultPassword` and `passwordProvider`).
+ * @param explicit      - An explicit password from the caller (highest priority).
  * @param isFirstLaunch - Whether the vault has never been initialized.
+ * @param options       - Warning policy options (`warnOnDefault` defaults to `true`).
  * @returns The resolved password string.
  *
  * @internal
@@ -109,6 +114,7 @@ export async function resolvePassword(
   ctx: Pick<FlowContext, 'defaultPassword' | 'passwordProvider'>,
   explicit: string | undefined,
   isFirstLaunch: boolean,
+  { warnOnDefault = true }: { warnOnDefault?: boolean } = {},
 ): Promise<string> {
   let password = explicit ?? ctx.defaultPassword;
 
@@ -121,8 +127,8 @@ export async function resolvePassword(
       // Log the provider error so developers can distinguish "provider
       // threw" from "no provider configured".  We still fall through to
       // the insecure default because the vault must be unlockable for the
-      // session to proceed — but the warning below will fire.
-      console.error('[@enbox/auth] Password provider threw an error:', error);
+      // session to proceed.
+      console.error('[@enbox/auth] Password provider threw an error; falling back to the insecure default password:', error);
     }
   }
 
@@ -131,8 +137,8 @@ export async function resolvePassword(
   // Two cases reach this branch: no password was supplied at any level
   // (and we fell through to the insecure default), or the caller explicitly
   // supplied an empty string. Both produce a vault with effectively zero
-  // password protection — surface a single warning in both cases.
-  if (password === INSECURE_DEFAULT_PASSWORD || password.length === 0) {
+  // password protection — surface a single warning on owner-vault flows.
+  if (warnOnDefault && (password === INSECURE_DEFAULT_PASSWORD || password.length === 0)) {
     console.warn(
       '[@enbox/auth] SECURITY WARNING: No password set (or an empty string was supplied). ' +
       'Using an insecure default; this leaves the identity vault unprotected. ' +
@@ -146,10 +152,54 @@ export async function resolvePassword(
 // ─── ensureVaultReady ────────────────────────────────────────────
 
 /**
+ * Run a delegated wallet approval around opening the local vault.
+ *
+ * The password is resolved once, before the wallet prompt. An existing vault is
+ * unlocked before approval so a wrong password cannot strand issued grants; a
+ * new vault is created only after `requestApproval` resolves, so a denied prompt
+ * or invalid grants leave no vault on disk.
+ *
+ * @internal
+ */
+export async function withDelegateVault<T>(
+  ctx: FlowContext,
+  explicitPassword: string | undefined,
+  requestApproval: () => Promise<T>,
+): Promise<T> {
+  const { userAgent, emitter } = ctx;
+  const isFirstLaunch = await userAgent.firstLaunch();
+  ctx.assertActive();
+  const password = await resolvePassword(ctx, explicitPassword, isFirstLaunch, { warnOnDefault: false });
+  ctx.assertActive();
+  if (password.trim().length === 0) {
+    throw new Error('[@enbox/auth] Vault password cannot be blank.');
+  }
+
+  const openVault = (): Promise<string | undefined> => ensureVaultReady({ userAgent, emitter, password });
+  if (!isFirstLaunch) {
+    await ctx.runMutation(openVault);
+  }
+  const approval = await requestApproval();
+  if (isFirstLaunch) {
+    await ctx.runMutation(async () => {
+      try {
+        await openVault();
+      } catch (cause) {
+        throw new Error('[@enbox/auth] Local vault setup failed after approval. Revoke the approved session in your wallet.', { cause });
+      }
+    });
+  }
+  return approval;
+}
+
+/**
  * Initialize or recover the vault, start the agent, then emit `vault-unlocked`.
  *
  * When `recoveryPhrase` is supplied for an already-initialized vault, the phrase is verified
  * against the stored agent DID and the vault password is reset without replacing local data.
+ *
+ * When `isFirstLaunch` is omitted it is read inside the cross-context lock, so contexts racing on
+ * one vault initialize it once and the rest unlock it.
  *
  * @returns The recovery phrase if the vault was just initialized, otherwise `undefined`.
  *
@@ -159,18 +209,18 @@ export async function ensureVaultReady(params: {
   userAgent: EnboxUserAgent;
   emitter: AuthEventEmitter;
   password: string;
-  isFirstLaunch: boolean;
+  isFirstLaunch?: boolean;
   recoveryPhrase?: string;
   pendingSetup?: { registrationRequired: boolean };
   dwnEndpoints?: string[];
   deferDwnEndpointBootstrap?: boolean;
   onVaultPasswordCommitted?: () => void;
 }): Promise<string | undefined> {
-  const { userAgent, emitter, password, isFirstLaunch } = params;
+  const { userAgent, emitter, password } = params;
   let recoveryPhrase: string | undefined;
 
   await runAuthSessionLifecycle(async (): Promise<void> => {
-    if (isFirstLaunch) {
+    if (params.isFirstLaunch ?? await userAgent.firstLaunch()) {
       recoveryPhrase = await userAgent.initialize({
         password,
         recoveryPhrase            : params.recoveryPhrase,

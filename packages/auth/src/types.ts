@@ -336,7 +336,13 @@ export interface AuthManagerOptions {
 
   /**
    * Default password for vault operations.
-   * If not provided, an insecure default is used (with a console warning).
+   * If not provided (and no {@link passwordProvider} is set), an insecure
+   * default is used — emitting a console security warning for local owner-vault
+   * flows, while delegated wallet sessions omit the warning because the external
+   * wallet retains the user's owner recovery phrase while the dapp persists local
+   * credentials (including the delegated identity for session restore and the
+   * local agent DID). Set an explicit password or {@link passwordProvider} when
+   * protecting persisted local credentials or sharing an agent across flows.
    *
    * For more flexible password acquisition (env vars, TTY prompts,
    * chained fallbacks), use {@link passwordProvider} instead.
