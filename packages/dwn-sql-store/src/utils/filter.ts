@@ -15,13 +15,13 @@ const SQL_LIKE_ESCAPE = String.fromCodePoint(92);
  *
  * @param filters Array of filters to be evaluated as OR operations
  * @param query the incoming QueryBuilder.
- * @param dialect Optional dialect used for dialect-specific `IN` predicates.
+ * @param dialect Dialect used for dialect-specific `IN` predicates.
  * @returns The modified QueryBuilder respecting the provided filters.
  */
 export function filterSelectQuery<DB = DwnDatabaseType, TB extends keyof DB = keyof DB, O = unknown>(
   filters: Filter[],
   query: SelectQueryBuilder<DB, TB, O>,
-  dialect?: Dialect,
+  dialect: Dialect,
 ): SelectQueryBuilder<DB, TB, O> {
   assertValidSubtreeFilters(filters);
   const sanitizedFilters = sanitizeFiltersAndSeparateTags(filters);
@@ -47,21 +47,22 @@ export function filterSelectQuery<DB = DwnDatabaseType, TB extends keyof DB = ke
  * @param eb The ExpressionBuilder from the query.
  * @param andOperands The array of AND operands to append to.
  * @param filter The filter to be evaluated.
- * @param dialect Optional dialect used for dialect-specific `IN` predicates.
+ * @param dialect Dialect used for dialect-specific `IN` predicates.
  */
 function processFilter<DB = DwnDatabaseType, TB extends keyof DB = keyof DB>(
   eb: ExpressionBuilder<DB, TB>,
   andOperands: OperandExpression<SqlBool>[],
   filter: Filter,
-  dialect?: Dialect,
+  dialect: Dialect,
 ): void {
   for (const property in filter) {
     const value = filter[property];
     if (Array.isArray(value)) { // OneOfFilter
       const sanitized = value.map((item) => sanitizedValue(item));
       andOperands.push(
-        dialect?.inListPredicate?.(property, sanitized) ??
-        eb(new DynamicModule().ref(property), 'in', sanitized)
+        sanitized.every((item): item is string => typeof item === 'string')
+          ? stringInListPredicate(property, sanitized, dialect)
+          : nativeInListPredicate(property, sanitized)
       );
     } else if (isSubtreeFilter(value)) {
       processSubtreeFilterProperty(eb, andOperands, property, value);
@@ -177,12 +178,12 @@ function escapeLikePattern(input: string): string {
  *
  * @param andOperands The array of AND operands to append to.
  * @param tags The tags filter to be evaluated.
- * @param dialect Optional dialect used for dialect-specific `IN` predicates.
+ * @param dialect Dialect used for dialect-specific `IN` predicates.
  */
 function processTags(
   andOperands: OperandExpression<SqlBool>[],
   tags: Filter,
-  dialect?: Dialect,
+  dialect: Dialect,
 ): void {
 
   for (const property in tags) {
@@ -196,7 +197,7 @@ function processTags(
   }
 }
 
-function tagValuePredicate(value: Filter[string], dialect?: Dialect): RawBuilder<SqlBool> {
+function tagValuePredicate(value: Filter[string], dialect: Dialect): RawBuilder<SqlBool> {
   if (Array.isArray(value)) {
     return tagOneOfPredicate(value, dialect);
   }
@@ -206,26 +207,32 @@ function tagValuePredicate(value: Filter[string], dialect?: Dialect): RawBuilder
     : tagEqualPredicate(value);
 }
 
-function tagOneOfPredicate(values: EqualFilter[], dialect?: Dialect): RawBuilder<SqlBool> {
+function tagOneOfPredicate(values: EqualFilter[], dialect: Dialect): RawBuilder<SqlBool> {
   const sanitizedValues = values.map((item) => sanitizedValue(item));
   const numberValues = sanitizedValues.filter((item): item is number => typeof item === 'number');
   const stringValues = sanitizedValues.filter((item): item is string => typeof item === 'string');
   const operands: RawBuilder<SqlBool>[] = [];
 
   if (numberValues.length > 0) {
-    operands.push(
-      dialect?.inListPredicate?.('messageStoreRecordsTags.valueNumber', numberValues) ??
-      sql<SqlBool>`${sql.ref('messageStoreRecordsTags.valueNumber')} in (${sql.join(numberValues)})`
-    );
+    operands.push(nativeInListPredicate('messageStoreRecordsTags.valueNumber', numberValues));
   }
   if (stringValues.length > 0) {
-    operands.push(
-      dialect?.inListPredicate?.('messageStoreRecordsTags.valueString', stringValues) ??
-      sql<SqlBool>`${sql.ref('messageStoreRecordsTags.valueString')} in (${sql.join(stringValues)})`
-    );
+    operands.push(stringInListPredicate('messageStoreRecordsTags.valueString', stringValues, dialect));
   }
 
   return joinTagPredicates(operands, 'or', false);
+}
+
+function nativeInListPredicate(columnReference: string, values: (string | number)[]): RawBuilder<SqlBool> {
+  if (values.length === 0) {
+    return sql<SqlBool>`false`;
+  }
+
+  return sql<SqlBool>`${sql.ref(columnReference)} in (${sql.join(values)})`;
+}
+
+function stringInListPredicate(columnReference: string, values: string[], dialect: Dialect): RawBuilder<SqlBool> {
+  return dialect.inListPredicate?.(columnReference, values) ?? nativeInListPredicate(columnReference, values);
 }
 
 function tagObjectPredicate(value: RangeFilter): RawBuilder<SqlBool> {

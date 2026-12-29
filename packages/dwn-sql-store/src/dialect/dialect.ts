@@ -97,12 +97,11 @@ export interface Dialect extends KyselyDialect {
   byteStableText(columnReference: string): RawBuilder<string | null>;
 
   /**
-   * Builds a dialect-specific membership predicate for `IN` filters
+   * Builds a dialect-specific membership predicate for string `IN` filters
    * (e.g., SQLite `json_each(?)`) to avoid per-statement bound-parameter limits.
    *
-   * Returning `undefined` falls back to native SQL `IN (?, ...)` (for example,
-   * when `values` does not exceed the dialect's threshold).
+   * Returning `undefined` falls back to native SQL `IN (?, ...)`.
    */
-  inListPredicate?(columnReference: string, values: readonly (string | number)[]): RawBuilder<SqlBool> | undefined;
+  inListPredicate?(columnReference: string, values: string[]): RawBuilder<SqlBool> | undefined;
 
 }
