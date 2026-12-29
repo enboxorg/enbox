@@ -106,7 +106,8 @@ export type ResolvePasswordOptions = {
    * BIP-39 recovery phrase). Delegated session flows whose local vault only
    * holds ephemeral delegated keys pass `false`. Explicit empty strings (`''`),
    * an explicitly supplied `INSECURE_DEFAULT_PASSWORD`, or a configured
-   * `passwordProvider` that throws still emit the warning.
+   * `passwordProvider` that throws or fails to return a non-empty password
+   * still emit the warning.
    */
   warnOnDefault?: boolean;
 };
@@ -116,8 +117,9 @@ export type ResolvePasswordOptions = {
  * explicit option → manager default → provider → insecure fallback.
  *
  * Emits a console warning when an empty string is supplied, when a configured
- * provider fails and falls back, when `INSECURE_DEFAULT_PASSWORD` is explicitly
- * provided, or when `warnOnDefault` is `true` (default) and no password is set.
+ * provider throws or fails to return a password, when `INSECURE_DEFAULT_PASSWORD`
+ * is explicitly provided, or when `warnOnDefault` is `true` (default) and no
+ * password is set.
  *
  * @param ctx           - The flow context (provides `defaultPassword` and `passwordProvider`).
  * @param explicit      - An explicit password from the caller (highest priority).
@@ -134,16 +136,17 @@ export async function resolvePassword(
   options: ResolvePasswordOptions = {},
 ): Promise<string> {
   const { warnOnDefault = true } = options;
+  const hasConfiguredPassword = explicit != null
+    || ctx.defaultPassword != null
+    || ctx.passwordProvider != null;
   let password = explicit ?? ctx.defaultPassword;
-  let providerFailed = false;
 
-  if (!password && ctx.passwordProvider) {
+  if (password == null && ctx.passwordProvider) {
     try {
       password = await ctx.passwordProvider.getPassword({
         reason: isFirstLaunch ? 'create' : 'unlock',
       });
     } catch (error: unknown) {
-      providerFailed = true;
       // Log the provider error so developers can distinguish "provider
       // threw" from "no provider configured".  We still fall through to
       // the insecure default because the vault must be unlockable for the
@@ -152,19 +155,20 @@ export async function resolvePassword(
     }
   }
 
-  const fellBackToDefault = password === undefined;
   password ??= INSECURE_DEFAULT_PASSWORD;
 
   // Emit a security warning whenever:
   // - the effective password is an empty string (on any flow),
-  // - the insecure default was explicitly supplied or returned by a provider,
-  // - a configured passwordProvider threw and we fell back to the default, or
+  // - a password or provider was configured yet resolved to the insecure default
+  //   (explicit/default `INSECURE_DEFAULT_PASSWORD`, or a configured
+  //   `passwordProvider` that threw or returned `INSECURE_DEFAULT_PASSWORD` /
+  //   `undefined` / `null`), or
   // - an owner/local-vault flow (`warnOnDefault: true`) omitted a password.
   // Delegated session flows (`warnOnDefault: false`) skip the default warning
   // when no password/provider is configured because their local vault only
   // stores ephemeral delegated keys, never a root BIP-39 recovery phrase.
   const shouldWarn = password.length === 0
-    || (password === INSECURE_DEFAULT_PASSWORD && (warnOnDefault || !fellBackToDefault || providerFailed));
+    || (password === INSECURE_DEFAULT_PASSWORD && (warnOnDefault || hasConfiguredPassword));
 
   if (shouldWarn) {
     console.warn(

@@ -20,9 +20,14 @@ import { ensureVaultReady, finalizeDelegateSession, importDelegateAndSetupSync, 
 /**
  * Execute the wallet connect flow.
  *
+ * Relay approval and grant validation run BEFORE any vault I/O so a denied or
+ * cancelled prompt or an invalid grant bundle never mutates on-disk vault state.
+ *
  * 1. Passes the permission requests directly to `WalletConnect.initClient()`.
- * 2. Imports the delegate DID and processes grants.
- * 3. Sets up sync and returns an AgentSession.
+ * 2. Validates the returned grants against the requested scopes.
+ * 3. Initializes/unlocks the local agent vault (agent-only, no identity).
+ * 4. Imports the delegate DID, processes grants, and sets up sync.
+ * 5. Persists revocation metadata and returns an AgentSession.
  */
 export async function walletConnect(
   ctx: FlowContext,

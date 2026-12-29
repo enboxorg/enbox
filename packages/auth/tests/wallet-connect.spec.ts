@@ -400,10 +400,11 @@ describe('walletConnect', () => {
     const warnStub = sinon.stub(console, 'warn');
     const emitter = new AuthEventEmitter();
     const storage = new MemoryStorage();
+    let firstLaunchCalled = false;
     let initializeCalled = false;
     let startCalled = false;
     const agent = createMockAgent({
-      firstLaunch : async () => true,
+      firstLaunch : async () => { firstLaunchCalled = true; return true; },
       initialize  : async () => { initializeCalled = true; return 'phrase'; },
       start       : async () => { startCalled = true; },
     });
@@ -423,6 +424,41 @@ describe('walletConnect', () => {
       )
     ).rejects.toBeInstanceOf(ConnectDeniedError);
 
+    expect(firstLaunchCalled).toBe(false);
+    expect(initializeCalled).toBe(false);
+    expect(startCalled).toBe(false);
+    expect(warnStub.called).toBe(false);
+  });
+
+  test('invalid grants on walletConnect do not initialize the vault or emit a security warning', async () => {
+    const warnStub = sinon.stub(console, 'warn');
+    const emitter = new AuthEventEmitter();
+    const storage = new MemoryStorage();
+    let firstLaunchCalled = false;
+    let initializeCalled = false;
+    let startCalled = false;
+    const agent = createMockAgent({
+      firstLaunch : async () => { firstLaunchCalled = true; return true; },
+      initialize  : async () => { initializeCalled = true; return 'phrase'; },
+      start       : async () => { startCalled = true; },
+    });
+
+    initClientStub.onFirstCall().resolves(createInitClientResult([]));
+
+    await expect(
+      walletConnect(
+        { userAgent: agent, emitter, storage, defaultSync: '15s' },
+        {
+          displayName         : 'Test App',
+          connectServerUrl    : 'https://relay.example.com',
+          permissionRequests  : CHAT_PERMISSION_REQUESTS,
+          onWalletUriReady    : () => {},
+          onVerificationReady : () => {},
+        },
+      )
+    ).rejects.toThrow('returned no grants');
+
+    expect(firstLaunchCalled).toBe(false);
     expect(initializeCalled).toBe(false);
     expect(startCalled).toBe(false);
     expect(warnStub.called).toBe(false);

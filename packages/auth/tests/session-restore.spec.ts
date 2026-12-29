@@ -359,8 +359,7 @@ describe('restoreSession', () => {
       }]));
 
       const agent = createMockAgent({
-        firstLaunch  : async () => false,
-        identityList : async () => [],
+        firstLaunch: async () => false,
       });
 
       const session = await restoreSession({ userAgent: agent, emitter, storage, defaultSync: 'off' });
