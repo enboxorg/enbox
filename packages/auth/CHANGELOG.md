@@ -1,5 +1,16 @@
 # @enbox/auth
 
+## 0.6.109
+
+### Patch Changes
+
+- [#2003](https://github.com/enboxorg/enbox/pull/2003) [`8211732`](https://github.com/enboxorg/enbox/commit/821173234cdc0fba1e6aa09a1ba6b9ecedab9680) Thanks [@LiranCohen](https://github.com/LiranCohen)! - fix(auth): defer first-launch vault initialization past wallet approval on delegated connects and omit the owner-vault default-password security warning for delegated sessions
+- Updated dependencies [[`bedaee8`](https://github.com/enboxorg/enbox/commit/bedaee81950ce8464a30567d686fc1ec19ab2bc9)]:
+  - @enbox/dwn-sdk-js@0.5.3
+  - @enbox/agent@0.8.61
+  - @enbox/connect@0.1.36
+  - @enbox/dwn-clients@0.4.47
+
 ## 0.6.108
 
 ### Patch Changes
