@@ -4,13 +4,14 @@ import { PermissionsModule } from '@enbox/dwn-sdk-js';
 import { DwnPermissionGrant, HdIdentityVaultRecoveryPhraseMismatchError } from '@enbox/agent';
 
 import { AuthEventEmitter } from '../src/events.js';
+import { createFlowContext } from './helpers/flow-context.js';
 import { MemoryStorage } from '../src/storage/storage.js';
 import { PasswordProvider } from '../src/password-provider.js';
 import { readPersistedSession } from '../src/connect/session-state.js';
 import { RecoveryPhraseMismatchError } from '../src/errors.js';
 import { setStoredSession } from './helpers/session.js';
 import { createMockAgent, createMockIdentity } from './helpers/mock-agent.js';
-import { deriveActiveSyncScope, deriveSyncScopeFromGrants, ensureVaultReady, finalizeDelegateSession, importDelegateAndSetupSync, processConnectedGrants, registerSyncScopeForIdentity, resolvePassword } from '../src/connect/lifecycle.js';
+import { deriveActiveSyncScope, deriveSyncScopeFromGrants, ensureVaultReady, finalizeDelegateSession, importDelegateAndSetupSync, openDelegateVault, processConnectedGrants, registerSyncScopeForIdentity, resolvePassword } from '../src/connect/lifecycle.js';
 import { INSECURE_DEFAULT_PASSWORD, STORAGE_KEYS } from '../src/types.js';
 
 // ── Helpers ──────────────────────────────────────────────────────
@@ -118,6 +119,39 @@ describe('resolvePassword', () => {
     }
   });
 
+  test('emits security warning by default when explicit empty string is supplied without a provider', async () => {
+    const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
+    try {
+      const password = await resolvePassword({}, '', true);
+      expect(password).toBe('');
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(String(warnSpy.mock.calls[0]?.[0])).toContain('SECURITY WARNING');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  test('falls through to passwordProvider when explicit password or defaultPassword is empty', async () => {
+    const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
+    const reasons: string[] = [];
+    try {
+      const provider = PasswordProvider.fromCallback(async ({ reason }) => {
+        reasons.push(reason);
+        return 'provider-secret';
+      });
+
+      const fromExplicitEmpty = await resolvePassword({ passwordProvider: provider }, '', true, { warnOnDefault: false });
+      const fromDefaultEmpty = await resolvePassword({ defaultPassword: '', passwordProvider: provider }, undefined, false);
+
+      expect(fromExplicitEmpty).toBe('provider-secret');
+      expect(fromDefaultEmpty).toBe('provider-secret');
+      expect(reasons).toEqual(['create', 'unlock']);
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   test('does not emit security warning when warnOnDefault is false and no password is configured', async () => {
     const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
     try {
@@ -129,104 +163,25 @@ describe('resolvePassword', () => {
     }
   });
 
-  test('still emits security warning when warnOnDefault is false and explicit empty string is passed', async () => {
+  test('logs provider error and falls back to insecure default with warning by default', async () => {
     const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
-    try {
-      const password = await resolvePassword({}, '', true, { warnOnDefault: false });
-      expect(password).toBe('');
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(String(warnSpy.mock.calls[0]?.[0])).toContain('SECURITY WARNING');
-    } finally {
-      warnSpy.mockRestore();
-    }
-  });
-
-  test('still emits security warning when warnOnDefault is false and defaultPassword is empty string', async () => {
-    const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
-    try {
-      const password = await resolvePassword({ defaultPassword: '' }, undefined, false, { warnOnDefault: false });
-      expect(password).toBe('');
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(String(warnSpy.mock.calls[0]?.[0])).toContain('SECURITY WARNING');
-    } finally {
-      warnSpy.mockRestore();
-    }
-  });
-
-  test('still emits security warning when warnOnDefault is false and INSECURE_DEFAULT_PASSWORD is explicitly supplied', async () => {
-    const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
-    try {
-      const password = await resolvePassword({}, INSECURE_DEFAULT_PASSWORD, true, { warnOnDefault: false });
-      expect(password).toBe(INSECURE_DEFAULT_PASSWORD);
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(String(warnSpy.mock.calls[0]?.[0])).toContain('SECURITY WARNING');
-    } finally {
-      warnSpy.mockRestore();
-    }
-  });
-
-  test('still emits security warning when warnOnDefault is false and defaultPassword is INSECURE_DEFAULT_PASSWORD', async () => {
-    const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
-    try {
-      const password = await resolvePassword(
-        { defaultPassword: INSECURE_DEFAULT_PASSWORD },
-        undefined,
-        false,
-        { warnOnDefault: false },
-      );
-      expect(password).toBe(INSECURE_DEFAULT_PASSWORD);
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(String(warnSpy.mock.calls[0]?.[0])).toContain('SECURITY WARNING');
-    } finally {
-      warnSpy.mockRestore();
-    }
-  });
-
-  test('still emits security warning when warnOnDefault is false and a configured passwordProvider returns empty string', async () => {
-    const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
-    try {
-      const provider = PasswordProvider.fromCallback(async () => '');
-      const password = await resolvePassword({ passwordProvider: provider }, undefined, false, { warnOnDefault: false });
-      expect(password).toBe('');
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(String(warnSpy.mock.calls[0]?.[0])).toContain('SECURITY WARNING');
-    } finally {
-      warnSpy.mockRestore();
-    }
-  });
-
-  test('still emits security warning when warnOnDefault is false and a configured passwordProvider resolves to undefined', async () => {
-    const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
-    try {
-      const provider = PasswordProvider.fromCallback(async () => undefined as unknown as string);
-      const password = await resolvePassword({ passwordProvider: provider }, undefined, false, { warnOnDefault: false });
-      expect(password).toBe(INSECURE_DEFAULT_PASSWORD);
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(String(warnSpy.mock.calls[0]?.[0])).toContain('SECURITY WARNING');
-    } finally {
-      warnSpy.mockRestore();
-    }
-  });
-
-  test('keeps explicit empty string without invoking passwordProvider and emits security warning when warnOnDefault is false', async () => {
-    const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
-    let providerCalled = false;
+    const errorSpy = spyOn(console, 'error').mockImplementation((): void => {});
     try {
       const provider = PasswordProvider.fromCallback(async () => {
-        providerCalled = true;
-        return undefined as unknown as string;
+        throw new Error('provider failed');
       });
-      const password = await resolvePassword({ passwordProvider: provider }, '', false, { warnOnDefault: false });
-      expect(password).toBe('');
-      expect(providerCalled).toBe(false);
+      const password = await resolvePassword({ passwordProvider: provider }, undefined, false);
+      expect(password).toBe(INSECURE_DEFAULT_PASSWORD);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
       expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(String(warnSpy.mock.calls[0]?.[0])).toContain('SECURITY WARNING');
     } finally {
       warnSpy.mockRestore();
+      errorSpy.mockRestore();
     }
   });
 
-  test('still emits security warning when warnOnDefault is false and a configured passwordProvider throws', async () => {
+  test('logs provider error and omits security warning when warnOnDefault is false', async () => {
     const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
     const errorSpy = spyOn(console, 'error').mockImplementation((): void => {});
     try {
@@ -236,11 +191,40 @@ describe('resolvePassword', () => {
       const password = await resolvePassword({ passwordProvider: provider }, undefined, false, { warnOnDefault: false });
       expect(password).toBe(INSECURE_DEFAULT_PASSWORD);
       expect(errorSpy).toHaveBeenCalledTimes(1);
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(String(warnSpy.mock.calls[0]?.[0])).toContain('SECURITY WARNING');
+      expect(warnSpy).not.toHaveBeenCalled();
     } finally {
       warnSpy.mockRestore();
       errorSpy.mockRestore();
+    }
+  });
+});
+
+describe('openDelegateVault', () => {
+  test('initializes or unlocks the vault without emitting a default-password warning', async () => {
+    const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
+    const calls: string[] = [];
+    try {
+      const agent = createMockAgent({
+        initialize : async ({ password }) => { calls.push(`init:${password}`); return 'phrase'; },
+        start      : async ({ password }) => { calls.push(`start:${password}`); },
+      });
+      const ctx = createFlowContext({
+        userAgent : agent,
+        emitter   : new AuthEventEmitter(),
+        storage   : new MemoryStorage(),
+      });
+
+      await openDelegateVault(ctx, true);
+      await openDelegateVault(ctx, false, 'custom-secret');
+
+      expect(calls).toEqual([
+        `init:${INSECURE_DEFAULT_PASSWORD}`,
+        `start:${INSECURE_DEFAULT_PASSWORD}`,
+        'start:custom-secret',
+      ]);
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
     }
   });
 });

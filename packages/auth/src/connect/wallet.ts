@@ -15,19 +15,23 @@ import type { WalletConnectOptions } from '../types.js';
 import { ConnectDeniedError } from '../errors.js';
 import { validateConnectResultGrants } from './validate-grants.js';
 import { WalletConnect } from '../wallet-connect-client.js';
-import { ensureVaultReady, finalizeDelegateSession, importDelegateAndSetupSync, resolvePassword } from './lifecycle.js';
+import { finalizeDelegateSession, importDelegateAndSetupSync, openDelegateVault } from './lifecycle.js';
 
 /**
  * Execute the wallet connect flow.
  *
- * Relay approval and grant validation run BEFORE any vault I/O so a denied or
- * cancelled prompt or an invalid grant bundle never mutates on-disk vault state.
+ * An already-initialized vault is unlocked before the relay prompt so a wrong
+ * password fails before grants are issued; a brand-new vault is created only
+ * after relay approval and grant validation so denied/cancelled prompts or
+ * invalid grant bundles never mutate on-disk vault state.
  *
- * 1. Passes the permission requests directly to `WalletConnect.initClient()`.
- * 2. Validates the returned grants against the requested scopes.
- * 3. Initializes/unlocks the local agent vault (agent-only, no identity).
- * 4. Imports the delegate DID, processes grants, and sets up sync.
- * 5. Persists revocation metadata and returns an AgentSession.
+ * 1. Unlocks an existing local vault before the wallet prompt (if already initialized).
+ * 2. Passes the permission requests directly to `WalletConnect.initClient()`.
+ * 3. Validates the returned grants against the requested scopes.
+ * 4. Initializes the local agent vault on first launch (re-checking firstLaunch
+ *    in case another context initialized it during approval).
+ * 5. Imports the delegate DID, processes grants, and sets up sync.
+ * 6. Persists revocation metadata and returns an AgentSession.
  */
 export async function walletConnect(
   ctx: FlowContext,
@@ -37,8 +41,14 @@ export async function walletConnect(
   const sync = options.sync ?? ctx.defaultSync;
   ctx.assertActive();
 
-  // Run the Enbox Connect relay flow BEFORE touching the local vault so a
-  // denied/cancelled flow or invalid grant bundle never mutates on-disk state.
+  // Unlock an existing vault before the wallet issues grants, so a wrong password
+  // cannot strand them. Create a new vault only once the wallet has approved.
+  const isFirstLaunch = await userAgent.firstLaunch();
+  ctx.assertActive();
+  if (!isFirstLaunch) {
+    await openDelegateVault(ctx, false);
+  }
+
   const result = await WalletConnect.initClient({
     displayName                : options.displayName,
     appIcon                    : options.appIcon,
@@ -65,17 +75,11 @@ export async function walletConnect(
   // Validate the returned grants before any local or provider-side mutation.
   validateConnectResultGrants(result, options.permissionRequests);
 
-  // Initialize/unlock the local agent vault now that wallet approval succeeded.
-  const isFirstLaunch = await userAgent.firstLaunch();
-  ctx.assertActive();
-  const password = await resolvePassword(ctx, undefined, isFirstLaunch, {
-    warnOnDefault: false,
-  });
-  ctx.assertActive();
-  const prepareAgent = (): Promise<string | undefined> => ensureVaultReady({
-    userAgent, emitter, password, isFirstLaunch,
-  });
-  await ctx.runMutation(prepareAgent);
+  if (isFirstLaunch) {
+    const stillFirstLaunch = await userAgent.firstLaunch();
+    ctx.assertActive();
+    await openDelegateVault(ctx, stillFirstLaunch);
+  }
 
   const {
     delegatePortableDid, connectedDid, delegateGrants, sessionRevocations,

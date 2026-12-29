@@ -93,38 +93,17 @@ export interface FlowContext {
 // ─── resolvePassword ─────────────────────────────────────────────
 
 /**
- * Policy options for {@link resolvePassword}.
- *
- * @internal
- */
-export type ResolvePasswordOptions = {
-  /**
-   * Whether falling back to {@link INSECURE_DEFAULT_PASSWORD} when no password
-   * or provider was configured should emit a console security warning.
-   *
-   * Defaults to `true` (required for local owner vaults protecting a root
-   * BIP-39 recovery phrase). Delegated session flows whose local vault only
-   * holds ephemeral delegated keys pass `false`. Explicit empty strings (`''`),
-   * an explicitly supplied `INSECURE_DEFAULT_PASSWORD`, or a configured
-   * `passwordProvider` that throws or fails to return a non-empty password
-   * still emit the warning.
-   */
-  warnOnDefault?: boolean;
-};
-
-/**
  * Resolve a password through the standard chain:
  * explicit option → manager default → provider → insecure fallback.
  *
- * Emits a console warning when an empty string is supplied, when a configured
- * provider throws or fails to return a password, when `INSECURE_DEFAULT_PASSWORD`
- * is explicitly provided, or when `warnOnDefault` is `true` (default) and no
- * password is set.
+ * Emits a console warning when the insecure default or an empty string is used,
+ * unless `warnOnDefault` is `false` (used by delegated flows whose local vault
+ * only holds ephemeral delegated keys rather than a root recovery phrase).
  *
  * @param ctx           - The flow context (provides `defaultPassword` and `passwordProvider`).
  * @param explicit      - An explicit password from the caller (highest priority).
  * @param isFirstLaunch - Whether the vault has never been initialized.
- * @param options       - Warning policy options.
+ * @param options       - Warning policy options (`warnOnDefault` defaults to `true`).
  * @returns The resolved password string.
  *
  * @internal
@@ -133,15 +112,11 @@ export async function resolvePassword(
   ctx: Pick<FlowContext, 'defaultPassword' | 'passwordProvider'>,
   explicit: string | undefined,
   isFirstLaunch: boolean,
-  options: ResolvePasswordOptions = {},
+  { warnOnDefault = true }: { warnOnDefault?: boolean } = {},
 ): Promise<string> {
-  const { warnOnDefault = true } = options;
-  const hasConfiguredPassword = explicit != null
-    || ctx.defaultPassword != null
-    || ctx.passwordProvider != null;
   let password = explicit ?? ctx.defaultPassword;
 
-  if (password == null && ctx.passwordProvider) {
+  if (!password && ctx.passwordProvider) {
     try {
       password = await ctx.passwordProvider.getPassword({
         reason: isFirstLaunch ? 'create' : 'unlock',
@@ -150,27 +125,18 @@ export async function resolvePassword(
       // Log the provider error so developers can distinguish "provider
       // threw" from "no provider configured".  We still fall through to
       // the insecure default because the vault must be unlockable for the
-      // session to proceed — but the warning below will fire.
+      // session to proceed.
       console.error('[@enbox/auth] Password provider threw an error:', error);
     }
   }
 
   password ??= INSECURE_DEFAULT_PASSWORD;
 
-  // Emit a security warning whenever:
-  // - the effective password is an empty string (on any flow),
-  // - a password or provider was configured yet resolved to the insecure default
-  //   (explicit/default `INSECURE_DEFAULT_PASSWORD`, or a configured
-  //   `passwordProvider` that threw or returned `INSECURE_DEFAULT_PASSWORD` /
-  //   `undefined` / `null`), or
-  // - an owner/local-vault flow (`warnOnDefault: true`) omitted a password.
-  // Delegated session flows (`warnOnDefault: false`) skip the default warning
-  // when no password/provider is configured because their local vault only
-  // stores ephemeral delegated keys, never a root BIP-39 recovery phrase.
-  const shouldWarn = password.length === 0
-    || (password === INSECURE_DEFAULT_PASSWORD && (warnOnDefault || hasConfiguredPassword));
-
-  if (shouldWarn) {
+  // Two cases reach this branch: no password was supplied at any level
+  // (and we fell through to the insecure default), or the caller explicitly
+  // supplied an empty string. Both produce a vault with effectively zero
+  // password protection — surface a single warning on owner-vault flows.
+  if (warnOnDefault && (password === INSECURE_DEFAULT_PASSWORD || password.length === 0)) {
     console.warn(
       '[@enbox/auth] SECURITY WARNING: No password set (or an empty string was supplied). ' +
       'Using an insecure default; this leaves the identity vault unprotected. ' +
@@ -182,6 +148,22 @@ export async function resolvePassword(
 }
 
 // ─── ensureVaultReady ────────────────────────────────────────────
+
+/**
+ * Create or unlock the local vault that stores a delegated session's keys.
+ *
+ * @internal
+ */
+export async function openDelegateVault(
+  ctx: FlowContext,
+  isFirstLaunch: boolean,
+  explicitPassword?: string,
+): Promise<void> {
+  const { userAgent, emitter } = ctx;
+  const password = await resolvePassword(ctx, explicitPassword, isFirstLaunch, { warnOnDefault: false });
+  ctx.assertActive();
+  await ctx.runMutation(() => ensureVaultReady({ userAgent, emitter, password, isFirstLaunch }));
+}
 
 /**
  * Initialize or recover the vault, start the agent, then emit `vault-unlocked`.

@@ -699,18 +699,17 @@ describe('AuthManager', () => {
       expect((caught as Error).message).toBe('[@enbox/auth] Connect was denied or cancelled by the user.');
     });
 
-    test('cancelled or denied requestAccess does not initialize the vault or emit a security warning', async () => {
+    test('cancelled or denied requestAccess does not initialize a new vault or emit a security warning', async () => {
       for (const deniedResult of [undefined, null] as unknown[]) {
         const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
         try {
-          let firstLaunchCalled = false;
           let initializeCalled = false;
           let startCalled = false;
           let providerCalled = false;
           let vaultUnlockedEmitted = false;
 
           const agent = createMockAgent({
-            firstLaunch  : async () => { firstLaunchCalled = true; return true; },
+            firstLaunch  : async () => true,
             initialize   : async () => { initializeCalled = true; return 'phrase'; },
             start        : async () => { startCalled = true; },
             identityList : async () => [],
@@ -731,7 +730,6 @@ describe('AuthManager', () => {
             manager.connect({ modules: HANDLER_MODULES })
           ).rejects.toBeInstanceOf(ConnectDeniedError);
 
-          expect(firstLaunchCalled).toBe(false);
           expect(initializeCalled).toBe(false);
           expect(startCalled).toBe(false);
           expect(providerCalled).toBe(false);
@@ -743,7 +741,7 @@ describe('AuthManager', () => {
       }
     });
 
-    test('defers vault initialization until after requestAccess succeeds and grants validate', async () => {
+    test('defers new vault initialization until after requestAccess succeeds and grants validate', async () => {
       const order: string[] = [];
       const delegateIdentity = createMockIdentity({
         did      : { uri: 'did:jwk:delegate123' },
@@ -781,11 +779,76 @@ describe('AuthManager', () => {
         const session = await manager.connect({ modules: HANDLER_MODULES });
 
         expect(session.did).toBe('did:dht:owner456');
-        expect(order).toEqual(['requestAccess', 'firstLaunch', 'initialize', 'start', 'identityImport']);
+        expect(order).toEqual(['firstLaunch', 'requestAccess', 'firstLaunch', 'initialize', 'start', 'identityImport']);
         expect(warnSpy).not.toHaveBeenCalled();
       } finally {
         warnSpy.mockRestore();
       }
+    });
+
+    test('unlocks an existing vault before handler.requestAccess so wrong password fails before approval', async () => {
+      let requestAccessCalled = false;
+      const agent = createMockAgent({
+        firstLaunch  : async () => false,
+        start        : async () => { throw new Error('Incorrect vault password'); },
+        identityList : async () => [],
+      });
+      const mockHandler = {
+        requestAccess: async (): Promise<any> => {
+          requestAccessCalled = true;
+          return undefined;
+        },
+      };
+
+      const manager = createTestManager(agent);
+      (manager as any)._connectHandler = mockHandler;
+
+      await expect(
+        manager.connect({ modules: HANDLER_MODULES, password: 'wrong-password' })
+      ).rejects.toThrow('Incorrect vault password');
+
+      expect(requestAccessCalled).toBe(false);
+    });
+
+    test('re-checks firstLaunch after requestAccess and unlocks if another context initialized the vault', async () => {
+      const delegateIdentity = createMockIdentity({
+        did      : { uri: 'did:jwk:delegate123' },
+        metadata : { name: 'Delegate', tenant: 'did:dht:testagent', connectedDid: 'did:dht:owner456' },
+      });
+      let firstLaunchChecks = 0;
+      let initializeCalled = false;
+      let startCalled = false;
+      const agent = createMockAgent({
+        firstLaunch: async () => {
+          firstLaunchChecks++;
+          return firstLaunchChecks === 1;
+        },
+        initialize     : async () => { initializeCalled = true; return 'phrase'; },
+        start          : async () => { startCalled = true; },
+        identityList   : async () => [],
+        identityImport : async () => delegateIdentity,
+        syncSync       : async () => {},
+      });
+      const mockHandler = {
+        requestAccess: async (): Promise<any> => ({
+          delegatePortableDid : { uri: 'did:jwk:delegate123', document: {}, privateKeys: [] },
+          delegateGrants      : [createGrantMessage({
+            grantee : 'did:jwk:delegate123',
+            scope   : { interface: 'Records', method: 'Write', module: 'https://example.com/handler-routing' },
+          })],
+          connectedDid: 'did:dht:owner456',
+        }),
+      };
+
+      const manager = createTestManager(agent);
+      (manager as any)._connectHandler = mockHandler;
+
+      const session = await manager.connect({ modules: HANDLER_MODULES });
+
+      expect(session.did).toBe('did:dht:owner456');
+      expect(firstLaunchChecks).toBe(2);
+      expect(initializeCalled).toBe(false);
+      expect(startCalled).toBe(true);
     });
 
     test('does not initialize the vault when handler returns invalid grants', async () => {
@@ -813,7 +876,8 @@ describe('AuthManager', () => {
       expect(startCalled).toBe(false);
     });
 
-    test('delegated handler connect emits security warning when explicit empty password is supplied', async () => {
+    test('delegated handler connect falls through to passwordProvider when explicit password is empty', async () => {
+      const startPasswords: string[] = [];
       const delegateIdentity = createMockIdentity({
         did      : { uri: 'did:jwk:delegate123' },
         metadata : { name: 'Delegate', tenant: 'did:dht:testagent', connectedDid: 'did:dht:owner456' },
@@ -821,6 +885,7 @@ describe('AuthManager', () => {
 
       const agent = createMockAgent({
         firstLaunch    : async () => true,
+        start          : async ({ password }) => { startPasswords.push(password); },
         identityList   : async () => [],
         identityImport : async () => delegateIdentity,
         syncSync       : async () => {},
@@ -839,13 +904,15 @@ describe('AuthManager', () => {
 
       const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
       try {
-        const manager = createTestManager(agent);
+        const manager = createTestManager(agent, {
+          passwordProvider: PasswordProvider.fromCallback(async () => 'provider-handler-pw'),
+        });
         (manager as any)._connectHandler = mockHandler;
 
         await manager.connect({ modules: HANDLER_MODULES, password: '' });
 
-        expect(warnSpy).toHaveBeenCalledTimes(1);
-        expect(String(warnSpy.mock.calls[0]?.[0])).toContain('SECURITY WARNING');
+        expect(startPasswords).toEqual(['provider-handler-pw']);
+        expect(warnSpy).not.toHaveBeenCalled();
       } finally {
         warnSpy.mockRestore();
       }
@@ -2557,7 +2624,8 @@ describe('AuthManager', () => {
       expect(startCalls[0].password).toBe('insecure-static-phrase');
     });
 
-    test('walletConnect() uses provider after relay approval', async () => {
+    test('walletConnect() unlocks an existing vault via provider before relay approval', async () => {
+      const order: string[] = [];
       const startCalls: any[] = [];
       const delegateIdentity = createMockIdentity({
         did      : { uri: 'did:jwk:delegate123' },
@@ -2565,15 +2633,21 @@ describe('AuthManager', () => {
       });
       const agent = createMockAgent({
         firstLaunch    : async () => false,
-        start          : async (params) => { startCalls.push(params); },
+        start          : async (params) => { order.push('start'); startCalls.push(params); },
         identityImport : async () => delegateIdentity,
       });
-      const provider = PasswordProvider.fromCallback(async () => 'wallet-pw');
+      const provider = PasswordProvider.fromCallback(async () => {
+        order.push('provider');
+        return 'wallet-pw';
+      });
       const manager = createTestManager(agent, { passwordProvider: provider });
-      const initClient = spyOn(WalletConnect, 'initClient').mockResolvedValue({
-        delegatePortableDid : { uri: 'did:jwk:delegate123', document: { id: 'did:jwk:delegate123' }, metadata: {}, privateKeys: [] },
-        delegateGrants      : [],
-        connectedDid        : 'did:dht:owner456',
+      const initClient = spyOn(WalletConnect, 'initClient').mockImplementation(async () => {
+        order.push('initClient');
+        return {
+          delegatePortableDid : { uri: 'did:jwk:delegate123', document: { id: 'did:jwk:delegate123' }, metadata: {}, privateKeys: [] },
+          delegateGrants      : [],
+          connectedDid        : 'did:dht:owner456',
+        };
       });
 
       try {
@@ -2590,15 +2664,18 @@ describe('AuthManager', () => {
         initClient.mockRestore();
       }
 
+      expect(order).toEqual(['provider', 'start', 'initClient']);
       expect(startCalls).toHaveLength(1);
       expect(startCalls[0].password).toBe('wallet-pw');
     });
 
-    test('walletConnect() does not invoke provider or start vault when relay fails', async () => {
+    test('walletConnect() does not invoke provider or initialize a new vault when relay fails', async () => {
       const startCalls: any[] = [];
+      let initializeCalls = 0;
       let providerCalls = 0;
       const agent = createMockAgent({
-        firstLaunch : async () => false,
+        firstLaunch : async () => true,
+        initialize  : async () => { initializeCalls++; return 'phrase'; },
         start       : async (params) => { startCalls.push(params); },
       });
       const provider = PasswordProvider.fromCallback(async () => {
@@ -2622,6 +2699,7 @@ describe('AuthManager', () => {
       }
 
       expect(providerCalls).toBe(0);
+      expect(initializeCalls).toBe(0);
       expect(startCalls).toHaveLength(0);
     });
   });

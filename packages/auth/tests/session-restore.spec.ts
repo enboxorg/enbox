@@ -7,6 +7,7 @@ import { AGENT_DID_SYNC_MODULES } from '../src/connect/recovery.js';
 import { AuthEventEmitter } from '../src/events.js';
 import { createFlowContext } from './helpers/flow-context.js';
 import { MemoryStorage } from '../src/storage/storage.js';
+import { PasswordProvider } from '../src/password-provider.js';
 import { persistLocalDwnPairingRecord } from '../src/discovery.js';
 import { restoreSession as runRestoreSession } from '../src/connect/restore.js';
 import { STORAGE_KEYS } from '../src/types.js';
@@ -323,12 +324,13 @@ describe('restoreSession', () => {
     }
   });
 
-  test('still emits security warning when restoring a delegated session with explicit empty password', async () => {
+  test('falls through to passwordProvider when restoring a delegated session with an empty password', async () => {
     const warnStub = sinon.stub(console, 'warn');
     try {
       const emitter = new AuthEventEmitter();
       const storage = new MemoryStorage();
       await setStoredSession(storage, 'did:dht:external', 'did:dht:testuser123');
+      const startCalls: any[] = [];
       const identity = createMockIdentity({
         metadata: { name: 'Wallet', tenant: 'did:dht:testagent', connectedDid: 'did:dht:external' },
       });
@@ -336,12 +338,18 @@ describe('restoreSession', () => {
       const agent = createMockAgent({
         firstLaunch : async () => false,
         identityGet : async () => identity,
+        start       : async (params) => { startCalls.push(params); },
       });
+      const provider = PasswordProvider.fromCallback(async () => 'provider-restore-pw');
 
-      await restoreSession({ userAgent: agent, emitter, storage }, { password: '' });
+      const session = await restoreSession(
+        { userAgent: agent, emitter, storage, passwordProvider: provider },
+        { password: '' },
+      );
 
-      expect(warnStub.calledOnce).toBe(true);
-      expect(String(warnStub.firstCall.args[0])).toContain('SECURITY WARNING');
+      expect(session).toBeDefined();
+      expect(startCalls[0].password).toBe('provider-restore-pw');
+      expect(warnStub.called).toBe(false);
     } finally {
       warnStub.restore();
     }
