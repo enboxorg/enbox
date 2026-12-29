@@ -411,7 +411,7 @@ describe('AgentPermissionsApi refresh grant selection', () => {
     clock.restore();
   });
 
-  test('does not let a revocation read started before clear repopulate revoked IDs', async () => {
+  test('does not let a revocation query started before clear repopulate revoked IDs', async () => {
     let resolveGrantQuery!: (response: unknown) => void;
     const grantQuery = new Promise((resolve): void => {
       resolveGrantQuery = resolve;
@@ -419,7 +419,10 @@ describe('AgentPermissionsApi refresh grant selection', () => {
     const processDwnRequest = sinon.stub();
     processDwnRequest.onFirstCall().returns(grantQuery);
     processDwnRequest.onSecondCall().resolves({
-      reply: { status: { code: 200, detail: 'OK' } },
+      reply: {
+        status  : { code: 200, detail: 'OK' },
+        entries : [{ recordId: 'revocation-after-clear', descriptor: { parentId: 'grant-after-clear' } }],
+      },
     });
     processDwnRequest.onThirdCall().resolves({
       reply: { status: { code: 404, detail: 'Not Found' } },

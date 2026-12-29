@@ -11,8 +11,7 @@ export type FetchPermissionsParams = {
   checkRevoked?: boolean;
   /**
    * When `true`, filters out grants that are not currently active (expired or
-   * not yet active) before issuing revocation `RecordsRead` checks. Defaults
-   * to `false`.
+   * not yet active) before issuing revocation checks. Defaults to `false`.
    */
   activeOnly?: boolean;
 };
