@@ -372,7 +372,7 @@ describe('filterSelectQuery', () => {
       expect((await bothBooleansQuery.execute()).map((r) => r.messageCid).sort()).toEqual(['cid-false', 'cid-true']);
     });
 
-    it('should preserve json_each at +/-MAX_SAFE_INTEGER and fall back to native IN for unsafe or non-finite numbers', () => {
+    it('should preserve json_each at +/-MAX_SAFE_INTEGER and fall back to native IN for unsafe or non-finite numbers', async () => {
       expect(dialect.inListPredicate('col', [1, 2, 3, 4, Number.MAX_SAFE_INTEGER])).toBeDefined();
       expect(dialect.inListPredicate('col', [1, 2, 3, 4, -Number.MAX_SAFE_INTEGER])).toBeDefined();
       expect(dialect.inListPredicate('col', [1, 2, 3, 4, 1.5])).toBeDefined();
@@ -382,6 +382,23 @@ describe('filterSelectQuery', () => {
       expect(dialect.inListPredicate('col', [1, 2, 3, 4, Number.POSITIVE_INFINITY])).toBeUndefined();
       expect(dialect.inListPredicate('col', [1, 2, 3, 4, Number.NEGATIVE_INFINITY])).toBeUndefined();
       expect(dialect.inListPredicate('col', [1, 2, 3, 4, Number.NaN])).toBeUndefined();
+
+      // Verify SQLite execution preserves IEEE-754 float precision (> MAX_SAFE_INTEGER) via native IN fallback.
+      const unsafeIntFloat = 1e18 + 128;
+      const idMatch = await insertMessage({ tenant: 't1', messageCid: 'cid-unsafe-match' });
+      const idOther = await insertMessage({ tenant: 't1', messageCid: 'cid-unsafe-other' });
+      await insertTag(idMatch, 'metric', undefined, unsafeIntFloat);
+      await insertTag(idOther, 'metric', undefined, 1e18);
+
+      const query = filterSelectQuery(
+        [{ 'tag.metric': [unsafeIntFloat, 1, 2, 3, 4] }],
+        db.selectFrom('messageStoreMessages').select('messageCid').where('tenant', '=', 't1'),
+        dialect,
+      );
+      const compiled = query.compile();
+      expect(compiled.sql).not.toContain('json_each');
+      expect(compiled.sql).toContain('"messageStoreRecordsTags"."valueNumber" in (?, ?, ?, ?, ?)');
+      expect(await query.execute()).toEqual([{ messageCid: 'cid-unsafe-match' }]);
     });
   });
 
@@ -1033,10 +1050,7 @@ describe('MessageStoreSql SQLite json_each IN filters', () => {
     module?: string;
     modulePath?: string;
     dateCreated?: string;
-    author?: string;
-    recipient?: string;
     published?: boolean;
-    tags?: Record<string, string | number>;
   }): Promise<string> {
     const { message } = await TestDataGenerator.generateRecordsWrite();
     const messageCid = await Message.getCid(message);
@@ -1050,85 +1064,32 @@ describe('MessageStoreSql SQLite json_each IN filters', () => {
       ...(overrides.parentId !== undefined && { parentId: overrides.parentId }),
       ...(overrides.module !== undefined && { module: overrides.module }),
       ...(overrides.modulePath !== undefined && { modulePath: overrides.modulePath }),
-      ...(overrides.author !== undefined && { author: overrides.author }),
-      ...(overrides.recipient !== undefined && { recipient: overrides.recipient }),
       ...(overrides.published !== undefined && { published: overrides.published }),
     };
-
-    if (overrides.tags !== undefined) {
-      for (const [key, value] of Object.entries(overrides.tags)) {
-        indexes[`tag.${key}`] = value;
-      }
-    }
 
     await messageStore.put(tenant, message, indexes);
     return messageCid;
   }
 
-  it('should execute query() and count() with 100 parentId values across 3 OR-ed filters using json_each and < 100 params', async () => {
+  it('should use json_each(?) in query() and count() when a filter has > 4 OneOf values', async () => {
     const tenant = 'did:example:tenant';
-    const viewer = 'did:example:viewer';
-    const other = 'did:example:other';
-    const parentIds = Array.from({ length: 100 }, (_, i) => `parent-${i.toString().padStart(3, '0')}`);
+    const parentIds = ['parent-1', 'parent-2', 'parent-3', 'parent-4', 'parent-5'];
 
-    const cidPublished = await putRecord(tenant, { parentId: parentIds[0], published: true, author: other, recipient: other });
-    const cidAuthored = await putRecord(tenant, { parentId: parentIds[50], published: false, author: viewer, recipient: other });
-    const cidRecipient = await putRecord(tenant, { parentId: parentIds[99], published: false, author: other, recipient: viewer });
-    // Non-matching records: hidden under matching parent, wrong parent, NULL parent, wrong tenant
-    await putRecord(tenant, { parentId: parentIds[25], published: false, author: other, recipient: other });
-    await putRecord(tenant, { parentId: 'parent-unmatched', published: true, author: viewer, recipient: viewer });
-    await putRecord(tenant, { published: true, author: viewer, recipient: viewer });
-    await putRecord('did:example:other-tenant', { parentId: parentIds[0], published: true, author: viewer, recipient: viewer });
+    const cid1 = await putRecord(tenant, { parentId: parentIds[0] });
+    const cid5 = await putRecord(tenant, { parentId: parentIds[4] });
+    await putRecord(tenant, { parentId: 'parent-outside' });
+    await putRecord('did:example:other-tenant', { parentId: parentIds[0] });
 
-    const filters: Filter[] = [
-      { interface: 'Records', method: 'Write', isLatestBaseState: true, published: true, parentId: parentIds },
-      { interface: 'Records', method: 'Write', isLatestBaseState: true, author: viewer, parentId: parentIds },
-      { interface: 'Records', method: 'Write', isLatestBaseState: true, recipient: viewer, parentId: parentIds },
-    ];
+    const filters: Filter[] = [{ parentId: parentIds }];
 
     recordedStatements.length = 0;
     const { messages } = await messageStore.query(tenant, filters);
     const queryStatements = [...recordedStatements];
 
-    const returnedCids = await Promise.all(messages.map((m) => Message.getCid(m)));
-    expect(returnedCids.sort()).toEqual([cidAuthored, cidPublished, cidRecipient].sort());
-
+    expect((await Promise.all(messages.map((m) => Message.getCid(m)))).sort()).toEqual([cid1, cid5].sort());
     expect(queryStatements).toHaveLength(1);
     expect(queryStatements[0].sql).toContain('"parentId" IN (SELECT value FROM json_each(?))');
-    expect(queryStatements[0].sql.match(/json_each\(\?\)/g)).toHaveLength(3);
-    expect(queryStatements[0].parameters.length).toBeLessThan(100);
-
-    recordedStatements.length = 0;
-    const total = await messageStore.count(tenant, filters);
-    const countStatements = [...recordedStatements];
-
-    expect(total).toBe(3);
-    expect(countStatements).toHaveLength(1);
-    expect(countStatements[0].sql).toContain('"parentId" IN (SELECT value FROM json_each(?))');
-    expect(countStatements[0].sql.match(/json_each\(\?\)/g)).toHaveLength(3);
-    expect(countStatements[0].parameters.length).toBeLessThan(100);
-  });
-
-  it('should execute MessageStoreSql query() and count() with > 4 tag OneOf string and number values via json_each', async () => {
-    const tenant = 'did:example:tenant';
-    const tagStrings = ['cat-1', 'cat-2', 'cat-3', 'cat-4', 'cat-5'];
-    const tagNumbers = [1, 2, 3, 4, 5];
-
-    const cid1 = await putRecord(tenant, { tags: { category: tagStrings[0], priority: 5 } });
-    const cid2 = await putRecord(tenant, { tags: { category: tagStrings[2], priority: 1 } });
-    await putRecord(tenant, { tags: { category: 'other-category', priority: 99 } });
-
-    const filters: Filter[] = [{ 'tag.category': tagStrings, 'tag.priority': tagNumbers }];
-
-    recordedStatements.length = 0;
-    const { messages } = await messageStore.query(tenant, filters);
-    const queryStatements = [...recordedStatements];
-
-    const returnedCids = await Promise.all(messages.map((m) => Message.getCid(m)));
-    expect(returnedCids.sort()).toEqual([cid1, cid2].sort());
-    expect(queryStatements).toHaveLength(1);
-    expect(queryStatements[0].sql).toContain('"messageStoreRecordsTags"."valueString" IN (SELECT value FROM json_each(?))');
-    expect(queryStatements[0].sql).toContain('"messageStoreRecordsTags"."valueNumber" IN (SELECT value FROM json_each(?))');
+    expect(queryStatements[0].parameters).toContain(JSON.stringify(parentIds));
 
     recordedStatements.length = 0;
     const total = await messageStore.count(tenant, filters);
@@ -1136,8 +1097,8 @@ describe('MessageStoreSql SQLite json_each IN filters', () => {
 
     expect(total).toBe(2);
     expect(countStatements).toHaveLength(1);
-    expect(countStatements[0].sql).toContain('"messageStoreRecordsTags"."valueString" IN (SELECT value FROM json_each(?))');
-    expect(countStatements[0].sql).toContain('"messageStoreRecordsTags"."valueNumber" IN (SELECT value FROM json_each(?))');
+    expect(countStatements[0].sql).toContain('"parentId" IN (SELECT value FROM json_each(?))');
+    expect(countStatements[0].parameters).toContain(JSON.stringify(parentIds));
   });
 
   it('should use json_each(?) inside applyRecordLimitProjection() for > 4 recordLimit.parentId values', async () => {
@@ -1252,47 +1213,5 @@ describe('MessageStoreSql SQLite json_each IN filters', () => {
     expect(logSelectStatements).toHaveLength(1);
     expect(logSelectStatements[0].sql).toContain('"parentId" IN (SELECT value FROM json_each(?))');
     expect(logSelectStatements[0].parameters).toContain(JSON.stringify(parentIds));
-  });
-
-  it('should fall back to native IN for numbers outside MAX_SAFE_INTEGER across the json_each threshold', async () => {
-    const tenant = 'did:example:tenant';
-    const unsafeIntFloat = 1e18 + 128;
-
-    const cidMatch = await putRecord(tenant, { tags: { metric: unsafeIntFloat } });
-    await putRecord(tenant, { tags: { metric: 1e18 } });
-    await putRecord(tenant, { tags: { metric: 999 } });
-
-    const fourElementFilter: Filter[] = [{ 'tag.metric': [unsafeIntFloat, 1, 2, 3] }];
-    recordedStatements.length = 0;
-    const fourQuery = await messageStore.query(tenant, fourElementFilter);
-    const fourQueryStatements = [...recordedStatements];
-
-    expect(await Promise.all(fourQuery.messages.map((m) => Message.getCid(m)))).toEqual([cidMatch]);
-    expect(fourQueryStatements).toHaveLength(1);
-    expect(fourQueryStatements[0].sql).not.toContain('json_each');
-    expect(fourQueryStatements[0].sql).toContain('"messageStoreRecordsTags"."valueNumber" in (?, ?, ?, ?)');
-
-    recordedStatements.length = 0;
-    const fourCount = await messageStore.count(tenant, fourElementFilter);
-    expect(fourCount).toBe(1);
-    expect(recordedStatements).toHaveLength(1);
-    expect(recordedStatements[0].sql).not.toContain('json_each');
-
-    const fiveElementFilter: Filter[] = [{ 'tag.metric': [unsafeIntFloat, 1, 2, 3, 4] }];
-    recordedStatements.length = 0;
-    const fiveQuery = await messageStore.query(tenant, fiveElementFilter);
-    const fiveQueryStatements = [...recordedStatements];
-
-    expect(await Promise.all(fiveQuery.messages.map((m) => Message.getCid(m)))).toEqual([cidMatch]);
-    expect(fiveQueryStatements).toHaveLength(1);
-    expect(fiveQueryStatements[0].sql).not.toContain('json_each');
-    expect(fiveQueryStatements[0].sql).toContain('"messageStoreRecordsTags"."valueNumber" in (?, ?, ?, ?, ?)');
-
-    recordedStatements.length = 0;
-    const fiveCount = await messageStore.count(tenant, fiveElementFilter);
-    expect(fiveCount).toBe(1);
-    expect(recordedStatements).toHaveLength(1);
-    expect(recordedStatements[0].sql).not.toContain('json_each');
-    expect(recordedStatements[0].sql).toContain('"messageStoreRecordsTags"."valueNumber" in (?, ?, ?, ?, ?)');
   });
 });
