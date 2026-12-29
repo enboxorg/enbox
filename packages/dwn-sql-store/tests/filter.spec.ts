@@ -1,10 +1,16 @@
-import type { DwnDatabaseType } from '../src/types.js';
 import type { Filter } from '@enbox/dwn-sdk-js';
+import type { DwnDatabaseType, KeyValues } from '../src/types.js';
 
 import { createBunSqliteDatabase } from '../src/dialect/bun-sqlite-adapter.js';
 import { filterSelectQuery } from '../src/utils/filter.js';
 import { Kysely } from 'kysely';
+import { Message } from '@enbox/dwn-sdk-js';
+import { MessageStoreSql } from '../src/message-store-sql.js';
+import { MysqlDialect } from '../src/dialect/mysql-dialect.js';
+import { PostgresDialect } from '../src/dialect/postgres-dialect.js';
+import { runDwnStoreMigrations } from '../src/migration-runner.js';
 import { SqliteDialect } from '../src/dialect/sqlite-dialect.js';
+import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 
 describe('filterSelectQuery', () => {
@@ -32,10 +38,13 @@ describe('filterSelectQuery', () => {
       .addColumn('interface', 'varchar(20)')
       .addColumn('method', 'varchar(20)')
       .addColumn('recordId', 'varchar(60)')
+      .addColumn('parentId', 'varchar(60)')
       .addColumn('module', 'varchar(200)')
       .addColumn('modulePath', 'varchar(200)')
       .addColumn('schema', 'varchar(200)')
       .addColumn('author', 'varchar(255)')
+      .addColumn('recipient', 'varchar(255)')
+      .addColumn('published', 'boolean')
       .addColumn('messageTimestamp', 'varchar(30)')
       .addColumn('dateCreated', 'varchar(30)')
       .addColumn('dataFormat', 'varchar(30)')
@@ -74,9 +83,12 @@ describe('filterSelectQuery', () => {
     messageCid: string;
     interface?: string;
     method?: string;
+    parentId?: string;
     module?: string;
     schema?: string;
     author?: string;
+    recipient?: string;
+    published?: boolean;
     dataFormat?: string;
     dataSize?: number;
     messageTimestamp?: string;
@@ -95,9 +107,12 @@ describe('filterSelectQuery', () => {
         encodedData         : null,
         interface           : values.interface ?? null,
         method              : values.method ?? null,
+        parentId            : values.parentId ?? null,
         module              : values.module ?? null,
         schema              : values.schema ?? null,
         author              : values.author ?? null,
+        recipient           : values.recipient ?? null,
+        published           : values.published === undefined ? null : (values.published ? 1 : 0) as unknown as boolean,
         dataFormat          : values.dataFormat ?? null,
         dataSize            : values.dataSize ?? null,
         messageTimestamp    : values.messageTimestamp ?? null,
@@ -141,7 +156,7 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       expect(results).toHaveLength(1);
@@ -166,12 +181,179 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       expect(results).toHaveLength(2);
       const cids = results.map((r) => r.messageCid).sort();
       expect(cids).toEqual(['cid-1', 'cid-3']);
+    });
+
+    it('should use json_each(?) for string OneOf lists on SqliteDialect, exclude NULL rows, and handle empty lists', async () => {
+      expect(dialect.inListPredicate('parentId', [])).toBeUndefined();
+
+      await insertMessage({ tenant: 't1', messageCid: 'cid-1', parentId: 'p-1' });
+      await insertMessage({ tenant: 't1', messageCid: 'cid-2', parentId: 'p-2' });
+      await insertMessage({ tenant: 't1', messageCid: 'cid-3', parentId: 'p-3' });
+      await insertMessage({ tenant: 't1', messageCid: 'cid-null' });
+
+      const parentIds = ['p-1', 'p-2'];
+      const query = filterSelectQuery(
+        [{ parentId: parentIds }],
+        db.selectFrom('messageStoreMessages').select('messageCid').where('tenant', '=', 't1'),
+        dialect,
+      );
+
+      const compiled = query.compile();
+      expect(compiled.sql).toContain('"parentId" IN (SELECT value FROM json_each(?))');
+      expect(compiled.parameters).toEqual(['t1', JSON.stringify(parentIds)]);
+
+      const results = await query.execute();
+      expect(results.map((r) => r.messageCid).sort()).toEqual(['cid-1', 'cid-2']);
+
+      const emptyQuery = filterSelectQuery(
+        [{ parentId: [] }],
+        db.selectFrom('messageStoreMessages').select('messageCid').where('tenant', '=', 't1'),
+        dialect,
+      );
+      expect(emptyQuery.compile().sql).not.toContain('json_each');
+      expect(await emptyQuery.execute()).toEqual([]);
+    });
+
+    it('should fall back to native IN when a non-SQLite dialect (PostgresDialect or MysqlDialect) is passed', () => {
+      const pgDialect = new PostgresDialect({
+        pool: async (): Promise<never> => {
+          throw new Error('compile-only dialect');
+        },
+      });
+      const mysqlDialect = new MysqlDialect({
+        pool: async (): Promise<never> => {
+          throw new Error('compile-only dialect');
+        },
+      });
+
+      const parentIds = ['p-1', 'p-2', 'p-3', 'p-4', 'p-5'];
+      const tagStrings = ['s-1', 's-2', 's-3', 's-4', 's-5'];
+      const tagNumbers = [1, 2, 3, 4, 5];
+      const filters: Filter[] = [{ parentId: parentIds, 'tag.label': tagStrings, 'tag.rank': tagNumbers }];
+
+      const pgDb = new Kysely<DwnDatabaseType>({ dialect: pgDialect });
+      const pgCompiled = filterSelectQuery(
+        filters,
+        pgDb.selectFrom('messageStoreMessages').select('messageCid').where('tenant', '=', 't1'),
+        pgDialect,
+      ).compile();
+
+      expect(pgCompiled.sql).not.toContain('json_each');
+      expect(pgCompiled.sql).toContain('"parentId" in ($2, $3, $4, $5, $6)');
+      expect(pgCompiled.sql).toContain('"messageStoreRecordsTags"."valueString" in ($8, $9, $10, $11, $12)');
+      expect(pgCompiled.sql).toContain('"messageStoreRecordsTags"."valueNumber" in ($14, $15, $16, $17, $18)');
+      expect(pgCompiled.parameters).toEqual(['t1', ...parentIds, 'label', ...tagStrings, 'rank', ...tagNumbers]);
+
+      const mysqlDb = new Kysely<DwnDatabaseType>({ dialect: mysqlDialect });
+      const mysqlCompiled = filterSelectQuery(
+        filters,
+        mysqlDb.selectFrom('messageStoreMessages').select('messageCid').where('tenant', '=', 't1'),
+        mysqlDialect,
+      ).compile();
+
+      expect(mysqlCompiled.sql).not.toContain('json_each');
+      expect(mysqlCompiled.sql).toContain('`parentId` in (?, ?, ?, ?, ?)');
+      expect(mysqlCompiled.sql).toContain('`messageStoreRecordsTags`.`valueString` in (?, ?, ?, ?, ?)');
+      expect(mysqlCompiled.sql).toContain('`messageStoreRecordsTags`.`valueNumber` in (?, ?, ?, ?, ?)');
+      expect(mysqlCompiled.parameters).toEqual(['t1', ...parentIds, 'label', ...tagStrings, 'rank', ...tagNumbers]);
+    });
+
+    it('should keep bound parameters well under 100 for 100 parentId values across 3 OR-ed filters', async () => {
+      const parentIds = Array.from({ length: 100 }, (_, i) => `parent-${i}`);
+
+      await insertMessage({ tenant: 't1', messageCid: 'cid-pub', parentId: parentIds[0], published: true, author: 'did:example:other' });
+      await insertMessage({ tenant: 't1', messageCid: 'cid-author', parentId: parentIds[49], published: false, author: 'did:example:viewer' });
+      await insertMessage({ tenant: 't1', messageCid: 'cid-recip', parentId: parentIds[99], published: false, recipient: 'did:example:viewer' });
+      await insertMessage({ tenant: 't1', messageCid: 'cid-hidden', parentId: parentIds[10], published: false, author: 'did:example:other' });
+      await insertMessage({ tenant: 't1', messageCid: 'cid-wrong-parent', parentId: 'parent-outside', published: true });
+
+      const filters: Filter[] = [
+        { published: true, parentId: parentIds },
+        { author: 'did:example:viewer', parentId: parentIds },
+        { recipient: 'did:example:viewer', parentId: parentIds },
+      ];
+
+      const query = filterSelectQuery(
+        filters,
+        db.selectFrom('messageStoreMessages').select('messageCid').where('tenant', '=', 't1'),
+        dialect,
+      );
+
+      const compiled = query.compile();
+      expect(compiled.sql).toContain('"parentId" IN (SELECT value FROM json_each(?))');
+      expect(compiled.sql.match(/json_each\(\?\)/g)).toHaveLength(3);
+      expect(compiled.parameters.length).toBeLessThan(100);
+
+      const results = await query.execute();
+      expect(results.map((r) => r.messageCid).sort()).toEqual(['cid-author', 'cid-pub', 'cid-recip']);
+    });
+
+    it('should accurately match strings with quotes, backslashes, and unicode via json_each', async () => {
+      const specialValues = [
+        `O'Reilly's "quoted" book`,
+        'path\\to\\file\\with\\slashes',
+        '日本語テスト',
+        'emoji 🚀 café',
+        'line1\nline2\t["json",1]',
+      ];
+
+      await insertMessage({ tenant: 't1', messageCid: 'cid-quote', schema: specialValues[0] });
+      await insertMessage({ tenant: 't1', messageCid: 'cid-slash', schema: specialValues[1] });
+      await insertMessage({ tenant: 't1', messageCid: 'cid-jp', schema: specialValues[2] });
+      await insertMessage({ tenant: 't1', messageCid: 'cid-emoji', schema: specialValues[3] });
+      await insertMessage({ tenant: 't1', messageCid: 'cid-json', schema: specialValues[4] });
+      await insertMessage({ tenant: 't1', messageCid: 'cid-other', schema: 'plain-unmatched' });
+
+      const query = filterSelectQuery(
+        [{ schema: specialValues }],
+        db.selectFrom('messageStoreMessages').select('messageCid').where('tenant', '=', 't1'),
+        dialect,
+      );
+
+      const compiled = query.compile();
+      expect(compiled.sql).toContain('"schema" IN (SELECT value FROM json_each(?))');
+      expect(compiled.parameters).toEqual(['t1', JSON.stringify(specialValues)]);
+
+      const results = await query.execute();
+      expect(results.map((r) => r.messageCid).sort()).toEqual([
+        'cid-emoji',
+        'cid-jp',
+        'cid-json',
+        'cid-quote',
+        'cid-slash',
+      ]);
+    });
+
+    it('should use native IN and sanitize boolean OneOfFilter values in processFilter while excluding NULL rows', async () => {
+      await insertMessage({ tenant: 't1', messageCid: 'cid-true', published: true });
+      await insertMessage({ tenant: 't1', messageCid: 'cid-false', published: false });
+      await insertMessage({ tenant: 't1', messageCid: 'cid-null' });
+
+      const trueOnlyQuery = filterSelectQuery(
+        [{ published: [true] }],
+        db.selectFrom('messageStoreMessages').select('messageCid').where('tenant', '=', 't1'),
+        dialect,
+      );
+      expect(trueOnlyQuery.compile().sql).toContain('"published" in (?)');
+      expect(trueOnlyQuery.compile().sql).not.toContain('json_each');
+      expect(trueOnlyQuery.compile().parameters).toEqual(['t1', 1]);
+      expect((await trueOnlyQuery.execute()).map((r) => r.messageCid)).toEqual(['cid-true']);
+
+      const bothBooleansQuery = filterSelectQuery(
+        [{ published: [true, false] }],
+        db.selectFrom('messageStoreMessages').select('messageCid').where('tenant', '=', 't1'),
+        dialect,
+      );
+      expect(bothBooleansQuery.compile().sql).toContain('"published" in (?, ?)');
+      expect(bothBooleansQuery.compile().sql).not.toContain('json_each');
+      expect(bothBooleansQuery.compile().parameters).toEqual(['t1', 1, 0]);
+      expect((await bothBooleansQuery.execute()).map((r) => r.messageCid).sort()).toEqual(['cid-false', 'cid-true']);
     });
   });
 
@@ -192,7 +374,7 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       expect(results).toHaveLength(1);
@@ -212,7 +394,7 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       expect(results).toHaveLength(1);
@@ -232,7 +414,7 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       expect(results).toHaveLength(1);
@@ -253,7 +435,7 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       expect(results).toHaveLength(2);
@@ -270,6 +452,7 @@ describe('filterSelectQuery', () => {
         const query = filterSelectQuery(
           [filter],
           db.selectFrom('messageStoreMessages').select('messageCid').where('tenant', '=', 't1'),
+          dialect,
         );
         const rows = await query.execute();
         return rows.map((row) => row.messageCid).sort();
@@ -295,7 +478,7 @@ describe('filterSelectQuery', () => {
         .select('messageCid')
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery([{ contextId: { subtree: 'root' } }], query);
+      query = filterSelectQuery([{ contextId: { subtree: 'root' } }], query, dialect);
       const compiled = query.compile();
 
       expect(compiled.sql).toContain('"contextId" = ?');
@@ -334,7 +517,7 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       const cids = results.map((r) => r.messageCid).sort();
@@ -359,7 +542,7 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       const cids = results.map((r) => r.messageCid).sort();
@@ -384,7 +567,7 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       expect(results).toHaveLength(2);
@@ -414,7 +597,7 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       expect(results).toHaveLength(2);
@@ -442,7 +625,7 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       expect(results).toHaveLength(1);
@@ -465,7 +648,7 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       expect(results).toHaveLength(1);
@@ -509,7 +692,7 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       expect(results).toEqual([{ messageCid: 'cid-1' }]);
@@ -533,7 +716,7 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       expect(results).toHaveLength(2);
@@ -559,7 +742,7 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       expect(results).toHaveLength(1);
@@ -584,7 +767,7 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       const cids = results.map((r) => r.messageCid).sort();
@@ -609,7 +792,7 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       expect(results).toHaveLength(2);
@@ -635,12 +818,309 @@ describe('filterSelectQuery', () => {
         .distinct()
         .where('tenant', '=', 't1');
 
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, dialect);
       const results = await query.execute();
 
       expect(results).toHaveLength(2);
       const cids = results.map((r) => r.messageCid).sort();
       expect(cids).toEqual(['cid-1', 'cid-3']);
     });
+
+    it('should use json_each(?) for string tag OneOf lists and native IN for numeric tag OneOf lists', async () => {
+      const labels = ['alpha', 'beta', '42'];
+      const numbers = [-5, 0, 1.5, 42];
+
+      const idStr1 = await insertMessage({ tenant: 't1', messageCid: 'cid-str-alpha' });
+      const idStr2 = await insertMessage({ tenant: 't1', messageCid: 'cid-str-42' });
+      const idNum1 = await insertMessage({ tenant: 't1', messageCid: 'cid-num-zero' });
+      const idNum2 = await insertMessage({ tenant: 't1', messageCid: 'cid-num-float' });
+      const idNum3 = await insertMessage({ tenant: 't1', messageCid: 'cid-num-42' });
+      const idMixedStr = await insertMessage({ tenant: 't1', messageCid: 'cid-mixed-str' });
+      const idMixedNum = await insertMessage({ tenant: 't1', messageCid: 'cid-mixed-num' });
+      const idUnmatched = await insertMessage({ tenant: 't1', messageCid: 'cid-unmatched' });
+
+      await insertTag(idStr1, 'label', labels[0]);
+      await insertTag(idStr2, 'label', labels[2]);
+      await insertTag(idNum1, 'score', undefined, 0);
+      await insertTag(idNum2, 'score', undefined, 1.5);
+      await insertTag(idNum3, 'score', undefined, 42);
+      await insertTag(idMixedStr, 'mixed', labels[1]);
+      await insertTag(idMixedNum, 'mixed', undefined, -5);
+      await insertTag(idUnmatched, 'label', 'not-in-list');
+      await insertTag(idUnmatched, 'score', undefined, 999);
+      await insertTag(idUnmatched, 'mixed', 'nope');
+
+      const stringQuery = filterSelectQuery(
+        [{ 'tag.label': labels }],
+        db.selectFrom('messageStoreMessages').select('messageCid').where('tenant', '=', 't1'),
+        dialect,
+      );
+      const compiledStrings = stringQuery.compile();
+      expect(compiledStrings.sql).toContain('"messageStoreRecordsTags"."valueString" IN (SELECT value FROM json_each(?))');
+      expect((await stringQuery.execute()).map((r) => r.messageCid).sort()).toEqual([
+        'cid-str-42',
+        'cid-str-alpha',
+      ]);
+
+      const numberQuery = filterSelectQuery(
+        [{ 'tag.score': numbers }],
+        db.selectFrom('messageStoreMessages').select('messageCid').where('tenant', '=', 't1'),
+        dialect,
+      );
+      const compiledNumbers = numberQuery.compile();
+      expect(compiledNumbers.sql).not.toContain('json_each');
+      expect(compiledNumbers.sql).toContain('"messageStoreRecordsTags"."valueNumber" in (?, ?, ?, ?)');
+      expect((await numberQuery.execute()).map((r) => r.messageCid).sort()).toEqual([
+        'cid-num-42',
+        'cid-num-float',
+        'cid-num-zero',
+      ]);
+
+      // Mixed string + number OneOf uses json_each(?) for strings and native IN for numbers.
+      const mixedQuery = filterSelectQuery(
+        [{ 'tag.mixed': [...labels, ...numbers] }],
+        db.selectFrom('messageStoreMessages').select('messageCid').where('tenant', '=', 't1'),
+        dialect,
+      );
+      const compiledMixed = mixedQuery.compile();
+      expect(compiledMixed.sql).toContain('"messageStoreRecordsTags"."valueString" IN (SELECT value FROM json_each(?))');
+      expect(compiledMixed.sql).toContain('"messageStoreRecordsTags"."valueNumber" in (?, ?, ?, ?)');
+      expect(compiledMixed.sql.match(/json_each\(\?\)/g)).toHaveLength(1);
+      expect((await mixedQuery.execute()).map((r) => r.messageCid).sort()).toEqual([
+        'cid-mixed-num',
+        'cid-mixed-str',
+      ]);
+    });
+  });
+});
+
+describe('MessageStoreSql SQLite json_each IN filters', () => {
+  type RecordedStatement = { sql: string; parameters: ReadonlyArray<unknown> };
+
+  let rawDb: ReturnType<typeof createBunSqliteDatabase>;
+  let recordedStatements: RecordedStatement[];
+  let migrationDb: Kysely<DwnDatabaseType>;
+  let messageStore: MessageStoreSql;
+
+  beforeAll(async () => {
+    rawDb = createBunSqliteDatabase(':memory:', { create: true });
+    recordedStatements = [];
+
+    const recordingDb: ReturnType<typeof createBunSqliteDatabase> = {
+      close(): void {
+        // Keep the shared in-memory handle alive until afterAll().
+      },
+      prepare(sqlText: string): ReturnType<typeof rawDb.prepare> {
+        const stmt = rawDb.prepare(sqlText);
+        return {
+          get reader(): boolean {
+            return stmt.reader;
+          },
+          all(parameters: ReadonlyArray<unknown>): unknown[] {
+            recordedStatements.push({ sql: sqlText, parameters: [...parameters] });
+            return stmt.all(parameters);
+          },
+          run(parameters: ReadonlyArray<unknown>): { changes: number | bigint; lastInsertRowid: number | bigint } {
+            recordedStatements.push({ sql: sqlText, parameters: [...parameters] });
+            return stmt.run(parameters);
+          },
+          iterate(parameters: ReadonlyArray<unknown>): IterableIterator<unknown> {
+            recordedStatements.push({ sql: sqlText, parameters: [...parameters] });
+            return stmt.iterate(parameters);
+          },
+        };
+      },
+    };
+
+    const recordingDialect = new SqliteDialect({
+      database: async (): Promise<ReturnType<typeof createBunSqliteDatabase>> => recordingDb,
+    });
+
+    migrationDb = new Kysely<DwnDatabaseType>({ dialect: recordingDialect });
+    await runDwnStoreMigrations(migrationDb, recordingDialect);
+
+    messageStore = new MessageStoreSql(recordingDialect);
+    await messageStore.open();
+  });
+
+  beforeEach(async () => {
+    await messageStore.clear();
+    recordedStatements.length = 0;
+  });
+
+  afterAll(async () => {
+    await messageStore.close();
+    await migrationDb.destroy();
+    rawDb.close();
+  });
+
+  async function putRecord(tenant: string, overrides: {
+    parentId?: string;
+    module?: string;
+    modulePath?: string;
+    dateCreated?: string;
+    published?: boolean;
+  }): Promise<string> {
+    const { message } = await TestDataGenerator.generateRecordsWrite();
+    const messageCid = await Message.getCid(message);
+    const indexes: KeyValues = {
+      interface         : 'Records',
+      method            : 'Write',
+      messageTimestamp  : message.descriptor.messageTimestamp,
+      dateCreated       : overrides.dateCreated ?? message.descriptor.dateCreated,
+      isLatestBaseState : true,
+      recordId          : message.recordId,
+      ...(overrides.parentId !== undefined && { parentId: overrides.parentId }),
+      ...(overrides.module !== undefined && { module: overrides.module }),
+      ...(overrides.modulePath !== undefined && { modulePath: overrides.modulePath }),
+      ...(overrides.published !== undefined && { published: overrides.published }),
+    };
+
+    await messageStore.put(tenant, message, indexes);
+    return messageCid;
+  }
+
+  it('should use json_each(?) in query() and count() for string OneOf filters', async () => {
+    const tenant = 'did:example:tenant';
+    const parentIds = ['parent-1', 'parent-2', 'parent-3', 'parent-4', 'parent-5'];
+
+    const cid1 = await putRecord(tenant, { parentId: parentIds[0] });
+    const cid5 = await putRecord(tenant, { parentId: parentIds[4] });
+    await putRecord(tenant, { parentId: 'parent-outside' });
+    await putRecord('did:example:other-tenant', { parentId: parentIds[0] });
+
+    const filters: Filter[] = [{ parentId: parentIds }];
+
+    recordedStatements.length = 0;
+    const { messages } = await messageStore.query(tenant, filters);
+    const queryStatements = [...recordedStatements];
+
+    expect((await Promise.all(messages.map((m) => Message.getCid(m)))).sort()).toEqual([cid1, cid5].sort());
+    expect(queryStatements).toHaveLength(1);
+    expect(queryStatements[0].sql).toContain('"parentId" IN (SELECT value FROM json_each(?))');
+    expect(queryStatements[0].parameters).toContain(JSON.stringify(parentIds));
+
+    recordedStatements.length = 0;
+    const total = await messageStore.count(tenant, filters);
+    const countStatements = [...recordedStatements];
+
+    expect(total).toBe(2);
+    expect(countStatements).toHaveLength(1);
+    expect(countStatements[0].sql).toContain('"parentId" IN (SELECT value FROM json_each(?))');
+    expect(countStatements[0].parameters).toContain(JSON.stringify(parentIds));
+  });
+
+  it('should use json_each(?) inside applyRecordLimitProjection() for recordLimit.parentId values', async () => {
+    const tenant = 'did:example:tenant';
+    const module = 'https://example.com/posts';
+    const modulePath = 'post/comment';
+    const parentIds = ['parent-1', 'parent-2', 'parent-3', 'parent-4', 'parent-5'];
+
+    // parent-1: oldest is published (occupant #1 -> visible), newer is hidden by max: 1
+    const cidP1Oldest = await putRecord(tenant, {
+      parentId    : parentIds[0],
+      module,
+      modulePath,
+      dateCreated : '2024-01-01T00:00:00.000000Z',
+      published   : true,
+    });
+    await putRecord(tenant, {
+      parentId    : parentIds[0],
+      module,
+      modulePath,
+      dateCreated : '2024-01-02T00:00:00.000000Z',
+      published   : true,
+    });
+
+    // parent-5: oldest is unpublished (consumes max: 1 slot), newer published record must NOT be promoted
+    await putRecord(tenant, {
+      parentId    : parentIds[4],
+      module,
+      modulePath,
+      dateCreated : '2024-01-01T00:00:00.000000Z',
+      published   : false,
+    });
+    await putRecord(tenant, {
+      parentId    : parentIds[4],
+      module,
+      modulePath,
+      dateCreated : '2024-01-02T00:00:00.000000Z',
+      published   : true,
+    });
+
+    // parent-3: single published occupant -> visible
+    const cidP3 = await putRecord(tenant, {
+      parentId    : parentIds[2],
+      module,
+      modulePath,
+      dateCreated : '2024-01-01T00:00:00.000000Z',
+      published   : true,
+    });
+
+    // Outside recordLimit.parentId -> excluded by EXISTS projection
+    await putRecord(tenant, {
+      parentId    : 'parent-outside',
+      module,
+      modulePath,
+      dateCreated : '2024-01-01T00:00:00.000000Z',
+      published   : true,
+    });
+
+    // Outer filter omits parentId so json_each(?) can only come from applyRecordLimitProjection().
+    const outerFilters: Filter[] = [{
+      interface         : 'Records',
+      method            : 'Write',
+      isLatestBaseState : true,
+      module,
+      modulePath,
+      published         : true,
+    }];
+    const recordLimit = { module, modulePath, parentId: parentIds, max: 1 };
+
+    recordedStatements.length = 0;
+    const { messages } = await messageStore.query(tenant, outerFilters, undefined, undefined, { recordLimit });
+    const queryStatements = [...recordedStatements];
+
+    const returnedCids = await Promise.all(messages.map((m) => Message.getCid(m)));
+    expect(returnedCids.sort()).toEqual([cidP1Oldest, cidP3].sort());
+    expect(queryStatements).toHaveLength(1);
+    expect(queryStatements[0].sql).toContain('ROW_NUMBER() OVER');
+    expect(queryStatements[0].sql).toContain('exists (');
+    expect(queryStatements[0].sql).toContain('"parentId" IN (SELECT value FROM json_each(?))');
+    expect(queryStatements[0].parameters).toContain(JSON.stringify(parentIds));
+
+    recordedStatements.length = 0;
+    const total = await messageStore.count(tenant, outerFilters, undefined, { recordLimit });
+    const countStatements = [...recordedStatements];
+
+    expect(total).toBe(2);
+    expect(countStatements).toHaveLength(1);
+    expect(countStatements[0].sql).toContain('ROW_NUMBER() OVER');
+    expect(countStatements[0].sql).toContain('"parentId" IN (SELECT value FROM json_each(?))');
+    expect(countStatements[0].parameters).toContain(JSON.stringify(parentIds));
+  });
+
+  it('should use json_each(?) in logRead() for string OneOf filters', async () => {
+    const tenant = 'did:example:tenant';
+    const parentIds = ['log-p-1', 'log-p-2', 'log-p-3', 'log-p-4', 'log-p-5'];
+
+    const cid1 = await putRecord(tenant, { parentId: parentIds[0] });
+    await putRecord(tenant, { parentId: 'log-p-outside' });
+    const cid2 = await putRecord(tenant, { parentId: parentIds[4] });
+
+    recordedStatements.length = 0;
+    const { events, drained } = await messageStore.logRead(tenant, {
+      filters: [{ parentId: parentIds }],
+    });
+
+    expect(drained).toBe(true);
+    expect(events.map((entry) => entry.messageCid)).toEqual([cid1, cid2]);
+
+    const logSelectStatements = recordedStatements.filter(
+      (stmt) => stmt.sql.includes('from "messageStoreMessages"') && stmt.sql.includes('order by "seq" asc'),
+    );
+    expect(logSelectStatements).toHaveLength(1);
+    expect(logSelectStatements[0].sql).toContain('"parentId" IN (SELECT value FROM json_each(?))');
+    expect(logSelectStatements[0].parameters).toContain(JSON.stringify(parentIds));
   });
 });

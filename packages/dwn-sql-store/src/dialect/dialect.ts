@@ -9,6 +9,7 @@ import type {
   RawBuilder,
   SelectExpression,
   Selection,
+  SqlBool,
   Transaction,
 } from 'kysely';
 
@@ -94,5 +95,13 @@ export interface Dialect extends KyselyDialect {
 
   /** Applies byte-stable comparison semantics to a text column. */
   byteStableText(columnReference: string): RawBuilder<string | null>;
+
+  /**
+   * Builds a dialect-specific membership predicate for string `IN` filters
+   * (e.g., SQLite `json_each(?)`) to avoid per-statement bound-parameter limits.
+   *
+   * Returning `undefined` falls back to native SQL `IN (?, ...)`.
+   */
+  inListPredicate?(columnReference: string, values: string[]): RawBuilder<SqlBool> | undefined;
 
 }

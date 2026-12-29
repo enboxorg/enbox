@@ -9,6 +9,7 @@ import type {
   RawBuilder,
   SelectExpression,
   Selection,
+  SqlBool,
   Transaction } from 'kysely';
 
 import {
@@ -101,6 +102,14 @@ export class SqliteDialect extends KyselySqliteDialect implements Dialect {
 
   byteStableText(columnReference: string): RawBuilder<string | null> {
     return sql<string | null>`${sql.ref(columnReference)} COLLATE BINARY`;
+  }
+
+  inListPredicate(columnReference: string, values: string[]): RawBuilder<SqlBool> | undefined {
+    if (values.length === 0) {
+      return undefined;
+    }
+
+    return sql<SqlBool>`${sql.ref(columnReference)} IN (SELECT value FROM json_each(${JSON.stringify(values)}))`;
   }
 
 }

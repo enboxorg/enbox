@@ -426,7 +426,7 @@ export class MessageStoreSql implements MessageStore {
       .where('tenant', '=', tenant);
 
     query = this.applyRecordLimitProjection(db, query, tenant, options?.recordLimit);
-    query = filterSelectQuery(filters, query);
+    query = filterSelectQuery(filters, query, this.#dialect);
 
     if (pagination?.cursor !== undefined) {
       const cursorValue = pagination.cursor.value as string;
@@ -470,7 +470,7 @@ export class MessageStoreSql implements MessageStore {
       .where('tenant', '=', tenant);
 
     query = this.applyRecordLimitProjection(db, query, tenant, options?.recordLimit);
-    query = filterSelectQuery(filters, query);
+    query = filterSelectQuery(filters, query, this.#dialect);
 
     const result = await executeUnlessAborted(query.executeTakeFirstOrThrow(), options?.signal);
 
@@ -514,7 +514,7 @@ export class MessageStoreSql implements MessageStore {
         ORDER BY ${this.#dialect.byteStableText('dateCreated')} ASC, ${this.#dialect.byteStableText('recordId')} ASC
       )`.as('occupancyRank'))
       .where('tenant', '=', tenant);
-    rankedCandidates = filterSelectQuery([candidateFilter], rankedCandidates);
+    rankedCandidates = filterSelectQuery([candidateFilter], rankedCandidates, this.#dialect);
 
     return query.where((eb) => eb.exists(
       eb.selectFrom(rankedCandidates.as('rankedRecordLimitCandidates'))
@@ -923,7 +923,7 @@ export class MessageStoreSql implements MessageStore {
       .orderBy('seq', 'asc');
 
     if (filters !== undefined && filters.length > 0) {
-      query = filterSelectQuery(filters, query);
+      query = filterSelectQuery(filters, query, this.#dialect);
     }
 
     if (maxResults < Number.MAX_SAFE_INTEGER) {
