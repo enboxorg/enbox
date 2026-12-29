@@ -421,7 +421,7 @@ describe('AgentPermissionsApi refresh grant selection', () => {
     processDwnRequest.onSecondCall().resolves({
       reply: {
         status  : { code: 200, detail: 'OK' },
-        entries : [{ descriptor: { parentId: 'grant-after-clear' } }],
+        entries : [{ recordId: 'revocation-after-clear', descriptor: { parentId: 'grant-after-clear' } }],
       },
     });
     processDwnRequest.onThirdCall().resolves({

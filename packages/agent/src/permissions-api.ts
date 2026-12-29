@@ -660,9 +660,7 @@ export class AgentPermissionsApi implements PermissionsApi {
     if (store) {
       this.invalidatePermissionLookups();
       this._revokedGrantIds.add(AgentPermissionsApi.revocationCacheKey(author, grant.id));
-      if (grant.grantee !== undefined) {
-        this._revokedGrantIds.add(AgentPermissionsApi.revocationCacheKey(grant.grantee, grant.id));
-      }
+      this._revokedGrantIds.add(AgentPermissionsApi.revocationCacheKey(grant.grantee, grant.id));
       if (params.granteeDid !== undefined) {
         this._revokedGrantIds.add(AgentPermissionsApi.revocationCacheKey(params.granteeDid, grant.id));
       }
