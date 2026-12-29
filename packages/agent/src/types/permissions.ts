@@ -30,13 +30,6 @@ export type IsGrantRevokedParams = {
   remote?: boolean;
 };
 
-export type FetchRevokedGrantIdsParams = {
-  author: string;
-  target: string;
-  grantRecordIds: readonly string[];
-  remote?: boolean;
-};
-
 export type PermissionGrantEntry = {
   grant: DwnPermissionGrant;
   message: DwnDataEncodedRecordsWriteMessage;
@@ -118,22 +111,6 @@ export interface PermissionsApi {
   * Check whether a grant is revoked by reading the revocation record for a given grant recordId.
   */
   isGrantRevoked: (request: IsGrantRevokedParams) => Promise<boolean>;
-
-  /**
-   * Fetch the subset of grant record IDs that have a stored revocation record.
-   *
-   * Uses batched `RecordsQuery` requests against `grant/revocation` records, so
-   * uncached lookups by non-owner callers (`author !== target`) only see
-   * revocations where `author` is the grant's grantee (`descriptor.recipient`)
-   * or the revocation author; unrelated third-party callers must use
-   * {@link isGrantRevoked} (`RecordsRead`) to discover revocations directly.
-   *
-   * In addition to revocations visible to `author` via `RecordsQuery`, this
-   * method also returns revocations already learned and cached for that same
-   * `author` on this agent instance (for example via prior
-   * {@link isGrantRevoked} calls) until {@link clear} is called.
-   */
-  fetchRevokedGrantIds: (params: FetchRevokedGrantIdsParams) => Promise<Set<string>>;
 
   /**
    * Create a new permission grant, optionally storing it in the DWN.

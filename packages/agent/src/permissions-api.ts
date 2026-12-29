@@ -1,7 +1,7 @@
 import type { EnboxAgent } from './types/agent.js';
-import type { CreateGrantParams, CreateRequestParams, CreateRevocationParams, FetchPermissionRequestParams, FetchPermissionsParams, FetchRevokedGrantIdsParams, GetPermissionParams, IsGrantRevokedParams, PermissionGrantEntry, PermissionRequestEntry, PermissionRevocationEntry, PermissionsApi } from './types/permissions.js';
-import type { DwnDataEncodedRecordsWriteMessage, DwnMessageParams, DwnPaginationCursor, DwnRecordsPermissionScope, DwnResponse, ProcessDwnRequest } from './types/dwn.js';
-import type { PermissionGrant, PermissionGrantData, PermissionRequestData, PermissionRevocationData, RecordsQueryReplyEntry } from '@enbox/dwn-sdk-js';
+import type { CreateGrantParams, CreateRequestParams, CreateRevocationParams, FetchPermissionRequestParams, FetchPermissionsParams, GetPermissionParams, IsGrantRevokedParams, PermissionGrantEntry, PermissionRequestEntry, PermissionRevocationEntry, PermissionsApi } from './types/permissions.js';
+import type { DwnDataEncodedRecordsWriteMessage, DwnMessageParams, DwnRecordsPermissionScope, DwnResponse, ProcessDwnRequest } from './types/dwn.js';
+import type { PermissionGrant, PermissionGrantData, PermissionRequestData, PermissionRevocationData } from '@enbox/dwn-sdk-js';
 
 import { isRecordsType } from './dwn-type-guards.js';
 import { Convert, TtlCache } from '@enbox/common';
@@ -165,9 +165,7 @@ export class AgentPermissionsApi implements PermissionsApi {
     { connectedDid, delegateDid, delegate, messageType, module, modulePath, contextId }: Omit<GetPermissionParams, 'forceRefresh'>,
     permissionGrants: PermissionGrantEntry[],
   ): Promise<PermissionGrantEntry | undefined> {
-    const activeGrants = permissionGrants.filter(({ grant }): boolean =>
-      !this._revokedGrantIds.has(AgentPermissionsApi.revocationCacheKey(delegateDid, grant.id))
-    );
+    const activeGrants = permissionGrants.filter(({ grant }): boolean => !this._revokedGrantIds.has(grant.id));
     return AgentPermissionsApi.matchGrantFromArray(
       connectedDid,
       delegateDid,
@@ -233,7 +231,7 @@ export class AgentPermissionsApi implements PermissionsApi {
     }
 
     const revokedGrantIds = checkRevoked
-      ? await this.queryRevokedGrantIds({
+      ? await this.fetchRevokedGrantIds({
         author,
         target,
         grantRecordIds: candidates.map(({ message }): string => message.recordId),
@@ -252,174 +250,46 @@ export class AgentPermissionsApi implements PermissionsApi {
     return grants;
   }
 
-  /**
-   * Fetches the grant record IDs that have a stored revocation.
-   */
-  async fetchRevokedGrantIds({
-    author,
-    target,
-    grantRecordIds,
-    remote = false,
-  }: FetchRevokedGrantIdsParams): Promise<Set<string>> {
-    return this.queryRevokedGrantIds({
-      author,
-      target,
-      grantRecordIds,
-      remote,
-      cacheGeneration: this._permissionCacheGeneration,
-    });
-  }
-
-  /**
-   * Queries stored revocations in bounded batches while keeping cache writes
-   * owned by the initiating cache generation.
-   */
-  private async queryRevokedGrantIds({ author, target, grantRecordIds, remote, cacheGeneration }: {
+  /** Returns the subset of `grantRecordIds` that have a stored revocation. */
+  private async fetchRevokedGrantIds({ author, target, grantRecordIds, remote, cacheGeneration }: {
     author: string;
     target: string;
-    grantRecordIds: readonly string[];
+    grantRecordIds: string[];
     remote: boolean;
     cacheGeneration: number;
   }): Promise<Set<string>> {
-    const revokedGrantIds = new Set<string>();
-    const uncheckedIdsSet = new Set<string>();
-    for (const grantRecordId of grantRecordIds) {
-      if (grantRecordId.length === 0) {
-        continue;
-      }
-      if (this._revokedGrantIds.has(AgentPermissionsApi.revocationCacheKey(author, grantRecordId))) {
-        revokedGrantIds.add(grantRecordId);
-      } else {
-        uncheckedIdsSet.add(grantRecordId);
-      }
-    }
+    const revoked = new Set(grantRecordIds.filter((id): boolean => this._revokedGrantIds.has(id)));
+    const unchecked = [...new Set(grantRecordIds)].filter((id): boolean => !revoked.has(id));
 
-    if (uncheckedIdsSet.size === 0) {
-      return revokedGrantIds;
-    }
-
-    const uncheckedIds = [...uncheckedIdsSet];
-    for (let offset = 0; offset < uncheckedIds.length; offset += REVOCATION_QUERY_BATCH_SIZE) {
-      await this.queryRevokedGrantIdsBatch({
-        author,
-        target,
-        batch: uncheckedIds.slice(offset, offset + REVOCATION_QUERY_BATCH_SIZE),
-        remote,
-        cacheGeneration,
-        revokedGrantIds,
-      });
-    }
-
-    return revokedGrantIds;
-  }
-
-  /** Queries and paginates stored revocations for one bounded batch of grant IDs. */
-  private async queryRevokedGrantIdsBatch({
-    author,
-    target,
-    batch,
-    remote,
-    cacheGeneration,
-    revokedGrantIds,
-  }: {
-    author: string;
-    target: string;
-    batch: string[];
-    remote: boolean;
-    cacheGeneration: number;
-    revokedGrantIds: Set<string>;
-  }): Promise<void> {
-    const batchSet = new Set(batch);
-    const seenCursors = new Set<string>();
-    const seenRecordIds = new Set<string>();
-    let batchRevokedCount = 0;
-    let cursor: DwnPaginationCursor | undefined;
-    do {
-      const params: ProcessDwnRequest<DwnInterface.RecordsQuery> = {
+    for (let offset = 0; offset < unchecked.length; offset += REVOCATION_QUERY_BATCH_SIZE) {
+      const { reply } = await this.executeDwnRequest({
         author,
         target,
         messageType   : DwnInterface.RecordsQuery,
         messageParams : {
           filter: {
-            parentId   : batch,
+            parentId   : unchecked.slice(offset, offset + REVOCATION_QUERY_BATCH_SIZE),
             module     : PermissionsModule.uri,
             modulePath : PermissionsModule.revocationPath,
           },
-          ...(cursor === undefined ? {} : { pagination: { cursor } }),
         },
-      };
-
-      const { reply } = await this.executeDwnRequest(params, remote);
+      }, remote);
       if (reply.status.code !== 200) {
-        throw new Error(`PermissionsApi: Failed to fetch grant revocations: ${reply.status.detail}`, {
-          cause: reply.status,
-        });
+        throw new Error(`PermissionsApi: Failed to fetch grant revocations: ${reply.status.detail}`, { cause: reply.status });
+      }
+      if (reply.cursor !== undefined) {
+        throw new Error('PermissionsApi: Unexpected pagination cursor in revocation query');
       }
 
-      const { pageAdvanced, newlyRevokedCount } = this.collectRevokedBatchEntries({
-        author,
-        entries: reply.entries ?? [],
-        batchSet,
-        seenRecordIds,
-        revokedGrantIds,
-        cacheGeneration,
-      });
-      batchRevokedCount += newlyRevokedCount;
-
-      if (batchRevokedCount === batchSet.size) {
-        break;
-      }
-
-      const nextCursor = reply.cursor;
-      if (nextCursor !== undefined) {
-        const cursorKey = JSON.stringify([nextCursor.messageCid, nextCursor.value]);
-        if (!pageAdvanced || seenCursors.has(cursorKey)) {
-          throw new Error('PermissionsApi: Revocation query pagination did not advance');
+      for (const { descriptor } of reply.entries ?? []) {
+        revoked.add(descriptor.parentId!);
+        if (this._permissionCacheGeneration === cacheGeneration) {
+          this._revokedGrantIds.add(descriptor.parentId!);
         }
-        seenCursors.add(cursorKey);
-      }
-      cursor = nextCursor;
-    } while (cursor !== undefined);
-  }
-
-  /** Records matching revocation entries from one query page and reports pagination progress. */
-  private collectRevokedBatchEntries({
-    author,
-    entries,
-    batchSet,
-    seenRecordIds,
-    revokedGrantIds,
-    cacheGeneration,
-  }: {
-    author: string;
-    entries: readonly RecordsQueryReplyEntry[];
-    batchSet: ReadonlySet<string>;
-    seenRecordIds: Set<string>;
-    revokedGrantIds: Set<string>;
-    cacheGeneration: number;
-  }): { pageAdvanced: boolean; newlyRevokedCount: number } {
-    let pageAdvanced = false;
-    let newlyRevokedCount = 0;
-
-    for (const entry of entries) {
-      const parentId = entry.descriptor?.parentId;
-      if (typeof parentId !== 'string' || !batchSet.has(parentId)) {
-        continue;
-      }
-      if (typeof entry.recordId === 'string' && !seenRecordIds.has(entry.recordId)) {
-        seenRecordIds.add(entry.recordId);
-        pageAdvanced = true;
-      }
-      if (!revokedGrantIds.has(parentId)) {
-        revokedGrantIds.add(parentId);
-        newlyRevokedCount++;
-      }
-      if (this._permissionCacheGeneration === cacheGeneration) {
-        this._revokedGrantIds.add(AgentPermissionsApi.revocationCacheKey(author, parentId));
       }
     }
 
-    return { pageAdvanced, newlyRevokedCount };
+    return revoked;
   }
 
   private executeDwnRequest<T extends DwnInterface>(
@@ -472,8 +342,7 @@ export class AgentPermissionsApi implements PermissionsApi {
     remote = false
   }: IsGrantRevokedParams): Promise<boolean> {
     const cacheGeneration = this._permissionCacheGeneration;
-    const cacheKey = AgentPermissionsApi.revocationCacheKey(author, grantRecordId);
-    if (this._revokedGrantIds.has(cacheKey)) {
+    if (this._revokedGrantIds.has(grantRecordId)) {
       return true;
     }
 
@@ -496,13 +365,9 @@ export class AgentPermissionsApi implements PermissionsApi {
       return false;
     } else if (revocationReply.status.code === 200) {
       // a revocation was found, the grant is revoked
-      try {
-        void revocationReply.entry?.data?.cancel()?.catch((): void => {});
-      } catch {
-        // Best-effort cleanup; ignore synchronous throws from custom stream wrappers.
-      }
+      void revocationReply.entry?.data?.cancel().catch((): void => {});
       if (this._permissionCacheGeneration === cacheGeneration) {
-        this._revokedGrantIds.add(cacheKey);
+        this._revokedGrantIds.add(grantRecordId);
       }
       return true;
     }
@@ -659,11 +524,7 @@ export class AgentPermissionsApi implements PermissionsApi {
     }
     if (store) {
       this.invalidatePermissionLookups();
-      this._revokedGrantIds.add(AgentPermissionsApi.revocationCacheKey(author, grant.id));
-      this._revokedGrantIds.add(AgentPermissionsApi.revocationCacheKey(grant.grantee, grant.id));
-      if (params.granteeDid !== undefined) {
-        this._revokedGrantIds.add(AgentPermissionsApi.revocationCacheKey(params.granteeDid, grant.id));
-      }
+      this._revokedGrantIds.add(grant.id);
     }
 
     const dataEncodedMessage: DwnDataEncodedRecordsWriteMessage = {
@@ -684,15 +545,6 @@ export class AgentPermissionsApi implements PermissionsApi {
     this._permissionCacheGeneration++;
     this._permissionCatalogCache.clear();
     this._permissionCatalogFetches.clear();
-  }
-
-  /**
-   * Keys cached revocations by `(author, grantRecordId)` so revocations learned by an author
-   * in one partition (e.g. an owner's DWN) carry over to other partitions (e.g. a delegate's
-   * local DWN) while preserving strict cross-author isolation.
-   */
-  private static revocationCacheKey(author: string, grantRecordId: string): string {
-    return JSON.stringify([author, grantRecordId]);
   }
 
   /**
