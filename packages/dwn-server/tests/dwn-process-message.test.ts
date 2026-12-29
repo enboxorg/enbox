@@ -1,5 +1,5 @@
 import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
-import { DataStream, DwnErrorCode, Jws, Message, MessagesRead, RecordsRead } from '@enbox/dwn-sdk-js';
+import { DataStream, DwnConstant, DwnErrorCode, Encoder, Jws, Message, MessagesRead, RecordsRead } from '@enbox/dwn-sdk-js';
 import { describe, expect, it, mock, spyOn } from 'bun:test';
 
 import type { AdminStore } from '../src/admin/admin-store.js';
@@ -133,6 +133,122 @@ describe('handleDwnProcessMessage', () => {
     expect(websocketResponse.dataStream).toBeUndefined();
     expect(cancel).toHaveBeenCalledTimes(1);
     await dwn.close();
+  });
+
+  it('should return inline encodedData over ws for <= 30 KB RecordsRead, omit data for > 30 KB, and keep HTTP streaming', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const { dwn } = await getTestDwn();
+    await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+    try {
+      const smallBytes = TestDataGenerator.randomBytes(256);
+      const smallWrite = await TestDataGenerator.generateRecordsWrite({ author: alice, data: smallBytes });
+      const smallWriteRes = await handleDwnProcessMessage(
+        createJsonRpcRequest(crypto.randomUUID(), 'dwn.processMessage', {
+          message : smallWrite.recordsWrite.toJSON(),
+          target  : alice.did,
+        }),
+        { dwn, transport: 'http', dataStream: smallWrite.dataStream },
+      );
+      expect(smallWriteRes.jsonRpcResponse.result.reply.status.code).toBe(202);
+
+      const emptyWrite = await TestDataGenerator.generateRecordsWrite({ author: alice, data: new Uint8Array(0) });
+      const emptyWriteRes = await handleDwnProcessMessage(
+        createJsonRpcRequest(crypto.randomUUID(), 'dwn.processMessage', {
+          message : emptyWrite.recordsWrite.toJSON(),
+          target  : alice.did,
+        }),
+        { dwn, transport: 'http', dataStream: emptyWrite.dataStream },
+      );
+      expect(emptyWriteRes.jsonRpcResponse.result.reply.status.code).toBe(202);
+
+      const largeBytes = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 1);
+      const largeWrite = await TestDataGenerator.generateRecordsWrite({ author: alice, data: largeBytes });
+      const largeWriteRes = await handleDwnProcessMessage(
+        createJsonRpcRequest(crypto.randomUUID(), 'dwn.processMessage', {
+          message : largeWrite.recordsWrite.toJSON(),
+          target  : alice.did,
+        }),
+        { dwn, transport: 'http', dataStream: largeWrite.dataStream },
+      );
+      expect(largeWriteRes.jsonRpcResponse.result.reply.status.code).toBe(202);
+
+      const dataStoreGetSpy = spyOn(dwn.storage.dataStore, 'get');
+
+      const smallRead = await RecordsRead.create({
+        signer : Jws.createSigner(alice),
+        filter : { recordId: smallWrite.message.recordId },
+      });
+      const smallReadRequest = createJsonRpcRequest(crypto.randomUUID(), 'dwn.processMessage', {
+        message : smallRead.toJSON(),
+        target  : alice.did,
+      });
+
+      const wsSmallRes = await handleDwnProcessMessage(smallReadRequest, { dwn, transport: 'ws' });
+      expect(wsSmallRes.jsonRpcResponse.error).toBeUndefined();
+      expect(wsSmallRes.dataStream).toBeUndefined();
+      expect(wsSmallRes.jsonRpcResponse.result.reply.status.code).toBe(200);
+      expect(wsSmallRes.jsonRpcResponse.result.reply.entry.recordsWrite).toEqual(smallWrite.message);
+      expect(wsSmallRes.jsonRpcResponse.result.reply.entry.encodedData).toBe(Encoder.bytesToBase64Url(smallBytes));
+      expect(wsSmallRes.jsonRpcResponse.result.reply.entry.data).toBeUndefined();
+      expect(dataStoreGetSpy).toHaveBeenCalledTimes(0);
+
+      const emptyRead = await RecordsRead.create({
+        signer : Jws.createSigner(alice),
+        filter : { recordId: emptyWrite.message.recordId },
+      });
+      const wsEmptyRes = await handleDwnProcessMessage(
+        createJsonRpcRequest(crypto.randomUUID(), 'dwn.processMessage', {
+          message : emptyRead.toJSON(),
+          target  : alice.did,
+        }),
+        { dwn, transport: 'ws' },
+      );
+      expect(wsEmptyRes.jsonRpcResponse.error).toBeUndefined();
+      expect(wsEmptyRes.dataStream).toBeUndefined();
+      expect(wsEmptyRes.jsonRpcResponse.result.reply.status.code).toBe(200);
+      expect(wsEmptyRes.jsonRpcResponse.result.reply.entry.encodedData).toBe('');
+      expect(wsEmptyRes.jsonRpcResponse.result.reply.entry.data).toBeUndefined();
+      expect(dataStoreGetSpy).toHaveBeenCalledTimes(0);
+
+      const largeRead = await RecordsRead.create({
+        signer : Jws.createSigner(alice),
+        filter : { recordId: largeWrite.message.recordId },
+      });
+      const largeReadRequest = createJsonRpcRequest(crypto.randomUUID(), 'dwn.processMessage', {
+        message : largeRead.toJSON(),
+        target  : alice.did,
+      });
+
+      const wsLargeRes = await handleDwnProcessMessage(largeReadRequest, { dwn, transport: 'ws' });
+      expect(wsLargeRes.jsonRpcResponse.error).toBeUndefined();
+      expect(wsLargeRes.dataStream).toBeUndefined();
+      expect(wsLargeRes.jsonRpcResponse.result.reply.status.code).toBe(200);
+      expect(wsLargeRes.jsonRpcResponse.result.reply.entry.recordsWrite).toEqual(largeWrite.message);
+      expect(wsLargeRes.jsonRpcResponse.result.reply.entry.encodedData).toBeUndefined();
+      expect(wsLargeRes.jsonRpcResponse.result.reply.entry.data).toBeUndefined();
+      expect(dataStoreGetSpy).toHaveBeenCalledTimes(0);
+
+      // HTTP transport continues to stream record data via response.dataStream for both small and large records.
+      const httpSmallRes = await handleDwnProcessMessage(smallReadRequest, { dwn, transport: 'http' });
+      expect(httpSmallRes.jsonRpcResponse.error).toBeUndefined();
+      expect(httpSmallRes.jsonRpcResponse.result.reply.status.code).toBe(200);
+      expect(httpSmallRes.jsonRpcResponse.result.reply.entry.encodedData).toBeUndefined();
+      expect(httpSmallRes.jsonRpcResponse.result.reply.entry.data).toBeUndefined();
+      expect(httpSmallRes.dataStream).toBeDefined();
+      expect(await DataStream.toBytes(httpSmallRes.dataStream!)).toEqual(smallBytes);
+
+      const httpLargeRes = await handleDwnProcessMessage(largeReadRequest, { dwn, transport: 'http' });
+      expect(httpLargeRes.jsonRpcResponse.error).toBeUndefined();
+      expect(httpLargeRes.jsonRpcResponse.result.reply.status.code).toBe(200);
+      expect(httpLargeRes.jsonRpcResponse.result.reply.entry.encodedData).toBeUndefined();
+      expect(httpLargeRes.jsonRpcResponse.result.reply.entry.data).toBeUndefined();
+      expect(httpLargeRes.dataStream).toBeDefined();
+      expect(await DataStream.toBytes(httpLargeRes.dataStream!)).toEqual(largeBytes);
+      expect(dataStoreGetSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await dwn.close();
+    }
   });
 
   it('should extract data stream from DWN response and return it as a separate property in the JSON RPC response for MessagesRead', async () => {

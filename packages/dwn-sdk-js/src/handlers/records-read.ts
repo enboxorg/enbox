@@ -69,7 +69,8 @@ export class RecordsReadHandler implements MethodHandler {
   public async handle({
     tenant,
     message,
-  }: { tenant: string, message: RecordsReadMessage }): Promise<RecordsReadReply> {
+    inlineDataOnly,
+  }: { tenant: string, message: RecordsReadMessage, inlineDataOnly?: boolean }): Promise<RecordsReadReply> {
 
     let recordsRead: RecordsRead;
     try {
@@ -79,7 +80,7 @@ export class RecordsReadHandler implements MethodHandler {
     }
 
     if (message.descriptor.publicAudience === true) {
-      return this.handlePublicAudienceRead(tenant, recordsRead);
+      return this.handlePublicAudienceRead(tenant, recordsRead, inlineDataOnly);
     }
 
     // authentication
@@ -130,7 +131,7 @@ export class RecordsReadHandler implements MethodHandler {
 
         // else the candidate is a RecordsWrite
         const writeReply = await this.replyForWriteCandidate(
-          tenant, recordsRead, candidate as RecordsQueryReplyEntry, isPointRead, hasMoreCandidates
+          tenant, recordsRead, candidate as RecordsQueryReplyEntry, isPointRead, hasMoreCandidates, inlineDataOnly
         );
         if (writeReply === undefined) {
           continue;
@@ -157,6 +158,7 @@ export class RecordsReadHandler implements MethodHandler {
     candidate: RecordsQueryReplyEntry,
     isPointRead: boolean,
     hasMoreCandidates: boolean,
+    inlineDataOnly?: boolean,
   ): Promise<RecordsReadReply | undefined> {
     if (!await isRecordLimitOccupant({
       messageStore          : this.deps.messageStore,
@@ -203,10 +205,14 @@ export class RecordsReadHandler implements MethodHandler {
       };
     }
 
-    return this.buildActiveRecordReply(tenant, recordsRead, candidate, resolvedRole);
+    return this.buildActiveRecordReply(tenant, recordsRead, candidate, resolvedRole, inlineDataOnly);
   }
 
-  private handlePublicAudienceRead(tenant: string, recordsRead: RecordsRead): Promise<RecordsReadReply> {
+  private handlePublicAudienceRead(
+    tenant: string,
+    recordsRead: RecordsRead,
+    inlineDataOnly?: boolean,
+  ): Promise<RecordsReadReply> {
     return withPublicAudienceScope(
       tenant,
       recordsRead.message,
@@ -229,7 +235,7 @@ export class RecordsReadHandler implements MethodHandler {
         ) {
           return { status: { code: 404, detail: 'Not Found' } };
         }
-        return this.buildActiveRecordReply(tenant, recordsRead, candidate, undefined);
+        return this.buildActiveRecordReply(tenant, recordsRead, candidate, undefined, inlineDataOnly);
       },
       async (reply): Promise<void> => {
         await reply.entry?.data?.cancel().catch((): void => {});
@@ -242,6 +248,7 @@ export class RecordsReadHandler implements MethodHandler {
     recordsRead: RecordsRead,
     matchedRecordsWrite: RecordsQueryReplyEntry,
     resolvedRole: ResolvedModuleRole | undefined,
+    inlineDataOnly?: boolean,
   ): Promise<RecordsReadReply> {
     const recordsReadReply: RecordsReadReply = {
       status : { code: 200, detail: 'OK' },
@@ -284,6 +291,15 @@ export class RecordsReadHandler implements MethodHandler {
       }
       const { message } = Messages.detachEncodedData(matchedRecordsWrite);
       recordsReadReply.entry!.recordsWrite = message as RecordsQueryReplyEntry;
+      return recordsReadReply;
+    }
+
+    if (inlineDataOnly === true) {
+      const { message, encodedData } = Messages.detachEncodedData(matchedRecordsWrite);
+      recordsReadReply.entry!.recordsWrite = message as RecordsQueryReplyEntry;
+      if (encodedData !== undefined) {
+        recordsReadReply.entry!.encodedData = encodedData;
+      }
       return recordsReadReply;
     }
 

@@ -2,7 +2,7 @@ import type { DerivedPrivateJwk } from '../../src/utils/hd-key.js';
 import type { DidResolver } from '@enbox/dids';
 import type { EncryptionInput } from '../../src/interfaces/records-write.js';
 import type { EventLog } from '../../src/types/subscriptions.js';
-import type { DataStore, MessageStore, ModuleDefinition, ModuleRuleSet, ModulesConfigureMessage, RecordsReadReply, RecordsWriteMessage, ResumableTaskStore } from '../../src/index.js';
+import type { DataStore, MessageStore, ModuleDefinition, ModuleRuleSet, ModulesConfigureMessage, RecordsQueryReplyEntry, RecordsReadMessageOptions, RecordsReadReply, RecordsWriteMessage, ResumableTaskStore } from '../../src/index.js';
 
 import emailModuleDefinition from '../vectors/module-definitions/email.json' with { type: 'json' };
 import friendRoleModuleDefinition from '../vectors/module-definitions/friend-role.json' with { type: 'json' };
@@ -31,6 +31,11 @@ import { TestStubGenerator } from '../utils/test-stub-generator.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import { ContentEncryptionAlgorithm, Encryption, KeyAgreementAlgorithm } from '../../src/utils/encryption.js';
 import { createAudienceControlWrite, createDeliveryControlWrite, installEncryptedModule, processControlWrite } from '../utils/encryption-control-test-utils.js';
+import {
+  createPublicAudienceDwnHelpers,
+  NOTESD_PUBLIC_AUDIENCE_MODULE_URI,
+  setupNotesdPublicAudienceNotebook,
+} from '../utils/public-audience-test-helpers.js';
 import { DataStoreLevel, MessageStoreLevel } from '../../src/store/level.js';
 import { DataStream, DateSort, Dwn, Jws, Modules, ModulesConfigure, ModulesQuery, Records, RecordsDelete, RecordsRead , RecordsWrite } from '../../src/index.js';
 import { DidKey, UniversalResolver } from '@enbox/dids';
@@ -2989,6 +2994,342 @@ export function testRecordsReadHandler(): void {
 
           const readData = await DataStream.toBytes(recordsReadResponse.entry!.data!);
           expect(readData).toEqual(dataBytes);
+        });
+      });
+
+      describe('inlineDataOnly', () => {
+        it('should return inline encodedData without streaming or mutating stored message for <= 30 KB records', async () => {
+          const alice = await TestDataGenerator.generateDidKeyPersona();
+          await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+          const initialBytes = TestDataGenerator.randomBytes(128);
+          const initialWrite = await TestDataGenerator.generateRecordsWrite({
+            author : alice,
+            data   : initialBytes,
+          });
+          expect((await dwn.processMessage(alice.did, initialWrite.message, { dataStream: initialWrite.dataStream })).status.code).toBe(202);
+
+          // Update the record to the exact upper inline boundary so we verify both
+          // `DwnConstant.maxDataSizeAllowedToBeEncoded` active reads and `initialWrite` detachment.
+          const updatedBytes = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded);
+          const updatedWrite = await TestDataGenerator.generateFromRecordsWrite({
+            author        : alice,
+            existingWrite : initialWrite.recordsWrite,
+            data          : updatedBytes,
+          });
+          expect((await dwn.processMessage(alice.did, updatedWrite.message, { dataStream: updatedWrite.dataStream })).status.code).toBe(202);
+
+          let returnedCandidate: RecordsQueryReplyEntry | undefined;
+          const originalQuery = messageStore.query.bind(messageStore);
+          sinon.stub(messageStore, 'query').callsFake(async (...args) => {
+            const result = await originalQuery(...args);
+            if (returnedCandidate === undefined && result.messages.length === 1) {
+              returnedCandidate = result.messages[0] as RecordsQueryReplyEntry;
+            }
+            return result;
+          });
+          const dataStoreGet = sinon.spy(dataStore, 'get');
+
+          const recordsRead = await RecordsRead.create({
+            filter : { recordId: initialWrite.message.recordId },
+            signer : Jws.createSigner(alice),
+          });
+          const options: RecordsReadMessageOptions = { inlineDataOnly: true };
+          const readReply = await dwn.processMessage(alice.did, recordsRead.message, options);
+
+          const expectedEncodedData = Encoder.bytesToBase64Url(updatedBytes);
+          expect(readReply.status.code).toBe(200);
+          expect(readReply.entry?.recordsWrite).toEqual(updatedWrite.message);
+          expect('encodedData' in readReply.entry!.recordsWrite!).toBe(false);
+          expect(readReply.entry?.initialWrite).toEqual(initialWrite.message);
+          expect('encodedData' in readReply.entry!.initialWrite!).toBe(false);
+          expect(readReply.entry?.encodedData).toBe(expectedEncodedData);
+          expect(readReply.entry?.data).toBeUndefined();
+          expect(returnedCandidate?.encodedData).toBe(expectedEncodedData);
+          sinon.assert.notCalled(dataStoreGet);
+        });
+
+        it('should return 404 tombstone without encodedData or data when inlineDataOnly is true', async () => {
+          const alice = await TestDataGenerator.generateDidKeyPersona();
+          await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+          const initialWrite = await TestDataGenerator.generateRecordsWrite({
+            author : alice,
+            data   : TestDataGenerator.randomBytes(64),
+          });
+          expect((await dwn.processMessage(alice.did, initialWrite.message, { dataStream: initialWrite.dataStream })).status.code).toBe(202);
+
+          const recordsDelete = await RecordsDelete.create({
+            recordId : initialWrite.message.recordId,
+            signer   : Jws.createSigner(alice),
+          });
+          expect((await dwn.processMessage(alice.did, recordsDelete.message)).status.code).toBe(202);
+
+          const dataStoreGet = sinon.spy(dataStore, 'get');
+          const recordsRead = await RecordsRead.create({
+            filter : { recordId: initialWrite.message.recordId },
+            signer : Jws.createSigner(alice),
+          });
+          const readReply = await dwn.processMessage(alice.did, recordsRead.message, { inlineDataOnly: true });
+
+          expect(readReply.status.code).toBe(404);
+          expect(readReply.entry?.recordsDelete).toEqual(recordsDelete.message);
+          expect(readReply.entry?.initialWrite).toEqual(initialWrite.message);
+          expect('encodedData' in readReply.entry!.initialWrite!).toBe(false);
+          expect(readReply.entry?.encodedData).toBeUndefined();
+          expect('encodedData' in readReply.entry!).toBe(false);
+          expect(readReply.entry?.data).toBeUndefined();
+          sinon.assert.notCalled(dataStoreGet);
+        });
+
+        it('should return empty string encodedData for 0-byte records when inlineDataOnly is true', async () => {
+          const alice = await TestDataGenerator.generateDidKeyPersona();
+          await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+          const { message, dataStream } = await TestDataGenerator.generateRecordsWrite({
+            author : alice,
+            data   : new Uint8Array(0),
+          });
+          expect((await dwn.processMessage(alice.did, message, { dataStream })).status.code).toBe(202);
+
+          const dataStoreGet = sinon.spy(dataStore, 'get');
+          const recordsRead = await RecordsRead.create({
+            filter : { recordId: message.recordId },
+            signer : Jws.createSigner(alice),
+          });
+          const readReply = await dwn.processMessage(alice.did, recordsRead.message, { inlineDataOnly: true });
+
+          expect(readReply.status.code).toBe(200);
+          expect(readReply.entry?.recordsWrite).toEqual(message);
+          expect('encodedData' in readReply.entry!.recordsWrite!).toBe(false);
+          expect(readReply.entry?.encodedData).toBe('');
+          expect(readReply.entry?.data).toBeUndefined();
+          sinon.assert.notCalled(dataStoreGet);
+        });
+
+        it('should omit encodedData and data and skip DataStore.get for > 30 KB records when inlineDataOnly is true', async () => {
+          const alice = await TestDataGenerator.generateDidKeyPersona();
+          await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+          const { message, dataStream } = await TestDataGenerator.generateRecordsWrite({
+            author : alice,
+            data   : TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 1),
+          });
+          expect((await dwn.processMessage(alice.did, message, { dataStream })).status.code).toBe(202);
+
+          const dataStoreGet = sinon.spy(dataStore, 'get');
+          const recordsRead = await RecordsRead.create({
+            filter : { recordId: message.recordId },
+            signer : Jws.createSigner(alice),
+          });
+          const readReply = await dwn.processMessage(alice.did, recordsRead.message, { inlineDataOnly: true });
+
+          expect(readReply.status.code).toBe(200);
+          expect(readReply.entry?.recordsWrite).toEqual(message);
+          expect(readReply.entry?.encodedData).toBeUndefined();
+          expect('encodedData' in readReply.entry!).toBe(false);
+          expect(readReply.entry?.data).toBeUndefined();
+          sinon.assert.notCalled(dataStoreGet);
+        });
+
+        it('should preserve includeReplicationSupport early return without entry.encodedData or entry.data when inlineDataOnly is true', async () => {
+          const owner = await TestDataGenerator.generateDidKeyPersona();
+          const reader = await TestDataGenerator.generateDidKeyPersona();
+          const module = `http://inline-support-${crypto.randomUUID()}.xyz`;
+          const definition: ModuleDefinition = {
+            module,
+            published : true,
+            types     : { thread: {}, participant: {}, note: {} },
+            structure : {
+              thread: {
+                participant: {
+                  $role    : true,
+                  $actions : [{ role: 'thread/participant', can: ['read'] }],
+                },
+                note: {
+                  $actions: [{ role: 'thread/participant', can: ['read'] }],
+                },
+              },
+            },
+          };
+          const configure = await ModulesConfigure.create({ definition, signer: Jws.createSigner(owner) });
+          expect((await dwn.processMessage(owner.did, configure.message)).status.code).toBe(202);
+
+          const threadData = Encoder.stringToBytes('thread');
+          const threadWrite = await RecordsWrite.create({
+            data       : threadData,
+            dataFormat : 'text/plain',
+            module,
+            modulePath : 'thread',
+            signer     : Jws.createSigner(owner),
+          });
+          expect((await dwn.processMessage(owner.did, threadWrite.message, { dataStream: DataStream.fromBytes(threadData) })).status.code).toBe(202);
+
+          const roleData = Encoder.stringToBytes('participant');
+          const roleWrite = await RecordsWrite.create({
+            data            : roleData,
+            dataFormat      : 'text/plain',
+            parentContextId : threadWrite.message.contextId,
+            module,
+            modulePath      : 'thread/participant',
+            recipient       : reader.did,
+            signer          : Jws.createSigner(owner),
+          });
+          expect((await dwn.processMessage(owner.did, roleWrite.message, { dataStream: DataStream.fromBytes(roleData) })).status.code).toBe(202);
+
+          const noteData = Encoder.stringToBytes('small-note');
+          const noteWrite = await RecordsWrite.create({
+            data            : noteData,
+            dataFormat      : 'text/plain',
+            parentContextId : threadWrite.message.contextId,
+            module,
+            modulePath      : 'thread/note',
+            signer          : Jws.createSigner(owner),
+          });
+          expect((await dwn.processMessage(owner.did, noteWrite.message, { dataStream: DataStream.fromBytes(noteData) })).status.code).toBe(202);
+
+          const dataStoreGet = sinon.spy(dataStore, 'get');
+          const recordsRead = await RecordsRead.create({
+            filter                    : { recordId: noteWrite.message.recordId },
+            includeReplicationSupport : true,
+            moduleRole                : 'thread/participant',
+            signer                    : Jws.createSigner(reader),
+          });
+          const readReply = await dwn.processMessage(owner.did, recordsRead.message, { inlineDataOnly: true });
+
+          expect(readReply.status.code).toBe(200);
+          expect(readReply.roleRecordId).toBe(roleWrite.message.recordId);
+          expect(readReply.support?.length).toBeGreaterThan(0);
+          expect(readReply.entry?.recordsWrite).toEqual(noteWrite.message);
+          expect('encodedData' in readReply.entry!.recordsWrite!).toBe(false);
+          expect(readReply.entry?.encodedData).toBeUndefined();
+          expect('encodedData' in readReply.entry!).toBe(false);
+          expect(readReply.entry?.data).toBeUndefined();
+          sinon.assert.notCalled(dataStoreGet);
+        });
+
+        it('should thread inlineDataOnly through publicAudience reads for small and large records', async () => {
+          const alice = await TestDataGenerator.generateDidKeyPersona();
+          const helpers = createPublicAudienceDwnHelpers(dwn);
+          const setup = await setupNotesdPublicAudienceNotebook(dwn, alice);
+          const page = await helpers.admitPage(alice, {
+            author          : alice,
+            definition      : setup.definition,
+            modulePath      : 'notebook/page',
+            parentContextId : setup.notebook.contextId,
+            roleAudiences   : setup.roleAudiences,
+          });
+          const smallDelta = await helpers.admitMember(alice, {
+            author        : alice,
+            definition    : setup.definition,
+            modulePath    : 'notebook/page/delta',
+            parentPage    : page.message,
+            plaintext     : Encoder.stringToBytes('inline-public-delta'),
+            roleAudiences : setup.roleAudiences,
+          });
+          const largeAttachment = await helpers.admitMember(alice, {
+            author        : alice,
+            definition    : setup.definition,
+            modulePath    : 'notebook/page/attachment',
+            parentPage    : page.message,
+            plaintext     : TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 64),
+            roleAudiences : setup.roleAudiences,
+          });
+          await helpers.publishPage(alice, page.message);
+
+          const dataStoreGet = sinon.spy(dataStore, 'get');
+
+          const smallRead = await RecordsRead.create({
+            filter: {
+              module     : NOTESD_PUBLIC_AUDIENCE_MODULE_URI,
+              modulePath : 'notebook/page/delta',
+              parentId   : page.message.recordId,
+              recordId   : smallDelta.message.recordId,
+            },
+            publicAudience: true,
+          });
+          const smallReply = await dwn.processMessage(alice.did, smallRead.message, { inlineDataOnly: true });
+          expect(smallReply.status.code).toBe(200);
+          expect(smallReply.entry?.recordsWrite).toEqual(smallDelta.message);
+          expect('encodedData' in smallReply.entry!.recordsWrite!).toBe(false);
+          expect(smallReply.entry?.encodedData).toBe(Encoder.bytesToBase64Url(smallDelta.ciphertext));
+          expect(smallReply.entry?.data).toBeUndefined();
+          sinon.assert.notCalled(dataStoreGet);
+
+          const largeRead = await RecordsRead.create({
+            filter: {
+              module     : NOTESD_PUBLIC_AUDIENCE_MODULE_URI,
+              modulePath : 'notebook/page/attachment',
+              parentId   : page.message.recordId,
+              recordId   : largeAttachment.message.recordId,
+            },
+            publicAudience: true,
+          });
+          const largeReply = await dwn.processMessage(alice.did, largeRead.message, { inlineDataOnly: true });
+          expect(largeReply.status.code).toBe(200);
+          expect(largeReply.entry?.recordsWrite).toEqual(largeAttachment.message);
+          expect(largeReply.entry?.encodedData).toBeUndefined();
+          expect('encodedData' in largeReply.entry!).toBe(false);
+          expect(largeReply.entry?.data).toBeUndefined();
+          sinon.assert.notCalled(dataStoreGet);
+
+          // Default (inlineDataOnly omitted) still streams publicAudience data.
+          const defaultSmallReply = await dwn.processMessage(alice.did, smallRead.message);
+          expect(defaultSmallReply.status.code).toBe(200);
+          expect(defaultSmallReply.entry?.encodedData).toBeUndefined();
+          expect(await DataStream.toBytes(defaultSmallReply.entry!.data!)).toEqual(smallDelta.ciphertext);
+        });
+
+        it('should preserve streaming and 410 behavior when inlineDataOnly is omitted or false', async () => {
+          const alice = await TestDataGenerator.generateDidKeyPersona();
+          await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+          const smallWrite = await TestDataGenerator.generateRecordsWrite({
+            author : alice,
+            data   : TestDataGenerator.randomBytes(64),
+          });
+          expect((await dwn.processMessage(alice.did, smallWrite.message, { dataStream: smallWrite.dataStream })).status.code).toBe(202);
+
+          const largeWrite = await TestDataGenerator.generateRecordsWrite({
+            author : alice,
+            data   : TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 1),
+          });
+          expect((await dwn.processMessage(alice.did, largeWrite.message, { dataStream: largeWrite.dataStream })).status.code).toBe(202);
+
+          const smallRead = await RecordsRead.create({
+            filter : { recordId: smallWrite.message.recordId },
+            signer : Jws.createSigner(alice),
+          });
+          for (const options of [undefined, { inlineDataOnly: false }] as Array<RecordsReadMessageOptions | undefined>) {
+            const reply = await dwn.processMessage(alice.did, smallRead.message, options);
+            expect(reply.status.code).toBe(200);
+            expect(reply.entry?.encodedData).toBeUndefined();
+            expect(reply.entry?.data).toBeDefined();
+            expect(await DataStream.toBytes(reply.entry!.data!)).toEqual(smallWrite.dataBytes);
+          }
+
+          const dataStoreGetStub = sinon.stub(dataStore, 'get').resolves(undefined);
+          const largeRead = await RecordsRead.create({
+            filter : { recordId: largeWrite.message.recordId },
+            signer : Jws.createSigner(alice),
+          });
+          for (const options of [undefined, { inlineDataOnly: false }] as Array<RecordsReadMessageOptions | undefined>) {
+            const reply = await dwn.processMessage(alice.did, largeRead.message, options);
+            expect(reply.status.code).toBe(410);
+            expect(reply.status.detail).toBe('Record data not available');
+            expect(reply.entry?.recordsWrite).toEqual(largeWrite.message);
+            expect(reply.entry?.encodedData).toBeUndefined();
+            expect(reply.entry?.data).toBeUndefined();
+          }
+          expect(dataStoreGetStub.callCount).toBe(2);
+
+          // Confirm inlineDataOnly: true on the same missing-blob record returns 200 without invoking DataStore.get.
+          const inlineLargeReply = await dwn.processMessage(alice.did, largeRead.message, { inlineDataOnly: true });
+          expect(inlineLargeReply.status.code).toBe(200);
+          expect(inlineLargeReply.entry?.recordsWrite).toEqual(largeWrite.message);
+          expect(inlineLargeReply.entry?.encodedData).toBeUndefined();
+          expect(inlineLargeReply.entry?.data).toBeUndefined();
+          expect(dataStoreGetStub.callCount).toBe(2);
         });
       });
 

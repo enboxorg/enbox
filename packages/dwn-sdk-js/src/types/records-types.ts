@@ -204,6 +204,21 @@ export type RecordsSubscribeReply = GenericMessageReply & {
   error?: { code: 'ProgressGap' } & ProgressGapInfo;
 };
 
+/**
+ * Options for processing a `RecordsRead` message.
+ */
+export type RecordsReadMessageOptions = {
+  /**
+   * When `true`, returns inline-stored data (`<= DwnConstant.maxDataSizeAllowedToBeEncoded`) in `entry.encodedData`
+   * instead of opening a `ReadableStream` in `entry.data`.
+   *
+   * For records larger than `DwnConstant.maxDataSizeAllowedToBeEncoded` or whose out-of-band blob was evicted/missing,
+   * returns `200 OK` without `entry.encodedData` or `entry.data` and skips `DataStore.get` (so `410` is not returned).
+   * `descriptor.includeReplicationSupport: true` takes precedence over this option.
+   */
+  inlineDataOnly?: boolean;
+};
+
 export type RecordsReadMessage = {
   authorization?: AuthorizationModel;
   descriptor: RecordsReadDescriptor;
@@ -260,6 +275,12 @@ export type RecordsReadReplyEntry = {
    * The data stream associated with the record if the records exists (not deleted).
    */
   data?: ReadableStream<Uint8Array>;
+
+  /**
+   * The base64url-encoded data of the record when `inlineDataOnly` is requested and the data is stored inline
+   * (`<= DwnConstant.maxDataSizeAllowedToBeEncoded`).
+   */
+  encodedData?: string;
 };
 
 export type RecordsReadDescriptor = {

@@ -8,7 +8,7 @@ import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { useFakeTimers } from 'sinon';
 import { WebSocket } from 'ws';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
-import { DataStream, Message, RecordsRead } from '@enbox/dwn-sdk-js';
+import { DataStream, DwnConstant, Encoder, Message, RecordsRead } from '@enbox/dwn-sdk-js';
 
 import { config } from '../src/config.js';
 import { getTestDwn } from './test-dwn.js';
@@ -143,6 +143,64 @@ describe('websocket api', function () {
     expect(response.error).toBeDefined();
     expect(response.error.code).toBe(JsonRpcErrorCodes.InvalidParams);
     expect(response.error.message).toContain('RecordsWrite is not supported via ws');
+  });
+
+  it('returns inline encodedData for <= 30 KB RecordsRead over WebSocket and omits data for > 30 KB', async function () {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+    const smallBytes = TestDataGenerator.randomBytes(128);
+    const { recordsWrite: smallWrite } = await createRecordsWriteMessage(alice, { data: smallBytes });
+    const smallWriteReply = await sendHttpMessage({
+      url     : httpUrl,
+      target  : alice.did,
+      message : smallWrite.toJSON(),
+      data    : smallBytes,
+    });
+    expect(smallWriteReply.status.code).toBe(202);
+
+    const largeBytes = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 1);
+    const { recordsWrite: largeWrite } = await createRecordsWriteMessage(alice, { data: largeBytes });
+    const largeWriteReply = await sendHttpMessage({
+      url     : httpUrl,
+      target  : alice.did,
+      message : largeWrite.toJSON(),
+      data    : largeBytes,
+    });
+    expect(largeWriteReply.status.code).toBe(202);
+
+    const connection = await JsonRpcSocket.connect(wsUrl);
+    try {
+      const smallRead = await RecordsRead.create({
+        signer : alice.signer,
+        filter : { recordId: smallWrite.message.recordId },
+      });
+      const smallResponse = await connection.request(createJsonRpcRequest(crypto.randomUUID(), 'dwn.processMessage', {
+        message : smallRead.toJSON(),
+        target  : alice.did,
+      }));
+      expect(smallResponse.error).toBeUndefined();
+      expect(smallResponse.result.reply.status.code).toBe(200);
+      expect(smallResponse.result.reply.entry.recordsWrite).toEqual(smallWrite.message);
+      expect(smallResponse.result.reply.entry.encodedData).toBe(Encoder.bytesToBase64Url(smallBytes));
+      expect(smallResponse.result.reply.entry.data).toBeUndefined();
+
+      const largeRead = await RecordsRead.create({
+        signer : alice.signer,
+        filter : { recordId: largeWrite.message.recordId },
+      });
+      const largeResponse = await connection.request(createJsonRpcRequest(crypto.randomUUID(), 'dwn.processMessage', {
+        message : largeRead.toJSON(),
+        target  : alice.did,
+      }));
+      expect(largeResponse.error).toBeUndefined();
+      expect(largeResponse.result.reply.status.code).toBe(200);
+      expect(largeResponse.result.reply.entry.recordsWrite).toEqual(largeWrite.message);
+      expect(largeResponse.result.reply.entry.encodedData).toBeUndefined();
+      expect(largeResponse.result.reply.entry.data).toBeUndefined();
+    } finally {
+      connection.close();
+    }
   });
 
   it('applies replicated RecordsWrite messages with large data over HTTP', async function () {
