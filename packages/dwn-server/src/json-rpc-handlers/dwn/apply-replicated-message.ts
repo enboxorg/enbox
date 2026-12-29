@@ -5,9 +5,19 @@ import log from 'loglevel';
 
 import { invokeMessageProcessedHooks } from './message-processed-hooks.js';
 import { requestDataBytesTotal } from '../../metrics.js';
+import {
+  cancelStreamBestEffort,
+  capDataStreamAtDescriptorSize,
+  enforceMaxRecordDataSize,
+  enforceQuota,
+  enforceTenantRateLimit,
+  enforceWritePolicyGate,
+  extractInboundDwnMessageParams,
+  invalidParamsResponse,
+  validateInboundDwnMessageTransport,
+} from './inbound-message.js';
 import { createJsonRpcErrorResponse, createJsonRpcSuccessResponse, JsonRpcErrorCodes } from '@enbox/dwn-clients';
-import { DataStream, DwnError, DwnErrorCode, DwnInterfaceName, DwnMethodName, Encoder, Message, Records, RecordsWrite } from '@enbox/dwn-sdk-js';
-import { enforceQuota, enforceTenantRateLimit, enforceWritePolicyGate, validateInboundDwnMessageTransport } from './inbound-message.js';
+import { DataStream, DwnInterfaceName, DwnMethodName, Encoder, Message, Records, RecordsWrite } from '@enbox/dwn-sdk-js';
 
 /** `stored` adds no body bytes; it does not imply that the write is queryable. */
 type StoredReplayState = 'stored' | 'completable' | 'not-stored' | 'superseded';
@@ -17,28 +27,30 @@ export const handleDwnApplyReplicatedMessage: JsonRpcHandler = async (
   context,
 ) => {
   const { dwn, dataStream } = context;
-  const { ancestryOnly, encodedData, includeMaterializationConfirmation, target, message } = dwnRequest.params as {
-    ancestryOnly?: unknown;
-    encodedData?: string;
-    includeMaterializationConfirmation?: unknown;
-    target: string;
-    message: GenericMessage;
-  };
   const requestId = dwnRequest.id ?? crypto.randomUUID();
+  const extracted = extractInboundDwnMessageParams(dwnRequest.params, requestId);
+  if ('errorResponse' in extracted) {
+    await cancelStreamBestEffort(dataStream);
+    return extracted.errorResponse;
+  }
+
+  const { params, target, message } = extracted;
+  const { ancestryOnly, encodedData, includeMaterializationConfirmation } = params as {
+    ancestryOnly?: unknown;
+    encodedData?: unknown;
+    includeMaterializationConfirmation?: unknown;
+  };
   if ((message as { encodedData?: unknown }).encodedData !== undefined) {
-    return {
-      jsonRpcResponse: createJsonRpcErrorResponse(
-        requestId,
-        JsonRpcErrorCodes.InvalidParams,
-        'message.encodedData is not supported; use params.encodedData',
-      ),
-    };
+    await cancelStreamBestEffort(dataStream);
+    return invalidParamsResponse(requestId, 'message.encodedData is not supported; use params.encodedData');
   }
   const hasInboundData = encodedData !== undefined || dataStream !== undefined;
+  let dataStreamForApply: ReadableStream<Uint8Array> | undefined;
 
   try {
     const confirmationValidation = validateMaterializationConfirmationRequest({ includeMaterializationConfirmation, context, requestId });
     if (confirmationValidation !== undefined) {
+      await cancelStreamBestEffort(dataStream);
       return confirmationValidation;
     }
 
@@ -49,10 +61,11 @@ export const handleDwnApplyReplicatedMessage: JsonRpcHandler = async (
       requestId,
     });
     if (ancestryResult !== undefined) {
+      await cancelStreamBestEffort(dataStream);
       return ancestryResult;
     }
 
-    const transportResult = validateInboundDwnMessageTransport({
+    const preDispatchError = validateInboundDwnMessageTransport({
       allowDatalessRecordsWriteOverNonHttp : ancestryOnly === true,
       allowRecordsWriteOverNonHttp         : true,
       context,
@@ -60,19 +73,13 @@ export const handleDwnApplyReplicatedMessage: JsonRpcHandler = async (
       message,
       requestId,
       target,
-    });
-    if (transportResult !== undefined) {
-      return transportResult;
-    }
-
-    const rateLimitResult = enforceTenantRateLimit({ context, message, requestId, target });
-    if (rateLimitResult !== undefined) {
-      return rateLimitResult;
-    }
-
-    const encodedDataResult = validateEncodedData({ context, encodedData, message, requestId });
-    if (encodedDataResult !== undefined) {
-      return encodedDataResult;
+    })
+      ?? enforceTenantRateLimit({ context, message, requestId, target })
+      ?? enforceMaxRecordDataSize({ context, hasInboundData, message, requestId })
+      ?? validateEncodedData({ context, encodedData, message, requestId });
+    if (preDispatchError !== undefined) {
+      await cancelStreamBestEffort(dataStream);
+      return preDispatchError;
     }
 
     const storedReplayState = await getStoredReplayState(
@@ -83,9 +90,7 @@ export const handleDwnApplyReplicatedMessage: JsonRpcHandler = async (
       includeMaterializationConfirmation === true,
     );
     if (storedReplayState === 'superseded' && includeMaterializationConfirmation !== true) {
-      await dataStream?.cancel().catch((): void => {
-        // A proven obsolete replay does not need its inbound body.
-      });
+      await cancelStreamBestEffort(dataStream);
       const result = { kind: 'Superseded' } satisfies ReplicationApplyResult;
       recordApplyActivity(target, message, result, context);
       return {
@@ -102,18 +107,22 @@ export const handleDwnApplyReplicatedMessage: JsonRpcHandler = async (
       target,
     });
     if (quotaResult !== undefined) {
+      await cancelStreamBestEffort(dataStream);
       return quotaResult;
     }
 
-    const dataStreamForApply = getDataStreamForApply({ dataStream, encodedData, message });
+    dataStreamForApply = getDataStreamForApply({
+      dataStream,
+      encodedData       : encodedData as string | undefined,
+      maxRecordDataSize : context.config?.maxRecordDataSize,
+      message,
+    });
     const result = await dwn.applyReplicatedMessage(target, message, {
       dataStream                         : dataStreamForApply,
       includeMaterializationConfirmation : includeMaterializationConfirmation === true,
     });
     if (result.kind === 'Duplicate') {
-      await dataStreamForApply?.cancel().catch((): void => {
-        // Duplicate echoes do not need their inbound body; cancellation is best-effort.
-      });
+      await cancelStreamBestEffort(dataStreamForApply);
     }
     recordApplyActivity(target, message, result, context);
     if (result.kind === 'Applied') {
@@ -124,6 +133,7 @@ export const handleDwnApplyReplicatedMessage: JsonRpcHandler = async (
       jsonRpcResponse: createJsonRpcSuccessResponse(requestId, { result }),
     };
   } catch (error) {
+    await cancelStreamBestEffort(dataStreamForApply ?? dataStream);
     log.error('handleDwnApplyReplicatedMessage error', error);
 
     return {
@@ -146,13 +156,13 @@ function validateMaterializationConfirmationRequest({
   requestId: Parameters<typeof createJsonRpcErrorResponse>[0];
 }): HandlerResponse | undefined {
   if (includeMaterializationConfirmation !== undefined && typeof includeMaterializationConfirmation !== 'boolean') {
-    return invalidReplicationOptionResponse(requestId, 'includeMaterializationConfirmation must be a boolean when present');
+    return invalidParamsResponse(requestId, 'includeMaterializationConfirmation must be a boolean when present');
   }
   if (includeMaterializationConfirmation !== true) {
     return undefined;
   }
   if (context.transport !== 'http') {
-    return invalidReplicationOptionResponse(requestId, 'includeMaterializationConfirmation requires HTTP transport');
+    return invalidParamsResponse(requestId, 'includeMaterializationConfirmation requires HTTP transport');
   }
   if (context.isLocalNodeAuthenticated !== true) {
     return {
@@ -189,7 +199,7 @@ async function validateAncestryOnlyRequest({
     descriptor.dataSize >= 0;
 
   if (ancestryOnly !== undefined && ancestryOnly !== true) {
-    return invalidReplicationOptionResponse(requestId, 'ancestryOnly must be true when present');
+    return invalidParamsResponse(requestId, 'ancestryOnly must be true when present');
   }
   if (ancestryOnly === true) {
     let isInitialWrite = false;
@@ -199,7 +209,7 @@ async function validateAncestryOnlyRequest({
       // Malformed messages carrying the marker are invalid input, not server failures.
     }
     if (!isInitialWrite || hasInboundData) {
-      return invalidReplicationOptionResponse(
+      return invalidParamsResponse(
         requestId,
         'ancestryOnly requires a data-less initial RecordsWrite with a payload descriptor',
       );
@@ -208,83 +218,22 @@ async function validateAncestryOnlyRequest({
   }
 }
 
-function invalidReplicationOptionResponse(
-  requestId: Parameters<typeof createJsonRpcErrorResponse>[0],
-  message: string,
-): HandlerResponse {
-  return {
-    jsonRpcResponse: createJsonRpcErrorResponse(requestId, JsonRpcErrorCodes.InvalidParams, message),
-  };
-}
-
 function getDataStreamForApply({
   dataStream,
   encodedData,
+  maxRecordDataSize,
   message,
 }: {
   dataStream: ReadableStream<Uint8Array> | undefined;
   encodedData: string | undefined;
+  maxRecordDataSize: number | undefined;
   message: GenericMessage;
 }): ReadableStream<Uint8Array> | undefined {
   if (encodedData !== undefined) {
     return DataStream.fromBytes(Encoder.base64UrlToBytes(encodedData));
   }
 
-  if (dataStream === undefined) {
-    return undefined;
-  }
-
-  return capDataStreamAtDescriptorSize(message, dataStream);
-}
-
-function capDataStreamAtDescriptorSize(
-  message: GenericMessage,
-  dataStream: ReadableStream<Uint8Array>,
-): ReadableStream<Uint8Array> {
-  const descriptor = message.descriptor as { dataSize?: unknown; interface?: unknown; method?: unknown };
-  if (
-    descriptor.interface !== DwnInterfaceName.Records ||
-    descriptor.method !== DwnMethodName.Write ||
-    typeof descriptor.dataSize !== 'number'
-  ) {
-    return dataStream;
-  }
-
-  const dataSize = descriptor.dataSize;
-  const reader = dataStream.getReader();
-  let bytesRead = 0;
-
-  return new ReadableStream<Uint8Array>({
-    async pull(controller): Promise<void> {
-      const { done, value } = await reader.read();
-      if (done) {
-        controller.close();
-        reader.releaseLock();
-        return;
-      }
-
-      bytesRead += value.length;
-      if (bytesRead > dataSize) {
-        await reader.cancel().catch((): void => {
-          // The stream already exceeded the declared size; cancellation is best-effort.
-        });
-        reader.releaseLock();
-        controller.error(new DwnError(
-          DwnErrorCode.RecordsWriteDataSizeMismatch,
-          `actual data size exceeds descriptor dataSize ${dataSize}`,
-        ));
-        return;
-      }
-
-      controller.enqueue(value);
-    },
-    async cancel(reason): Promise<void> {
-      await reader.cancel(reason).catch((): void => {
-        // The caller is closing early; cancellation is best-effort.
-      });
-      reader.releaseLock();
-    },
-  });
+  return capDataStreamAtDescriptorSize(message, dataStream, maxRecordDataSize);
 }
 
 async function enforceApplyReplicatedMessageQuota({
@@ -460,7 +409,7 @@ function validateEncodedData({
   requestId,
 }: {
   context: Parameters<JsonRpcHandler>[1];
-  encodedData?: string;
+  encodedData?: unknown;
   message: GenericMessage;
   requestId: Parameters<typeof createJsonRpcErrorResponse>[0];
 }): ReturnType<typeof validateInboundDwnMessageTransport> {
@@ -468,37 +417,29 @@ function validateEncodedData({
     return undefined;
   }
 
+  if (typeof encodedData !== 'string') {
+    return invalidParamsResponse(requestId, 'encodedData must be valid base64url data');
+  }
+
   const decodedLength = base64UrlDecodedLength(encodedData);
   if (decodedLength === undefined) {
-    return {
-      jsonRpcResponse: createJsonRpcErrorResponse(
-        requestId,
-        JsonRpcErrorCodes.InvalidParams,
-        'encodedData must be valid base64url data',
-      ),
-    };
+    return invalidParamsResponse(requestId, 'encodedData must be valid base64url data');
   }
 
   const descriptor = message.descriptor as { dataSize?: unknown };
   if (typeof descriptor.dataSize === 'number' && decodedLength !== descriptor.dataSize) {
-    return {
-      jsonRpcResponse: createJsonRpcErrorResponse(
-        requestId,
-        JsonRpcErrorCodes.InvalidParams,
-        `encodedData length ${decodedLength} does not match descriptor dataSize ${descriptor.dataSize}`,
-      ),
-    };
+    return invalidParamsResponse(
+      requestId,
+      `encodedData length ${decodedLength} does not match descriptor dataSize ${descriptor.dataSize}`,
+    );
   }
 
   const maxRecordDataSize = context.config?.maxRecordDataSize;
   if (maxRecordDataSize !== undefined && decodedLength > maxRecordDataSize) {
-    return {
-      jsonRpcResponse: createJsonRpcErrorResponse(
-        requestId,
-        JsonRpcErrorCodes.InvalidParams,
-        `encodedData length ${decodedLength} exceeds max record data size ${maxRecordDataSize}`,
-      ),
-    };
+    return invalidParamsResponse(
+      requestId,
+      `encodedData length ${decodedLength} exceeds max record data size ${maxRecordDataSize}`,
+    );
   }
 }
 

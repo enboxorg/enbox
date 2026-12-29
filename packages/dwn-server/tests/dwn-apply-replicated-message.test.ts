@@ -8,7 +8,7 @@ import { handleDwnApplyReplicatedMessage } from '../src/json-rpc-handlers/dwn/ap
 import { RateLimiter } from '../src/rate-limiter.js';
 import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { createJsonRpcRequest, JsonRpcErrorCodes } from '@enbox/dwn-clients';
-import { createRecordsWriteMessage, expectAppliedResultWithPosition } from './utils.js';
+import { createRecordsWriteMessage, createSpyByteStream, expectAppliedResultWithPosition } from './utils.js';
 import { DataStream, DwnErrorCode, Encoder, Jws, Message, RecordsDelete, RecordsRead, RecordsWrite, Time } from '@enbox/dwn-sdk-js';
 import { describe, expect, it, spyOn } from 'bun:test';
 
@@ -1283,6 +1283,97 @@ describe('handleDwnApplyReplicatedMessage', () => {
     expect(jsonRpcResponse.error).toBeDefined();
     expect(jsonRpcResponse.error.code).toBe(JsonRpcErrorCodes.InternalError);
     expect(jsonRpcResponse.error.message).toBe('an unexpected error occurred while applying the replicated message');
+    await dwn.close();
+  });
+
+  it('rejects oversized streaming replicated writes pre-dispatch while allowing exact-limit and dataless writes', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const oversizedData = new Uint8Array(16).fill(2);
+    const { recordsWrite: oversizedWrite } = await createRecordsWriteMessage(alice, { data: oversizedData });
+    const { recordsWrite: exactWrite, dataStream: exactStream } = await createRecordsWriteMessage(alice, { data: new Uint8Array(8).fill(5) });
+    const { dwn } = await getTestDwn();
+    await TestDataGenerator.installDefaultTestModule(dwn, alice);
+    const applySpy = spyOn(dwn, 'applyReplicatedMessage');
+    const spy = createSpyByteStream([oversizedData]);
+
+    const rejected = await handleDwnApplyReplicatedMessage(
+      createJsonRpcRequest('rep-over', 'dwn.applyReplicatedMessage', {
+        message : oversizedWrite.toJSON(),
+        target  : alice.did,
+      }),
+      { dwn, transport: 'http', dataStream: spy.stream, config: { maxRecordDataSize: 8 } as any },
+    );
+    expect(rejected.httpStatus).toBe(400);
+    expect(rejected.jsonRpcResponse.error?.code).toBe(JsonRpcErrorCodes.InvalidParams);
+    expect(rejected.jsonRpcResponse.error?.message).toContain('exceeds max record data size');
+    expect(applySpy).toHaveBeenCalledTimes(0);
+    expect(spy.getPulls()).toBe(0);
+    expect(spy.isCancelled()).toBe(true);
+
+    // Dataless ancestry-only write above the lowered limit remains unaffected.
+    const dataless = await handleDwnApplyReplicatedMessage(
+      createJsonRpcRequest('rep-dataless', 'dwn.applyReplicatedMessage', {
+        message : oversizedWrite.toJSON(),
+        target  : alice.did,
+      }),
+      { dwn, transport: 'http', config: { maxRecordDataSize: 8 } as any },
+    );
+    expect(dataless.jsonRpcResponse.error).toBeUndefined();
+    expect(dataless.jsonRpcResponse.result.result).toEqual(expect.objectContaining({ kind: 'Applied', ancestryOnly: true }));
+
+    // Exact-limit streaming write succeeds.
+    const exact = await handleDwnApplyReplicatedMessage(
+      createJsonRpcRequest('rep-exact', 'dwn.applyReplicatedMessage', {
+        message : exactWrite.toJSON(),
+        target  : alice.did,
+      }),
+      { dwn, transport: 'http', dataStream: exactStream, config: { maxRecordDataSize: 8 } as any },
+    );
+    expect(exact.jsonRpcResponse.error).toBeUndefined();
+    expect(exact.jsonRpcResponse.result.result).toEqual(expect.objectContaining({ kind: 'Applied' }));
+    await dwn.close();
+  });
+
+  it('rejects malformed params shapes with InvalidParams before inspecting message properties', async () => {
+    const { dwn } = await getTestDwn();
+    const context: RequestContext = { dwn, transport: 'http' };
+
+    for (const badParams of [undefined, null, [], {}, { target: 'did:key:a' }, { target: 'did:key:a', message: null }, { target: 'did:key:a', message: {} }]) {
+      const { jsonRpcResponse, httpStatus } = await handleDwnApplyReplicatedMessage(
+        createJsonRpcRequest('rep-bad', 'dwn.applyReplicatedMessage', badParams),
+        context,
+      );
+      expect(httpStatus).toBe(400);
+      expect(jsonRpcResponse.id).toBe('rep-bad');
+      expect(jsonRpcResponse.error?.code).toBe(JsonRpcErrorCodes.InvalidParams);
+    }
+    await dwn.close();
+  });
+
+  it('cancels the capped inbound data stream when dwn.applyReplicatedMessage throws mid-read', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const { recordsWrite } = await createRecordsWriteMessage(alice, { data: new Uint8Array([1, 2, 3, 4]) });
+    const { dwn } = await getTestDwn();
+    const spy = createSpyByteStream([new Uint8Array([1, 2]), new Uint8Array([3, 4])]);
+
+    spyOn(dwn, 'applyReplicatedMessage').mockImplementation(async (_target, _message, options) => {
+      const reader = options!.dataStream!.getReader();
+      await reader.read();
+      reader.releaseLock();
+      throw new Error('simulated replicated mid-read failure');
+    });
+
+    const { jsonRpcResponse } = await handleDwnApplyReplicatedMessage(
+      createJsonRpcRequest('rep-mid-read-err', 'dwn.applyReplicatedMessage', {
+        message : recordsWrite.toJSON(),
+        target  : alice.did,
+      }),
+      { dwn, transport: 'http', dataStream: spy.stream, config: { maxRecordDataSize: 100 } as any },
+    );
+
+    expect(jsonRpcResponse.error?.code).toBe(JsonRpcErrorCodes.InternalError);
+    expect(spy.getPulls()).toBe(1);
+    expect(spy.isCancelled()).toBe(true);
     await dwn.close();
   });
 });

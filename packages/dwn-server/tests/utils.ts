@@ -410,6 +410,37 @@ export async function readOutboundDwnRpcRequest(init?: RequestInit): Promise<Jso
 }
 
 /**
+ * Creates a zero-prefetch (`highWaterMark: 0`) `ReadableStream` over the given
+ * chunks, tracking pull count and cancellation for stream-capping tests.
+ */
+export function createSpyByteStream(chunks: Uint8Array[]): {
+  stream: ReadableStream<Uint8Array>;
+  getPulls: () => number;
+  isCancelled: () => boolean;
+} {
+  let pulls = 0;
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller): void {
+      const chunk = chunks[pulls++];
+      if (chunk === undefined) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(chunk);
+    },
+    cancel(): void {
+      cancelled = true;
+    },
+  }, { highWaterMark: 0 });
+  return {
+    stream,
+    getPulls    : (): number => pulls,
+    isCancelled : (): boolean => cancelled,
+  };
+}
+
+/**
  * Builds an HTTP 200 JSON-RPC 2.0 response carrying a DWN reply status code
  * that echoes the outbound request's `id`.
  */

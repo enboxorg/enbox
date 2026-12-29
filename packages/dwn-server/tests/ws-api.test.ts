@@ -94,6 +94,33 @@ describe('websocket api', function () {
     expect(resp.error.message).toBe('request id cannot be null');
   });
 
+  it('returns structured JSON-RPC errors for malformed envelopes and params over WebSocket', async function () {
+    for (const nonObject of ['null', '[]', '"str"', '42']) {
+      const resp = JSON.parse((await sendWsMessage(wsUrl, nonObject)).toString());
+      expect(resp.error.code).toBe(JsonRpcErrorCodes.BadRequest);
+    }
+
+    for (const badEnvelope of [
+      { jsonrpc: '2.0', id: 'ws-no-method' },
+      { jsonrpc: '2.0', id: 'ws-num-method', method: 42 },
+    ]) {
+      const resp = JSON.parse((await sendWsMessage(wsUrl, JSON.stringify(badEnvelope))).toString());
+      expect(resp.id).toBe(badEnvelope.id);
+      expect(resp.error.code).toBe(JsonRpcErrorCodes.InvalidRequest);
+    }
+
+    for (const method of ['dwn.processMessage', 'dwn.applyReplicatedMessage']) {
+      for (const badParams of [undefined, null, {}, { target: 'did:example:a' }, { target: 'did:example:a', message: {} }]) {
+        const resp = JSON.parse((await sendWsMessage(
+          wsUrl,
+          JSON.stringify(createJsonRpcRequest('ws-bad-p', method, badParams)),
+        )).toString());
+        expect(resp.id).toBe('ws-bad-p');
+        expect(resp.error.code).toBe(JsonRpcErrorCodes.InvalidParams);
+      }
+    }
+  });
+
   it('RecordsWrite messages are not supported', async function () {
     const alice = await TestDataGenerator.generateDidKeyPersona();
     await TestDataGenerator.installDefaultTestModule(dwn, alice);

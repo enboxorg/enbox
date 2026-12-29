@@ -9,6 +9,7 @@ import type { SocketConnection } from '../connection/socket-connection.js';
 import type { WritePolicyGate } from '../extension-hooks.js';
 import type { JsonRpcId, JsonRpcRequest, JsonRpcResponse } from '@enbox/dwn-clients';
 
+import { isPlainObject } from '@enbox/common';
 import { createJsonRpcErrorResponse, JsonRpcErrorCodes } from '@enbox/dwn-clients';
 
 export type RequestContext = {
@@ -52,6 +53,10 @@ export type JsonRpcHandler = (
   context: RequestContext,
 ) => Promise<HandlerResponse>;
 
+function isValidJsonRpcId(id: unknown): id is string | number {
+  return typeof id === 'string' || (typeof id === 'number' && Number.isFinite(id));
+}
+
 export class JsonRpcRouter {
   private methodHandlers: { [method: string]: JsonRpcHandler };
 
@@ -67,6 +72,17 @@ export class JsonRpcRouter {
     rpcRequest: JsonRpcRequest,
     context: RequestContext,
   ): Promise<HandlerResponse> {
+    if (!isPlainObject(rpcRequest)) {
+      return {
+        jsonRpcResponse: createJsonRpcErrorResponse(
+          crypto.randomUUID(),
+          JsonRpcErrorCodes.BadRequest,
+          'JSON-RPC request must be a JSON object',
+        ),
+        httpStatus: 400,
+      };
+    }
+
     if (rpcRequest.id === null) {
       return {
         jsonRpcResponse: createJsonRpcErrorResponse(
@@ -78,14 +94,55 @@ export class JsonRpcRouter {
       };
     }
 
-    const handler = this.methodHandlers[rpcRequest.method];
+    if (rpcRequest.id !== undefined && !isValidJsonRpcId(rpcRequest.id)) {
+      return {
+        jsonRpcResponse: createJsonRpcErrorResponse(
+          null,
+          JsonRpcErrorCodes.InvalidRequest,
+          'request id must be a string or number',
+        ),
+        httpStatus: 400,
+      };
+    }
+
+    const requestId: JsonRpcId = rpcRequest.id ?? crypto.randomUUID();
+
+    if (typeof rpcRequest.method !== 'string') {
+      return {
+        jsonRpcResponse: createJsonRpcErrorResponse(
+          requestId,
+          JsonRpcErrorCodes.InvalidRequest,
+          'JSON-RPC request method must be a string',
+        ),
+        httpStatus: 400,
+      };
+    }
+
+    if (
+      context.transport === 'http' &&
+      (rpcRequest.method.startsWith('rpc.subscribe.') || rpcRequest.method === 'rpc.ack')
+    ) {
+      return {
+        jsonRpcResponse: createJsonRpcErrorResponse(
+          requestId,
+          JsonRpcErrorCodes.InvalidRequest,
+          `${rpcRequest.method} is not supported over http`,
+        ),
+        httpStatus: 400,
+      };
+    }
+
+    const handler = Object.hasOwn(this.methodHandlers, rpcRequest.method)
+      ? this.methodHandlers[rpcRequest.method]
+      : undefined;
     if (!handler) {
       return {
         jsonRpcResponse: createJsonRpcErrorResponse(
-          rpcRequest.id!,
+          requestId,
           JsonRpcErrorCodes.MethodNotFound,
           `Method not found: ${rpcRequest.method}`,
         ),
+        httpStatus: 400,
       };
     }
 

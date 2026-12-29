@@ -12,6 +12,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import {
   DataStream,
+  DwnErrorCode,
   ModulesConfigure,
   RecordsQuery,
   RecordsRead,
@@ -471,6 +472,165 @@ describe('http api', function () {
       expect(body.id).toBe(requestId);
       expect(body.error).toBeUndefined();
       expect(body.result.reply.status.code).toBe(200);
+    });
+
+    it('rejects all rpc.subscribe.* methods and rpc.ack unconditionally over HTTP with 400 InvalidRequest', async function () {
+      const { message: queryMessage } = await TestDataGenerator.generateRecordsQuery({ author: alice });
+      const cases = [
+        createJsonRpcRequest('sub-query', 'rpc.subscribe.dwn.processMessage', { target: alice.did, message: queryMessage }),
+        createJsonRpcRequest('sub-close', 'rpc.subscribe.close', {}),
+        createJsonRpcRequest('sub-other', 'rpc.subscribe.unknown', {}),
+        createJsonRpcRequest('sub-ack', 'rpc.ack', {}),
+        createJsonRpcRequest('sub-msg', 'dwn.processMessage', {
+          target  : alice.did,
+          message : { descriptor: { interface: 'Records', method: 'Subscribe' } },
+        }),
+      ];
+
+      for (const req of cases) {
+        const res = await postDwnRpc(req);
+        expect(res.status).toBe(400);
+        const body = (await res.json()) as JsonRpcErrorResponse;
+        expect(body.id).toBe(req.id!);
+        expect(body.error.code).toBe(JsonRpcErrorCodes.InvalidRequest);
+      }
+
+      // id: null guard takes precedence over HTTP subscription rejection.
+      const nullIdRes = await postDwnRpc(createJsonRpcRequest(null, 'rpc.subscribe.dwn.processMessage', {}));
+      expect(nullIdRes.status).toBe(400);
+      const nullIdBody = (await nullIdRes.json()) as JsonRpcErrorResponse;
+      expect(nullIdBody.id).toBeNull();
+      expect(nullIdBody.error.code).toBe(JsonRpcErrorCodes.InvalidRequest);
+      expect(nullIdBody.error.message).toBe('request id cannot be null');
+    });
+
+    it('returns 400 with structured JSON-RPC errors for malformed envelopes and params over HTTP', async function () {
+      for (const nonObject of [null, [], 'str', 123]) {
+        const res = await postDwnRpc(nonObject as unknown as JsonRpcRequest);
+        expect(res.status).toBe(400);
+        const body = (await res.json()) as JsonRpcErrorResponse;
+        expect(body.error.code).toBe(JsonRpcErrorCodes.BadRequest);
+      }
+
+      for (const badId of [true, {}, []]) {
+        const res = await postDwnRpc({ jsonrpc: '2.0', id: badId, method: 'rpc.ping' } as unknown as JsonRpcRequest);
+        expect(res.status).toBe(400);
+        const body = (await res.json()) as JsonRpcErrorResponse;
+        expect(body.id).toBeNull();
+        expect(body.error.code).toBe(JsonRpcErrorCodes.InvalidRequest);
+      }
+
+      for (const badEnvelope of [
+        { jsonrpc: '2.0', id: 'no-method' },
+        { jsonrpc: '2.0', id: 'num-method', method: 42 },
+      ]) {
+        const res = await postDwnRpc(badEnvelope as unknown as JsonRpcRequest);
+        expect(res.status).toBe(400);
+        const body = (await res.json()) as JsonRpcErrorResponse;
+        expect(body.id).toBe(badEnvelope.id);
+        expect(body.error.code).toBe(JsonRpcErrorCodes.InvalidRequest);
+      }
+
+      for (const method of ['dwn.processMessage', 'dwn.applyReplicatedMessage']) {
+        for (const badParams of [undefined, null, {}, { target: alice.did }, { target: alice.did, message: {} }]) {
+          const res = await postDwnRpc(createJsonRpcRequest('bad-p', method, badParams));
+          expect(res.status).toBe(400);
+          const body = (await res.json()) as JsonRpcErrorResponse;
+          expect(body.id).toBe('bad-p');
+          expect(body.error.code).toBe(JsonRpcErrorCodes.InvalidParams);
+        }
+      }
+    });
+
+    it('enforces maxRecordDataSize and declared-size capping over HTTP while preserving dataless metadata updates', async function () {
+      // Write a 64-byte record before lowering maxRecordDataSize.
+      const largeData = new Uint8Array(64).fill(6);
+      const { recordsWrite: largeWrite, dataStream: largeStream } = await createRecordsWriteMessage(alice, { data: largeData });
+      const seedRes = await postDwnRpc(
+        createJsonRpcRequest('seed-large', 'dwn.processMessage', { message: largeWrite.toJSON(), target: alice.did }),
+        largeStream,
+      );
+      expect(seedRes.status).toBe(200);
+      expect(((await seedRes.json()) as JsonRpcResponse).result.reply.status.code).toBe(202);
+
+      const { api: limitedApi, url: limitedUrl } = await createStartedHttpApiWithConfig({ maxRecordDataSize: 32 });
+      try {
+        const info = (await (await fetch(`${limitedUrl}/info`)).json()) as ServerInfo;
+        expect(info.maxFileSize).toBe(32);
+
+        // 1. Exact-limit payload (32 bytes) succeeds.
+        const exactData = new Uint8Array(32).fill(4);
+        const { recordsWrite: exactWrite, dataStream: exactStream } = await createRecordsWriteMessage(alice, { data: exactData });
+        const exactRes = await fetch(limitedUrl, dwnRpcRequestInit(
+          createJsonRpcRequest('http-exact', 'dwn.processMessage', { message: exactWrite.toJSON(), target: alice.did }),
+          exactStream,
+        ));
+        expect(exactRes.status).toBe(200);
+        expect(((await exactRes.json()) as JsonRpcResponse).result.reply.status.code).toBe(202);
+
+        // 2. Oversized payload (33 bytes) is rejected pre-dispatch with 400 / -32602 for both ordinary and replicated writes.
+        const oversizedData = new Uint8Array(33).fill(5);
+        const { recordsWrite: oversizedWrite } = await createRecordsWriteMessage(alice, { data: oversizedData });
+        for (const method of ['dwn.processMessage', 'dwn.applyReplicatedMessage']) {
+          const overRes = await fetch(limitedUrl, dwnRpcRequestInit(
+            createJsonRpcRequest(`http-over-${method}`, method, { message: oversizedWrite.toJSON(), target: alice.did }),
+            new Blob([oversizedData]),
+          ));
+          expect(overRes.status).toBe(400);
+          const overBody = (await overRes.json()) as JsonRpcErrorResponse;
+          expect(overBody.error.code).toBe(JsonRpcErrorCodes.InvalidParams);
+          expect(overBody.error.message).toContain('exceeds max record data size');
+        }
+
+        // 3. Underdeclared stream (declares 16 bytes, sends 24 bytes) is stopped at descriptor.dataSize -> DWN 400.
+        const declaredData = new Uint8Array(16).fill(7);
+        const { recordsWrite: underdeclaredWrite } = await createRecordsWriteMessage(alice, { data: declaredData });
+        const overlongPayload = new Uint8Array(24).fill(7);
+        const underRes = await fetch(limitedUrl, dwnRpcRequestInit(
+          createJsonRpcRequest('http-under', 'dwn.processMessage', { message: underdeclaredWrite.toJSON(), target: alice.did }),
+          new Blob([overlongPayload]),
+        ));
+        expect(underRes.status).toBe(200);
+        const underBody = (await underRes.json()) as JsonRpcResponse;
+        expect(underBody.result.reply.status.code).toBe(400);
+        expect(underBody.result.reply.status.detail).toContain(DwnErrorCode.RecordsWriteDataSizeMismatch);
+
+        // 4. Dataless metadata update on existing 64-byte record succeeds despite lowered 32-byte limit.
+        const metadataUpdate = await RecordsWrite.createFrom({
+          recordsWriteMessage : largeWrite.message,
+          published           : true,
+          signer              : alice.signer,
+        });
+        const updateRes = await fetch(limitedUrl, dwnRpcRequestInit(
+          createJsonRpcRequest('http-dataless', 'dwn.processMessage', { message: metadataUpdate.toJSON(), target: alice.did }),
+        ));
+        expect(updateRes.status).toBe(200);
+        expect(((await updateRes.json()) as JsonRpcResponse).result.reply.status.code).toBe(202);
+      } finally {
+        await limitedApi.close();
+      }
+    });
+
+    it('returns 400 JSON for malformed or non-object POST /registration bodies', async function () {
+      for (const rawBody of ['{not valid json', '', 'null', '[]', '123', '"hello"']) {
+        const res = await fetch(`${baseUrl}/registration`, {
+          method  : 'POST',
+          headers : { 'content-type': 'application/json' },
+          body    : rawBody,
+        });
+        expect(res.status).toBe(400);
+        const body = (await res.json()) as { error?: string };
+        expect(typeof body.error).toBe('string');
+      }
+
+      const oversizedRes = await fetch(`${baseUrl}/registration`, {
+        method  : 'POST',
+        headers : { 'content-type': 'application/json' },
+        body    : JSON.stringify({ pad: 'x'.repeat(65 * 1024) }),
+      });
+      expect(oversizedRes.status).toBe(413);
+      const oversizedBody = (await oversizedRes.json()) as { error?: string };
+      expect(typeof oversizedBody.error).toBe('string');
     });
   });
 

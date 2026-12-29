@@ -15,7 +15,7 @@ import { InMemoryEventBus } from '../src/event-bus.js';
 import { LocalNodePairingManager } from '../src/local-node-pairing.js';
 import { WebhookManager } from '../src/admin/webhook-manager.js';
 import { createBunSqliteDatabase, SqliteDialect } from '@enbox/dwn-sql-store';
-import { createHttpDwnRpcRequestBody, HTTP_DWN_RPC_MEDIA_TYPE } from '@enbox/dwn-clients';
+import { createHttpDwnRpcRequestBody, HTTP_DWN_RPC_MEDIA_TYPE, JsonRpcErrorCodes } from '@enbox/dwn-clients';
 import { createServerDatabase, runServerMigrations, runServerMigrationsIfNeeded } from '../src/index.js';
 import { describe, expect, it, spyOn } from 'bun:test';
 import { Kysely, sql, SqliteDriver } from 'kysely';
@@ -353,19 +353,17 @@ describe('DwnServer', () => {
         expect(write1Response.status).toBe(200);
         expect(flushCalls).toBe(1);
 
-        // 3. Mutating rpc.subscribe.dwn.processMessage must ALSO await flush() before responding.
-        const subWriteBarrier = armFlushBarrier();
+        // 3. HTTP rpc.subscribe.dwn.processMessage must be rejected with -32600 without calling flush().
         const { message: subWriteMessage, dataStream: subDataStream } = await TestDataGenerator.generateRecordsWrite({
           author : alice,
-          data   : new TextEncoder().encode('hello subscribe flush'),
+          data   : new TextEncoder().encode('hello subscribe reject'),
         });
-        const subWritePromise = postRpc('rpc.subscribe.dwn.processMessage', 'flush-sub-write-1', subWriteMessage, subDataStream);
-        await subWriteBarrier.started;
-        expect(await isStillPending(subWritePromise)).toBe(true);
-        subWriteBarrier.release();
-        const subWriteResponse = await subWritePromise;
-        expect(subWriteResponse.status).toBe(200);
-        expect(flushCalls).toBe(2);
+        const subWriteResponse = await postRpc('rpc.subscribe.dwn.processMessage', 'flush-sub-write-1', subWriteMessage, subDataStream);
+        expect(subWriteResponse.status).toBe(400);
+        const subWriteBody = await subWriteResponse.json() as { id: string; error: { code: number } };
+        expect(subWriteBody.id).toBe('flush-sub-write-1');
+        expect(subWriteBody.error.code).toBe(JsonRpcErrorCodes.InvalidRequest);
+        expect(flushCalls).toBe(1);
 
         // 4. A best-effort flush rejection must not fail an already-committed HTTP write.
         shouldFailFlush = true;
@@ -375,7 +373,7 @@ describe('DwnServer', () => {
         });
         const write2Response = await postRpc('dwn.processMessage', 'flush-write-2', write2, dataStream2);
         expect(write2Response.status).toBe(200);
-        expect(flushCalls).toBe(3);
+        expect(flushCalls).toBe(2);
 
         // 5. A post-commit InternalError (HTTP 500) on a mutating request must await flush() before returning 500.
         shouldFailFlush = false;
@@ -396,7 +394,7 @@ describe('DwnServer', () => {
           fail500Barrier.release();
           const fail500Res = await fail500Promise;
           expect(fail500Res.status).toBe(500);
-          expect(flushCalls).toBe(4);
+          expect(flushCalls).toBe(3);
         } finally {
           dwn.processMessage = originalProcessMessage;
         }

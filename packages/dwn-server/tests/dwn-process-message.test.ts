@@ -1,17 +1,19 @@
 import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
-import { DataStream, Jws, Message, MessagesRead, RecordsRead } from '@enbox/dwn-sdk-js';
+import { DataStream, DwnErrorCode, Jws, Message, MessagesRead, RecordsRead } from '@enbox/dwn-sdk-js';
 import { describe, expect, it, mock, spyOn } from 'bun:test';
 
 import type { AdminStore } from '../src/admin/admin-store.js';
 import type { RegistrationStore } from '../src/registration/registration-store.js';
 import type { RequestContext } from '../src/lib/json-rpc-router.js';
 
-import { createRecordsWriteMessage } from './utils.js';
+import { capDataStreamAtDescriptorSize } from '../src/json-rpc-handlers/dwn/inbound-message.js';
 import { DwnServerErrorCode } from '../src/dwn-error.js';
 import { getTestDwn } from './test-dwn.js';
 import { handleDwnProcessMessage } from '../src/json-rpc-handlers/dwn/process-message.js';
+import { JsonRpcRouter } from '../src/lib/json-rpc-router.js';
 import { RateLimiter } from '../src/rate-limiter.js';
 import { createJsonRpcRequest, JsonRpcErrorCodes } from '@enbox/dwn-clients';
+import { createRecordsWriteMessage, createSpyByteStream } from './utils.js';
 
 describe('handleDwnProcessMessage', () => {
   it('returns a JSON RPC Success Response when DWN returns a 2XX status code', async () => {
@@ -497,6 +499,143 @@ describe('handleDwnProcessMessage', () => {
     if (jsonRpcResponse.error) {
       expect(jsonRpcResponse.error.message).not.toContain('Quota');
     }
+    await dwn.close();
+  });
+
+  it('rejects RecordsWrite declaring dataSize above maxRecordDataSize pre-dispatch and cancels the stream', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const { recordsWrite } = await createRecordsWriteMessage(alice, { data: new Uint8Array(16).fill(1) });
+    const { dwn } = await getTestDwn();
+    const processSpy = spyOn(dwn, 'processMessage');
+    const spy = createSpyByteStream([new Uint8Array(16).fill(1)]);
+
+    const request = createJsonRpcRequest('oversized-1', 'dwn.processMessage', {
+      message : recordsWrite.toJSON(),
+      target  : alice.did,
+    });
+    const { jsonRpcResponse, httpStatus } = await handleDwnProcessMessage(request, {
+      dwn,
+      transport  : 'http',
+      dataStream : spy.stream,
+      config     : { maxRecordDataSize: 8 } as any,
+    });
+
+    expect(httpStatus).toBe(400);
+    expect(jsonRpcResponse.error?.code).toBe(JsonRpcErrorCodes.InvalidParams);
+    expect(jsonRpcResponse.error?.message).toContain('exceeds max record data size');
+    expect(processSpy).toHaveBeenCalledTimes(0);
+    expect(spy.getPulls()).toBe(0);
+    expect(spy.isCancelled()).toBe(true);
+    await dwn.close();
+  });
+
+  it('caps inbound RecordsWrite stream at descriptor.dataSize and cancels upstream on overrun', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const declared = new Uint8Array([1, 2, 3, 4]);
+    const { recordsWrite } = await createRecordsWriteMessage(alice, { data: declared });
+    const { dwn } = await getTestDwn();
+    await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+    const spy = createSpyByteStream([declared, new Uint8Array([9]), new Uint8Array([10])]);
+    const { jsonRpcResponse } = await handleDwnProcessMessage(
+      createJsonRpcRequest('overrun-1', 'dwn.processMessage', {
+        message : recordsWrite.toJSON(),
+        target  : alice.did,
+      }),
+      {
+        dwn,
+        transport  : 'http',
+        dataStream : spy.stream,
+        config     : { maxRecordDataSize: 100 } as any,
+      },
+    );
+
+    expect(jsonRpcResponse.error).toBeUndefined();
+    expect(jsonRpcResponse.result.reply.status.code).toBe(400);
+    expect(jsonRpcResponse.result.reply.status.detail).toContain(DwnErrorCode.RecordsWriteDataSizeMismatch);
+    expect(spy.isCancelled()).toBe(true);
+    expect(spy.getPulls()).toBe(2);
+
+    // Falls back to maxRecordDataSize when a stream is attached without a valid numeric descriptor.dataSize.
+    const fallback = createSpyByteStream([new Uint8Array(6)]);
+    const cappedFallback = capDataStreamAtDescriptorSize(
+      { descriptor: { interface: 'Records', method: 'Query' } } as any,
+      fallback.stream,
+      4,
+    )!;
+    await expect(DataStream.toBytes(cappedFallback)).rejects.toThrow(DwnErrorCode.RecordsWriteDataSizeMismatch);
+    expect(fallback.isCancelled()).toBe(true);
+    await dwn.close();
+  });
+
+  it('rejects malformed params shapes with InvalidParams and guards JsonRpcRouter against non-object envelopes', async () => {
+    const { dwn } = await getTestDwn();
+    const context: RequestContext = { dwn, transport: 'http' };
+
+    for (const badParams of [undefined, null, [], 'bad', {}, { target: 123, message: { descriptor: {} } }, { target: 'did:key:a' }, { target: 'did:key:a', message: null }, { target: 'did:key:a', message: {} }]) {
+      const { jsonRpcResponse, httpStatus } = await handleDwnProcessMessage(
+        createJsonRpcRequest('bad-params', 'dwn.processMessage', badParams),
+        context,
+      );
+      expect(httpStatus).toBe(400);
+      expect(jsonRpcResponse.id).toBe('bad-params');
+      expect(jsonRpcResponse.error?.code).toBe(JsonRpcErrorCodes.InvalidParams);
+    }
+
+    const router = new JsonRpcRouter();
+    for (const nonObject of [null, [], 'str', 42]) {
+      const { jsonRpcResponse, httpStatus } = await router.handle(nonObject as any, context);
+      expect(httpStatus).toBe(400);
+      expect(jsonRpcResponse.error?.code).toBe(JsonRpcErrorCodes.BadRequest);
+    }
+
+    const { jsonRpcResponse: badMethodRes, httpStatus: badMethodStatus } = await router.handle(
+      { jsonrpc: '2.0', id: 'bad-method', method: 123 } as any,
+      context,
+    );
+    expect(badMethodStatus).toBe(400);
+    expect(badMethodRes.id).toBe('bad-method');
+    expect(badMethodRes.error?.code).toBe(JsonRpcErrorCodes.InvalidRequest);
+
+    for (const invalidId of [true, {}, [], Number.NaN, Number.POSITIVE_INFINITY]) {
+      const res = await router.handle({ jsonrpc: '2.0', id: invalidId, method: 'rpc.ping' } as any, context);
+      expect(res.httpStatus).toBe(400);
+      expect(res.jsonRpcResponse.id).toBeNull();
+      expect(res.jsonRpcResponse.error?.code).toBe(JsonRpcErrorCodes.InvalidRequest);
+    }
+
+    // Omitted id falls back to a generated UUID rather than failing validation.
+    const omittedIdRes = await router.handle({ jsonrpc: '2.0', method: 'unknown.method' } as any, context);
+    expect(omittedIdRes.httpStatus).toBe(400);
+    expect(typeof omittedIdRes.jsonRpcResponse.id).toBe('string');
+    expect(omittedIdRes.jsonRpcResponse.error?.code).toBe(JsonRpcErrorCodes.MethodNotFound);
+    await dwn.close();
+  });
+
+  it('cancels the capped inbound data stream when dwn.processMessage throws mid-read', async () => {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    const { recordsWrite } = await createRecordsWriteMessage(alice, { data: new Uint8Array([1, 2, 3, 4]) });
+    const { dwn } = await getTestDwn();
+    const spy = createSpyByteStream([new Uint8Array([1, 2]), new Uint8Array([3, 4])]);
+
+    spyOn(dwn, 'processMessage').mockImplementation(async (_target, _message, options) => {
+      const reader = options!.dataStream!.getReader();
+      await reader.read();
+      reader.releaseLock();
+      throw new Error('simulated mid-read failure');
+    });
+
+    const { jsonRpcResponse } = await handleDwnProcessMessage(
+      createJsonRpcRequest('mid-read-err', 'dwn.processMessage', {
+        message : recordsWrite.toJSON(),
+        target  : alice.did,
+      }),
+      { dwn, transport: 'http', dataStream: spy.stream, config: { maxRecordDataSize: 100 } as any },
+    );
+
+    expect(jsonRpcResponse.error?.code).toBe(JsonRpcErrorCodes.InternalError);
+    expect(spy.getPulls()).toBe(1);
+    expect(spy.isCancelled()).toBe(true);
     await dwn.close();
   });
 });
