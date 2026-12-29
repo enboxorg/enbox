@@ -150,12 +150,12 @@ export type DwnRpcRequest = {
   signal?: AbortSignal;
 
   /**
-   * Optional request timeout in milliseconds for one-shot requests (ignored
-   * for subscriptions). Honoured by both HTTP (per-attempt timeout) and
-   * WebSocket (response timeout), replacing the transport default; when a
-   * WebSocket request falls back to HTTP, the remaining budget is propagated.
-   * Use this for legitimate large uploads or latency-sensitive calls that
-   * need a custom budget.
+   * Optional per-attempt request timeout in milliseconds for one-shot requests
+   * (ignored for subscriptions). Honoured by both HTTP (per-attempt timeout)
+   * and WebSocket (response timeout), replacing the transport default. Pass
+   * `AbortSignal.timeout(...)` via `signal` to cap total wall-clock time
+   * across retries or transport fallbacks. Use this for legitimate large
+   * uploads or latency-sensitive calls that need a custom per-attempt budget.
    */
   timeoutMs?: number;
 
@@ -218,12 +218,12 @@ export type DwnReplicationApplyRequest = {
   signal?: AbortSignal;
 
   /**
-   * Optional request timeout in milliseconds. Honoured by both HTTP
-   * (per-attempt timeout) and WebSocket (response timeout); when a WebSocket
-   * replicated apply falls back to HTTP, the remaining budget is propagated.
-   * When omitted, HTTP replicated apply uses a larger default for
-   * data-bearing RecordsWrite messages so large sync uploads are not aborted
-   * by the normal short budget.
+   * Optional per-attempt request timeout in milliseconds. Honoured by both
+   * HTTP (per-attempt timeout) and WebSocket (response timeout). Pass
+   * `AbortSignal.timeout(...)` via `signal` to cap total wall-clock time
+   * across retries or transport fallbacks. When omitted, HTTP replicated apply
+   * uses a larger default for data-bearing RecordsWrite messages so large sync
+   * uploads are not aborted by the normal short budget.
    */
   timeoutMs?: number;
 };
