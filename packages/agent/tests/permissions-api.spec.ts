@@ -466,7 +466,7 @@ describe('AgentPermissionsApi', () => {
           return {
             messageCid : '',
             reply      : {
-              entries : [{ descriptor: { parentId: writeGrant.message.recordId } }],
+              entries : [{ recordId: 'rev-write-grant', descriptor: { parentId: writeGrant.message.recordId } }],
               status  : { code: 200, detail: 'OK' },
             }
           };
@@ -891,6 +891,14 @@ describe('AgentPermissionsApi', () => {
   });
 
   describe('isGrantRevoked', () => {
+    const createRevocationReadResponse = (data: unknown): any => ({
+      messageCid : '',
+      reply      : {
+        status : { code: 200, detail: 'OK' },
+        entry  : { data },
+      },
+    });
+
     it('from remote', async () => {
       // spy on the processDwnRequest method
       const processDwnRequestSpy = spyOn(testHarness.agent, 'processDwnRequest');
@@ -988,20 +996,8 @@ describe('AgentPermissionsApi', () => {
       });
 
       const processDwnRequestStub = spyOn(testHarness.agent, 'processDwnRequest');
-      processDwnRequestStub.mockResolvedValueOnce({
-        messageCid : '',
-        reply      : {
-          status : { code: 200, detail: 'OK' },
-          entry  : { data: stream1 },
-        },
-      } as any);
-      processDwnRequestStub.mockResolvedValueOnce({
-        messageCid : '',
-        reply      : {
-          status : { code: 200, detail: 'OK' },
-          entry  : { data: stream2 },
-        },
-      } as any);
+      processDwnRequestStub.mockResolvedValueOnce(createRevocationReadResponse(stream1));
+      processDwnRequestStub.mockResolvedValueOnce(createRevocationReadResponse(stream2));
 
       const isRevoked = await testHarness.agent.permissions.isGrantRevoked({
         author        : aliceDid.uri,
@@ -1069,28 +1065,20 @@ describe('AgentPermissionsApi', () => {
         },
       };
 
+      // Case 4: Custom stream wrapper whose cancel() returns undefined.
+      let undefinedCancelCalled = false;
+      const undefinedCancelStream = {
+        cancel(): undefined {
+          undefinedCancelCalled = true;
+          return undefined;
+        },
+      };
+
       const processDwnRequestStub = spyOn(testHarness.agent, 'processDwnRequest');
-      processDwnRequestStub.mockResolvedValueOnce({
-        messageCid : '',
-        reply      : {
-          status : { code: 200, detail: 'OK' },
-          entry  : { data: branch1 },
-        },
-      } as any);
-      processDwnRequestStub.mockResolvedValueOnce({
-        messageCid : '',
-        reply      : {
-          status : { code: 200, detail: 'OK' },
-          entry  : { data: delayedStream },
-        },
-      } as any);
-      processDwnRequestStub.mockResolvedValueOnce({
-        messageCid : '',
-        reply      : {
-          status : { code: 200, detail: 'OK' },
-          entry  : { data: syncThrowStream },
-        },
-      } as any);
+      processDwnRequestStub.mockResolvedValueOnce(createRevocationReadResponse(branch1));
+      processDwnRequestStub.mockResolvedValueOnce(createRevocationReadResponse(delayedStream));
+      processDwnRequestStub.mockResolvedValueOnce(createRevocationReadResponse(syncThrowStream));
+      processDwnRequestStub.mockResolvedValueOnce(createRevocationReadResponse(undefinedCancelStream));
 
       // Tee-backed branch settles immediately while the sibling branch remains open.
       const teeResult = await raceWithTimeout(
@@ -1157,18 +1145,43 @@ describe('AgentPermissionsApi', () => {
         grantRecordId : 'revoked-grant-sync-throw-cancel',
       })).toBe(true);
       expect(processDwnRequestStub).toHaveBeenCalledTimes(3);
+
+      // Custom stream wrappers whose cancel() returns undefined must resolve and cache cleanly.
+      expect(await testHarness.agent.permissions.isGrantRevoked({
+        author        : aliceDid.uri,
+        target        : aliceDid.uri,
+        grantRecordId : 'revoked-grant-undefined-cancel',
+      })).toBe(true);
+      expect(undefinedCancelCalled).toBe(true);
+      expect(await testHarness.agent.permissions.isGrantRevoked({
+        author        : aliceDid.uri,
+        target        : aliceDid.uri,
+        grantRecordId : 'revoked-grant-undefined-cancel',
+      })).toBe(true);
+      expect(processDwnRequestStub).toHaveBeenCalledTimes(4);
     });
   });
 
   describe('fetchRevokedGrantIds', () => {
+    const createRevocationQueryResponse = (
+      entries: Array<{ recordId?: string; parentId?: string }>,
+      cursor?: { messageCid: string; value: string },
+    ): any => ({
+      messageCid : '',
+      reply      : {
+        status  : { code: 200, detail: 'OK' },
+        entries : entries.map(({ recordId, parentId }): Record<string, unknown> => ({
+          ...(recordId === undefined ? {} : { recordId }),
+          descriptor: parentId === undefined ? {} : { parentId },
+        })),
+        ...(cursor === undefined ? {} : { cursor }),
+      },
+    });
+
     it('batches queries, deduplicates IDs, and short-circuits empty or cached inputs', async () => {
-      const processDwnRequestSpy = spyOn(testHarness.agent, 'processDwnRequest').mockResolvedValue({
-        messageCid : '',
-        reply      : {
-          status  : { code: 200, detail: 'OK' },
-          entries : [{ descriptor: { parentId: 'grant-1' } }],
-        },
-      } as any);
+      const processDwnRequestSpy = spyOn(testHarness.agent, 'processDwnRequest').mockResolvedValue(
+        createRevocationQueryResponse([{ recordId: 'rev-grant-1', parentId: 'grant-1' }]),
+      );
 
       // Empty input returns immediately with zero DWN queries.
       expect(await testHarness.agent.permissions.fetchRevokedGrantIds({
@@ -1220,40 +1233,18 @@ describe('AgentPermissionsApi', () => {
 
         // Simulate 2 pages on the first batch (grant-0..grant-99).
         if (batch[0] === 'grant-0' && cursor === undefined) {
-          return {
-            messageCid : '',
-            reply      : {
-              status  : { code: 200, detail: 'OK' },
-              entries : [{ descriptor: { parentId: 'grant-0' } }],
-              cursor  : { messageCid: 'cid-page-1', value: 'cursor-1' },
-            },
-          } as any;
+          return createRevocationQueryResponse(
+            [{ recordId: 'rev-grant-0', parentId: 'grant-0' }],
+            { messageCid: 'cid-page-1', value: 'cursor-1' },
+          );
         }
         if (batch[0] === 'grant-0' && cursor?.messageCid === 'cid-page-1') {
-          return {
-            messageCid : '',
-            reply      : {
-              status  : { code: 200, detail: 'OK' },
-              entries : [{ descriptor: { parentId: 'grant-99' } }],
-            },
-          } as any;
+          return createRevocationQueryResponse([{ recordId: 'rev-grant-99', parentId: 'grant-99' }]);
         }
         if (batch[0] === 'grant-100') {
-          return {
-            messageCid : '',
-            reply      : {
-              status  : { code: 200, detail: 'OK' },
-              entries : [{ descriptor: { parentId: 'grant-150' } }],
-            },
-          } as any;
+          return createRevocationQueryResponse([{ recordId: 'rev-grant-150', parentId: 'grant-150' }]);
         }
-        return {
-          messageCid : '',
-          reply      : {
-            status  : { code: 200, detail: 'OK' },
-            entries : [{ descriptor: { parentId: 'grant-204' } }],
-          },
-        } as any;
+        return createRevocationQueryResponse([{ recordId: 'rev-grant-204', parentId: 'grant-204' }]);
       });
 
       const revoked = await testHarness.agent.permissions.fetchRevokedGrantIds({
@@ -1309,10 +1300,7 @@ describe('AgentPermissionsApi', () => {
         if (callCount === 1) {
           return firstQuery as any;
         }
-        return {
-          messageCid : '',
-          reply      : { status: { code: 200, detail: 'OK' }, entries: [] },
-        } as any;
+        return createRevocationQueryResponse([]);
       });
 
       const pending = testHarness.agent.permissions.fetchRevokedGrantIds({
@@ -1322,13 +1310,7 @@ describe('AgentPermissionsApi', () => {
       });
 
       await testHarness.agent.permissions.clear();
-      resolveFirstQuery({
-        messageCid : '',
-        reply      : {
-          status  : { code: 200, detail: 'OK' },
-          entries : [{ descriptor: { parentId: 'grant-fenced' } }],
-        },
-      });
+      resolveFirstQuery(createRevocationQueryResponse([{ recordId: 'rev-grant-fenced', parentId: 'grant-fenced' }]));
 
       expect(await pending).toEqual(new Set(['grant-fenced']));
 
@@ -1343,60 +1325,126 @@ describe('AgentPermissionsApi', () => {
       expect(callCount).toBe(2);
     });
 
-    it('rejects stuck or repeated pagination cursors and cursors returned on empty pages', async () => {
+    it('rejects non-advancing pagination (empty pages, cyclic cursors, replayed recordIds, out-of-batch entries)', async () => {
       const sendDwnRequestStub = spyOn(testHarness.agent, 'sendDwnRequest');
 
       // Case 1: Empty page carrying a cursor must throw immediately instead of looping.
-      sendDwnRequestStub.mockResolvedValueOnce({
-        messageCid : '',
-        reply      : {
-          status  : { code: 200, detail: 'OK' },
-          entries : [],
-          cursor  : { messageCid: 'cid-empty', value: 'cursor-empty' },
-        },
-      } as any);
+      sendDwnRequestStub.mockResolvedValueOnce(
+        createRevocationQueryResponse([], { messageCid: 'cid-empty', value: 'cursor-empty' }),
+      );
 
       await expect(testHarness.agent.permissions.fetchRevokedGrantIds({
         author         : aliceDid.uri,
         target         : aliceDid.uri,
         grantRecordIds : ['grant-empty-cursor'],
         remote         : true,
-      })).rejects.toThrow('empty page');
+      })).rejects.toThrow('Revocation query pagination did not advance');
       expect(sendDwnRequestStub).toHaveBeenCalledTimes(1);
 
-      // Case 2: Repeated / cyclic cursor must throw instead of looping forever.
+      // Case 2: Repeated / cyclic cursor with distinct recordIds must throw instead of looping forever.
       sendDwnRequestStub.mockClear();
-      sendDwnRequestStub.mockResolvedValueOnce({
-        messageCid : '',
-        reply      : {
-          status  : { code: 200, detail: 'OK' },
-          entries : [{ descriptor: { parentId: 'grant-cycle-1' } }],
-          cursor  : { messageCid: 'cid-1', value: 'v1' },
-        },
-      } as any);
-      sendDwnRequestStub.mockResolvedValueOnce({
-        messageCid : '',
-        reply      : {
-          status  : { code: 200, detail: 'OK' },
-          entries : [{ descriptor: { parentId: 'grant-cycle-2' } }],
-          cursor  : { messageCid: 'cid-2', value: 'v2' },
-        },
-      } as any);
-      sendDwnRequestStub.mockResolvedValueOnce({
-        messageCid : '',
-        reply      : {
-          status  : { code: 200, detail: 'OK' },
-          entries : [{ descriptor: { parentId: 'grant-cycle-2' } }],
-          cursor  : { messageCid: 'cid-1', value: 'v1' },
-        },
-      } as any);
+      sendDwnRequestStub.mockResolvedValueOnce(
+        createRevocationQueryResponse([{ recordId: 'rev-cycle-1', parentId: 'grant-cycle-1' }], { messageCid: 'cid-1', value: 'v1' }),
+      );
+      sendDwnRequestStub.mockResolvedValueOnce(
+        createRevocationQueryResponse([{ recordId: 'rev-cycle-2', parentId: 'grant-cycle-2' }], { messageCid: 'cid-2', value: 'v2' }),
+      );
+      sendDwnRequestStub.mockResolvedValueOnce(
+        createRevocationQueryResponse([{ recordId: 'rev-cycle-3', parentId: 'grant-cycle-2' }], { messageCid: 'cid-1', value: 'v1' }),
+      );
 
       await expect(testHarness.agent.permissions.fetchRevokedGrantIds({
         author         : aliceDid.uri,
         target         : aliceDid.uri,
-        grantRecordIds : ['grant-cycle-1', 'grant-cycle-2'],
+        grantRecordIds : ['grant-cycle-1', 'grant-cycle-2', 'grant-cycle-3'],
         remote         : true,
-      })).rejects.toThrow('cursor did not advance');
+      })).rejects.toThrow('Revocation query pagination did not advance');
+      expect(sendDwnRequestStub).toHaveBeenCalledTimes(3);
+
+      // Case 3: Replayed revocation recordId across pages with distinct synthetic cursors must throw.
+      sendDwnRequestStub.mockClear();
+      sendDwnRequestStub.mockResolvedValueOnce(
+        createRevocationQueryResponse([{ recordId: 'rev-replay-1', parentId: 'grant-replay-1' }], { messageCid: 'cid-r1', value: 'v1' }),
+      );
+      sendDwnRequestStub.mockResolvedValueOnce(
+        createRevocationQueryResponse([{ recordId: 'rev-replay-1', parentId: 'grant-replay-1' }], { messageCid: 'cid-r2', value: 'v2' }),
+      );
+
+      await expect(testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : aliceDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : ['grant-replay-1', 'grant-replay-2'],
+        remote         : true,
+      })).rejects.toThrow('Revocation query pagination did not advance');
+      expect(sendDwnRequestStub).toHaveBeenCalledTimes(2);
+
+      // Case 4: Page containing only out-of-batch entries with a cursor does not advance and must throw.
+      sendDwnRequestStub.mockClear();
+      sendDwnRequestStub.mockResolvedValueOnce(
+        createRevocationQueryResponse([{ recordId: 'rev-unrelated', parentId: 'grant-outside-batch' }], { messageCid: 'cid-o1', value: 'v1' }),
+      );
+
+      await expect(testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : aliceDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : ['grant-in-batch'],
+        remote         : true,
+      })).rejects.toThrow('Revocation query pagination did not advance');
+      expect(sendDwnRequestStub).toHaveBeenCalledTimes(1);
+    });
+
+    it('exits pagination early once all grants in a batch are confirmed revoked and paginates distinct revocations per grant cleanly', async () => {
+      const sendDwnRequestStub = spyOn(testHarness.agent, 'sendDwnRequest');
+
+      // Early exit: once all grants in the batch are confirmed revoked, stop even if reply.cursor is present.
+      sendDwnRequestStub.mockResolvedValueOnce(
+        createRevocationQueryResponse([{ recordId: 'rev-early-1', parentId: 'grant-early-1' }], { messageCid: 'cid-e1', value: 'v1' }),
+      );
+      sendDwnRequestStub.mockResolvedValueOnce(
+        createRevocationQueryResponse([{ recordId: 'rev-early-2', parentId: 'grant-early-2' }], { messageCid: 'cid-e2', value: 'v2' }),
+      );
+      sendDwnRequestStub.mockImplementationOnce(async () => {
+        throw new Error('Should not query another page after all batch grants are confirmed revoked');
+      });
+
+      const earlyExitRevoked = await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : aliceDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : ['grant-early-1', 'grant-early-2'],
+        remote         : true,
+      });
+      expect(earlyExitRevoked).toEqual(new Set(['grant-early-1', 'grant-early-2']));
+      expect(sendDwnRequestStub).toHaveBeenCalledTimes(2);
+
+      // Multiple distinct revocations for the same grant across pages still paginate cleanly
+      // without falsely triggering non-advancing pagination or premature early exit.
+      sendDwnRequestStub.mockReset();
+      sendDwnRequestStub.mockResolvedValueOnce(
+        createRevocationQueryResponse(
+          [
+            { recordId: 'rev-multi-1a', parentId: 'grant-multi-1' },
+            { recordId: 'rev-multi-1b', parentId: 'grant-multi-1' },
+          ],
+          { messageCid: 'cid-m1', value: 'v1' },
+        ),
+      );
+      sendDwnRequestStub.mockResolvedValueOnce(
+        createRevocationQueryResponse(
+          [{ recordId: 'rev-multi-1c', parentId: 'grant-multi-1' }],
+          { messageCid: 'cid-m2', value: 'v2' },
+        ),
+      );
+      sendDwnRequestStub.mockResolvedValueOnce(
+        createRevocationQueryResponse([{ recordId: 'rev-multi-2', parentId: 'grant-multi-2' }]),
+      );
+
+      const multiRevocationResult = await testHarness.agent.permissions.fetchRevokedGrantIds({
+        author         : aliceDid.uri,
+        target         : aliceDid.uri,
+        grantRecordIds : ['grant-multi-1', 'grant-multi-2', 'grant-multi-3'],
+        remote         : true,
+      });
+      expect(multiRevocationResult).toEqual(new Set(['grant-multi-1', 'grant-multi-2']));
       expect(sendDwnRequestStub).toHaveBeenCalledTimes(3);
     });
 
@@ -1446,18 +1494,15 @@ describe('AgentPermissionsApi', () => {
         activeGrant.grant.id,
       ]);
 
-      // Unexpected parentIds not in the queried batch are ignored and never cached.
-      processDwnRequestSpy.mockResolvedValueOnce({
-        messageCid : '',
-        reply      : {
-          status  : { code: 200, detail: 'OK' },
-          entries : [
-            { descriptor: { parentId: 'unexpected-other-grant' } },
-            { descriptor: { parentId: '' } },
-            { descriptor: { parentId: activeGrant.grant.id } },
-          ],
-        },
-      } as any);
+      // Unexpected or missing parentIds not in the queried batch are ignored and never cached.
+      processDwnRequestSpy.mockResolvedValueOnce(
+        createRevocationQueryResponse([
+          { recordId: 'rev-unexpected', parentId: 'unexpected-other-grant' },
+          { recordId: 'rev-no-parent' },
+          { recordId: 'rev-empty-parent', parentId: '' },
+          { recordId: 'rev-active', parentId: activeGrant.grant.id },
+        ]),
+      );
       const filtered = await testHarness.agent.permissions.fetchRevokedGrantIds({
         author         : bobDid.uri,
         target         : aliceDid.uri,
