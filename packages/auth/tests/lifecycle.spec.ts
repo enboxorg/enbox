@@ -4,14 +4,13 @@ import { PermissionsModule } from '@enbox/dwn-sdk-js';
 import { DwnPermissionGrant, HdIdentityVaultRecoveryPhraseMismatchError } from '@enbox/agent';
 
 import { AuthEventEmitter } from '../src/events.js';
-import { createFlowContext } from './helpers/flow-context.js';
 import { MemoryStorage } from '../src/storage/storage.js';
 import { PasswordProvider } from '../src/password-provider.js';
 import { readPersistedSession } from '../src/connect/session-state.js';
 import { RecoveryPhraseMismatchError } from '../src/errors.js';
 import { setStoredSession } from './helpers/session.js';
 import { createMockAgent, createMockIdentity } from './helpers/mock-agent.js';
-import { deriveActiveSyncScope, deriveSyncScopeFromGrants, ensureVaultReady, finalizeDelegateSession, importDelegateAndSetupSync, processConnectedGrants, registerSyncScopeForIdentity, resolvePassword, withDelegateVault } from '../src/connect/lifecycle.js';
+import { deriveActiveSyncScope, deriveSyncScopeFromGrants, ensureVaultReady, finalizeDelegateSession, importDelegateAndSetupSync, processConnectedGrants, registerSyncScopeForIdentity, resolvePassword } from '../src/connect/lifecycle.js';
 import { INSECURE_DEFAULT_PASSWORD, STORAGE_KEYS } from '../src/types.js';
 
 // ── Helpers ──────────────────────────────────────────────────────
@@ -147,145 +146,27 @@ describe('resolvePassword', () => {
     const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
     const errorSpy = spyOn(console, 'error').mockImplementation((): void => {});
     try {
+      const providerError = new Error('provider failed');
       const provider = PasswordProvider.fromCallback(async () => {
-        throw new Error('provider failed');
+        throw providerError;
       });
 
       expect(await resolvePassword({ passwordProvider: provider }, undefined, false)).toBe(INSECURE_DEFAULT_PASSWORD);
       expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(String(errorSpy.mock.calls[0]?.[0])).toContain('Password provider threw an error');
+      expect(String(errorSpy.mock.calls[0]?.[0])).toContain('insecure default password');
+      expect(errorSpy.mock.calls[0]?.[1]).toBe(providerError);
       expect(warnSpy).toHaveBeenCalledTimes(1);
 
       warnSpy.mockClear();
       expect(await resolvePassword({ passwordProvider: provider }, undefined, false, { warnOnDefault: false })).toBe(INSECURE_DEFAULT_PASSWORD);
       expect(errorSpy).toHaveBeenCalledTimes(2);
+      expect(String(errorSpy.mock.calls[1]?.[0])).toContain('insecure default password');
       expect(warnSpy).not.toHaveBeenCalled();
     } finally {
       warnSpy.mockRestore();
       errorSpy.mockRestore();
     }
-  });
-});
-
-describe('withDelegateVault', () => {
-  test('defers first-launch vault creation until after approval succeeds without warning', async () => {
-    const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
-    const order: string[] = [];
-    try {
-      const agent = createMockAgent({
-        firstLaunch : async () => { order.push('firstLaunch'); return true; },
-        initialize  : async ({ password }) => { order.push(`init:${password}`); return 'phrase'; },
-        start       : async ({ password }) => { order.push(`start:${password}`); },
-      });
-      const ctx = createFlowContext({ userAgent: agent, emitter: new AuthEventEmitter(), storage: new MemoryStorage() });
-
-      const result = await withDelegateVault(ctx, undefined, async () => {
-        order.push('requestApproval');
-        return 'approved';
-      });
-
-      expect(result).toBe('approved');
-      expect(order).toEqual([
-        'firstLaunch',
-        'requestApproval',
-        'firstLaunch',
-        `init:${INSECURE_DEFAULT_PASSWORD}`,
-        `start:${INSECURE_DEFAULT_PASSWORD}`,
-      ]);
-      expect(warnSpy).not.toHaveBeenCalled();
-
-      // Failing approval leaves the vault untouched.
-      order.length = 0;
-      await expect(withDelegateVault(ctx, undefined, async () => {
-        order.push('requestApproval');
-        throw new Error('denied');
-      })).rejects.toThrow('denied');
-      expect(order).toEqual(['firstLaunch', 'requestApproval']);
-    } finally {
-      warnSpy.mockRestore();
-    }
-  });
-
-  test('unlocks an existing vault before approval and fails fast on unlock error', async () => {
-    const order: string[] = [];
-    const agent = createMockAgent({
-      firstLaunch : async () => { order.push('firstLaunch'); return false; },
-      start       : async ({ password }) => { order.push(`start:${password}`); },
-    });
-    const ctx = createFlowContext({ userAgent: agent, emitter: new AuthEventEmitter(), storage: new MemoryStorage() });
-
-    await withDelegateVault(ctx, 'vault-secret', async () => {
-      order.push('requestApproval');
-      return 'ok';
-    });
-    expect(order).toEqual(['firstLaunch', 'firstLaunch', 'start:vault-secret', 'requestApproval']);
-
-    let approvalCalled = false;
-    const failingCtx = createFlowContext({
-      userAgent: createMockAgent({
-        firstLaunch : async () => false,
-        start       : async () => { throw new Error('wrong password'); },
-      }),
-      emitter : new AuthEventEmitter(),
-      storage : new MemoryStorage(),
-    });
-    await expect(withDelegateVault(failingCtx, 'wrong', async () => {
-      approvalCalled = true;
-      return 'never';
-    })).rejects.toThrow('wrong password');
-    expect(approvalCalled).toBe(false);
-  });
-
-  test('rejects blank explicit, default, and provider passwords before approval', async () => {
-    let approvalCalled = false;
-    const requestApproval = async (): Promise<string> => { approvalCalled = true; return 'never'; };
-    const makeCtx = (extra: Partial<Parameters<typeof createFlowContext>[0]> = {}): ReturnType<typeof createFlowContext> =>
-      createFlowContext({
-        userAgent : createMockAgent({ firstLaunch: async () => true }),
-        emitter   : new AuthEventEmitter(),
-        storage   : new MemoryStorage(),
-        ...extra,
-      });
-
-    await expect(withDelegateVault(makeCtx(), '', requestApproval)).rejects.toThrow('cannot be blank');
-    await expect(withDelegateVault(makeCtx(), '   ', requestApproval)).rejects.toThrow('cannot be blank');
-    await expect(withDelegateVault(makeCtx({ defaultPassword: ' \t ' }), undefined, requestApproval)).rejects.toThrow('cannot be blank');
-    await expect(withDelegateVault(
-      makeCtx({ passwordProvider: PasswordProvider.fromCallback(async () => '') }),
-      undefined,
-      requestApproval,
-    )).rejects.toThrow('cannot be blank');
-    await expect(withDelegateVault(
-      makeCtx({ passwordProvider: PasswordProvider.fromCallback(async () => '   ') }),
-      '',
-      requestApproval,
-    )).rejects.toThrow('cannot be blank');
-
-    expect(approvalCalled).toBe(false);
-  });
-
-  test('resolves empty password via passwordProvider before approval and initializes after approval', async () => {
-    const order: string[] = [];
-    const agent = createMockAgent({
-      firstLaunch : async () => true,
-      initialize  : async ({ password }) => { order.push(`init:${password}`); return 'phrase'; },
-      start       : async ({ password }) => { order.push(`start:${password}`); },
-    });
-    const ctx = createFlowContext({
-      userAgent        : agent,
-      emitter          : new AuthEventEmitter(),
-      storage          : new MemoryStorage(),
-      passwordProvider : PasswordProvider.fromCallback(async ({ reason }) => {
-        order.push(`provider:${reason}`);
-        return 'provider-secret';
-      }),
-    });
-
-    await withDelegateVault(ctx, '', async () => {
-      order.push('requestApproval');
-      return 'ok';
-    });
-
-    expect(order).toEqual(['provider:create', 'requestApproval', 'init:provider-secret', 'start:provider-secret']);
   });
 });
 

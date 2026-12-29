@@ -128,7 +128,7 @@ export async function resolvePassword(
       // threw" from "no provider configured".  We still fall through to
       // the insecure default because the vault must be unlockable for the
       // session to proceed.
-      console.error('[@enbox/auth] Password provider threw an error:', error);
+      console.error('[@enbox/auth] Password provider threw an error; falling back to the insecure default password:', error);
     }
   }
 
@@ -175,16 +175,19 @@ export async function withDelegateVault<T>(
     throw new Error('[@enbox/auth] Vault password cannot be blank.');
   }
 
-  const openVault = async (): Promise<void> => {
-    await ctx.runMutation(() => ensureVaultReady({ userAgent, emitter, password }));
-  };
-
+  const openVault = (): Promise<string | undefined> => ensureVaultReady({ userAgent, emitter, password });
   if (!isFirstLaunch) {
-    await openVault();
+    await ctx.runMutation(openVault);
   }
   const approval = await requestApproval();
   if (isFirstLaunch) {
-    await openVault();
+    await ctx.runMutation(async () => {
+      try {
+        await openVault();
+      } catch (cause) {
+        throw new Error('[@enbox/auth] Local vault setup failed after approval. Revoke the approved session in your wallet.', { cause });
+      }
+    });
   }
   return approval;
 }
