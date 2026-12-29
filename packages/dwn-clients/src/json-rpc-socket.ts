@@ -493,7 +493,10 @@ export class JsonRpcSocket {
     }
   }
 
-  /** Invokes an optional lifecycle callback, reporting any thrown error without disrupting socket state. */
+  /**
+   * Invokes an optional lifecycle callback, reporting synchronous throws and
+   * asynchronous rejections without disrupting socket or reconnect state.
+   */
   private static invokeObserver<Args extends unknown[]>(
     name: string,
     callback: ((...args: Args) => void) | undefined,
@@ -503,7 +506,16 @@ export class JsonRpcSocket {
       return;
     }
     try {
-      callback(...args);
+      const result: unknown = callback(...args);
+      if (
+        result !== null &&
+        (typeof result === 'object' || typeof result === 'function') &&
+        typeof (result as PromiseLike<unknown>).then === 'function'
+      ) {
+        void Promise.resolve(result).catch((error: unknown): void => {
+          console.error(`JsonRpcSocket ${name} callback rejected:`, error);
+        });
+      }
     } catch (error: unknown) {
       console.error(`JsonRpcSocket ${name} callback threw:`, error);
     }

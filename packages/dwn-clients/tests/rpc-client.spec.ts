@@ -436,6 +436,187 @@ describe('RPC Clients', () => {
         }
       });
 
+      it('does not fall back to HTTP when a pooled RecordsRead times out while EnboxRpcClient.close() awaits a delayed subscription close ACK', async () => {
+        const rpcClient = new EnboxRpcClient();
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+        let pooledConnection: { socket: JsonRpcSocket } | undefined;
+        let originalSend: JsonRpcSocket['send'] | undefined;
+        let pendingCloseReq: Parameters<JsonRpcSocket['send']>[0] | undefined;
+        let closePromise: Promise<void> | undefined;
+
+        try {
+          const { message: subscribeMessage } = await TestDataGenerator.generateMessagesSubscribe({ author: alice });
+          const subscribeReply = await rpcClient.sendDwnRequest({
+            dwnUrl       : testDwnUrl,
+            targetDid    : alice.did,
+            message      : subscribeMessage,
+            subscription : { handler: (): void => {} },
+          });
+          expect(subscribeReply.status.code).toBe(200);
+
+          const wsUrl = new URL(testDwnUrl);
+          wsUrl.protocol = wsUrl.protocol === 'http:' ? 'ws:' : 'wss:';
+          const key = wsUrl.toString().replace(/\/$/, '');
+          pooledConnection = poolOf().get(key) as { socket: JsonRpcSocket };
+          expect(pooledConnection).toBeDefined();
+
+          originalSend = pooledConnection.socket.send.bind(pooledConnection.socket);
+          let readTransmitted = false;
+          sinon.stub(pooledConnection.socket, 'send').callsFake((req): void => {
+            if (req.method === 'dwn.processMessage') {
+              readTransmitted = true;
+              return;
+            }
+            if (req.method === 'rpc.subscribe.close') {
+              // Hold the subscription close ACK until after the 15ms read timeout settles.
+              pendingCloseReq = req;
+              return;
+            }
+            originalSend?.(req);
+          });
+
+          const httpSend = sinon.spy(HttpDwnRpcClient.prototype, 'sendDwnRequest');
+          const { message: readMessage } = await RecordsRead.create({
+            signer : Jws.createSigner(alice),
+            filter : { recordId: 'rec-timeout-during-close-ack' },
+          });
+
+          const readPromise = rpcClient.sendDwnRequest({
+            dwnUrl    : testDwnUrl,
+            targetDid : alice.did,
+            message   : readMessage,
+            timeoutMs : 15,
+          }).catch((error: unknown) => error);
+
+          while (!readTransmitted) {
+            await Bun.sleep(1);
+          }
+
+          closePromise = rpcClient.close();
+          while (pendingCloseReq === undefined) {
+            await Bun.sleep(1);
+          }
+
+          // The 15ms timeout fires while close() is still awaiting the delayed subscription close ACK.
+          const readError = await readPromise;
+          expect(pooledConnection.socket.isClosedByUser).toBe(false);
+          expect(readError).toBeInstanceOf(DwnRpcError);
+          expect((readError as DwnRpcError).code).toBe(JsonRpcErrorCodes.TransportError);
+          expect(httpSend.callCount).toBe(0);
+
+          // Now release the subscription close ACK so close() completes cleanly.
+          const toSend = pendingCloseReq;
+          pendingCloseReq = undefined;
+          originalSend(toSend);
+          await closePromise;
+          closePromise = undefined;
+          expect(pooledConnection.socket.isClosedByUser).toBe(true);
+          expect(httpSend.callCount).toBe(0);
+
+          // EnboxRpcClient remains reusable after close() completes.
+          const afterCloseReply = await rpcClient.sendDwnRequest({
+            dwnUrl    : testDwnUrl,
+            targetDid : alice.did,
+            message   : readMessage,
+          });
+          expect(afterCloseReply.status.code).toBe(404);
+          expect(httpSend.callCount).toBe(1);
+        } finally {
+          if (pendingCloseReq !== undefined && pooledConnection?.socket.isConnected) {
+            originalSend?.(pendingCloseReq);
+          }
+          await closePromise;
+          await rpcClient.close();
+        }
+      });
+
+      it('does not fall back to HTTP when EnboxRpcClient.close() starts right after a 200 RecordsRead without inline data is dispatched', async () => {
+        const rpcClient = new EnboxRpcClient();
+        const alice = await TestDataGenerator.generateDidKeyPersona();
+
+        try {
+          const { message: subscribeMessage } = await TestDataGenerator.generateMessagesSubscribe({ author: alice });
+          const subscribeReply = await rpcClient.sendDwnRequest({
+            dwnUrl       : testDwnUrl,
+            targetDid    : alice.did,
+            message      : subscribeMessage,
+            subscription : { handler: (): void => {} },
+          });
+          expect(subscribeReply.status.code).toBe(200);
+
+          const wsUrl = new URL(testDwnUrl);
+          wsUrl.protocol = wsUrl.protocol === 'http:' ? 'ws:' : 'wss:';
+          const key = wsUrl.toString().replace(/\/$/, '');
+          const pooledConnection = poolOf().get(key) as { socket: JsonRpcSocket };
+          expect(pooledConnection).toBeDefined();
+
+          const originalSend = pooledConnection.socket.send.bind(pooledConnection.socket);
+          let capturedWireId: string | undefined;
+          sinon.stub(pooledConnection.socket, 'send').callsFake((req): void => {
+            if (req.method === 'dwn.processMessage') {
+              capturedWireId = String(req.id);
+              return;
+            }
+            originalSend(req);
+          });
+
+          const httpSend = sinon.spy(HttpDwnRpcClient.prototype, 'sendDwnRequest');
+          const { message: readMessage } = await RecordsRead.create({
+            signer : Jws.createSigner(alice),
+            filter : { recordId: 'rec-omitted-data-close-race' },
+          });
+
+          const readPromise = rpcClient.sendDwnRequest({
+            dwnUrl    : testDwnUrl,
+            targetDid : alice.did,
+            message   : readMessage,
+          }).catch((error: unknown) => error);
+
+          while (capturedWireId === undefined) {
+            await Bun.sleep(1);
+          }
+
+          // Deliver a 200 RecordsRead reply without inline data, then call close() synchronously
+          // before the promise continuation runs.
+          pooledConnection.socket['socket'].dispatchEvent(new MessageEvent('message', {
+            data: JSON.stringify({
+              jsonrpc : '2.0',
+              id      : capturedWireId,
+              result  : {
+                reply: {
+                  status : { code: 200, detail: 'OK' },
+                  entry  : {
+                    recordsWrite: {
+                      recordId   : 'rec-omitted-data-close-race',
+                      descriptor : { interface: 'Records', method: 'Write', dataSize: 64 * 1024 },
+                    },
+                  },
+                },
+              },
+            }),
+          }));
+          const closePromise = rpcClient.close();
+
+          const [readError] = await Promise.all([readPromise, closePromise]);
+          await Bun.sleep(20);
+
+          expect(readError).toBeInstanceOf(DwnRpcError);
+          expect((readError as DwnRpcError).code).toBe(JsonRpcErrorCodes.TransportError);
+          expect(httpSend.callCount).toBe(0);
+
+          // EnboxRpcClient remains reusable after close() completes.
+          const afterCloseReply = await rpcClient.sendDwnRequest({
+            dwnUrl    : testDwnUrl,
+            targetDid : alice.did,
+            message   : readMessage,
+          });
+          expect(afterCloseReply.status.code).toBe(404);
+          expect(httpSend.callCount).toBe(1);
+        } finally {
+          await rpcClient.close();
+        }
+      });
+
       it('does not retry an HTTP TransportError on RecordsRead or HTTP errors on applyReplicatedMessage', async () => {
         const httpTransportError = new DwnRpcError(JsonRpcErrorCodes.TransportError, 'simulated HTTP transport failure');
         const httpSendStub = sinon.stub(HttpDwnRpcClient.prototype, 'sendDwnRequest').rejects(httpTransportError);
@@ -1208,6 +1389,36 @@ describe('RPC Clients', () => {
       request.rejects(uncertain);
       const error = await rpcClient.applyReplicatedMessage(params).catch((caught: unknown) => caught);
       expect(error).toBe(uncertain);
+      expect(applied).toHaveLength(1);
+    });
+
+    it('does not fall back replicated apply to HTTP when EnboxRpcClient.close() starts before fallback dispatch', async () => {
+      const { applied, client: httpStub } = recordingHttpClient();
+      const rpcClient = new EnboxRpcClient([httpStub]);
+      let rejectSocketRequest!: (error: unknown) => void;
+      const socketRequest = seedConnectedSocket();
+      socketRequest.callsFake((): Promise<unknown> => new Promise((_resolve, reject) => {
+        rejectSocketRequest = reject;
+      }));
+
+      const params = {
+        dwnUrl    : httpEndpoint,
+        targetDid : 'did:example:alice',
+        message   : replicatedWriteMessage(0) as never,
+      };
+      const applyPromise = rpcClient.applyReplicatedMessage(params).catch((caught: unknown) => caught);
+
+      const closePromise = rpcClient.close();
+      rejectSocketRequest(new SocketUnavailableError('socket closed before send'));
+
+      const [applyError] = await Promise.all([applyPromise, closePromise]);
+      expect(applyError).toBeInstanceOf(DwnRpcError);
+      expect((applyError as DwnRpcError).code).toBe(JsonRpcErrorCodes.TransportError);
+      expect(applied).toHaveLength(0);
+
+      // EnboxRpcClient remains reusable after close().
+      const afterCloseResult = await rpcClient.applyReplicatedMessage(params);
+      expect(afterCloseResult).toEqual({ kind: 'Applied' });
       expect(applied).toHaveLength(1);
     });
 

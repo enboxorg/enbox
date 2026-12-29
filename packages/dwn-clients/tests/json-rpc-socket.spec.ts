@@ -1194,6 +1194,63 @@ describe('JsonRpcSocket', () => {
         consoleErrorSpy.mockRestore();
       }
     }, 10_000);
+
+    it('observes rejections from async onreconnecting and onreconnected callbacks without unhandled rejections', async () => {
+      const consoleErrorSpy = spyOn(console, 'error').mockImplementation((): void => {});
+      const unhandledRejections: unknown[] = [];
+      const onUnhandledRejection = (reason: unknown): void => {
+        unhandledRejections.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandledRejection);
+
+      const onreconnectingRejection = new Error('async onreconnecting rejection');
+      const onreconnectedRejection = new Error('async onreconnected rejection');
+      let onreconnectingCalls = 0;
+      let onreconnectedCalls = 0;
+      let resolveReconnected!: () => void;
+      const reconnectedDone = new Promise<void>((resolve) => { resolveReconnected = resolve; });
+
+      let client: JsonRpcSocket | undefined;
+      try {
+        client = await JsonRpcSocket.connect(socketDwnUrl, {
+          autoReconnect      : true,
+          baseReconnectDelay : 10,
+          maxReconnectDelay  : 10,
+          heartbeatInterval  : 0,
+          onreconnecting     : async (): Promise<void> => {
+            onreconnectingCalls += 1;
+            await Promise.resolve();
+            throw onreconnectingRejection;
+          },
+          onreconnected: async (): Promise<void> => {
+            onreconnectedCalls += 1;
+            resolveReconnected();
+            throw onreconnectedRejection;
+          },
+        });
+
+        // Drive reconnect through a real WebSocket close event.
+        client['socket'].close();
+        await reconnectedDone;
+        await sleepWhileWaitingForEvents(80);
+
+        expect(onreconnectingCalls).toBe(1);
+        expect(onreconnectedCalls).toBe(1);
+        expect(client.isConnected).toBe(true);
+        expect(client['reconnecting']).toBe(false);
+        expect(unhandledRejections).toHaveLength(0);
+        expect(consoleErrorSpy).toHaveBeenCalledWith('JsonRpcSocket onreconnecting callback rejected:', onreconnectingRejection);
+        expect(consoleErrorSpy).toHaveBeenCalledWith('JsonRpcSocket onreconnected callback rejected:', onreconnectedRejection);
+        expect(consoleErrorSpy).toHaveBeenCalledTimes(2);
+
+        const ping = await client.request(createJsonRpcRequest('post-async-observer-reject', 'rpc.ping', {}));
+        expect(ping.error).toBeUndefined();
+      } finally {
+        client?.close();
+        process.off('unhandledRejection', onUnhandledRejection);
+        consoleErrorSpy.mockRestore();
+      }
+    }, 10_000);
   });
 
   describe('connect timeout', () => {
