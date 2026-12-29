@@ -80,7 +80,7 @@ export class SqlTtlCache {
    * Inserts a cache entry.
    * @param ttl The time-to-live in seconds.
    */
-  public async insert(key: string, value: object, ttl: number): Promise<void> {
+  public async insert(key: string, value: unknown, ttl: number): Promise<void> {
     const expiry = Date.now() + (ttl * 1000);
 
     const objectString = JSON.stringify(value);
@@ -100,9 +100,9 @@ export class SqlTtlCache {
    */
   public async insertIfAbsent(
     key: string,
-    value: object,
+    value: unknown,
     ttl: number,
-  ): Promise<{ inserted: boolean; existing?: object }> {
+  ): Promise<{ inserted: boolean; existing?: unknown }> {
     const maxAttempts = 3;
     const objectString = JSON.stringify(value);
 
@@ -138,7 +138,7 @@ export class SqlTtlCache {
   /**
    * Retrieves a cache entry if it is not expired and cleans up expired entries.
    */
-  public async get(key: string): Promise<object | undefined> {
+  public async get(key: string): Promise<unknown> {
     const result = await this.db
       .selectFrom(SqlTtlCache.cacheTableName)
       .select('key')
@@ -171,6 +171,40 @@ export class SqlTtlCache {
     } catch {
       // Corrupt entry — remove it and return undefined.
       await this.delete(key);
+      return undefined;
+    }
+  }
+
+  /**
+   * Atomically retrieves and deletes a non-expired cache entry across SQLite,
+   * PostgreSQL, and MySQL. Returns `undefined` when the key does not exist,
+   * has expired, or was already consumed by a concurrent reader.
+   */
+  public async getAndDelete(key: string): Promise<unknown> {
+    const entry = await this.db
+      .selectFrom(SqlTtlCache.cacheTableName)
+      .select(['value', 'expiry'])
+      .where('key', '=', key)
+      .executeTakeFirst();
+
+    if (entry === undefined) {
+      return undefined;
+    }
+
+    const expiry = typeof entry.expiry === 'string' ? Number.parseInt(entry.expiry, 10) : entry.expiry;
+    const deleteResult = await this.db
+      .deleteFrom(SqlTtlCache.cacheTableName)
+      .where('key', '=', key)
+      .where('expiry', '=', expiry)
+      .executeTakeFirst();
+
+    if (expiry <= Date.now() || Number(deleteResult.numDeletedRows) !== 1) {
+      return undefined;
+    }
+
+    try {
+      return JSON.parse(entry.value);
+    } catch {
       return undefined;
     }
   }

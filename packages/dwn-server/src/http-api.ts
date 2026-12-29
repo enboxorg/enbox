@@ -1323,24 +1323,25 @@ export class HttpApi {
 
   async #handleConnectPar(req: Request): Promise<Response> {
     log.info('Storing Pushed Authorization Request (PAR) request...');
-    const body = await req.json();
-
-    if (!body.request) {
-      return Response.json({
-        ok     : false,
-        status : { code: 400, message: 'Bad Request: Missing \'request\' parameter' },
-      }, { status: 400 });
+    const parsedBody = await this.#readBoundedJsonBody(req, HttpApi.#MAX_CONNECT_RELAY_BODY_BYTES);
+    if (parsedBody.status === 'too-large') {
+      return this.#connectStatus(413, 'Payload Too Large: Connect PAR body exceeds maximum size');
+    }
+    if (parsedBody.status !== 'ok' || !isPlainObject(parsedBody.value)) {
+      return this.#connectStatus(400, 'Bad Request: Invalid JSON body');
     }
 
-    if (body?.request?.request_uri) {
-      return Response.json({
-        ok     : false,
-        status : { code: 400, message: 'Bad Request: \'request_uri\' parameter is not allowed in PAR' },
-      }, { status: 400 });
+    const request = parsedBody.value.request;
+    if (!HttpApi.#isValidConnectPayload(request)) {
+      return this.#connectStatus(400, 'Bad Request: Missing or invalid \'request\' parameter');
     }
 
-    const result = await this.connectServer.setConnectRequest(body.request);
-    return Response.json(result, { status: 201 });
+    if (isPlainObject(request) && Object.hasOwn(request, 'request_uri')) {
+      return this.#connectStatus(400, 'Bad Request: \'request_uri\' parameter is not allowed in PAR');
+    }
+
+    const result = await this.connectServer.setConnectRequest(request);
+    return Response.json(result, { status: 201, headers: HttpApi.#NO_STORE_HEADERS });
   }
 
   async #handleConnectAuthorize(requestId: string): Promise<Response> {
@@ -1362,39 +1363,59 @@ export class HttpApi {
     }
   }
 
+  async #readConnectCallbackPayload(req: Request): Promise<
+    Response | { idToken: unknown; state: unknown }
+  > {
+    const contentType = (req.headers.get('content-type') ?? '').toLowerCase();
+    if (contentType.includes('application/x-www-form-urlencoded')) {
+      const parsedText = await this.#readBoundedTextBody(req, HttpApi.#MAX_CONNECT_RELAY_BODY_BYTES);
+      if (parsedText.status === 'too-large') {
+        return this.#connectStatus(413, 'Payload Too Large: Connect callback body exceeds maximum size');
+      }
+      if (parsedText.status !== 'ok') {
+        return this.#connectStatus(400, 'Bad Request: Invalid callback body');
+      }
+      const params = new URLSearchParams(parsedText.text);
+      return {
+        idToken : params.get('id_token') ?? undefined,
+        state   : params.get('state') ?? undefined,
+      };
+    }
+
+    const parsedBody = await this.#readBoundedJsonBody(req, HttpApi.#MAX_CONNECT_RELAY_BODY_BYTES);
+    if (parsedBody.status === 'too-large') {
+      return this.#connectStatus(413, 'Payload Too Large: Connect callback body exceeds maximum size');
+    }
+    if (parsedBody.status !== 'ok' || !isPlainObject(parsedBody.value)) {
+      return this.#connectStatus(400, 'Bad Request: Invalid JSON body');
+    }
+    return {
+      idToken : parsedBody.value.id_token,
+      state   : parsedBody.value.state,
+    };
+  }
+
   async #handleConnectCallback(req: Request): Promise<Response> {
     log.info('Storing Identity Provider (wallet) pushed response with ID token...');
 
-    // The agent's submitConnectResponse sends application/x-www-form-urlencoded
-    // but the server was previously parsing as JSON, causing a 500 error.
-    // Support both content types for robustness.
-    const contentType = req.headers.get('content-type') ?? '';
-    let idToken: string | undefined;
-    let state: string | undefined;
-
-    if (contentType.includes('application/x-www-form-urlencoded')) {
-      const text = await req.text();
-      const params = new URLSearchParams(text);
-      idToken = params.get('id_token') ?? undefined;
-      state = params.get('state') ?? undefined;
-    } else {
-      const body = await req.json();
-      idToken = body.id_token;
-      state = body.state;
+    const payload = await this.#readConnectCallbackPayload(req);
+    if (payload instanceof Response) {
+      return payload;
     }
 
-    if (idToken !== undefined && state != undefined) {
-      await this.connectServer.setConnectResponse(state, idToken);
-      return Response.json({
-        ok     : true,
-        status : { code: 201, message: 'Created' },
-      }, { status: 201 });
-    } else {
-      return Response.json({
-        ok     : false,
-        status : { code: 400, message: 'Bad Request' },
-      }, { status: 400 });
+    const { idToken, state } = payload;
+    if (typeof state !== 'string'
+      || !HttpApi.#CONNECT_STATE_PATTERN.test(state)
+      || !HttpApi.#isValidConnectPayload(idToken)) {
+      return this.#connectStatus(400, 'Bad Request: Invalid or missing \'id_token\' or \'state\' parameter');
     }
+
+    const outcome = await this.connectServer.setConnectResponse(state, idToken);
+    if (outcome === 'conflict') {
+      return this.#connectStatus(409, 'Conflict: Response already registered for this state');
+    }
+
+    return this.#connectStatus(201, 'Created');
   }
 
   async #handleConnectRequestStatus(requestId: string): Promise<Response> {
@@ -1403,8 +1424,16 @@ export class HttpApi {
   }
 
   static readonly #MAX_CONNECT_JSON_BODY_BYTES = 4096;
+  static readonly #MAX_CONNECT_RELAY_BODY_BYTES = 256 * 1024;
   static readonly #CONNECT_STATE_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
   static readonly #NO_STORE_HEADERS = { 'cache-control': 'no-store' };
+
+  static #isValidConnectPayload(value: unknown): value is string | Record<string, unknown> {
+    if (typeof value === 'string') {
+      return value.trim().length > 0;
+    }
+    return isPlainObject(value) && Object.keys(value).length > 0;
+  }
 
   #connectStatus(code: number, message: string): Response {
     return Response.json({
@@ -1413,8 +1442,8 @@ export class HttpApi {
     }, { status: code, headers: HttpApi.#NO_STORE_HEADERS });
   }
 
-  async #readBoundedJsonBody(req: Request, maxBytes: number): Promise<
-    { status: 'ok'; value: unknown } | { status: 'too-large' } | { status: 'invalid' }
+  async #readBoundedTextBody(req: Request, maxBytes: number): Promise<
+    { status: 'ok'; text: string } | { status: 'too-large' } | { status: 'invalid' }
   > {
     const rawContentLength = req.headers.get('content-length');
     if (rawContentLength !== null) {
@@ -1450,8 +1479,19 @@ export class HttpApi {
       return { status: 'invalid' };
     }
 
+    return { status: 'ok', text };
+  }
+
+  async #readBoundedJsonBody(req: Request, maxBytes: number): Promise<
+    { status: 'ok'; value: unknown } | { status: 'too-large' } | { status: 'invalid' }
+  > {
+    const bodyResult = await this.#readBoundedTextBody(req, maxBytes);
+    if (bodyResult.status !== 'ok') {
+      return bodyResult;
+    }
+
     try {
-      return { status: 'ok', value: JSON.parse(text) };
+      return { status: 'ok', value: JSON.parse(bodyResult.text) };
     } catch {
       return { status: 'invalid' };
     }
@@ -1465,11 +1505,8 @@ export class HttpApi {
     if (parsedBody.status === 'too-large') {
       return this.#connectStatus(413, `Payload Too Large: Connect ${label} body exceeds maximum size`);
     }
-    const body = parsedBody.status === 'ok'
-      && typeof parsedBody.value === 'object'
-      && parsedBody.value !== null
-      && !Array.isArray(parsedBody.value)
-      ? parsedBody.value as Record<string, unknown>
+    const body = parsedBody.status === 'ok' && isPlainObject(parsedBody.value)
+      ? parsedBody.value
       : undefined;
     const state = body?.state;
     if (typeof state !== 'string' || !HttpApi.#CONNECT_STATE_PATTERN.test(state)) {

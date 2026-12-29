@@ -1,6 +1,7 @@
 import type { Dialect } from '@enbox/dwn-sql-store';
 import type { Kysely } from 'kysely';
 
+import { canonicalJsonStringify } from '@enbox/common';
 import { CryptoUtils } from '@enbox/crypto';
 
 import { SqlTtlCache } from './sql-ttl-cache.js';
@@ -76,26 +77,18 @@ export class ConnectServer {
   }
 
   /**
-   * Returns the Connect Request object. The request ID can only be used once.
+   * Atomically retrieves and deletes the Connect Request object. The request ID can only be used once.
    */
   public async getConnectRequest(requestId: string): Promise<any> {
-    const request = await this.cache.get(`request:${requestId}`);
+    const request = await this.cache.getAndDelete(`request:${requestId}`);
 
-    // Delete the Request Object from cache once it has been retrieved.
-    // IMPORTANT: only delete if the object exists, otherwise there could be a race condition
-    // where the object does not exist in this call but becomes available immediately after,
-    // we would end up deleting it before it is successfully retrieved.
     if (request !== undefined) {
-      // Awaited so the single-use guarantee holds: an unawaited delete
-      // leaves a window where a concurrent fetch reads the pointer twice.
-      await this.cache.delete(`request:${requestId}`);
-
       // Record that the wallet has claimed this request so the requesting
       // app can show live progress ("phone connected") while it waits for
       // the approval. The marker is observational only — it is keyed by the
       // request ID the app already holds, reveals nothing about the request
       // (which is deleted above), and is read non-destructively.
-      await this.cache.insert(`claimed:${requestId}`, { claimedAt: Date.now() }, ConnectServer.ttlInSeconds);
+      await this.cache.insertIfAbsent(`claimed:${requestId}`, { claimedAt: Date.now() }, ConnectServer.ttlInSeconds);
     }
 
     return request;
@@ -144,12 +137,23 @@ export class ConnectServer {
   }
 
   /**
-   * Sets the Connect Response object.
+   * Stores the Connect Response object for `state`. Write-once while live:
+   * re-posting the identical response is idempotent (`'unchanged'`), while
+   * posting a different response for the same live `state` returns `'conflict'`.
+   * Once consumed via `getConnectResponse`, late wallet retries intentionally
+   * succeed (`201`) rather than failing with `409` (no `consumed:` tombstone).
    */
-  public async setConnectResponse(state: string, response: any): Promise<any> {
+  public async setConnectResponse(
+    state: string,
+    response: unknown,
+  ): Promise<'created' | 'unchanged' | 'conflict'> {
     // Awaited so the callback's 201 means the app's next token poll can see
     // the response.
-    await this.cache.insert(`response:${state}`, response, ConnectServer.ttlInSeconds);
+    const result = await this.cache.insertIfAbsent(`response:${state}`, response, ConnectServer.ttlInSeconds);
+    if (result.inserted) {
+      return 'created';
+    }
+    return canonicalJsonStringify(result.existing) === canonicalJsonStringify(response) ? 'unchanged' : 'conflict';
   }
 
   /**
@@ -174,20 +178,10 @@ export class ConnectServer {
   }
 
   /**
-   * Gets the Connect Response object. The `state` string can only be used once.
+   * Atomically retrieves and deletes the Connect Response object. The `state` string can only be used once.
    */
   public async getConnectResponse(state: string): Promise<any> {
-    const response = await this.cache.get(`response:${state}`);
-
-    // Delete the Response object from the cache once it has been retrieved.
-    // IMPORTANT: only delete if the object exists, otherwise there could be a race condition
-    // where the object does not exist in this call but becomes available immediately after,
-    // we would end up deleting it before it is successfully retrieved.
-    if (response !== undefined) {
-      await this.cache.delete(`response:${state}`);
-    }
-
-    return response;
+    return this.cache.getAndDelete(`response:${state}`);
   }
 
   /**
