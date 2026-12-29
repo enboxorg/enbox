@@ -134,6 +134,7 @@ export enum DwnErrorCode {
   PermissionsModuleValidateScopeModuleMismatch = 'PermissionsModuleValidateScopeModuleMismatch',
   PermissionsModuleValidateScopeMissingModuleTag = 'PermissionsModuleValidateScopeMissingModuleTag',
   PermissionsModuleValidateRevocationModuleTagMismatch = 'PermissionsModuleValidateRevocationModuleTagMismatch',
+  PermissionsModuleValidateRevocationRecipientMismatch = 'PermissionsModuleValidateRevocationRecipientMismatch',
   PermissionGrantParseDataSizeMismatch = 'PermissionGrantParseDataSizeMismatch',
   PermissionGrantParseEncodedDataTooLarge = 'PermissionGrantParseEncodedDataTooLarge',
   PermissionGrantParseInvalidData = 'PermissionGrantParseInvalidData',

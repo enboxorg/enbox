@@ -8,9 +8,11 @@ import sinon from 'sinon';
 import { DataStream } from '../../src/utils/data-stream.js';
 import { Dwn } from '../../src/dwn.js';
 import { Jws } from '../../src/utils/jws.js';
+import { Message } from '../../src/core/message.js';
 import { PermissionGrant } from '../../src/modules/permission-grant.js';
 import { PermissionRequest } from '../../src/modules/permission-request.js';
 import { PermissionsModule } from '../../src/modules/permissions.js';
+import { RecordsDelete } from '../../src/interfaces/records-delete.js';
 import { RecordsRead } from '../../src/interfaces/records-read.js';
 import { RecordsWrite } from '../../src/interfaces/records-write.js';
 import { StoreValidationStateReader } from '../../src/core/validation-state-reader.js';
@@ -194,6 +196,9 @@ export function testPermissions(): void {
 
       // check that the revocation's parentId is the grant's recordId
       expect(revokeWrite.recordsWrite.message.descriptor.parentId).toBe(grantWrite.recordsWrite.message.recordId);
+
+      // check that the revocation's recipient is the grant's grantee
+      expect(revokeWrite.recordsWrite.message.descriptor.recipient).toBe(bob.did);
     });
 
     it('should support permission management through use of Request, Grants, and Revocations', async () => {
@@ -497,6 +502,7 @@ export function testPermissions(): void {
       const permissionRevocationBytes = Encoder.objectToBytes({ description: 'Revoking the grant' });
       const revokeWithoutModuleRecordsWrite = await RecordsWrite.create({
         signer          : Jws.createSigner(alice),
+        recipient       : bob.did,
         parentContextId : grantWrite.dataEncodedMessage.recordId,
         module          : PermissionsModule.uri,
         modulePath      : PermissionsModule.revocationPath,
@@ -516,6 +522,7 @@ export function testPermissions(): void {
       // revoke the grant with an invalid module
       const revokeWriteWithMissMatchedModule = await RecordsWrite.create({
         signer          : Jws.createSigner(alice),
+        recipient       : bob.did,
         parentContextId : grantWrite.dataEncodedMessage.recordId,
         module          : PermissionsModule.uri,
         modulePath      : PermissionsModule.revocationPath,
@@ -536,6 +543,7 @@ export function testPermissions(): void {
       // revoke the grant with a valid module
       const revokeWrite = await RecordsWrite.create({
         signer          : Jws.createSigner(alice),
+        recipient       : bob.did,
         parentContextId : grantWrite.dataEncodedMessage.recordId,
         module          : PermissionsModule.uri,
         modulePath      : PermissionsModule.revocationPath,
@@ -548,6 +556,321 @@ export function testPermissions(): void {
         dataStream: DataStream.fromBytes(permissionRevocationBytes)
       });
       expect(revokeWriteReply.status.code).toBe(202);
+    });
+
+    it('should enforce that a revocation recipient matches the parent grant grantee on processMessage and applyReplicatedMessage', async () => {
+      const [alice, bob, carol] = await Promise.all([
+        TestDataGenerator.generateDidKeyPersona(),
+        TestDataGenerator.generateDidKeyPersona(),
+        TestDataGenerator.generateDidKeyPersona(),
+      ]);
+
+      const grantModule = 'https://example.com/module/test';
+      const grantWrite = await PermissionsModule.createGrant({
+        signer      : Jws.createSigner(alice),
+        dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),
+        description : 'Allow Bob to write',
+        grantedTo   : bob.did,
+        scope       : {
+          interface : DwnInterfaceName.Records,
+          method    : DwnMethodName.Write,
+          module    : grantModule,
+        }
+      });
+      const grantWriteReply = await dwn.processMessage(alice.did, grantWrite.recordsWrite.message, {
+        dataStream: DataStream.fromBytes(grantWrite.permissionGrantBytes)
+      });
+      expect(grantWriteReply.status.code).toBe(202);
+
+      const permissionRevocationBytes = Encoder.objectToBytes({ description: 'Revoking the grant' });
+
+      // Missing and wrong recipients must be rejected with 400 / Invalid for both bodyful and bodyless writes.
+      for (const invalidRecipient of [undefined, carol.did]) {
+        const invalidRevoke = await RecordsWrite.create({
+          signer          : Jws.createSigner(alice),
+          recipient       : invalidRecipient,
+          parentContextId : grantWrite.dataEncodedMessage.recordId,
+          module          : PermissionsModule.uri,
+          modulePath      : PermissionsModule.revocationPath,
+          dataFormat      : 'application/json',
+          data            : permissionRevocationBytes,
+          tags            : { module: grantModule },
+        });
+
+        for (const withData of [true, false]) {
+          const reply = await dwn.processMessage(
+            alice.did,
+            invalidRevoke.message,
+            withData ? { dataStream: DataStream.fromBytes(permissionRevocationBytes) } : undefined,
+          );
+          expect(reply.status.code).toBe(400);
+          expect(reply.status.detail).toContain(DwnErrorCode.PermissionsModuleValidateRevocationRecipientMismatch);
+
+          const replicationResult = await dwn.applyReplicatedMessage(
+            alice.did,
+            invalidRevoke.message,
+            withData ? { dataStream: DataStream.fromBytes(permissionRevocationBytes) } : undefined,
+          );
+          expect(replicationResult).toEqual({
+            kind   : 'Invalid',
+            reason : expect.stringContaining(DwnErrorCode.PermissionsModuleValidateRevocationRecipientMismatch),
+          });
+        }
+      }
+
+      // Matching recipient (grant.grantee) succeeds.
+      const revokeMatchingRecipient = await PermissionsModule.createRevocation({
+        signer : Jws.createSigner(alice),
+        grant  : PermissionGrant.parse(grantWrite.dataEncodedMessage),
+      });
+      expect(revokeMatchingRecipient.recordsWrite.message.descriptor.recipient).toBe(bob.did);
+
+      const matchingRecipientReply = await dwn.processMessage(alice.did, revokeMatchingRecipient.recordsWrite.message, {
+        dataStream: DataStream.fromBytes(revokeMatchingRecipient.permissionRevocationBytes),
+      });
+      expect(matchingRecipientReply.status.code).toBe(202);
+    });
+
+    it('should reject a beaten-by-delete replicated revocation with missing or wrong recipient as Invalid', async () => {
+      const [alice, bob, carol] = await Promise.all([
+        TestDataGenerator.generateDidKeyPersona(),
+        TestDataGenerator.generateDidKeyPersona(),
+        TestDataGenerator.generateDidKeyPersona(),
+      ]);
+
+      const grantModule = 'https://example.com/module/test';
+      const grantWrite = await PermissionsModule.createGrant({
+        signer      : Jws.createSigner(alice),
+        dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),
+        description : 'Allow Bob to write',
+        grantedTo   : bob.did,
+        scope       : {
+          interface : DwnInterfaceName.Records,
+          method    : DwnMethodName.Write,
+          module    : grantModule,
+        },
+      });
+      expect((await dwn.processMessage(alice.did, grantWrite.recordsWrite.message, {
+        dataStream: DataStream.fromBytes(grantWrite.permissionGrantBytes),
+      })).status.code).toBe(202);
+
+      const grantId = grantWrite.recordsWrite.message.recordId;
+      const revocationBytes = Encoder.objectToBytes({ description: 'Revoking the grant' });
+
+      // Build two distinct initial writes for the same revocation recordId (differing only in attestation)
+      // whose CIDs straddle a same-timestamp RecordsDelete: Cid(storedWrite) < Cid(del) < Cid(incomingWrite).
+      // That lets incomingWrite beat the delete on timestamp/CID comparison and enter Dwn.storeReplicatedWriteBeatenByDelete().
+      const buildBeatenByDeleteRevocationTriple = async (recipient?: string): Promise<{
+        storedWrite: RecordsWrite;
+        recordsDelete: RecordsDelete;
+        incomingWrite: RecordsWrite;
+      }> => {
+        for (let offset = 0; offset < 64; offset += 1) {
+          const timestamp = Time.createOffsetTimestamp({ seconds: offset });
+          const unattested = await RecordsWrite.create({
+            signer           : Jws.createSigner(alice),
+            recipient,
+            parentContextId  : grantId,
+            module           : PermissionsModule.uri,
+            modulePath       : PermissionsModule.revocationPath,
+            dataFormat       : 'application/json',
+            data             : revocationBytes,
+            dateCreated      : timestamp,
+            messageTimestamp : timestamp,
+            tags             : { module: grantModule },
+          });
+          const attested = await RecordsWrite.create({
+            signer             : Jws.createSigner(alice),
+            attestationSigners : [Jws.createSigner(alice)],
+            recipient,
+            parentContextId    : grantId,
+            module             : PermissionsModule.uri,
+            modulePath         : PermissionsModule.revocationPath,
+            dataFormat         : 'application/json',
+            data               : revocationBytes,
+            dateCreated        : timestamp,
+            messageTimestamp   : timestamp,
+            tags               : { module: grantModule },
+          });
+          const recordsDelete = await RecordsDelete.create({
+            recordId         : unattested.message.recordId,
+            messageTimestamp : timestamp,
+            signer           : Jws.createSigner(alice),
+          });
+
+          const [unattestedCid, attestedCid, deleteCid] = await Promise.all([
+            Message.getCid(unattested.message),
+            Message.getCid(attested.message),
+            Message.getCid(recordsDelete.message),
+          ]);
+          const [smaller, larger] = unattestedCid < attestedCid
+            ? [{ write: unattested, cid: unattestedCid }, { write: attested, cid: attestedCid }]
+            : [{ write: attested, cid: attestedCid }, { write: unattested, cid: unattestedCid }];
+
+          if (smaller.cid < deleteCid && deleteCid < larger.cid) {
+            return { storedWrite: smaller.write, recordsDelete, incomingWrite: larger.write };
+          }
+        }
+        throw new Error('Failed to construct CID-ordered beaten-by-delete revocation triple');
+      };
+
+      // Missing recipient and wrong recipient beaten-by-delete replicated revocations must fail as Invalid.
+      for (const invalidRecipient of [undefined, carol.did]) {
+        const { storedWrite, recordsDelete, incomingWrite } = await buildBeatenByDeleteRevocationTriple(invalidRecipient);
+
+        // Seed the pre-existing initial write directly (simulating a legacy record present prior to deletion).
+        await messageStore.put(
+          alice.did,
+          { ...storedWrite.message, encodedData: Encoder.bytesToBase64Url(revocationBytes) },
+          await storedWrite.constructIndexes(true),
+        );
+        expect((await dwn.processMessage(alice.did, recordsDelete.message)).status.code).toBe(202);
+
+        const result = await dwn.applyReplicatedMessage(alice.did, incomingWrite.message, {
+          dataStream: DataStream.fromBytes(revocationBytes),
+        });
+        expect(result).toEqual({
+          kind   : 'Invalid',
+          reason : expect.stringContaining(DwnErrorCode.PermissionsModuleValidateRevocationRecipientMismatch),
+        });
+
+        const incomingCid = await Message.getCid(incomingWrite.message);
+        expect(await messageStore.get(alice.did, incomingCid)).toBeUndefined();
+      }
+
+      // Positive control: a matching-recipient beaten-by-delete replicated revocation converges as Superseded.
+      const validTriple = await buildBeatenByDeleteRevocationTriple(bob.did);
+      expect((await dwn.processMessage(alice.did, validTriple.storedWrite.message, {
+        dataStream: DataStream.fromBytes(revocationBytes),
+      })).status.code).toBe(202);
+      expect((await dwn.processMessage(alice.did, validTriple.recordsDelete.message)).status.code).toBe(202);
+
+      const validBeatenResult = await dwn.applyReplicatedMessage(alice.did, validTriple.incomingWrite.message, {
+        dataStream: DataStream.fromBytes(revocationBytes),
+      });
+      expect(validBeatenResult).toEqual({ kind: 'Superseded' });
+      const validIncomingCid = await Message.getCid(validTriple.incomingWrite.message);
+      expect(await messageStore.get(alice.did, validIncomingCid)).toBeDefined();
+    });
+
+    it('should allow grantees to query revocations with parentId arrays while hiding them from unrelated queries and preserving anonymous RecordsRead', async () => {
+      const [alice, bob, carol] = await Promise.all([
+        TestDataGenerator.generateDidKeyPersona(),
+        TestDataGenerator.generateDidKeyPersona(),
+        TestDataGenerator.generateDidKeyPersona(),
+      ]);
+
+      const scope: PermissionScope = {
+        interface : DwnInterfaceName.Records,
+        method    : DwnMethodName.Read,
+        module    : 'https://example.com/module/test',
+      };
+
+      const createGrant = async (grantee: string): Promise<Awaited<ReturnType<typeof PermissionsModule.createGrant>>> => {
+        const grant = await PermissionsModule.createGrant({
+          signer      : Jws.createSigner(alice),
+          dateExpires : Time.createOffsetTimestamp({ seconds: 100 }),
+          grantedTo   : grantee,
+          scope,
+        });
+        expect((await dwn.processMessage(alice.did, grant.recordsWrite.message, {
+          dataStream: DataStream.fromBytes(grant.permissionGrantBytes),
+        })).status.code).toBe(202);
+        return grant;
+      };
+
+      const revokeGrant = async (
+        grant: Awaited<ReturnType<typeof PermissionsModule.createGrant>>,
+      ): Promise<Awaited<ReturnType<typeof PermissionsModule.createRevocation>>> => {
+        const revocation = await PermissionsModule.createRevocation({
+          signer : Jws.createSigner(alice),
+          grant  : PermissionGrant.parse(grant.dataEncodedMessage),
+        });
+        expect((await dwn.processMessage(alice.did, revocation.recordsWrite.message, {
+          dataStream: DataStream.fromBytes(revocation.permissionRevocationBytes),
+        })).status.code).toBe(202);
+        return revocation;
+      };
+
+      const bobGrant1 = await createGrant(bob.did);
+      const bobGrant2 = await createGrant(bob.did);
+      const bobActiveGrant = await createGrant(bob.did);
+      const carolGrant = await createGrant(carol.did);
+
+      const bobRevocation1 = await revokeGrant(bobGrant1);
+      const bobRevocation2 = await revokeGrant(bobGrant2);
+      await revokeGrant(carolGrant);
+
+      const bobGrant1Id = bobGrant1.recordsWrite.message.recordId;
+      const bobGrant2Id = bobGrant2.recordsWrite.message.recordId;
+      const bobActiveGrantId = bobActiveGrant.recordsWrite.message.recordId;
+      const carolGrantId = carolGrant.recordsWrite.message.recordId;
+
+      // Grantee (Bob) can batch-query revocations across multiple grant IDs via parentId: string[],
+      // receiving only revocations for grants issued to Bob.
+      const bobQuery = await RecordsQuery.create({
+        signer : Jws.createSigner(bob),
+        filter : {
+          module     : PermissionsModule.uri,
+          modulePath : PermissionsModule.revocationPath,
+          parentId   : [bobGrant1Id, bobGrant2Id, bobActiveGrantId, carolGrantId],
+        },
+      });
+      const bobQueryReply = await dwn.processMessage(alice.did, bobQuery.message);
+      expect(bobQueryReply.status.code).toBe(200);
+      expect(bobQueryReply.entries?.map((entry): string => entry.recordId).sort()).toEqual([
+        bobRevocation1.recordsWrite.message.recordId,
+        bobRevocation2.recordsWrite.message.recordId,
+      ].sort());
+
+      // Unrelated party (Carol) cannot retrieve Bob's revocations via RecordsQuery.
+      const carolQuery = await RecordsQuery.create({
+        signer : Jws.createSigner(carol),
+        filter : {
+          module     : PermissionsModule.uri,
+          modulePath : PermissionsModule.revocationPath,
+          parentId   : [bobGrant1Id, bobGrant2Id],
+        },
+      });
+      const carolQueryReply = await dwn.processMessage(alice.did, carolQuery.message);
+      expect(carolQueryReply.status.code).toBe(200);
+      expect(carolQueryReply.entries).toEqual([]);
+
+      // Unsigned/anonymous RecordsQuery with parentId array cannot enumerate unpublished revocations.
+      const anonQuery = await RecordsQuery.create({
+        filter: {
+          module     : PermissionsModule.uri,
+          modulePath : PermissionsModule.revocationPath,
+          parentId   : [bobGrant1Id, bobGrant2Id, carolGrantId],
+        },
+      });
+      expect(anonQuery.message.authorization).toBeUndefined();
+      const anonQueryReply = await dwn.processMessage(alice.did, anonQuery.message);
+      expect(anonQueryReply.status.code).toBe(200);
+      expect(anonQueryReply.entries).toEqual([]);
+
+      // Anonymous single-grant RecordsRead of a revocation still works (revocation has who: 'anyone', can: ['read']).
+      const anonReadRevoked = await RecordsRead.create({
+        filter: {
+          module     : PermissionsModule.uri,
+          modulePath : PermissionsModule.revocationPath,
+          parentId   : bobGrant1Id,
+        },
+      });
+      const anonReadRevokedReply = await dwn.processMessage(alice.did, anonReadRevoked.message);
+      expect(anonReadRevokedReply.status.code).toBe(200);
+      expect(anonReadRevokedReply.entry?.recordsWrite?.recordId).toBe(bobRevocation1.recordsWrite.message.recordId);
+
+      // Anonymous single-grant RecordsRead of an active (unrevoked) grant returns 404.
+      const anonReadActive = await RecordsRead.create({
+        filter: {
+          module     : PermissionsModule.uri,
+          modulePath : PermissionsModule.revocationPath,
+          parentId   : bobActiveGrantId,
+        },
+      });
+      const anonReadActiveReply = await dwn.processMessage(alice.did, anonReadActive.message);
+      expect(anonReadActiveReply.status.code).toBe(404);
     });
 
     // These set of tets are primarily to ensure SchemaValidation passes for the various permission request and grant messages and their scopes

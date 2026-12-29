@@ -211,7 +211,8 @@ export class PermissionsModule implements CoreModule {
 
   /**
    * Pre-processing hook for permission revocation records.
-   * Validates that the revocation's `tags.module` matches the grant's scoped module.
+   * Validates that the revocation specifies a `recipient` matching the grant's grantee
+   * and that its `tags.module` matches the grant's scoped module.
    */
   public async preProcessWrite(
     tenant: string,
@@ -222,7 +223,7 @@ export class PermissionsModule implements CoreModule {
       return;
     }
 
-    // fetch the parent grant to compare the scoped module against the revocation tag
+    // fetch the parent grant to compare the scoped module and grantee against the revocation
     const permissionGrantId = message.descriptor.parentId!;
     const grant = await validationStateReader.fetchGrant(tenant, permissionGrantId);
 
@@ -232,6 +233,13 @@ export class PermissionsModule implements CoreModule {
       throw new DwnError(
         DwnErrorCode.PermissionsModuleValidateRevocationModuleTagMismatch,
         `Revocation module ${revokeTagModule} does not match grant module ${grantModule}`
+      );
+    }
+
+    if (message.descriptor.recipient !== grant.grantee) {
+      throw new DwnError(
+        DwnErrorCode.PermissionsModuleValidateRevocationRecipientMismatch,
+        `Revocation recipient ${message.descriptor.recipient} does not match grant grantee ${grant.grantee}`
       );
     }
   }
@@ -484,6 +492,7 @@ export class PermissionsModule implements CoreModule {
     const permissionRevocationBytes = Encoder.objectToBytes(permissionRevocationData);
     const recordsWrite = await RecordsWrite.create({
       signer          : options.signer,
+      recipient       : options.grant.grantee,
       parentContextId : grantId, // NOTE: since the grant is the root record, its record ID is also the context ID
       module          : PermissionsModule.uri,
       modulePath      : PermissionsModule.revocationPath,

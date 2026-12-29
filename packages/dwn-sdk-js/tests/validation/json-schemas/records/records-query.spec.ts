@@ -152,5 +152,32 @@ describe('RecordsQuery schema validation', () => {
         Message.validateJsonSchema(invalidMessage);
       }).toThrow('must NOT have additional properties');
     });
+
+    it('should allow up to 100 items and reject more than 100 items in `parentId`, `author`, and `recipient` filter arrays', () => {
+      const makeMessage = (filter: Record<string, unknown>): Record<string, unknown> => ({
+        descriptor: {
+          interface        : 'Records',
+          method           : 'Query',
+          messageTimestamp : '2022-10-14T10:20:30.405060Z',
+          filter,
+        },
+        authorization: TestDataGenerator.generateAuthorization(),
+      });
+
+      const parentIds100 = Array.from({ length: 100 }, (_, i): string => `parent-${i}`);
+      const parentIds101 = Array.from({ length: 101 }, (_, i): string => `parent-${i}`);
+      expect(() => Message.validateJsonSchema(makeMessage({ parentId: parentIds100 }))).not.toThrow();
+      expect(() => Message.validateJsonSchema(makeMessage({ parentId: parentIds101 }))).toThrow('/descriptor/filter/parentId:');
+
+      const authors100 = Array.from({ length: 100 }, (_, i): string => `did:example:author${i}`);
+      const authors101 = Array.from({ length: 101 }, (_, i): string => `did:example:author${i}`);
+      expect(() => Message.validateJsonSchema(makeMessage({ author: authors100 }))).not.toThrow();
+      expect(() => Message.validateJsonSchema(makeMessage({ author: authors101 }))).toThrow('/descriptor/filter/author:');
+
+      const recipients100 = Array.from({ length: 100 }, (_, i): string => `did:example:recipient${i}`);
+      const recipients101 = Array.from({ length: 101 }, (_, i): string => `did:example:recipient${i}`);
+      expect(() => Message.validateJsonSchema(makeMessage({ recipient: recipients100 }))).not.toThrow();
+      expect(() => Message.validateJsonSchema(makeMessage({ recipient: recipients101 }))).toThrow('/descriptor/filter/recipient:');
+    });
   });
 });

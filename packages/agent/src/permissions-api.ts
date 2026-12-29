@@ -491,6 +491,7 @@ export class AgentPermissionsApi implements PermissionsApi {
     }
 
     const messageParams: DwnMessageParams[DwnInterface.RecordsWrite] = {
+      recipient       : grant.grantee,
       parentContextId : grant.id,
       module          : PermissionsModule.uri,
       modulePath      : PermissionsModule.revocationPath,
