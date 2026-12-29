@@ -203,7 +203,7 @@ export class JsonRpcSocket {
       socket = await JsonRpcSocket.createWebSocket(url, connectTimeout);
     } catch (error) {
       // Notify the onerror handler if one was provided, even for connection-time errors.
-      options.onerror?.(error);
+      JsonRpcSocket.invokeCallback(options.onerror, error);
       throw error;
     }
 
@@ -504,6 +504,27 @@ export class JsonRpcSocket {
     });
   }
 
+  /** Invokes an optional lifecycle callback, isolating observer errors from transport state. */
+  private static invokeCallback<TArgs extends unknown[]>(
+    callback: ((...args: TArgs) => void) | undefined,
+    ...args: TArgs
+  ): void {
+    try {
+      callback?.(...args);
+    } catch {
+      /* isolate observer exceptions from transport lifecycle */
+    }
+  }
+
+  /** Best-effort close for a WebSocket whose teardown errors must not escape. */
+  private static closeSocketBestEffort(ws: WebSocket): void {
+    try {
+      ws.close();
+    } catch {
+      /* best effort */
+    }
+  }
+
   /**
    * Wires the `onmessage`, `onclose`, and `onerror` handlers for a given
    * WebSocket instance. Called both on initial connect and on reconnect.
@@ -532,7 +553,7 @@ export class JsonRpcSocket {
       if (ws !== this.socket) {
         return;
       }
-      this.options.onerror?.(error);
+      JsonRpcSocket.invokeCallback(this.options.onerror, error);
     });
   }
 
@@ -557,11 +578,7 @@ export class JsonRpcSocket {
     this.rejectPendingRequests();
 
     // Notify the user handler once for this disconnected physical socket.
-    try {
-      this.options.onclose?.();
-    } catch {
-      /* isolate observer exceptions from transport cleanup */
-    }
+    JsonRpcSocket.invokeCallback(this.options.onclose);
 
     if (this.closedByUser) {
       return;
@@ -749,11 +766,7 @@ export class JsonRpcSocket {
     try {
       this.handleSocketDisconnect(deadSocket);
     } finally {
-      try {
-        deadSocket.close();
-      } catch {
-        /* best effort */
-      }
+      JsonRpcSocket.closeSocketBestEffort(deadSocket);
     }
   }
 
@@ -800,73 +813,87 @@ export class JsonRpcSocket {
    */
   private attemptReconnect(): void {
     this.reconnecting = true;
+    void this.runReconnectLoop();
+  }
 
+  private async runReconnectLoop(): Promise<void> {
     const baseDelay = this.options.baseReconnectDelay ?? DEFAULT_BASE_RECONNECT_DELAY;
     const maxDelay = this.options.maxReconnectDelay ?? DEFAULT_MAX_RECONNECT_DELAY;
     const maxAttempts = this.options.maxReconnectAttempts ?? DEFAULT_MAX_RECONNECT_ATTEMPTS;
     const connectTimeout = this.options.connectTimeout ?? CONNECT_TIMEOUT;
 
-    let attempt = 0;
-
-    const tryReconnect = async (): Promise<void> => {
-      if (this.closedByUser) {
-        this.reconnecting = false;
-        return;
+    for (let attempt = 1; !this.closedByUser && attempt <= maxAttempts; attempt += 1) {
+      const ready = await this.waitForReconnectAttempt(attempt, baseDelay, maxDelay);
+      if (!ready) {
+        break;
       }
 
-      const nextAttempt = attempt + 1;
-      if (nextAttempt > maxAttempts) {
-        this.reconnecting = false;
-        return;
+      const newSocket = await this.connectReplacementSocket(connectTimeout);
+      if (newSocket === undefined) {
+        continue;
       }
 
-      const resumedFromOffline = await this.waitWhileExplicitlyOffline();
-      if (this.closedByUser) {
-        this.reconnecting = false;
-        return;
-      }
-      this.options.onreconnecting?.(nextAttempt);
+      this.completeReconnect(newSocket);
+      return;
+    }
 
-      if (!resumedFromOffline) {
-        const jitteredDelay = computeBackoffDelay(nextAttempt - 1, baseDelay, maxDelay);
-        await this.waitForBackoff(jitteredDelay);
-      }
+    this.reconnecting = false;
+  }
 
-      await this.waitWhileExplicitlyOffline();
+  private async waitForReconnectAttempt(attempt: number, baseDelay: number, maxDelay: number): Promise<boolean> {
+    const resumedFromOffline = await this.waitWhileExplicitlyOffline();
+    if (this.closedByUser) {
+      return false;
+    }
 
-      if (this.closedByUser) {
-        this.reconnecting = false;
-        return;
-      }
+    JsonRpcSocket.invokeCallback(this.options.onreconnecting, attempt);
+    if (this.closedByUser) {
+      return false;
+    }
 
-      attempt = nextAttempt;
+    if (!resumedFromOffline) {
+      const jitteredDelay = computeBackoffDelay(attempt - 1, baseDelay, maxDelay);
+      await this.waitForBackoff(jitteredDelay);
+    }
 
-      try {
-        const newSocket = await JsonRpcSocket.createWebSocket(this.url, connectTimeout);
+    await this.waitWhileExplicitlyOffline();
+    return !this.closedByUser;
+  }
 
-        // close() may have raced the connection establishment. A user-closed
-        // socket must stay closed: discard the fresh WebSocket without
-        // assigning it, wiring handlers, restarting the heartbeat, or
-        // announcing a reconnection.
-        if (this.closedByUser) {
-          this.reconnecting = false;
-          try { newSocket.close(); } catch { /* best effort */ }
-          return;
-        }
+  private async connectReplacementSocket(connectTimeout: number): Promise<WebSocket | undefined> {
+    try {
+      return await JsonRpcSocket.createWebSocket(this.url, connectTimeout);
+    } catch {
+      return undefined;
+    }
+  }
 
-        this.handleSocketDisconnect(this.socket);
-        this.socket = newSocket;
-        this._isConnected = true;
-        this.reconnecting = false;
-        this.wireSocket(newSocket);
-        this.startHeartbeat();
-        this.options.onreconnected?.();
-      } catch {
-        // Connection failed — retry.
-        await tryReconnect();
-      }
-    };
+  private completeReconnect(newSocket: WebSocket): void {
+    const oldSocket = this.socket;
+    const oldWasDisconnected = this.disconnectedSockets.has(oldSocket);
+    if (!this.closedByUser) {
+      this.handleSocketDisconnect(oldSocket);
+    }
 
-    tryReconnect();
+    // close() may have raced connection establishment or run inside onclose.
+    // A user-closed socket must stay closed: discard the fresh WebSocket
+    // without assigning it, wiring handlers, restarting the heartbeat, or
+    // announcing a reconnection.
+    if (this.closedByUser) {
+      this.reconnecting = false;
+      JsonRpcSocket.closeSocketBestEffort(newSocket);
+      return;
+    }
+
+    if (!oldWasDisconnected) {
+      JsonRpcSocket.closeSocketBestEffort(oldSocket);
+    }
+
+    this.socket = newSocket;
+    this._isConnected = true;
+    this.reconnecting = false;
+    this.wireSocket(newSocket);
+    this.startHeartbeat();
+    JsonRpcSocket.invokeCallback(this.options.onreconnected);
   }
 }

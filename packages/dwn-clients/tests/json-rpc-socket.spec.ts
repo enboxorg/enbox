@@ -668,6 +668,44 @@ describe('JsonRpcSocket', () => {
       expect(logInfoSpy).toHaveBeenCalledTimes(0);
     });
 
+    it('isolates a throwing onerror callback on socket error events and connect failures', async () => {
+      const runtimeOnError = mock((): void => {
+        throw new Error('onerror observer boom');
+      });
+      const client = await JsonRpcSocket.connect(socketDwnUrl, {
+        autoReconnect     : false,
+        heartbeatInterval : 0,
+        onerror           : runtimeOnError,
+      });
+
+      try {
+        expect(() => {
+          client['socket'].dispatchEvent(new Event('error'));
+        }).not.toThrow();
+        expect(runtimeOnError).toHaveBeenCalledTimes(1);
+        expect(client.isConnected).toBe(true);
+
+        const ping = await client.request(createJsonRpcRequest('after-onerror-throw', 'rpc.ping', {}));
+        expect(ping.error).toBeUndefined();
+      } finally {
+        client.close();
+      }
+
+      const connectOnError = mock((): void => {
+        throw new Error('connect onerror boom');
+      });
+      const connectErr = new Error('dial failed');
+      const createSpy = spyOn(JsonRpcSocket as any, 'createWebSocket').mockRejectedValueOnce(connectErr);
+      try {
+        const rejection = await JsonRpcSocket.connect(socketDwnUrl, { onerror: connectOnError })
+          .catch((error: unknown) => error);
+        expect(rejection).toBe(connectErr);
+        expect(connectOnError).toHaveBeenCalledTimes(1);
+      } finally {
+        createSpy.mockRestore();
+      }
+    });
+
     it('closes subscription upon receiving a JsonRpc Error for a long running subscription', async () => {
 
       const client = await JsonRpcSocket.connect(socketDwnUrl);
@@ -820,7 +858,6 @@ describe('JsonRpcSocket', () => {
         ]) {
           client['socket'].dispatchEvent(new MessageEvent('message', { data: payload }));
         }
-        await sleepWhileWaitingForEvents();
 
         expect(handler).not.toHaveBeenCalled();
 
@@ -1239,6 +1276,200 @@ describe('JsonRpcSocket', () => {
       client.close();
       expect(client.isConnected).toBe(false);
     });
+
+    it('isolates a throwing onreconnected callback without triggering a second reconnect or leaking sockets', async () => {
+      let onreconnectedCalls = 0;
+      const client = await JsonRpcSocket.connect(socketDwnUrl, {
+        autoReconnect      : true,
+        baseReconnectDelay : 10,
+        maxReconnectDelay  : 10,
+        heartbeatInterval  : 0,
+        onreconnected      : (): void => {
+          onreconnectedCalls += 1;
+          throw new Error('onreconnected boom');
+        },
+      });
+
+      const socketClass = JsonRpcSocket as unknown as {
+        createWebSocket(url: string, timeout: number): Promise<WebSocket>;
+      };
+      const originalCreate = socketClass.createWebSocket;
+      const createdSockets: WebSocket[] = [];
+      let createCalls = 0;
+      socketClass.createWebSocket = async (url: string, timeout: number): Promise<WebSocket> => {
+        createCalls += 1;
+        const ws = await originalCreate.call(JsonRpcSocket, url, timeout);
+        createdSockets.push(ws);
+        return ws;
+      };
+
+      try {
+        client['socket'].close();
+        while (onreconnectedCalls === 0 || !client.isConnected) {
+          await sleepWhileWaitingForEvents(10);
+        }
+        // Allow time for any erroneous retry loop to fire if it had been triggered.
+        await sleepWhileWaitingForEvents(80);
+
+        expect(createCalls).toBe(1);
+        expect(createdSockets).toHaveLength(1);
+        expect(client['socket']).toBe(createdSockets[0]);
+        expect(createdSockets[0].readyState).toBe(WebSocket.OPEN);
+        expect(onreconnectedCalls).toBe(1);
+        expect(client.isConnected).toBe(true);
+        expect(client['reconnecting']).toBe(false);
+
+        const ping = await client.request(createJsonRpcRequest('post-onreconnected-throw', 'rpc.ping', {}));
+        expect(ping.error).toBeUndefined();
+      } finally {
+        socketClass.createWebSocket = originalCreate;
+        client.close();
+      }
+    }, 10_000);
+
+    it('isolates a throwing onreconnecting callback without wedging reconnecting or causing unhandled rejections', async () => {
+      const attempts: number[] = [];
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled);
+
+      const client = await JsonRpcSocket.connect(socketDwnUrl, {
+        autoReconnect        : true,
+        baseReconnectDelay   : 10,
+        maxReconnectDelay    : 10,
+        maxReconnectAttempts : 2,
+        heartbeatInterval    : 0,
+        onreconnecting       : (attempt: number): void => {
+          attempts.push(attempt);
+          throw new Error(`onreconnecting boom #${attempt}`);
+        },
+      });
+
+      const socketClass = JsonRpcSocket as unknown as {
+        createWebSocket(url: string, timeout: number): Promise<WebSocket>;
+      };
+      const originalCreate = socketClass.createWebSocket;
+      socketClass.createWebSocket = async (): Promise<WebSocket> => {
+        throw new Error('server down');
+      };
+
+      try {
+        client['socket'].close();
+        while (attempts.length < 2 || client['reconnecting']) {
+          await sleepWhileWaitingForEvents(10);
+        }
+        await sleepWhileWaitingForEvents(30);
+
+        expect(attempts).toEqual([1, 2]);
+        expect(client['reconnecting']).toBe(false);
+        expect(client.isConnected).toBe(false);
+        expect(unhandled).toHaveLength(0);
+
+        // Because `reconnecting` was not wedged, checkHealth() can start a fresh
+        // reconnect loop and recover once the server is reachable again.
+        socketClass.createWebSocket = originalCreate;
+        expect(await client.checkHealth()).toBe(false);
+        while (!client.isConnected || client['reconnecting']) {
+          await sleepWhileWaitingForEvents(10);
+        }
+
+        expect(attempts).toEqual([1, 2, 1]);
+        expect(client.isConnected).toBe(true);
+        expect(client['reconnecting']).toBe(false);
+        expect(unhandled).toHaveLength(0);
+      } finally {
+        socketClass.createWebSocket = originalCreate;
+        process.off('unhandledRejection', onUnhandled);
+        client.close();
+      }
+    }, 10_000);
+
+    it('stops immediately without arming a backoff timer when onreconnecting calls close()', async () => {
+      let onreconnectingCalls = 0;
+      const client = await JsonRpcSocket.connect(socketDwnUrl, {
+        autoReconnect      : true,
+        baseReconnectDelay : 60_000,
+        maxReconnectDelay  : 60_000,
+        heartbeatInterval  : 0,
+        onreconnecting     : (): void => {
+          onreconnectingCalls += 1;
+          client.close();
+        },
+      });
+
+      const waitForBackoffSpy = spyOn(client as any, 'waitForBackoff');
+      const createSpy = spyOn(JsonRpcSocket as any, 'createWebSocket');
+
+      try {
+        client['socket'].close();
+        while (onreconnectingCalls === 0 || client['reconnecting']) {
+          await sleepWhileWaitingForEvents(10);
+        }
+
+        expect(onreconnectingCalls).toBe(1);
+        expect(waitForBackoffSpy).not.toHaveBeenCalled();
+        expect(client['_reconnectWake']).toBeUndefined();
+        expect(createSpy).not.toHaveBeenCalled();
+        expect(client.isConnected).toBe(false);
+        expect(client['closedByUser']).toBe(true);
+        expect(client['reconnecting']).toBe(false);
+      } finally {
+        client.close();
+      }
+    });
+
+    it('discards the replacement socket when onclose calls close() during attemptReconnect', async () => {
+      const onclose = mock((): void => {
+        client.close();
+      });
+      const onreconnected = mock((): void => {});
+
+      const client = await JsonRpcSocket.connect(socketDwnUrl, {
+        autoReconnect      : false,
+        baseReconnectDelay : 10,
+        maxReconnectDelay  : 10,
+        heartbeatInterval  : 100,
+        onclose,
+        onreconnected,
+      });
+
+      const originalSocket = client['socket'];
+      const socketClass = JsonRpcSocket as unknown as {
+        createWebSocket(url: string, timeout: number): Promise<WebSocket>;
+      };
+      const originalCreate = socketClass.createWebSocket;
+      const createdSockets: WebSocket[] = [];
+      socketClass.createWebSocket = async (url: string, timeout: number): Promise<WebSocket> => {
+        const ws = await originalCreate.call(JsonRpcSocket, url, timeout);
+        createdSockets.push(ws);
+        return ws;
+      };
+
+      try {
+        // Trigger attemptReconnect() before originalSocket has executed handleSocketDisconnect(),
+        // so completeReconnect() fires onclose — which synchronously calls client.close().
+        client['attemptReconnect']();
+        while (createdSockets.length === 0 || client['reconnecting']) {
+          await sleepWhileWaitingForEvents(10);
+        }
+
+        expect(onclose).toHaveBeenCalledTimes(1);
+        expect(client.isConnected).toBe(false);
+        expect(client['closedByUser']).toBe(true);
+        expect(client['reconnecting']).toBe(false);
+        expect(client['socket']).toBe(originalSocket);
+        expect(client['_heartbeatInterval']).toBeUndefined();
+        expect(onreconnected).not.toHaveBeenCalled();
+        expect(createdSockets).toHaveLength(1);
+        expect(createdSockets[0].readyState).toBeGreaterThanOrEqual(WebSocket.CLOSING);
+        expect(originalSocket.readyState).toBeGreaterThanOrEqual(WebSocket.CLOSING);
+      } finally {
+        socketClass.createWebSocket = originalCreate;
+        client.close();
+      }
+    }, 10_000);
   });
 
   describe('connect timeout', () => {

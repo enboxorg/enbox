@@ -2848,6 +2848,230 @@ describe('WebSocketDwnRpcClient', () => {
           winningSocket.close();
         }
       });
+
+      it('does not send a spurious rpc.subscribe.close after a 410 resubscription rejection and owner-handoff close()', async () => {
+        const { message: initialSubscribe } = await TestDataGenerator.generateMessagesSubscribe({
+          author: alice,
+        });
+
+        let factoryCalls = 0;
+        let ownerFactoryStarted = false;
+        let releaseOwnerFactory!: () => void;
+        const ownerFactoryGate = new Promise<void>((resolve) => {
+          releaseOwnerFactory = resolve;
+        });
+
+        const resubscribeFactory: ResubscribeFactory = async (): Promise<GenericMessage> => {
+          factoryCalls += 1;
+          if (factoryCalls === 1) {
+            // Stale cursor triggers a real 410 ProgressGap (no reply.subscription) from the DWN server.
+            const { message } = await TestDataGenerator.generateMessagesSubscribe({
+              author : alice,
+              cursor : {
+                streamId   : 'stale-stream',
+                epoch      : 'stale-epoch',
+                position   : '1',
+                messageCid : 'bafyreigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi',
+              },
+            });
+            return message;
+          }
+
+          ownerFactoryStarted = true;
+          await ownerFactoryGate;
+          const { message } = await TestDataGenerator.generateMessagesSubscribe({ author: alice });
+          return message;
+        };
+
+        const initialReply = await client.sendDwnRequest({
+          dwnUrl       : socketDwnUrl,
+          targetDid    : alice.did,
+          message      : initialSubscribe,
+          subscription : {
+            handler: (): void => {},
+            resubscribeFactory,
+          },
+        });
+        expect(initialReply.status.code).toBe(200);
+        expect(initialReply.subscription).toBeDefined();
+
+        const connectionKey = connectionKeyForDwnUrl(socketDwnUrl);
+        const connections = (WebSocketDwnRpcClient as any)['connections'] as Map<string, any>;
+        const oldConnection = connections.get(connectionKey) as {
+          socket: JsonRpcSocket;
+          subscriptions: Map<string, unknown>;
+          url: string;
+        };
+
+        const ownerSocket = await JsonRpcSocket.connect(socketDwnUrl, {
+          autoReconnect     : false,
+          heartbeatInterval : 0,
+        });
+        const ownerConnection = {
+          socket        : ownerSocket,
+          subscriptions : new Map(),
+          url           : socketDwnUrl,
+        };
+        connections.set(connectionKey, ownerConnection);
+
+        const oldSendSpy = spyOn(oldConnection.socket, 'send');
+        const ownerSendSpy = spyOn(ownerSocket, 'send');
+
+        try {
+          const resubscribePromise = (WebSocketDwnRpcClient as any).resubscribeAll(oldConnection);
+          await waitForCondition(() => ownerFactoryStarted);
+
+          // Caller closes the logical subscription while the owner handoff is awaiting resubscribeFactory.
+          // The rejected 410 attempt on oldConnection must NOT leave a dangling currentClose.
+          await initialReply.subscription!.close();
+          releaseOwnerFactory();
+          await resubscribePromise;
+
+          expect(oldSendSpy.mock.calls.filter(([req]) => req.method === 'rpc.subscribe.dwn.processMessage')).toHaveLength(1);
+          expect(oldSendSpy.mock.calls.some(([req]) => req.method === 'rpc.subscribe.close')).toBe(false);
+          expect(((oldConnection.socket as any)['subscriptionHandlers'] as Map<unknown, unknown>).size).toBe(0);
+          expect(ownerSendSpy).not.toHaveBeenCalled();
+          expect(ownerConnection.subscriptions.size).toBe(0);
+        } finally {
+          releaseOwnerFactory();
+          oldSendSpy.mockRestore();
+          ownerSendSpy.mockRestore();
+          oldConnection.socket.close();
+          ownerSocket.close();
+          await WebSocketDwnRpcClient.closeAllConnections();
+        }
+      });
+
+      it('resets tracked.currentClose on JSON-RPC error or subscribe rejection so owner-handoff close() does not invoke stale close', async () => {
+        const { message } = await TestDataGenerator.generateRecordsSubscribe({
+          author : alice,
+          filter : { schema: 'foo/bar' },
+        });
+
+        for (const failureMode of ['json-rpc-error', 'subscribe-rejection'] as const) {
+          let factoryCalls = 0;
+          let ownerFactoryStarted = false;
+          let releaseOwnerFactory!: () => void;
+          const ownerFactoryGate = new Promise<void>((resolve) => {
+            releaseOwnerFactory = resolve;
+          });
+
+          const resubscribeFactory: ResubscribeFactory = async (): Promise<GenericMessage> => {
+            factoryCalls += 1;
+            if (factoryCalls === 1) {
+              return message;
+            }
+            ownerFactoryStarted = true;
+            await ownerFactoryGate;
+            return message;
+          };
+
+          const initialClose = mock(async (): Promise<void> => {});
+          const failedAttemptClose = mock(async (): Promise<void> => {});
+          let subscribeCalls = 0;
+          const oldSocket = {
+            subscribe: async (
+              _request: any,
+              _listener: any,
+              onCloseReady?: (close: () => Promise<void>) => void,
+            ): Promise<any> => {
+              subscribeCalls += 1;
+              if (subscribeCalls === 1) {
+                return {
+                  response: {
+                    jsonrpc : '2.0',
+                    id      : 'init',
+                    result  : {
+                      reply: {
+                        status       : { code: 200, detail: 'OK' },
+                        subscription : { id: 'sub-initial', close: initialClose },
+                      },
+                    },
+                  },
+                  close: initialClose,
+                };
+              }
+
+              // Simulate JsonRpcSocket.subscribe() publishing close readiness upon frame transmission.
+              onCloseReady?.(failedAttemptClose);
+              if (failureMode === 'json-rpc-error') {
+                return {
+                  response: {
+                    jsonrpc : '2.0',
+                    id      : 'resub-err',
+                    error   : { code: JsonRpcErrorCodes.BadRequest, message: 'subscribe rejected' },
+                  },
+                };
+              }
+              throw new Error('subscribe open timed out');
+            },
+            removeSubscriptionListener : mock((): void => {}),
+            send                       : mock((): void => {}),
+          };
+
+          const oldConnection = {
+            socket        : oldSocket,
+            subscriptions : new Map(),
+            url           : socketDwnUrl,
+          };
+
+          const ownerSubscribe = mock(async (): Promise<any> => ({
+            response: {
+              jsonrpc : '2.0',
+              id      : 'owner-open',
+              result  : {
+                reply: {
+                  status       : { code: 200, detail: 'OK' },
+                  subscription : { id: 'sub-owner', close: async (): Promise<void> => {} },
+                },
+              },
+            },
+            close: async (): Promise<void> => {},
+          }));
+          const ownerConnection = {
+            socket: {
+              subscribe                  : ownerSubscribe,
+              removeSubscriptionListener : mock((): void => {}),
+              send                       : mock((): void => {}),
+            },
+            subscriptions : new Map(),
+            url           : socketDwnUrl,
+          };
+
+          // Establish the logical subscription via subscriptionRequest() to exercise the real stableClose facade.
+          const initialReply = await WebSocketDwnRpcClient['subscriptionRequest'](
+            oldConnection as any,
+            alice.did,
+            message,
+            (): void => {},
+            resubscribeFactory,
+          );
+          expect(initialReply.status.code).toBe(200);
+          expect(initialReply.subscription).toBeDefined();
+
+          const connectionKey = connectionKeyForDwnUrl(socketDwnUrl);
+          const connections = (WebSocketDwnRpcClient as any)['connections'] as Map<string, any>;
+          connections.set(connectionKey, ownerConnection);
+
+          try {
+            const resubscribePromise = (WebSocketDwnRpcClient as any).resubscribeAll(oldConnection);
+            await waitForCondition(() => ownerFactoryStarted);
+
+            await initialReply.subscription!.close();
+            releaseOwnerFactory();
+            await resubscribePromise;
+
+            expect(failedAttemptClose).not.toHaveBeenCalled();
+            expect(initialClose).not.toHaveBeenCalled();
+            expect(ownerSubscribe).not.toHaveBeenCalled();
+            expect(oldConnection.subscriptions.size).toBe(0);
+            expect(ownerConnection.subscriptions.size).toBe(0);
+          } finally {
+            releaseOwnerFactory();
+            connections.delete(connectionKey);
+          }
+        }
+      });
     });
   });
 });

@@ -48,6 +48,17 @@ import {
 
 const DEFAULT_MAX_WS_JSON_RPC_PAYLOAD_BYTES = maxWsJsonRpcPayloadBytes(DEFAULT_MAX_WS_RAW_RECORD_DATA_BYTES);
 const FRAME_MEASUREMENT_ID = '00000000-0000-0000-0000-000000000000';
+const noopAsync = async (): Promise<void> => {};
+
+function clearFailedTrackedClose(
+  tracked: TrackedSubscription | undefined,
+  subscriptionId: string,
+  connection: SocketConnection,
+): void {
+  if (tracked !== undefined && tracked.currentId === subscriptionId && tracked.currentConnection === connection) {
+    tracked.currentClose = noopAsync;
+  }
+}
 
 /**
  * The stable identity of one logical subscription across every transport
@@ -835,10 +846,14 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
         tracked.currentConnection = connection;
         tracked.currentClose = close;
       }
+    }).catch((error: unknown): never => {
+      clearFailedTrackedClose(tracked, subscriptionId, connection);
+      throw error;
     });
 
     const { error, result } = response;
     if (error !== undefined) {
+      clearFailedTrackedClose(tracked, subscriptionId, connection);
       throwJsonRpcError(error);
     }
 
@@ -903,6 +918,7 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
       // A DWN rejection has no server-side subscription or caller handle to close;
       // drop the local response listener immediately without sending rpc.subscribe.close.
       socket.removeSubscriptionListener(subscriptionId);
+      clearFailedTrackedClose(tracked, subscriptionId, connection);
     }
 
     return reply;
