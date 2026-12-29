@@ -1,7 +1,7 @@
 import type { AbstractBatchOperation, AbstractDatabaseOptions, AbstractIteratorOptions } from 'abstract-level';
 
 import { executeUnlessAborted } from '../utils/abort.js';
-import { Level } from 'level';
+import { Level } from '#level';
 
 export type CreateLevelDatabaseOptions<V> = AbstractDatabaseOptions<string, V>;
 

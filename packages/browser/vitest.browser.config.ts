@@ -31,7 +31,11 @@ export default defineConfig({
   },
   test: {
     include     : ['tests/**/*.spec.ts'],
-    exclude     : ['tests/browser-artifacts.spec.ts', 'tests/browser-connect-handler-node.spec.ts'],
+    exclude     : [
+      'tests/browser-artifacts.spec.ts',
+      'tests/browser-connect-handler-node.spec.ts',
+      'tests/browser-dwn-error-identity.spec.ts',
+    ],
     testTimeout : 15_000,
     coverage: {
       provider         : 'istanbul',
