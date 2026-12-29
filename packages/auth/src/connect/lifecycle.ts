@@ -97,8 +97,10 @@ export interface FlowContext {
  * explicit option → manager default → provider → insecure fallback.
  *
  * Emits a console warning when the insecure default or an empty string is used,
- * unless `warnOnDefault` is `false` (used by delegated flows whose local vault
- * only holds ephemeral delegated keys rather than a root recovery phrase).
+ * unless `warnOnDefault` is `false` (used by delegated flows where the external
+ * wallet retains the user's owner recovery phrase while the dapp persists local
+ * credentials such as the delegated identity for session restore and the local
+ * agent DID).
  *
  * @param ctx           - The flow context (provides `defaultPassword` and `passwordProvider`).
  * @param explicit      - An explicit password from the caller (highest priority).
@@ -150,19 +152,144 @@ export async function resolvePassword(
 // ─── ensureVaultReady ────────────────────────────────────────────
 
 /**
- * Create or unlock the local vault that stores a delegated session's keys.
+ * Reject statically configured blank passwords on a delegated first launch
+ * before prompting the wallet so approval cannot strand grants.
+ *
+ * Preserves omitted passwords (which resolve via `passwordProvider` or the
+ * default password after approval) and explicit empty strings when
+ * `passwordProvider` is configured (which fall through to the provider).
+ */
+function assertConfiguredDelegatePasswordValid(
+  ctx: Pick<FlowContext, 'defaultPassword' | 'passwordProvider'>,
+  explicitPassword?: string,
+): void {
+  const configuredPassword = explicitPassword ?? ctx.defaultPassword;
+  if (configuredPassword === undefined) {
+    return;
+  }
+
+  if (configuredPassword.length === 0 && ctx.passwordProvider !== undefined) {
+    return;
+  }
+
+  if (typeof configuredPassword !== 'string' || configuredPassword.trim().length === 0) {
+    throw new Error(
+      '[@enbox/auth] Vault password cannot be blank. ' +
+      'Provide a non-empty password, configure a passwordProvider, or omit the password.'
+    );
+  }
+}
+
+function wrapPostApprovalVaultError(error: unknown): Error {
+  const message = error instanceof Error ? error.message : String(error);
+  return new Error(
+    `[@enbox/auth] Local vault setup failed after wallet approval: ${message} ` +
+    'Revoke the approved session in your wallet.',
+    { cause: error },
+  );
+}
+
+async function runVaultStep<T>(
+  operation: () => Promise<T>,
+  onVaultError?: (error: unknown) => unknown,
+): Promise<T> {
+  try {
+    return await operation();
+  } catch (error: unknown) {
+    throw onVaultError ? onVaultError(error) : error;
+  }
+}
+
+/**
+ * Prepare the local vault before requesting wallet approval for a delegated
+ * connect flow.
+ *
+ * - **Existing vault (`!firstLaunch`)**: unlocks immediately so a wrong
+ *   password fails before the wallet issues grants; returns `false`.
+ * - **Brand-new vault (`firstLaunch`)**: validates any statically configured
+ *   password up front and defers local vault initialization until after
+ *   approval and grant validation; returns `true`.
+ *
+ * @returns `true` if vault setup was deferred until after approval, `false` if
+ *   the existing vault was already opened.
+ *
+ * @internal
+ */
+export async function prepareDelegateVaultBeforeApproval(
+  ctx: FlowContext,
+  explicitPassword?: string,
+): Promise<boolean> {
+  const isFirstLaunch = await ctx.userAgent.firstLaunch();
+  ctx.assertActive();
+
+  if (isFirstLaunch) {
+    assertConfiguredDelegatePasswordValid(ctx, explicitPassword);
+    return true;
+  }
+
+  await openDelegateVault(ctx, explicitPassword, { isFirstLaunch: false });
+  return false;
+}
+
+/**
+ * Complete deferred first-launch local vault setup after wallet approval and
+ * grant validation succeed.
+ *
+ * Re-reads `firstLaunch()` both before password resolution and inside the
+ * cross-context lifecycle lock so concurrent managers racing on the same
+ * vault initialize once and all unlock cleanly. Unavoidable vault setup
+ * failures preserve the original cause and instruct the caller to revoke the
+ * approved session in their wallet; manager invalidation errors from
+ * `ctx.assertActive()` propagate untouched.
+ *
+ * @internal
+ */
+export async function finishDelegateVaultAfterApproval(
+  ctx: FlowContext,
+  explicitPassword?: string,
+): Promise<void> {
+  await openDelegateVault(ctx, explicitPassword, { onVaultError: wrapPostApprovalVaultError });
+}
+
+/**
+ * Create or unlock the local vault used by a delegated connect flow without
+ * emitting the owner-vault default-password warning.
+ *
+ * Reads `userAgent.firstLaunch()` internally unless `options.isFirstLaunch` is
+ * supplied, and re-checks `firstLaunch()` inside the cross-context lifecycle
+ * lock on first launch.
  *
  * @internal
  */
 export async function openDelegateVault(
   ctx: FlowContext,
-  isFirstLaunch: boolean,
   explicitPassword?: string,
+  options: {
+    isFirstLaunch?: boolean;
+    onVaultError?: (error: unknown) => unknown;
+  } = {},
 ): Promise<void> {
   const { userAgent, emitter } = ctx;
+  const isFirstLaunch = options.isFirstLaunch ?? await runVaultStep(
+    () => userAgent.firstLaunch(),
+    options.onVaultError,
+  );
+  if (options.isFirstLaunch === undefined) {
+    ctx.assertActive();
+  }
+
   const password = await resolvePassword(ctx, explicitPassword, isFirstLaunch, { warnOnDefault: false });
   ctx.assertActive();
-  await ctx.runMutation(() => ensureVaultReady({ userAgent, emitter, password, isFirstLaunch }));
+  await ctx.runMutation(() => runVaultStep(
+    () => ensureVaultReady({
+      userAgent,
+      emitter,
+      password,
+      isFirstLaunch,
+      recheckFirstLaunchInLock: isFirstLaunch,
+    }),
+    options.onVaultError,
+  ));
 }
 
 /**
@@ -170,6 +297,11 @@ export async function openDelegateVault(
  *
  * When `recoveryPhrase` is supplied for an already-initialized vault, the phrase is verified
  * against the stored agent DID and the vault password is reset without replacing local data.
+ *
+ * When `recheckFirstLaunchInLock` is `true` and `isFirstLaunch` is `true`, `userAgent.firstLaunch()`
+ * is re-checked inside the cross-context lifecycle lock immediately before initialization so a
+ * competing context that initialized the same vault store first causes this caller to unlock
+ * via `userAgent.start()` instead of attempting a duplicate initialization.
  *
  * @returns The recovery phrase if the vault was just initialized, otherwise `undefined`.
  *
@@ -180,24 +312,30 @@ export async function ensureVaultReady(params: {
   emitter: AuthEventEmitter;
   password: string;
   isFirstLaunch: boolean;
+  recheckFirstLaunchInLock?: boolean;
   recoveryPhrase?: string;
   pendingSetup?: { registrationRequired: boolean };
   dwnEndpoints?: string[];
   deferDwnEndpointBootstrap?: boolean;
   onVaultPasswordCommitted?: () => void;
 }): Promise<string | undefined> {
-  const { userAgent, emitter, password, isFirstLaunch } = params;
+  const { userAgent, emitter, password, isFirstLaunch, recheckFirstLaunchInLock = false } = params;
   let recoveryPhrase: string | undefined;
 
   await runAuthSessionLifecycle(async (): Promise<void> => {
     if (isFirstLaunch) {
-      recoveryPhrase = await userAgent.initialize({
-        password,
-        recoveryPhrase            : params.recoveryPhrase,
-        pendingSetup              : params.pendingSetup,
-        dwnEndpoints              : params.dwnEndpoints,
-        deferDwnEndpointBootstrap : params.deferDwnEndpointBootstrap,
-      });
+      const shouldInitialize = recheckFirstLaunchInLock
+        ? await userAgent.firstLaunch()
+        : true;
+      if (shouldInitialize) {
+        recoveryPhrase = await userAgent.initialize({
+          password,
+          recoveryPhrase            : params.recoveryPhrase,
+          pendingSetup              : params.pendingSetup,
+          dwnEndpoints              : params.dwnEndpoints,
+          deferDwnEndpointBootstrap : params.deferDwnEndpointBootstrap,
+        });
+      }
     } else if (params.recoveryPhrase !== undefined) {
       try {
         await userAgent.vault.resetPasswordWithRecoveryPhrase({

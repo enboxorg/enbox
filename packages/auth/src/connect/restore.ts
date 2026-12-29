@@ -57,8 +57,10 @@ export async function restoreSession(
   }
 
   // Delegated sessions (and delegate-only revocation retry maintenance when no
-  // session is persisted) use the local vault only for ephemeral delegated keys,
-  // never a root BIP-39 recovery phrase.
+  // session is persisted) rely on the external wallet to retain the user's
+  // owner recovery phrase while the dapp persists local credentials (the
+  // delegated identity for session restore and the local agent DID), so omit
+  // the owner-vault default-password warning.
   const isDelegatedSession = persistedSession === null || persistedSession.delegateDid !== undefined;
 
   const password = await resolveRestorePassword(ctx, options, isDelegatedSession);

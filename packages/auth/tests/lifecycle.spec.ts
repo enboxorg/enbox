@@ -11,7 +11,7 @@ import { readPersistedSession } from '../src/connect/session-state.js';
 import { RecoveryPhraseMismatchError } from '../src/errors.js';
 import { setStoredSession } from './helpers/session.js';
 import { createMockAgent, createMockIdentity } from './helpers/mock-agent.js';
-import { deriveActiveSyncScope, deriveSyncScopeFromGrants, ensureVaultReady, finalizeDelegateSession, importDelegateAndSetupSync, openDelegateVault, processConnectedGrants, registerSyncScopeForIdentity, resolvePassword } from '../src/connect/lifecycle.js';
+import { deriveActiveSyncScope, deriveSyncScopeFromGrants, ensureVaultReady, finalizeDelegateSession, finishDelegateVaultAfterApproval, importDelegateAndSetupSync, openDelegateVault, prepareDelegateVaultBeforeApproval, processConnectedGrants, registerSyncScopeForIdentity, resolvePassword } from '../src/connect/lifecycle.js';
 import { INSECURE_DEFAULT_PASSWORD, STORAGE_KEYS } from '../src/types.js';
 
 // ── Helpers ──────────────────────────────────────────────────────
@@ -200,13 +200,19 @@ describe('resolvePassword', () => {
 });
 
 describe('openDelegateVault', () => {
-  test('initializes or unlocks the vault without emitting a default-password warning', async () => {
+  test('reads firstLaunch internally and opens or unlocks without emitting a default-password warning', async () => {
     const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
     const calls: string[] = [];
+    let isFirstLaunch = true;
     try {
       const agent = createMockAgent({
-        initialize : async ({ password }) => { calls.push(`init:${password}`); return 'phrase'; },
-        start      : async ({ password }) => { calls.push(`start:${password}`); },
+        firstLaunch : async () => isFirstLaunch,
+        initialize  : async ({ password }) => {
+          calls.push(`init:${password}`);
+          isFirstLaunch = false;
+          return 'phrase';
+        },
+        start: async ({ password }) => { calls.push(`start:${password}`); },
       });
       const ctx = createFlowContext({
         userAgent : agent,
@@ -214,8 +220,8 @@ describe('openDelegateVault', () => {
         storage   : new MemoryStorage(),
       });
 
-      await openDelegateVault(ctx, true);
-      await openDelegateVault(ctx, false, 'custom-secret');
+      await openDelegateVault(ctx);
+      await openDelegateVault(ctx, 'custom-secret');
 
       expect(calls).toEqual([
         `init:${INSECURE_DEFAULT_PASSWORD}`,
@@ -227,9 +233,104 @@ describe('openDelegateVault', () => {
       warnSpy.mockRestore();
     }
   });
+
+  test('finishDelegateVaultAfterApproval wraps vault setup failures with revocation guidance but propagates invalidation', async () => {
+    const rootCause = new Error('vault store offline');
+    const agent = createMockAgent({
+      firstLaunch : async () => true,
+      initialize  : async () => { throw rootCause; },
+    });
+    const ctx = createFlowContext({
+      userAgent : agent,
+      emitter   : new AuthEventEmitter(),
+      storage   : new MemoryStorage(),
+    });
+
+    let caught: unknown;
+    try {
+      await finishDelegateVaultAfterApproval(ctx, 'valid-secret');
+    } catch (error: unknown) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toContain('vault store offline');
+    expect((caught as Error).message).toContain('Revoke the approved session in your wallet.');
+    expect((caught as Error).cause).toBe(rootCause);
+
+    // Non-Error thrown values are also wrapped with cause preserved.
+    const stringRejectAgent = createMockAgent({
+      firstLaunch: async () => { throw 'raw-storage-failure'; },
+    });
+    let stringCaught: unknown;
+    try {
+      await finishDelegateVaultAfterApproval(createFlowContext({
+        userAgent : stringRejectAgent,
+        emitter   : new AuthEventEmitter(),
+        storage   : new MemoryStorage(),
+      }));
+    } catch (error: unknown) {
+      stringCaught = error;
+    }
+    expect((stringCaught as Error).message).toContain('raw-storage-failure');
+    expect((stringCaught as Error).message).toContain('Revoke the approved session in your wallet.');
+    expect((stringCaught as Error).cause).toBe('raw-storage-failure');
+
+    // Connection invalidation errors from assertActive() propagate untouched.
+    const invalidationError = new Error('[@enbox/auth] Connection attempt was invalidated by a session lifecycle change.');
+    const invalidatedCtx = {
+      ...createFlowContext({
+        userAgent : createMockAgent({ firstLaunch: async () => true }),
+        emitter   : new AuthEventEmitter(),
+        storage   : new MemoryStorage(),
+      }),
+      assertActive: (): void => { throw invalidationError; },
+    };
+
+    await expect(finishDelegateVaultAfterApproval(invalidatedCtx)).rejects.toBe(invalidationError);
+  });
+
+  test('prepareDelegateVaultBeforeApproval rejects blank passwords on first launch and unlocks existing vaults', async () => {
+    const firstLaunchCtx = createFlowContext({
+      userAgent : createMockAgent({ firstLaunch: async () => true }),
+      emitter   : new AuthEventEmitter(),
+      storage   : new MemoryStorage(),
+    });
+    await expect(prepareDelegateVaultBeforeApproval(firstLaunchCtx, '')).rejects.toThrow('cannot be blank');
+    await expect(prepareDelegateVaultBeforeApproval(firstLaunchCtx, '   ')).rejects.toThrow('cannot be blank');
+    await expect(prepareDelegateVaultBeforeApproval(firstLaunchCtx)).resolves.toBe(true);
+
+    const existingVaultCtx = createFlowContext({
+      userAgent : createMockAgent({ firstLaunch: async () => false }),
+      emitter   : new AuthEventEmitter(),
+      storage   : new MemoryStorage(),
+    });
+    await expect(prepareDelegateVaultBeforeApproval(existingVaultCtx, 'valid-secret')).resolves.toBe(false);
+  });
 });
 
 describe('ensureVaultReady', () => {
+  test('skips initialize when recheckFirstLaunchInLock observes vault already initialized inside lock', async () => {
+    let initializeCalls = 0;
+    const startPasswords: string[] = [];
+    const agent = createMockAgent({
+      firstLaunch : async () => false,
+      initialize  : async () => { initializeCalls++; return 'phrase'; },
+      start       : async ({ password }) => { startPasswords.push(password); },
+    });
+
+    const phrase = await ensureVaultReady({
+      userAgent                : agent,
+      emitter                  : new AuthEventEmitter(),
+      password                 : 'shared-password',
+      isFirstLaunch            : true,
+      recheckFirstLaunchInLock : true,
+    });
+
+    expect(phrase).toBeUndefined();
+    expect(initializeCalls).toBe(0);
+    expect(startPasswords).toEqual(['shared-password']);
+  });
   test('reports a recovered password commit before starting the agent', async () => {
     const operations: string[] = [];
     const agent = createMockAgent({

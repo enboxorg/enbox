@@ -707,7 +707,7 @@ describe('AuthManager', () => {
         const session = await manager.connect({ modules: HANDLER_MODULES });
 
         expect(session.did).toBe('did:dht:owner456');
-        expect(order).toEqual(['firstLaunch', 'requestAccess', 'firstLaunch', 'initialize', 'start', 'identityImport']);
+        expect(order).toEqual(['firstLaunch', 'requestAccess', 'firstLaunch', 'firstLaunch', 'initialize', 'start', 'identityImport']);
         expect(warnSpy).not.toHaveBeenCalled();
       } finally {
         warnSpy.mockRestore();
