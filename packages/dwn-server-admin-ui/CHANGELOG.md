@@ -1,5 +1,11 @@
 # @enbox/dwn-server-admin-ui
 
+## 0.1.5
+
+### Patch Changes
+
+- [#1983](https://github.com/enboxorg/enbox/pull/1983) [`86604c7`](https://github.com/enboxorg/enbox/commit/86604c7466635a96db6fd936f631c4d9871cc313) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Remove dead code, deduplicate internal helpers, and tighten package exports across `@enbox/dwn-sql-store`, `@enbox/dwn-server`, `@enbox/local-node`, and `@enbox/dwn-server-admin-ui`.
+
 ## 0.1.4
 
 ### Patch Changes

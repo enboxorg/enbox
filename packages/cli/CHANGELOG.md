@@ -1,5 +1,20 @@
 # @enbox/cli
 
+## 0.1.57
+
+### Patch Changes
+
+- [#1982](https://github.com/enboxorg/enbox/pull/1982) [`05640da`](https://github.com/enboxorg/enbox/commit/05640da7a34f9828415d97ff51eb07ec19543764) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Share wallet well-known discovery and clean up public exports and dependencies across `@enbox/connect`, `@enbox/browser`, `@enbox/cli`, and `@enbox/module-codegen`:
+  
+  - `@enbox/connect`: add `WALLET_WELL_KNOWN_PATH`, `WalletWellKnownDocument`, `FetchWalletWellKnownOptions`, and `fetchWalletWellKnown` with `http:`/`https:` URL scheme validation on `connectServerUrl`, re-exported by `@enbox/browser` (with `WALLET_WELL_KNOWN_PATH` also re-exported by `@enbox/cli`).
+  - `@enbox/browser`: replace the wildcard `web-features` re-export with explicit public exports (`activatePolyfills`, `clearDrlCache`, `deactivatePolyfills` and their public types) so internal DRL helpers are no longer exposed, and deduplicate HTTP URL, plain-object, and timer-limit helpers via `@enbox/common`.
+  - `@enbox/cli`: remove unused `@enbox/agent` runtime dependency and infer `ConnectHandler.requestAccess` parameters instead of importing `@enbox/dids` directly.
+  - `@enbox/module-codegen`: reuse `isPlainObject` from `@enbox/common`.
+- Updated dependencies [[`f218e26`](https://github.com/enboxorg/enbox/commit/f218e2663a17b8a5471174f820745dcb63a46dad), [`e230c79`](https://github.com/enboxorg/enbox/commit/e230c79033274fc7cefedd7c8fa2355cd014be24), [`822deda`](https://github.com/enboxorg/enbox/commit/822deda679dedf4a572414db41175121aef76a05), [`4613f5a`](https://github.com/enboxorg/enbox/commit/4613f5a65e846b2d297a079a45215e92366706d1), [`258da7a`](https://github.com/enboxorg/enbox/commit/258da7a4e9a0afcbca32eab737bda5a88ff61c45), [`d2e9aff`](https://github.com/enboxorg/enbox/commit/d2e9afff392ab366b9f5005d65df87db31a8224e), [`c1aee1c`](https://github.com/enboxorg/enbox/commit/c1aee1cf78df3810789acabeff2b6b3e4e28cdc0), [`05640da`](https://github.com/enboxorg/enbox/commit/05640da7a34f9828415d97ff51eb07ec19543764)]:
+  - @enbox/api@0.6.104
+  - @enbox/auth@0.6.108
+  - @enbox/connect@0.1.35
+
 ## 0.1.56
 
 ### Patch Changes
