@@ -1,5 +1,15 @@
 # @enbox/dwn-sql-store
 
+## 0.1.2
+
+### Patch Changes
+
+- [#1983](https://github.com/enboxorg/enbox/pull/1983) [`86604c7`](https://github.com/enboxorg/enbox/commit/86604c7466635a96db6fd936f631c4d9871cc313) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Remove dead code, deduplicate internal helpers, and tighten package exports across `@enbox/dwn-sql-store`, `@enbox/dwn-server`, `@enbox/local-node`, and `@enbox/dwn-server-admin-ui`.
+
+- [#1994](https://github.com/enboxorg/enbox/pull/1994) [`37d2e27`](https://github.com/enboxorg/enbox/commit/37d2e279b8e62192755fe66bb8cf2f31c991e6c2) Thanks [@LiranCohen](https://github.com/LiranCohen)! - perf(dwn-sql-store): use SQLite `json_each(?)` for string `IN` filters to stay under SQLite bound-parameter limits
+- Updated dependencies [[`822deda`](https://github.com/enboxorg/enbox/commit/822deda679dedf4a572414db41175121aef76a05), [`7c123ff`](https://github.com/enboxorg/enbox/commit/7c123ff1b4e5c045fd8b564f28557024e642c8be), [`67051fc`](https://github.com/enboxorg/enbox/commit/67051fc2587e38242452649de452af62a9b73236), [`bb962c7`](https://github.com/enboxorg/enbox/commit/bb962c728ba2fa32440fb77335723ce8767d9465), [`90bfc62`](https://github.com/enboxorg/enbox/commit/90bfc628a17f0a7049fc12ad7188767ebdefa75f), [`1faa5a3`](https://github.com/enboxorg/enbox/commit/1faa5a347d2b85c0045a6298c2863dfdf867c34a), [`fe20ae9`](https://github.com/enboxorg/enbox/commit/fe20ae945aacd30ee43f2b763ccc66a242797f8c), [`e1b4b26`](https://github.com/enboxorg/enbox/commit/e1b4b26303dbd723bfb4108df28188914cf9752f), [`b4199fc`](https://github.com/enboxorg/enbox/commit/b4199fccc9d2ce922c7fb2b618c64746ee8b78c2), [`56fbb27`](https://github.com/enboxorg/enbox/commit/56fbb27419549d28be5fdc586680cb9eda1e3a5e), [`4c62e81`](https://github.com/enboxorg/enbox/commit/4c62e8163adde9754d820554b555c8451d7afeda), [`73d73b8`](https://github.com/enboxorg/enbox/commit/73d73b8065959c11f7f57031ed1437dcaef93545), [`af302b6`](https://github.com/enboxorg/enbox/commit/af302b67ee1f4a6f979d32848300e4e27763b6d6), [`75cbe32`](https://github.com/enboxorg/enbox/commit/75cbe32ca5e9061caee3a41059f412e414d47a2d)]:
+  - @enbox/dwn-sdk-js@0.5.2
+
 ## 0.1.1
 
 ### Patch Changes

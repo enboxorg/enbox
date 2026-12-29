@@ -1,5 +1,21 @@
 # @enbox/crypto
 
+## 0.1.15
+
+### Patch Changes
+
+- [#1981](https://github.com/enboxorg/enbox/pull/1981) [`258da7a`](https://github.com/enboxorg/enbox/commit/258da7a4e9a0afcbca32eab737bda5a88ff61c45) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Clean up foundation browser bundles, break remaining runtime ESM cycles, deduplicate helpers, and tighten root exports:
+  
+  - **`@enbox/common`**: removed unused `isDefined` and `FixedLengthArray` exports and the unexported `build:browser` script (`dist/browser.mjs`).
+  - **`@enbox/crypto`**: removed `canonicalize` (use `canonicalJsonStringify` from `@enbox/common`), `isCipher`, and the `P256` alias (use `Secp256r1`); stopped exporting internal helpers `_resetWebCryptoAesKwDetection`, `isValidJweHeader`, `generateCek`, and `JweKeyManagement` from the package root; removed the unexported `build:browser` script (`dist/browser.mjs` / `dist/utils.js`); broke the `x25519` <-> `utils` ESM cycle.
+  - **`@enbox/dids`**: removed `build:browser`, `exports["."].browser` (`dist/browser.mjs`), and the unused `./utils` subpath (use the standard ESM entrypoint and root `utils` export); stopped re-exporting `DidKeyUtils` and 23 internal `did:dht` DNS/PKARR/BEP44 helpers from the root entrypoint while keeping `identityKeyToIdentifier` and public `did:dht` types exported.
+  - **`@enbox/connect`**: removed 5 internal root exports (`signJwt`, `verifyJwt`, `VerifyJwtResult`, `resolveDelegatePortableDid`, `CONNECT_RESPONSE_TTL_SECONDS`), broke the `envelope` <-> `owner-authentication` ESM cycle via `uri.ts`, and replaced local plain-object guards with `isPlainObject` from `@enbox/common`.
+  - **`@enbox/agent`**: updated `AgentDidApi.update()` to use `canonicalJsonStringify` from `@enbox/common`.
+
+- [#1940](https://github.com/enboxorg/enbox/pull/1940) [`df3f44d`](https://github.com/enboxorg/enbox/commit/df3f44d7ff8c2fb631e7584c8b47c24de75a2f94) Thanks [@LiranCohen](https://github.com/LiranCohen)! - feat(crypto): add X25519.validatePublicKey() and reuse it in agent role-key validation
+- Updated dependencies [[`4613f5a`](https://github.com/enboxorg/enbox/commit/4613f5a65e846b2d297a079a45215e92366706d1), [`bb962c7`](https://github.com/enboxorg/enbox/commit/bb962c728ba2fa32440fb77335723ce8767d9465), [`258da7a`](https://github.com/enboxorg/enbox/commit/258da7a4e9a0afcbca32eab737bda5a88ff61c45)]:
+  - @enbox/common@0.1.11
+
 ## 0.1.14
 
 ### Patch Changes

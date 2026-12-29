@@ -1,5 +1,29 @@
 # @enbox/connect
 
+## 0.1.35
+
+### Patch Changes
+
+- [#1981](https://github.com/enboxorg/enbox/pull/1981) [`258da7a`](https://github.com/enboxorg/enbox/commit/258da7a4e9a0afcbca32eab737bda5a88ff61c45) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Clean up foundation browser bundles, break remaining runtime ESM cycles, deduplicate helpers, and tighten root exports:
+  
+  - **`@enbox/common`**: removed unused `isDefined` and `FixedLengthArray` exports and the unexported `build:browser` script (`dist/browser.mjs`).
+  - **`@enbox/crypto`**: removed `canonicalize` (use `canonicalJsonStringify` from `@enbox/common`), `isCipher`, and the `P256` alias (use `Secp256r1`); stopped exporting internal helpers `_resetWebCryptoAesKwDetection`, `isValidJweHeader`, `generateCek`, and `JweKeyManagement` from the package root; removed the unexported `build:browser` script (`dist/browser.mjs` / `dist/utils.js`); broke the `x25519` <-> `utils` ESM cycle.
+  - **`@enbox/dids`**: removed `build:browser`, `exports["."].browser` (`dist/browser.mjs`), and the unused `./utils` subpath (use the standard ESM entrypoint and root `utils` export); stopped re-exporting `DidKeyUtils` and 23 internal `did:dht` DNS/PKARR/BEP44 helpers from the root entrypoint while keeping `identityKeyToIdentifier` and public `did:dht` types exported.
+  - **`@enbox/connect`**: removed 5 internal root exports (`signJwt`, `verifyJwt`, `VerifyJwtResult`, `resolveDelegatePortableDid`, `CONNECT_RESPONSE_TTL_SECONDS`), broke the `envelope` <-> `owner-authentication` ESM cycle via `uri.ts`, and replaced local plain-object guards with `isPlainObject` from `@enbox/common`.
+  - **`@enbox/agent`**: updated `AgentDidApi.update()` to use `canonicalJsonStringify` from `@enbox/common`.
+
+- [#1982](https://github.com/enboxorg/enbox/pull/1982) [`05640da`](https://github.com/enboxorg/enbox/commit/05640da7a34f9828415d97ff51eb07ec19543764) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Share wallet well-known discovery and clean up public exports and dependencies across `@enbox/connect`, `@enbox/browser`, `@enbox/cli`, and `@enbox/module-codegen`:
+  
+  - `@enbox/connect`: add `WALLET_WELL_KNOWN_PATH`, `WalletWellKnownDocument`, `FetchWalletWellKnownOptions`, and `fetchWalletWellKnown` with `http:`/`https:` URL scheme validation on `connectServerUrl`, re-exported by `@enbox/browser` (with `WALLET_WELL_KNOWN_PATH` also re-exported by `@enbox/cli`).
+  - `@enbox/browser`: replace the wildcard `web-features` re-export with explicit public exports (`activatePolyfills`, `clearDrlCache`, `deactivatePolyfills` and their public types) so internal DRL helpers are no longer exposed, and deduplicate HTTP URL, plain-object, and timer-limit helpers via `@enbox/common`.
+  - `@enbox/cli`: remove unused `@enbox/agent` runtime dependency and infer `ConnectHandler.requestAccess` parameters instead of importing `@enbox/dids` directly.
+  - `@enbox/module-codegen`: reuse `isPlainObject` from `@enbox/common`.
+- Updated dependencies [[`822deda`](https://github.com/enboxorg/enbox/commit/822deda679dedf4a572414db41175121aef76a05), [`4613f5a`](https://github.com/enboxorg/enbox/commit/4613f5a65e846b2d297a079a45215e92366706d1), [`7c123ff`](https://github.com/enboxorg/enbox/commit/7c123ff1b4e5c045fd8b564f28557024e642c8be), [`67051fc`](https://github.com/enboxorg/enbox/commit/67051fc2587e38242452649de452af62a9b73236), [`bb962c7`](https://github.com/enboxorg/enbox/commit/bb962c728ba2fa32440fb77335723ce8767d9465), [`90bfc62`](https://github.com/enboxorg/enbox/commit/90bfc628a17f0a7049fc12ad7188767ebdefa75f), [`1faa5a3`](https://github.com/enboxorg/enbox/commit/1faa5a347d2b85c0045a6298c2863dfdf867c34a), [`fe20ae9`](https://github.com/enboxorg/enbox/commit/fe20ae945aacd30ee43f2b763ccc66a242797f8c), [`e1b4b26`](https://github.com/enboxorg/enbox/commit/e1b4b26303dbd723bfb4108df28188914cf9752f), [`b4199fc`](https://github.com/enboxorg/enbox/commit/b4199fccc9d2ce922c7fb2b618c64746ee8b78c2), [`56fbb27`](https://github.com/enboxorg/enbox/commit/56fbb27419549d28be5fdc586680cb9eda1e3a5e), [`4c62e81`](https://github.com/enboxorg/enbox/commit/4c62e8163adde9754d820554b555c8451d7afeda), [`258da7a`](https://github.com/enboxorg/enbox/commit/258da7a4e9a0afcbca32eab737bda5a88ff61c45), [`73d73b8`](https://github.com/enboxorg/enbox/commit/73d73b8065959c11f7f57031ed1437dcaef93545), [`af302b6`](https://github.com/enboxorg/enbox/commit/af302b67ee1f4a6f979d32848300e4e27763b6d6), [`75cbe32`](https://github.com/enboxorg/enbox/commit/75cbe32ca5e9061caee3a41059f412e414d47a2d), [`df3f44d`](https://github.com/enboxorg/enbox/commit/df3f44d7ff8c2fb631e7584c8b47c24de75a2f94)]:
+  - @enbox/dwn-sdk-js@0.5.2
+  - @enbox/common@0.1.11
+  - @enbox/crypto@0.1.15
+  - @enbox/dids@0.1.18
+
 ## 0.1.34
 
 ### Patch Changes

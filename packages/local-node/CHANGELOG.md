@@ -1,5 +1,14 @@
 # @enbox/local-node
 
+## 0.0.46
+
+### Patch Changes
+
+- [#1983](https://github.com/enboxorg/enbox/pull/1983) [`86604c7`](https://github.com/enboxorg/enbox/commit/86604c7466635a96db6fd936f631c4d9871cc313) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Remove dead code, deduplicate internal helpers, and tighten package exports across `@enbox/dwn-sql-store`, `@enbox/dwn-server`, `@enbox/local-node`, and `@enbox/dwn-server-admin-ui`.
+- Updated dependencies [[`035ee32`](https://github.com/enboxorg/enbox/commit/035ee3256a29c03cf182f7eabd0a506ddae1555f), [`da911b4`](https://github.com/enboxorg/enbox/commit/da911b4f9682a2741c1879326a74fce7c763c0cc), [`038aa9d`](https://github.com/enboxorg/enbox/commit/038aa9d8aad971eaab33e01fd0c217b89cc0b088), [`f10df3a`](https://github.com/enboxorg/enbox/commit/f10df3a53b4092e68fae1b5c089e7d0c25c5b37f), [`61e6e1b`](https://github.com/enboxorg/enbox/commit/61e6e1b2d56e85feca7002ee804d8af9bf879373), [`822deda`](https://github.com/enboxorg/enbox/commit/822deda679dedf4a572414db41175121aef76a05), [`4613f5a`](https://github.com/enboxorg/enbox/commit/4613f5a65e846b2d297a079a45215e92366706d1), [`7c123ff`](https://github.com/enboxorg/enbox/commit/7c123ff1b4e5c045fd8b564f28557024e642c8be), [`56fbb27`](https://github.com/enboxorg/enbox/commit/56fbb27419549d28be5fdc586680cb9eda1e3a5e), [`ab64276`](https://github.com/enboxorg/enbox/commit/ab64276c3a0aa9314c2d9c46dd508dd6b7c80f30), [`61e49bb`](https://github.com/enboxorg/enbox/commit/61e49bbaa53b33f8e7ff85a12c0b6bb9c5138e39), [`a3a2e5e`](https://github.com/enboxorg/enbox/commit/a3a2e5eb4d6b54f766d2d70be4cd8466e5116658), [`3b76205`](https://github.com/enboxorg/enbox/commit/3b762055cf6ec981d42f2ac7978ce82ebdf59665), [`258da7a`](https://github.com/enboxorg/enbox/commit/258da7a4e9a0afcbca32eab737bda5a88ff61c45), [`d2e9aff`](https://github.com/enboxorg/enbox/commit/d2e9afff392ab366b9f5005d65df87db31a8224e), [`c1aee1c`](https://github.com/enboxorg/enbox/commit/c1aee1cf78df3810789acabeff2b6b3e4e28cdc0), [`75cbe32`](https://github.com/enboxorg/enbox/commit/75cbe32ca5e9061caee3a41059f412e414d47a2d), [`86604c7`](https://github.com/enboxorg/enbox/commit/86604c7466635a96db6fd936f631c4d9871cc313), [`df3f44d`](https://github.com/enboxorg/enbox/commit/df3f44d7ff8c2fb631e7584c8b47c24de75a2f94)]:
+  - @enbox/agent@0.8.60
+  - @enbox/dwn-server@0.1.54
+
 ## 0.0.45
 
 ### Patch Changes

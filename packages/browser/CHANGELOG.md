@@ -1,5 +1,26 @@
 # @enbox/browser
 
+## 0.3.99
+
+### Patch Changes
+
+- [#1982](https://github.com/enboxorg/enbox/pull/1982) [`05640da`](https://github.com/enboxorg/enbox/commit/05640da7a34f9828415d97ff51eb07ec19543764) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Share wallet well-known discovery and clean up public exports and dependencies across `@enbox/connect`, `@enbox/browser`, `@enbox/cli`, and `@enbox/module-codegen`:
+  
+  - `@enbox/connect`: add `WALLET_WELL_KNOWN_PATH`, `WalletWellKnownDocument`, `FetchWalletWellKnownOptions`, and `fetchWalletWellKnown` with `http:`/`https:` URL scheme validation on `connectServerUrl`, re-exported by `@enbox/browser` (with `WALLET_WELL_KNOWN_PATH` also re-exported by `@enbox/cli`).
+  - `@enbox/browser`: replace the wildcard `web-features` re-export with explicit public exports (`activatePolyfills`, `clearDrlCache`, `deactivatePolyfills` and their public types) so internal DRL helpers are no longer exposed, and deduplicate HTTP URL, plain-object, and timer-limit helpers via `@enbox/common`.
+  - `@enbox/cli`: remove unused `@enbox/agent` runtime dependency and infer `ConnectHandler.requestAccess` parameters instead of importing `@enbox/dids` directly.
+  - `@enbox/module-codegen`: reuse `isPlainObject` from `@enbox/common`.
+- Updated dependencies [[`035ee32`](https://github.com/enboxorg/enbox/commit/035ee3256a29c03cf182f7eabd0a506ddae1555f), [`da911b4`](https://github.com/enboxorg/enbox/commit/da911b4f9682a2741c1879326a74fce7c763c0cc), [`038aa9d`](https://github.com/enboxorg/enbox/commit/038aa9d8aad971eaab33e01fd0c217b89cc0b088), [`f10df3a`](https://github.com/enboxorg/enbox/commit/f10df3a53b4092e68fae1b5c089e7d0c25c5b37f), [`61e6e1b`](https://github.com/enboxorg/enbox/commit/61e6e1b2d56e85feca7002ee804d8af9bf879373), [`f218e26`](https://github.com/enboxorg/enbox/commit/f218e2663a17b8a5471174f820745dcb63a46dad), [`e230c79`](https://github.com/enboxorg/enbox/commit/e230c79033274fc7cefedd7c8fa2355cd014be24), [`822deda`](https://github.com/enboxorg/enbox/commit/822deda679dedf4a572414db41175121aef76a05), [`4613f5a`](https://github.com/enboxorg/enbox/commit/4613f5a65e846b2d297a079a45215e92366706d1), [`7c123ff`](https://github.com/enboxorg/enbox/commit/7c123ff1b4e5c045fd8b564f28557024e642c8be), [`67051fc`](https://github.com/enboxorg/enbox/commit/67051fc2587e38242452649de452af62a9b73236), [`bb962c7`](https://github.com/enboxorg/enbox/commit/bb962c728ba2fa32440fb77335723ce8767d9465), [`90bfc62`](https://github.com/enboxorg/enbox/commit/90bfc628a17f0a7049fc12ad7188767ebdefa75f), [`1faa5a3`](https://github.com/enboxorg/enbox/commit/1faa5a347d2b85c0045a6298c2863dfdf867c34a), [`fe20ae9`](https://github.com/enboxorg/enbox/commit/fe20ae945aacd30ee43f2b763ccc66a242797f8c), [`e1b4b26`](https://github.com/enboxorg/enbox/commit/e1b4b26303dbd723bfb4108df28188914cf9752f), [`b4199fc`](https://github.com/enboxorg/enbox/commit/b4199fccc9d2ce922c7fb2b618c64746ee8b78c2), [`56fbb27`](https://github.com/enboxorg/enbox/commit/56fbb27419549d28be5fdc586680cb9eda1e3a5e), [`4c62e81`](https://github.com/enboxorg/enbox/commit/4c62e8163adde9754d820554b555c8451d7afeda), [`258da7a`](https://github.com/enboxorg/enbox/commit/258da7a4e9a0afcbca32eab737bda5a88ff61c45), [`d2e9aff`](https://github.com/enboxorg/enbox/commit/d2e9afff392ab366b9f5005d65df87db31a8224e), [`c1aee1c`](https://github.com/enboxorg/enbox/commit/c1aee1cf78df3810789acabeff2b6b3e4e28cdc0), [`73d73b8`](https://github.com/enboxorg/enbox/commit/73d73b8065959c11f7f57031ed1437dcaef93545), [`af302b6`](https://github.com/enboxorg/enbox/commit/af302b67ee1f4a6f979d32848300e4e27763b6d6), [`75cbe32`](https://github.com/enboxorg/enbox/commit/75cbe32ca5e9061caee3a41059f412e414d47a2d), [`05640da`](https://github.com/enboxorg/enbox/commit/05640da7a34f9828415d97ff51eb07ec19543764), [`df3f44d`](https://github.com/enboxorg/enbox/commit/df3f44d7ff8c2fb631e7584c8b47c24de75a2f94)]:
+  - @enbox/agent@0.8.60
+  - @enbox/api@0.6.104
+  - @enbox/auth@0.6.108
+  - @enbox/dwn-sdk-js@0.5.2
+  - @enbox/common@0.1.11
+  - @enbox/crypto@0.1.15
+  - @enbox/dids@0.1.18
+  - @enbox/connect@0.1.35
+  - @enbox/modules@0.2.132
+
 ## 0.3.98
 
 ### Patch Changes

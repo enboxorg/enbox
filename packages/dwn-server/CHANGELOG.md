@@ -1,5 +1,28 @@
 # @enbox/dwn-server
 
+## 0.1.54
+
+### Patch Changes
+
+- [#1997](https://github.com/enboxorg/enbox/pull/1997) [`7c123ff`](https://github.com/enboxorg/enbox/commit/7c123ff1b4e5c045fd8b564f28557024e642c8be) Thanks [@LiranCohen](https://github.com/LiranCohen)! - feat(dwn-sdk-js,dwn-server): add `inlineDataOnly` option for `RecordsRead` and enable it over WebSocket transport so `<= 30 KB` records return inline `entry.encodedData` without opening streams or querying the `DataStore`
+
+- [#1992](https://github.com/enboxorg/enbox/pull/1992) [`ab64276`](https://github.com/enboxorg/enbox/commit/ab64276c3a0aa9314c2d9c46dd508dd6b7c80f30) Thanks [@LiranCohen](https://github.com/LiranCohen)! - fix(dwn-server): make Connect relay single-use reads atomic via `SqlTtlCache.getAndDelete`, make `POST /connect/callback` idempotent/conflict-safe (`201`/`409`), and enforce payload validation, 256 KiB body limits, and `Cache-Control: no-store` on Connect relay routes.
+
+- [#1987](https://github.com/enboxorg/enbox/pull/1987) [`61e49bb`](https://github.com/enboxorg/enbox/commit/61e49bbaa53b33f8e7ff85a12c0b6bb9c5138e39) Thanks [@LiranCohen](https://github.com/LiranCohen)! - fix(dwn-server): deduplicate `DeliveryService` by message CID, inspect HTTP 2xx JSON-RPC reply status, and sort `full` endpoints first for direct delivery
+
+- [#1991](https://github.com/enboxorg/enbox/pull/1991) [`a3a2e5e`](https://github.com/enboxorg/enbox/commit/a3a2e5eb4d6b54f766d2d70be4cd8466e5116658) Thanks [@LiranCohen](https://github.com/LiranCohen)! - fix(dwn-server,dwn-clients): enforce `maxRecordDataSize` and declared-size stream capping on HTTP uploads, reject HTTP `rpc.subscribe.*` and `rpc.ack` unconditionally with `-32600`, and return structured `400` / JSON-RPC errors for malformed envelopes, params, and registration JSON
+
+- [#1986](https://github.com/enboxorg/enbox/pull/1986) [`3b76205`](https://github.com/enboxorg/enbox/commit/3b762055cf6ec981d42f2ac7978ce82ebdf59665) Thanks [@LiranCohen](https://github.com/LiranCohen)! - fix(dwn-server): echo incoming JSON-RPC request `id` on quota error responses, reject `id: null` requests as `InvalidRequest`, and ASCII-escape non-ASCII characters in `dwn-response` HTTP headers
+
+- [#1983](https://github.com/enboxorg/enbox/pull/1983) [`86604c7`](https://github.com/enboxorg/enbox/commit/86604c7466635a96db6fd936f631c4d9871cc313) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Remove dead code, deduplicate internal helpers, and tighten package exports across `@enbox/dwn-sql-store`, `@enbox/dwn-server`, `@enbox/local-node`, and `@enbox/dwn-server-admin-ui`.
+- Updated dependencies [[`822deda`](https://github.com/enboxorg/enbox/commit/822deda679dedf4a572414db41175121aef76a05), [`4613f5a`](https://github.com/enboxorg/enbox/commit/4613f5a65e846b2d297a079a45215e92366706d1), [`0c34186`](https://github.com/enboxorg/enbox/commit/0c34186108864e50493c8fc652ec289a048e8916), [`7c123ff`](https://github.com/enboxorg/enbox/commit/7c123ff1b4e5c045fd8b564f28557024e642c8be), [`67051fc`](https://github.com/enboxorg/enbox/commit/67051fc2587e38242452649de452af62a9b73236), [`bb962c7`](https://github.com/enboxorg/enbox/commit/bb962c728ba2fa32440fb77335723ce8767d9465), [`90bfc62`](https://github.com/enboxorg/enbox/commit/90bfc628a17f0a7049fc12ad7188767ebdefa75f), [`1faa5a3`](https://github.com/enboxorg/enbox/commit/1faa5a347d2b85c0045a6298c2863dfdf867c34a), [`fe20ae9`](https://github.com/enboxorg/enbox/commit/fe20ae945aacd30ee43f2b763ccc66a242797f8c), [`e1b4b26`](https://github.com/enboxorg/enbox/commit/e1b4b26303dbd723bfb4108df28188914cf9752f), [`b4199fc`](https://github.com/enboxorg/enbox/commit/b4199fccc9d2ce922c7fb2b618c64746ee8b78c2), [`56fbb27`](https://github.com/enboxorg/enbox/commit/56fbb27419549d28be5fdc586680cb9eda1e3a5e), [`4c62e81`](https://github.com/enboxorg/enbox/commit/4c62e8163adde9754d820554b555c8451d7afeda), [`a3a2e5e`](https://github.com/enboxorg/enbox/commit/a3a2e5eb4d6b54f766d2d70be4cd8466e5116658), [`258da7a`](https://github.com/enboxorg/enbox/commit/258da7a4e9a0afcbca32eab737bda5a88ff61c45), [`73d73b8`](https://github.com/enboxorg/enbox/commit/73d73b8065959c11f7f57031ed1437dcaef93545), [`af302b6`](https://github.com/enboxorg/enbox/commit/af302b67ee1f4a6f979d32848300e4e27763b6d6), [`75cbe32`](https://github.com/enboxorg/enbox/commit/75cbe32ca5e9061caee3a41059f412e414d47a2d), [`86604c7`](https://github.com/enboxorg/enbox/commit/86604c7466635a96db6fd936f631c4d9871cc313), [`37d2e27`](https://github.com/enboxorg/enbox/commit/37d2e279b8e62192755fe66bb8cf2f31c991e6c2), [`df3f44d`](https://github.com/enboxorg/enbox/commit/df3f44d7ff8c2fb631e7584c8b47c24de75a2f94)]:
+  - @enbox/dwn-sdk-js@0.5.2
+  - @enbox/common@0.1.11
+  - @enbox/dwn-clients@0.4.46
+  - @enbox/crypto@0.1.15
+  - @enbox/dids@0.1.18
+  - @enbox/dwn-sql-store@0.1.2
+
 ## 0.1.53
 
 ### Patch Changes
