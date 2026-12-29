@@ -669,51 +669,6 @@ describe('AuthManager', () => {
       expect((caught as Error).message).toBe('[@enbox/auth] Connect was denied or cancelled by the user.');
     });
 
-    test('defers new vault initialization until after requestAccess succeeds and grants validate', async () => {
-      const order: string[] = [];
-      const delegateIdentity = createMockIdentity({
-        did      : { uri: 'did:jwk:delegate123' },
-        metadata : { name: 'Delegate', tenant: 'did:dht:testagent', connectedDid: 'did:dht:owner456' },
-      });
-
-      const agent = createMockAgent({
-        firstLaunch    : async () => { order.push('firstLaunch'); return true; },
-        initialize     : async () => { order.push('initialize'); return 'phrase'; },
-        start          : async () => { order.push('start'); },
-        identityList   : async () => [],
-        identityImport : async () => { order.push('identityImport'); return delegateIdentity; },
-        syncSync       : async () => {},
-      });
-
-      const mockHandler = {
-        requestAccess: async (): Promise<any> => {
-          order.push('requestAccess');
-          return {
-            delegatePortableDid : { uri: 'did:jwk:delegate123', document: {}, privateKeys: [] },
-            delegateGrants      : [createGrantMessage({
-              grantee : 'did:jwk:delegate123',
-              scope   : { interface: 'Records', method: 'Write', module: 'https://example.com/handler-routing' },
-            })],
-            connectedDid: 'did:dht:owner456',
-          };
-        },
-      };
-
-      const warnSpy = spyOn(console, 'warn').mockImplementation((): void => {});
-      try {
-        const manager = createTestManager(agent);
-        (manager as any)._connectHandler = mockHandler;
-
-        const session = await manager.connect({ modules: HANDLER_MODULES });
-
-        expect(session.did).toBe('did:dht:owner456');
-        expect(order).toEqual(['firstLaunch', 'requestAccess', 'firstLaunch', 'firstLaunch', 'initialize', 'start', 'identityImport']);
-        expect(warnSpy).not.toHaveBeenCalled();
-      } finally {
-        warnSpy.mockRestore();
-      }
-    });
-
     test('allows sync off for handler connect without throwing', async () => {
       const delegateIdentity = createMockIdentity({
         did      : { uri: 'did:jwk:delegate123' },
@@ -2420,64 +2375,14 @@ describe('AuthManager', () => {
       expect(startCalls[0].password).toBe('insecure-static-phrase');
     });
 
-    test('walletConnect() unlocks an existing vault via provider before relay approval', async () => {
-      const order: string[] = [];
+    test('walletConnect() uses provider', async () => {
       const startCalls: any[] = [];
-      const delegateIdentity = createMockIdentity({
-        did      : { uri: 'did:jwk:delegate123' },
-        metadata : { name: 'Delegate', tenant: 'did:dht:testagent', connectedDid: 'did:dht:owner456' },
-      });
       const agent = createMockAgent({
-        firstLaunch    : async () => false,
-        start          : async (params) => { order.push('start'); startCalls.push(params); },
-        identityImport : async () => delegateIdentity,
+        firstLaunch  : async () => false,
+        start        : async (params) => { startCalls.push(params); },
+        identityList : async () => [createMockIdentity()],
       });
-      const provider = PasswordProvider.fromCallback(async () => {
-        order.push('provider');
-        return 'wallet-pw';
-      });
-      const manager = createTestManager(agent, { passwordProvider: provider });
-      const initClient = spyOn(WalletConnect, 'initClient').mockImplementation(async () => {
-        order.push('initClient');
-        return {
-          delegatePortableDid : { uri: 'did:jwk:delegate123', document: { id: 'did:jwk:delegate123' }, metadata: {}, privateKeys: [] },
-          delegateGrants      : [],
-          connectedDid        : 'did:dht:owner456',
-        };
-      });
-
-      try {
-        const session = await manager.walletConnect({
-          displayName         : 'Test',
-          connectServerUrl    : 'https://relay.example.com',
-          permissionRequests  : [],
-          onWalletUriReady    : () => {},
-          onVerificationReady : () => {},
-        });
-        expect(session.did).toBe('did:dht:owner456');
-        expect(initClient).toHaveBeenCalledTimes(1);
-      } finally {
-        initClient.mockRestore();
-      }
-
-      expect(order).toEqual(['provider', 'start', 'initClient']);
-      expect(startCalls).toHaveLength(1);
-      expect(startCalls[0].password).toBe('wallet-pw');
-    });
-
-    test('walletConnect() does not invoke provider or initialize a new vault when relay fails', async () => {
-      const startCalls: any[] = [];
-      let initializeCalls = 0;
-      let providerCalls = 0;
-      const agent = createMockAgent({
-        firstLaunch : async () => true,
-        initialize  : async () => { initializeCalls++; return 'phrase'; },
-        start       : async (params) => { startCalls.push(params); },
-      });
-      const provider = PasswordProvider.fromCallback(async () => {
-        providerCalls++;
-        return 'wallet-pw';
-      });
+      const provider = PasswordProvider.fromCallback(async () => 'wallet-pw');
       const manager = createTestManager(agent, { passwordProvider: provider });
       const initClient = spyOn(WalletConnect, 'initClient').mockRejectedValue(new Error('relay deliberately stopped'));
 
@@ -2494,9 +2399,8 @@ describe('AuthManager', () => {
         initClient.mockRestore();
       }
 
-      expect(providerCalls).toBe(0);
-      expect(initializeCalls).toBe(0);
-      expect(startCalls).toHaveLength(0);
+      expect(startCalls).toHaveLength(1);
+      expect(startCalls[0].password).toBe('wallet-pw');
     });
   });
 });

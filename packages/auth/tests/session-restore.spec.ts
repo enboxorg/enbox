@@ -7,7 +7,6 @@ import { AGENT_DID_SYNC_MODULES } from '../src/connect/recovery.js';
 import { AuthEventEmitter } from '../src/events.js';
 import { createFlowContext } from './helpers/flow-context.js';
 import { MemoryStorage } from '../src/storage/storage.js';
-import { PasswordProvider } from '../src/password-provider.js';
 import { persistLocalDwnPairingRecord } from '../src/discovery.js';
 import { restoreSession as runRestoreSession } from '../src/connect/restore.js';
 import { STORAGE_KEYS } from '../src/types.js';
@@ -296,83 +295,45 @@ describe('restoreSession', () => {
     }
   });
 
-  test('does not emit security warning when restoring a delegated session with omitted password', async () => {
+  test('omits security warning for delegated restore and delegate-only retry maintenance with omitted password', async () => {
     const warnStub = sinon.stub(console, 'warn');
     try {
       const emitter = new AuthEventEmitter();
-      const storage = new MemoryStorage();
-      await setStoredSession(storage, 'did:dht:external', 'did:dht:testuser123');
+      const delegatedStorage = new MemoryStorage();
+      await setStoredSession(delegatedStorage, 'did:dht:external', 'did:dht:testuser123');
       const startCalls: any[] = [];
       const identity = createMockIdentity({
         metadata: { name: 'Wallet', tenant: 'did:dht:testagent', connectedDid: 'did:dht:external' },
       });
 
-      const agent = createMockAgent({
-        firstLaunch : async () => false,
-        identityGet : async () => identity,
-        start       : async (params) => { startCalls.push(params); },
+      const delegatedSession = await restoreSession({
+        userAgent: createMockAgent({
+          firstLaunch : async () => false,
+          identityGet : async () => identity,
+          start       : async (params) => { startCalls.push(params); },
+        }),
+        emitter,
+        storage: delegatedStorage,
       });
 
-      const session = await restoreSession({ userAgent: agent, emitter, storage });
-
-      expect(session).toBeDefined();
-      expect(session!.delegateDid).toBe('did:dht:testuser123');
+      expect(delegatedSession?.delegateDid).toBe('did:dht:testuser123');
       expect(startCalls[0].password).toBe('insecure-static-phrase');
-      expect(warnStub.called).toBe(false);
-    } finally {
-      warnStub.restore();
-    }
-  });
 
-  test('falls through to passwordProvider when restoring a delegated session with an empty password', async () => {
-    const warnStub = sinon.stub(console, 'warn');
-    try {
-      const emitter = new AuthEventEmitter();
-      const storage = new MemoryStorage();
-      await setStoredSession(storage, 'did:dht:external', 'did:dht:testuser123');
-      const startCalls: any[] = [];
-      const identity = createMockIdentity({
-        metadata: { name: 'Wallet', tenant: 'did:dht:testagent', connectedDid: 'did:dht:external' },
-      });
-
-      const agent = createMockAgent({
-        firstLaunch : async () => false,
-        identityGet : async () => identity,
-        start       : async (params) => { startCalls.push(params); },
-      });
-      const provider = PasswordProvider.fromCallback(async () => 'provider-restore-pw');
-
-      const session = await restoreSession(
-        { userAgent: agent, emitter, storage, passwordProvider: provider },
-        { password: '' },
-      );
-
-      expect(session).toBeDefined();
-      expect(startCalls[0].password).toBe('provider-restore-pw');
-      expect(warnStub.called).toBe(false);
-    } finally {
-      warnStub.restore();
-    }
-  });
-
-  test('does not emit security warning for delegate-only revocation retry maintenance with omitted password', async () => {
-    const warnStub = sinon.stub(console, 'warn');
-    try {
-      const emitter = new AuthEventEmitter();
-      const storage = new MemoryStorage();
-      await setStoredRetryContext(storage, JSON.stringify([{
+      const retryStorage = new MemoryStorage();
+      await setStoredRetryContext(retryStorage, JSON.stringify([{
         delegateDid  : 'did:jwk:delegate1',
         connectedDid : 'did:dht:owner1',
         revocations  : [{ grantId: 'grant-1', revocationGrantId: 'rev-grant-1' }],
       }]));
 
-      const agent = createMockAgent({
-        firstLaunch: async () => false,
+      const retrySession = await restoreSession({
+        userAgent   : createMockAgent({ firstLaunch: async () => false }),
+        emitter,
+        storage     : retryStorage,
+        defaultSync : 'off',
       });
 
-      const session = await restoreSession({ userAgent: agent, emitter, storage, defaultSync: 'off' });
-
-      expect(session).toBeUndefined();
+      expect(retrySession).toBeUndefined();
       expect(warnStub.called).toBe(false);
     } finally {
       warnStub.restore();

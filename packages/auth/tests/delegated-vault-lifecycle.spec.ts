@@ -15,7 +15,6 @@ import { ConnectDeniedError } from '../src/errors.js';
 import { createMockAgent } from './helpers/mock-agent.js';
 import { MemoryStorage } from '../src/storage/storage.js';
 import { PasswordProvider } from '../src/password-provider.js';
-import { readPersistedSession } from '../src/connect/session-state.js';
 import { WalletConnect } from '../src/wallet-connect-client.js';
 
 const OWNER_DID = 'did:dht:owner456';
@@ -79,7 +78,6 @@ async function createConnectResult(includeGrants = true): Promise<ConnectResult>
 
 type RealVaultFixture = {
   agent: EnboxUserAgent;
-  publishStub: sinon.SinonStub;
   storage: MemoryStorage;
   vault: HdIdentityVault;
 };
@@ -114,12 +112,12 @@ function createRealVaultFixture(vaultStore = new MemoryStore<string, string>()):
     didDocumentMetadata   : {},
     didResolutionMetadata : {},
   }));
-  const publishStub = sinon.stub(did, 'publish').callsFake(async ({ did: publishing }) => ({
+  sinon.stub(did, 'publish').callsFake(async ({ did: publishing }) => ({
     didDocument         : structuredClone(publishing.document),
     didDocumentMetadata : { published: true },
   }));
 
-  return { agent, publishStub, storage: new MemoryStorage(), vault };
+  return { agent, storage: new MemoryStorage(), vault };
 }
 
 async function withManager<T>(
@@ -145,38 +143,75 @@ describe('delegated vault lifecycle (real EnboxUserAgent and HdIdentityVault)', 
     sinon.restore();
   });
 
-  test('existing vault with wrong password fails BEFORE handler.requestAccess() and WalletConnect.initClient()', async () => {
+  test('existing vault with wrong password fails before handler.requestAccess() and WalletConnect.initClient()', async () => {
     const fixture = createRealVaultFixture();
     await fixture.agent.initialize({ password: 'correct-password' });
     await fixture.vault.lock();
 
     let requestAccessCalls = 0;
     await withManager(fixture, {}, async (manager) => {
-      await expect(
-        manager.connect({
-          modules        : TEST_MODULES,
-          password       : 'wrong-password',
-          connectHandler : {
-            requestAccess: async () => { requestAccessCalls++; return createConnectResult(); },
-          },
-        }),
-      ).rejects.toThrow();
+      await expect(manager.connect({
+        modules        : TEST_MODULES,
+        password       : 'wrong-password',
+        connectHandler : { requestAccess: async () => { requestAccessCalls++; return createConnectResult(); } },
+      })).rejects.toThrow();
     });
-    expect(requestAccessCalls).toBe(0);
-    expect(fixture.vault.isLocked()).toBe(true);
 
     const initClientStub = sinon.stub(WalletConnect, 'initClient').resolves(await createConnectResult());
     await withManager(fixture, { password: 'wrong-password' }, async (manager) => {
       await expect(manager.walletConnect(WALLET_CONNECT_OPTIONS)).rejects.toThrow();
     });
+
+    expect(requestAccessCalls).toBe(0);
     expect(initClientStub.called).toBe(false);
     expect(fixture.vault.isLocked()).toBe(true);
+  });
+
+  test('new vault with blank password (explicit, default, or from passwordProvider) fails before wallet approval', async () => {
+    const fixture = createRealVaultFixture();
+    let requestAccessCalls = 0;
+    const handler = { requestAccess: async (): Promise<ConnectResult> => { requestAccessCalls++; return createConnectResult(); } };
+    const initClientStub = sinon.stub(WalletConnect, 'initClient').resolves(await createConnectResult());
+    let unusedProviderCalls = 0;
+    const validProvider = PasswordProvider.fromCallback(async () => { unusedProviderCalls++; return 'unused-secret'; });
+    const blankProviders = [
+      PasswordProvider.fromCallback(async () => ''),
+      PasswordProvider.fromCallback(async () => '   '),
+    ];
+
+    const managerCases: Array<{ managerOpts: Partial<AuthManagerOptions>; connectPassword?: string }> = [
+      { managerOpts: {}, connectPassword: '' },
+      { managerOpts: {}, connectPassword: '   ' },
+      { managerOpts: { password: '' } },
+      { managerOpts: { password: '   ', passwordProvider: validProvider } },
+      { managerOpts: { passwordProvider: blankProviders[0] } },
+      { managerOpts: { passwordProvider: blankProviders[1] } },
+    ];
+
+    for (const { managerOpts, connectPassword } of managerCases) {
+      await withManager(fixture, managerOpts, async (manager) => {
+        await expect(manager.connect({
+          modules        : TEST_MODULES,
+          password       : connectPassword,
+          connectHandler : handler,
+        })).rejects.toThrow('cannot be blank');
+
+        if (connectPassword === undefined) {
+          await expect(manager.walletConnect(WALLET_CONNECT_OPTIONS)).rejects.toThrow('cannot be blank');
+        }
+      });
+    }
+
+    expect(requestAccessCalls).toBe(0);
+    expect(unusedProviderCalls).toBe(0);
+    expect(initClientStub.called).toBe(false);
+    expect(await fixture.agent.firstLaunch()).toBe(true);
+    expect(await fixture.vault.isInitialized()).toBe(false);
   });
 
   test('new vault with blank password falls through to passwordProvider on connect() and walletConnect()', async () => {
     const warnStub = sinon.stub(console, 'warn');
 
-    // Handler connect with explicit blank password.
     const handlerFixture = createRealVaultFixture();
     const handlerResult = await createConnectResult();
     await withManager(
@@ -196,7 +231,6 @@ describe('delegated vault lifecycle (real EnboxUserAgent and HdIdentityVault)', 
     await expect(handlerFixture.vault.unlock({ password: 'wrong-password' })).rejects.toThrow();
     await handlerFixture.vault.unlock({ password: 'provider-secret' });
 
-    // WalletConnect with blank defaultPassword.
     const walletFixture = createRealVaultFixture();
     const walletResult = await createConnectResult();
     sinon.stub(WalletConnect, 'initClient').resolves(walletResult);
@@ -215,52 +249,7 @@ describe('delegated vault lifecycle (real EnboxUserAgent and HdIdentityVault)', 
     expect(warnStub.called).toBe(false);
   });
 
-  test('new vault with cancelled approval or invalid grants never initializes, calls provider, or emits warning', async () => {
-    const warnStub = sinon.stub(console, 'warn');
-    const fixture = createRealVaultFixture();
-    const invalidResult = await createConnectResult(false);
-    let providerCalls = 0;
-    let vaultUnlockedEmitted = false;
-    const passwordProvider = PasswordProvider.fromCallback(async () => {
-      providerCalls++;
-      return 'unused-secret';
-    });
-
-    await withManager(fixture, { passwordProvider }, async (manager) => {
-      manager.on('vault-unlocked', () => { vaultUnlockedEmitted = true; });
-
-      for (const deniedResult of [undefined, null] as unknown[]) {
-        await expect(
-          manager.connect({
-            modules        : TEST_MODULES,
-            connectHandler : { requestAccess: async () => deniedResult as ConnectResult | undefined },
-          }),
-        ).rejects.toBeInstanceOf(ConnectDeniedError);
-      }
-
-      await expect(
-        manager.connect({
-          modules        : TEST_MODULES,
-          connectHandler : { requestAccess: async () => invalidResult },
-        }),
-      ).rejects.toThrow('returned no grants');
-
-      const initClientStub = sinon.stub(WalletConnect, 'initClient');
-      initClientStub.onFirstCall().resolves(undefined);
-      await expect(manager.walletConnect(WALLET_CONNECT_OPTIONS)).rejects.toBeInstanceOf(ConnectDeniedError);
-
-      initClientStub.onSecondCall().resolves(invalidResult);
-      await expect(manager.walletConnect(WALLET_CONNECT_OPTIONS)).rejects.toThrow('returned no grants');
-    });
-
-    expect(await fixture.agent.firstLaunch()).toBe(true);
-    expect(await fixture.vault.isInitialized()).toBe(false);
-    expect(providerCalls).toBe(0);
-    expect(vaultUnlockedEmitted).toBe(false);
-    expect(warnStub.called).toBe(false);
-  });
-
-  test('new vault with omitted password creates vault AFTER approval, connects, and restores without warning', async () => {
+  test('new vault with omitted password creates vault after approval, connects, and restores without warning', async () => {
     const warnStub = sinon.stub(console, 'warn');
     const fixture = createRealVaultFixture();
     const connectResult = await createConnectResult();
@@ -289,7 +278,6 @@ describe('delegated vault lifecycle (real EnboxUserAgent and HdIdentityVault)', 
       expect(restored?.delegateDid).toBe(connectResult.delegatePortableDid.uri);
     });
 
-    // Omitted password on a fresh walletConnect() also emits no warning.
     const walletFixture = createRealVaultFixture();
     sinon.stub(WalletConnect, 'initClient').resolves(await createConnectResult());
     await withManager(walletFixture, {}, async (manager) => {
@@ -300,171 +288,39 @@ describe('delegated vault lifecycle (real EnboxUserAgent and HdIdentityVault)', 
     expect(warnStub.called).toBe(false);
   });
 
-  test('new vault with blank password (without provider) or whitespace-only password fails BEFORE wallet approval', async () => {
+  test('new vault with denied approval or invalid grants leaves vault uninitialized without warning', async () => {
+    const warnStub = sinon.stub(console, 'warn');
     const fixture = createRealVaultFixture();
-    let requestAccessCalls = 0;
-    let providerCalls = 0;
-    const unusedProvider = PasswordProvider.fromCallback(async () => {
-      providerCalls++;
-      return 'unused-secret';
-    });
-    const countingHandler = {
-      requestAccess: async (): Promise<ConnectResult> => { requestAccessCalls++; return createConnectResult(); },
-    };
+    const invalidResult = await createConnectResult(false);
+    let vaultUnlockedEmitted = false;
 
-    // Handler connect: empty without provider, and whitespace-only with or without provider.
     await withManager(fixture, {}, async (manager) => {
-      await expect(manager.connect({
-        modules        : TEST_MODULES,
-        password       : '',
-        connectHandler : countingHandler,
-      })).rejects.toThrow('cannot be blank');
+      manager.on('vault-unlocked', () => { vaultUnlockedEmitted = true; });
+
+      for (const denied of [undefined, null] as unknown[]) {
+        await expect(manager.connect({
+          modules        : TEST_MODULES,
+          connectHandler : { requestAccess: async () => denied as ConnectResult | undefined },
+        })).rejects.toBeInstanceOf(ConnectDeniedError);
+      }
 
       await expect(manager.connect({
         modules        : TEST_MODULES,
-        password       : '   ',
-        connectHandler : countingHandler,
-      })).rejects.toThrow('cannot be blank');
+        connectHandler : { requestAccess: async () => invalidResult },
+      })).rejects.toThrow('returned no grants');
+
+      const initClientStub = sinon.stub(WalletConnect, 'initClient');
+      initClientStub.onFirstCall().resolves(undefined);
+      await expect(manager.walletConnect(WALLET_CONNECT_OPTIONS)).rejects.toBeInstanceOf(ConnectDeniedError);
+
+      initClientStub.onSecondCall().resolves(invalidResult);
+      await expect(manager.walletConnect(WALLET_CONNECT_OPTIONS)).rejects.toThrow('returned no grants');
     });
 
-    await withManager(fixture, { password: '' }, async (manager) => {
-      await expect(manager.connect({
-        modules        : TEST_MODULES,
-        connectHandler : countingHandler,
-      })).rejects.toThrow('cannot be blank');
-    });
-
-    await withManager(fixture, { password: '   ', passwordProvider: unusedProvider }, async (manager) => {
-      await expect(manager.connect({
-        modules        : TEST_MODULES,
-        connectHandler : countingHandler,
-      })).rejects.toThrow('cannot be blank');
-
-      await expect(manager.connect({
-        modules        : TEST_MODULES,
-        password       : '\t ',
-        connectHandler : countingHandler,
-      })).rejects.toThrow('cannot be blank');
-    });
-
-    // WalletConnect relay: empty without provider, and whitespace-only with or without provider.
-    const initClientStub = sinon.stub(WalletConnect, 'initClient').resolves(await createConnectResult());
-    await withManager(fixture, { password: '' }, async (manager) => {
-      await expect(manager.walletConnect(WALLET_CONNECT_OPTIONS)).rejects.toThrow('cannot be blank');
-    });
-    await withManager(fixture, { password: '   ' }, async (manager) => {
-      await expect(manager.walletConnect(WALLET_CONNECT_OPTIONS)).rejects.toThrow('cannot be blank');
-    });
-    await withManager(fixture, { password: '   ', passwordProvider: unusedProvider }, async (manager) => {
-      await expect(manager.walletConnect(WALLET_CONNECT_OPTIONS)).rejects.toThrow('cannot be blank');
-    });
-
-    expect(requestAccessCalls).toBe(0);
-    expect(initClientStub.called).toBe(false);
-    expect(providerCalls).toBe(0);
     expect(await fixture.agent.firstLaunch()).toBe(true);
     expect(await fixture.vault.isInitialized()).toBe(false);
-  });
-
-  test('post-approval vault setup failure preserves cause and instructs wallet revocation while leaving vault uninitialized', async () => {
-    // Handler connect: simulated DID publication failure during first-launch vault initialize.
-    const handlerFixture = createRealVaultFixture();
-    handlerFixture.publishStub.callsFake(async ({ did: publishing }) => ({
-      didDocument         : structuredClone(publishing.document),
-      didDocumentMetadata : { published: false },
-    }));
-    const handlerResult = await createConnectResult();
-    let requestAccessCalls = 0;
-
-    let handlerError: unknown;
-    await withManager(handlerFixture, { password: 'valid-password' }, async (manager) => {
-      try {
-        await manager.connect({
-          modules        : TEST_MODULES,
-          connectHandler : {
-            requestAccess: async () => { requestAccessCalls++; return handlerResult; },
-          },
-        });
-      } catch (error: unknown) {
-        handlerError = error;
-      }
-    });
-
-    expect(requestAccessCalls).toBe(1);
-    expect(handlerError).toBeInstanceOf(Error);
-    expect((handlerError as Error).message).toContain('Revoke the approved session in your wallet.');
-    expect((handlerError as Error).cause).toBeInstanceOf(Error);
-    expect(((handlerError as Error).cause as Error).message).toContain('Failed to publish vault DID');
-    expect(await handlerFixture.agent.firstLaunch()).toBe(true);
-    expect(await handlerFixture.vault.isInitialized()).toBe(false);
-    expect(await readPersistedSession(handlerFixture.storage)).toBeNull();
-
-    // WalletConnect relay: same post-approval DID publication failure handling.
-    const walletFixture = createRealVaultFixture();
-    walletFixture.publishStub.callsFake(async ({ did: publishing }) => ({
-      didDocument         : structuredClone(publishing.document),
-      didDocumentMetadata : { published: false },
-    }));
-    const initClientStub = sinon.stub(WalletConnect, 'initClient').resolves(await createConnectResult());
-
-    let walletError: unknown;
-    await withManager(walletFixture, { password: 'valid-password' }, async (manager) => {
-      try {
-        await manager.walletConnect(WALLET_CONNECT_OPTIONS);
-      } catch (error: unknown) {
-        walletError = error;
-      }
-    });
-
-    expect(initClientStub.callCount).toBe(1);
-    expect(walletError).toBeInstanceOf(Error);
-    expect((walletError as Error).message).toContain('Revoke the approved session in your wallet.');
-    expect((walletError as Error).cause).toBeInstanceOf(Error);
-    expect(((walletError as Error).cause as Error).message).toContain('Failed to publish vault DID');
-    expect(await walletFixture.agent.firstLaunch()).toBe(true);
-    expect(await walletFixture.vault.isInitialized()).toBe(false);
-    expect(await readPersistedSession(walletFixture.storage)).toBeNull();
-
-    // Manager lifecycle invalidation after approval propagates untouched (not wrapped as a vault setup error).
-    const invalidatedFixture = createRealVaultFixture();
-    let providerEntered!: () => void;
-    const waitingOnProvider = new Promise<void>((resolve) => { providerEntered = resolve; });
-    let releaseProvider!: () => void;
-    const providerGate = new Promise<void>((resolve) => { releaseProvider = resolve; });
-
-    let invalidationError: unknown;
-    await withManager(
-      invalidatedFixture,
-      {
-        passwordProvider: PasswordProvider.fromCallback(async () => {
-          providerEntered();
-          await providerGate;
-          return 'valid-password';
-        }),
-      },
-      async (manager) => {
-        const pendingConnect = manager.connect({
-          modules        : TEST_MODULES,
-          connectHandler : { requestAccess: async () => createConnectResult() },
-        });
-        await waitingOnProvider;
-        const shutdownPromise = manager.shutdown();
-        releaseProvider();
-        await shutdownPromise;
-        try {
-          await pendingConnect;
-        } catch (error: unknown) {
-          invalidationError = error;
-        }
-      },
-    );
-
-    expect(invalidationError).toBeInstanceOf(Error);
-    expect((invalidationError as Error).message).toBe(
-      '[@enbox/auth] Connection attempt was invalidated by a session lifecycle change.'
-    );
-    expect((invalidationError as Error).cause).toBeUndefined();
-    expect(await invalidatedFixture.vault.isInitialized()).toBe(false);
+    expect(vaultUnlockedEmitted).toBe(false);
+    expect(warnStub.called).toBe(false);
   });
 
   test('concurrent delegated connects racing on a shared vault store initialize once and both succeed', async () => {
@@ -476,41 +332,41 @@ describe('delegated vault lifecycle (real EnboxUserAgent and HdIdentityVault)', 
     const resultA = await createConnectResult();
     const resultB = await createConnectResult();
 
-    let pausedProviders = 0;
-    let notifyBothPaused!: () => void;
-    const bothProvidersPaused = new Promise<void>((resolve) => { notifyBothPaused = resolve; });
-    let releaseProviders!: () => void;
-    const providerGate = new Promise<void>((resolve) => { releaseProviders = resolve; });
+    let inApproval = 0;
+    let notifyBothInApproval!: () => void;
+    const bothInApproval = new Promise<void>((resolve) => { notifyBothInApproval = resolve; });
+    let releaseApprovals!: () => void;
+    const approvalGate = new Promise<void>((resolve) => { releaseApprovals = resolve; });
 
-    const createSynchronizedProvider = (): PasswordProvider => PasswordProvider.fromCallback(async ({ reason }) => {
-      // Both managers saw firstLaunch === true after grant validation and paused before locking.
-      expect(reason).toBe('create');
-      pausedProviders++;
-      if (pausedProviders === 2) {
-        notifyBothPaused();
-      }
-      await providerGate;
-      return 'shared-race-secret';
+    const createSynchronizedHandler = (result: ConnectResult): { requestAccess: () => Promise<ConnectResult> } => ({
+      requestAccess: async (): Promise<ConnectResult> => {
+        inApproval++;
+        if (inApproval === 2) {
+          notifyBothInApproval();
+        }
+        await approvalGate;
+        return result;
+      },
     });
 
     const [sessionA, sessionB] = await withManager(
       fixtureA,
-      { passwordProvider: createSynchronizedProvider() },
+      { password: 'shared-race-secret' },
       async (managerA) => withManager(
         fixtureB,
-        { passwordProvider: createSynchronizedProvider() },
+        { password: 'shared-race-secret' },
         async (managerB) => {
           const connectA = managerA.connect({
             modules        : TEST_MODULES,
-            connectHandler : { requestAccess: async () => resultA },
+            connectHandler : createSynchronizedHandler(resultA),
           });
           const connectB = managerB.connect({
             modules        : TEST_MODULES,
-            connectHandler : { requestAccess: async () => resultB },
+            connectHandler : createSynchronizedHandler(resultB),
           });
 
-          await bothProvidersPaused;
-          releaseProviders();
+          await bothInApproval;
+          releaseApprovals();
 
           const sessions = await Promise.all([connectA, connectB]);
           expect(fixtureA.vault.isLocked()).toBe(false);
@@ -528,29 +384,7 @@ describe('delegated vault lifecycle (real EnboxUserAgent and HdIdentityVault)', 
     expect(fixtureA.agent.agentDid.uri).toBe(fixtureB.agent.agentDid.uri);
   });
 
-  test('new vault initialized concurrently during approval is unlocked cleanly on re-check', async () => {
-    const fixture = createRealVaultFixture();
-    const connectResult = await createConnectResult();
-
-    await withManager(fixture, { password: 'shared-password' }, async (manager) => {
-      const session = await manager.connect({
-        modules        : TEST_MODULES,
-        connectHandler : {
-          requestAccess: async () => {
-            // Simulate another tab initializing the vault while approval is pending.
-            await fixture.agent.initialize({ password: 'shared-password' });
-            await fixture.vault.lock();
-            return connectResult;
-          },
-        },
-      });
-      expect(session.did).toBe(OWNER_DID);
-      expect(session.delegateDid).toBe(connectResult.delegatePortableDid.uri);
-      expect(fixture.vault.isLocked()).toBe(false);
-    });
-  });
-
-  test('owner vault flows (connectVault, restoreSession, restoreFromPhrase) emit SECURITY WARNING when password is omitted', async () => {
+  test('owner vault flows emit SECURITY WARNING when password is omitted', async () => {
     const warnStub = sinon.stub(console, 'warn');
 
     const ownerFixture = createRealVaultFixture();

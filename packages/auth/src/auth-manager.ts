@@ -61,7 +61,7 @@ import { validateConnectResultGrants } from './connect/validate-grants.js';
 import { vaultConnect } from './connect/vault.js';
 import { walletConnect } from './connect/wallet.js';
 import { abortPendingRegistrations, clearRegistrationCredentials, registerDwnTenants } from './registration.js';
-import { applyIdentitySyncScope, deleteStoredIdentity, deriveActiveSyncScope, ensureVaultReady, finalizeDelegateSession, finalizeSession, finishDelegateVaultAfterApproval, getOwnerSyncModuleRootsForSession, importDelegateAndSetupSync, prepareDelegateVaultBeforeApproval, processDelegateGrantsForExistingIdentity, resolveIdentityDids, retireDelegateIdentity, runAuthSessionLifecycle, startSyncInBackgroundIfEnabled } from './connect/lifecycle.js';
+import { applyIdentitySyncScope, deleteStoredIdentity, deriveActiveSyncScope, ensureVaultReady, finalizeDelegateSession, finalizeSession, getOwnerSyncModuleRootsForSession, importDelegateAndSetupSync, processDelegateGrantsForExistingIdentity, resolveIdentityDids, retireDelegateIdentity, runAuthSessionLifecycle, startSyncInBackgroundIfEnabled, withDelegateVault } from './connect/lifecycle.js';
 import {
   clearLocalDwnEjection,
   createLocalDwnRpcClient,
@@ -1410,25 +1410,11 @@ export class AuthManager {
   /**
    * Run a handler-based (delegated) connect flow.
    *
-   * Handler resolution happens first so misconfigured calls fail fast. An
-   * already-initialized vault is unlocked before wallet approval so a wrong
-   * password fails before grants are issued; a brand-new vault validates any
-   * configured password up front and defers local vault creation (storing the
-   * local agent DID and persisted delegated identity) until after approval and
-   * grant validation so cancelled prompts or invalid grants never mutate
-   * on-disk vault state.
-   *
-   * 1. Resolve the connect handler (fast-fail when none is reachable).
+   * 1. Resolve the connect handler, so misconfigured calls fail fast.
    * 2. Normalize module permission requests.
-   * 3. Unlock an existing local vault before wallet approval, or validate any
-   *    statically configured password before deferring first-launch setup.
-   * 4. Delegate to the connect handler for credential acquisition.
-   * 5. Validate the returned grants against the requested scopes.
-   * 6. On first launch, complete local vault initialization (re-checking
-   *    `firstLaunch()` inside the lifecycle lock in case another context
-   *    initialized it concurrently).
-   * 7. Import the delegate DID, process grants, set up sync.
-   * 8. Finalize and return the AgentSession.
+   * 3. Get and validate wallet approval, opening the local vault around it.
+   * 4. Import the delegate DID, process grants, set up sync.
+   * 5. Finalize and return the AgentSession.
    */
   private async _handlerConnect(
     options: HandlerConnectOptions | undefined,
@@ -1452,32 +1438,20 @@ export class AuthManager {
     // 2. Normalize module requests.
     const permissionRequests = normalizeModuleRequests(options?.modules);
 
-    // 3. Unlock an existing vault before the wallet issues grants, or reject
-    //    statically blank passwords before deferring new-vault setup.
-    const deferVaultInit = await prepareDelegateVaultBeforeApproval(ctx, options?.password);
-
-    // 4. Delegate to the handler.
-    const result = await handler.requestAccess({ permissionRequests });
-    this._assertConnectionAttemptActive(guard);
-    if (!result) {
-      throw new ConnectDeniedError('[@enbox/auth] Connect was denied or cancelled by the user.');
-    }
-
-    // 5. Validate the returned grants against the request before any vault or
-    //    identity mutation — grantee must be the delegate DID and every scope
-    //    must have been requested.
-    validateConnectResultGrants(result, permissionRequests);
-
-    // 6. On first launch, initialize (or unlock if another context initialized
-    //    the vault while approval was in flight) now that approval succeeded.
-    //    The per-call password (when supplied via `HandlerConnectOptions.password`)
-    //    wins over the manager default.
-    if (deferVaultInit) {
-      await finishDelegateVaultAfterApproval(ctx, options?.password);
-    }
+    // 3. Ask the wallet, then reject grants that were not requested. The local
+    //    vault is unlocked before the prompt, or created once this succeeds.
+    const result = await withDelegateVault(ctx, options?.password, async () => {
+      const approval = await handler.requestAccess({ permissionRequests });
+      this._assertConnectionAttemptActive(guard);
+      if (!approval) {
+        throw new ConnectDeniedError('[@enbox/auth] Connect was denied or cancelled by the user.');
+      }
+      validateConnectResultGrants(approval, permissionRequests);
+      return approval;
+    });
 
     return this._commitConnectionResult(guard, async (): Promise<AgentSession> => {
-      // 7. Import delegate DID, process grants, set up sync.
+      // 4. Import delegate DID, process grants, set up sync.
       const {
         delegatePortableDid, connectedDid, delegateGrants, sessionRevocations,
       } = result;
@@ -1486,7 +1460,7 @@ export class AuthManager {
         flowName: 'Connect',
       });
 
-      // 8. Persist this approval's revocation metadata and finalize the session.
+      // 5. Persist this approval's revocation metadata and finalize the session.
       return finalizeDelegateSession({
         userAgent, emitter, storage, identity,
         connectedDid, delegateDid : delegatePortableDid.uri, sync,

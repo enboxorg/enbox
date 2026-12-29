@@ -15,26 +15,14 @@ import type { WalletConnectOptions } from '../types.js';
 import { ConnectDeniedError } from '../errors.js';
 import { validateConnectResultGrants } from './validate-grants.js';
 import { WalletConnect } from '../wallet-connect-client.js';
-import { finalizeDelegateSession, finishDelegateVaultAfterApproval, importDelegateAndSetupSync, prepareDelegateVaultBeforeApproval } from './lifecycle.js';
+import { finalizeDelegateSession, importDelegateAndSetupSync, withDelegateVault } from './lifecycle.js';
 
 /**
  * Execute the wallet connect flow.
  *
- * An already-initialized vault is unlocked before the relay prompt so a wrong
- * password fails before grants are issued; a brand-new vault validates any
- * configured password up front and defers local vault creation (storing the
- * local agent DID and persisted delegated identity) until after relay approval
- * and grant validation so denied/cancelled prompts or invalid grant bundles
- * never mutate on-disk vault state.
- *
- * 1. Unlocks an existing local vault before the wallet prompt, or validates
- *    any statically configured password before deferring first-launch setup.
- * 2. Passes the permission requests directly to `WalletConnect.initClient()`.
- * 3. Validates the returned grants against the requested scopes.
- * 4. On first launch, completes local vault setup (re-checking `firstLaunch()`
- *    inside the lifecycle lock in case another context initialized it concurrently).
- * 5. Imports the delegate DID, processes grants, and sets up sync.
- * 6. Persists revocation metadata and returns an AgentSession.
+ * 1. Gets and validates relay approval, opening the local vault around it.
+ * 2. Imports the delegate DID, processes grants, and sets up sync.
+ * 3. Persists revocation metadata and returns an AgentSession.
  */
 export async function walletConnect(
   ctx: FlowContext,
@@ -44,39 +32,30 @@ export async function walletConnect(
   const sync = options.sync ?? ctx.defaultSync;
   ctx.assertActive();
 
-  // Unlock an existing vault before the wallet issues grants, or reject
-  // statically blank passwords before deferring new-vault setup.
-  const deferVaultInit = await prepareDelegateVaultBeforeApproval(ctx);
-
-  const result = await WalletConnect.initClient({
-    displayName                : options.displayName,
-    appIcon                    : options.appIcon,
-    applicationId              : options.applicationId,
-    clientMetadata             : options.clientMetadata,
-    requestedSessionTtlSeconds : options.requestedSessionTtlSeconds,
-    preSupplyDelegateDid       : options.preSupplyDelegateDid,
-    delegatePortableDid        : options.delegatePortableDid,
-    connectServerUrl           : options.connectServerUrl,
-    walletUri                  : options.walletUri ?? 'enbox://connect',
-    permissionRequests         : options.permissionRequests,
-    onWalletUriReady           : options.onWalletUriReady,
-    onVerificationReady        : options.onVerificationReady,
-    timeoutMs                  : options.timeoutMs,
-    pollIntervalMs             : options.pollIntervalMs,
+  const result = await withDelegateVault(ctx, undefined, async () => {
+    const approval = await WalletConnect.initClient({
+      displayName                : options.displayName,
+      appIcon                    : options.appIcon,
+      applicationId              : options.applicationId,
+      clientMetadata             : options.clientMetadata,
+      requestedSessionTtlSeconds : options.requestedSessionTtlSeconds,
+      preSupplyDelegateDid       : options.preSupplyDelegateDid,
+      delegatePortableDid        : options.delegatePortableDid,
+      connectServerUrl           : options.connectServerUrl,
+      walletUri                  : options.walletUri ?? 'enbox://connect',
+      permissionRequests         : options.permissionRequests,
+      onWalletUriReady           : options.onWalletUriReady,
+      onVerificationReady        : options.onVerificationReady,
+      timeoutMs                  : options.timeoutMs,
+      pollIntervalMs             : options.pollIntervalMs,
+    });
+    ctx.assertActive();
+    if (!approval) {
+      throw new ConnectDeniedError('[@enbox/auth] Connection was denied by the wallet.');
+    }
+    validateConnectResultGrants(approval, options.permissionRequests);
+    return approval;
   });
-
-  ctx.assertActive();
-
-  if (!result) {
-    throw new ConnectDeniedError('[@enbox/auth] Connection was denied by the wallet.');
-  }
-
-  // Validate the returned grants before any local or provider-side mutation.
-  validateConnectResultGrants(result, options.permissionRequests);
-
-  if (deferVaultInit) {
-    await finishDelegateVaultAfterApproval(ctx);
-  }
 
   const {
     delegatePortableDid, connectedDid, delegateGrants, sessionRevocations,

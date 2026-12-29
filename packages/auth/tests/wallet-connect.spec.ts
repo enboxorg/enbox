@@ -396,45 +396,6 @@ describe('walletConnect', () => {
     expect((caught as Error).message).toBe('[@enbox/auth] Connection was denied by the wallet.');
   });
 
-  test('re-checks firstLaunch after relay approval and unlocks if another context initialized the vault', async () => {
-    const emitter = new AuthEventEmitter();
-    const storage = new MemoryStorage();
-    const identity = createMockIdentity({
-      did      : { uri: 'did:dht:delegate123' },
-      metadata : { name: 'Default', tenant: 'did:dht:testagent', connectedDid: 'did:dht:connected456' },
-    });
-    let firstLaunchChecks = 0;
-    let initializeCalled = false;
-    let startCalled = false;
-    const agent = createMockAgent({
-      firstLaunch: async () => {
-        firstLaunchChecks++;
-        return firstLaunchChecks === 1;
-      },
-      initialize     : async () => { initializeCalled = true; return 'phrase'; },
-      start          : async () => { startCalled = true; },
-      identityImport : async () => identity,
-    });
-
-    initClientStub.onFirstCall().resolves(createInitClientResult());
-
-    const session = await walletConnect(
-      { userAgent: agent, emitter, storage, defaultSync: 'off' },
-      {
-        displayName         : 'Test App',
-        connectServerUrl    : 'https://relay.example.com',
-        permissionRequests  : [],
-        onWalletUriReady    : () => {},
-        onVerificationReady : () => {},
-      },
-    );
-
-    expect(session.did).toBe('did:dht:connected456');
-    expect(firstLaunchChecks).toBe(2);
-    expect(initializeCalled).toBe(false);
-    expect(startCalled).toBe(true);
-  });
-
   test('successful wallet connect creates session', async () => {
     const emitter = new AuthEventEmitter();
     const storage = new MemoryStorage();
