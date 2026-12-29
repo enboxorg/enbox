@@ -50,6 +50,7 @@
   "include": [
     "./src/index.ts",
     "./src/store/blockstore.ts",
+    "./src/store/level-module.ts",
     "./src/store/level.ts",
     "tests"
   ],

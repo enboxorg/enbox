@@ -68,7 +68,8 @@ esac
     const pkg = JSON.parse(await run(['tar', '-xOf', tarball, 'package/package.json'], root));
     const names = (await run(['tar', '-tf', tarball], root)).split('\n');
     const targets = [pkg.exports, pkg.bin, ...['main', 'module', 'types', 'browser'].map(key => pkg[key])]
-      .flatMap(exportTargets);
+      .flatMap(exportTargets)
+      .concat(exportTargets(pkg.imports).filter(target => target.startsWith('./')));
     for (const target of targets) {
       assert(names.some(name => new Bun.Glob(`package/${target.replace(/^\.\//, '')}`).match(name)),
         `${pkg.name}: missing package entry ${target}`);
@@ -187,6 +188,11 @@ import { LevelStorage } from '@enbox/auth';
 
 export { AuthManager, BrowserStorage, LevelStorage };
 `);
+  await writeFile(join(browserTypeTests, 'dwn-sdk-stores-level.ts'), `
+import { DataStoreLevel, MessageStoreLevel, ResumableTaskStoreLevel } from '@enbox/dwn-sdk-js/stores/level';
+
+export { DataStoreLevel, MessageStoreLevel, ResumableTaskStoreLevel };
+`);
   await writeFile(join(cwd, 'tsconfig.browser.json'), JSON.stringify({
     compilerOptions: {
       target           : 'ES2022',
@@ -207,6 +213,11 @@ export { AuthManager, BrowserStorage, LevelStorage };
   }
   await copyFile(new URL('./fixtures/packed-browser.mjs', import.meta.url), join(cwd, 'browser.mjs'));
   await build({ absWorkingDir: cwd, entryPoints: ['browser.mjs'], bundle: true, platform: 'browser', format: 'esm', outfile: 'bundle.mjs' });
+  const browserBundle = await readFile(join(cwd, 'bundle.mjs'), 'utf8');
+  assert.equal((browserBundle.match(/this\.name\s*=\s*["']DwnError["']/g) ?? []).length, 1,
+    'packed browser bundle should contain exactly one DwnError class definition');
+  assert(!/from\s*["']events["']|require\(\s*["']events["']\s*\)/.test(browserBundle),
+    'packed browser bundle must not leak Node events imports');
 }
 
 async function checkServer(directory, packages) {

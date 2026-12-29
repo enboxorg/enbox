@@ -1,13 +1,14 @@
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'bun:test';
 
-type BrowserArtifact = 'agent' | 'api' | 'auth' | 'browser';
+type BrowserArtifact = 'agent' | 'api' | 'auth' | 'browser' | 'dwnSdkLevel';
 
 const artifactPaths: Record<BrowserArtifact, string> = {
-  agent   : '../../agent/dist/browser.mjs',
-  api     : '../../api/dist/browser.mjs',
-  auth    : '../../auth/dist/browser.mjs',
-  browser : '../dist/browser.mjs',
+  agent       : '../../agent/dist/browser.mjs',
+  api         : '../../api/dist/browser.mjs',
+  auth        : '../../auth/dist/browser.mjs',
+  browser     : '../dist/browser.mjs',
+  dwnSdkLevel : '../../dwn-sdk-js/dist/browser-level.mjs',
 };
 
 async function readArtifact(artifact: BrowserArtifact): Promise<string> {
@@ -15,7 +16,8 @@ async function readArtifact(artifact: BrowserArtifact): Promise<string> {
 }
 
 function expectExternalImport(source: string, specifier: string): void {
-  expect(source).toMatch(new RegExp(`from["']${specifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`));
+  const escaped = specifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  expect(source).toMatch(new RegExp(`(?:from\\s*["']${escaped}["']|import\\(\\s*["']${escaped}["']\\s*\\))`));
 }
 
 describe('browser bundle artifacts', () => {
@@ -24,8 +26,11 @@ describe('browser bundle artifacts', () => {
     const api = await readArtifact('api');
     const auth = await readArtifact('auth');
     const browser = await readArtifact('browser');
+    const dwnSdkLevel = await readArtifact('dwnSdkLevel');
 
     expectExternalImport(agent, '@enbox/connect');
+    expectExternalImport(agent, '@enbox/dwn-sdk-js');
+    expectExternalImport(agent, '@enbox/dwn-sdk-js/stores/level');
     expectExternalImport(auth, '@enbox/connect');
     expectExternalImport(api, '@enbox/agent');
     expectExternalImport(api, '@enbox/auth');
@@ -33,6 +38,20 @@ describe('browser bundle artifacts', () => {
     expectExternalImport(browser, '@enbox/api');
     expectExternalImport(browser, '@enbox/auth/browser');
     expectExternalImport(browser, '@enbox/modules');
+
+    expect(agent).not.toMatch(/this\.name\s*=\s*["']DwnError["']/);
+    expect(agent).not.toMatch(/\bclass\s+MessageStoreLevel\b/);
+    expect(agent).not.toContain('commitLatestState');
+    expect(agent).not.toContain('MessageStoreLatestStateConflict');
+
+    expect(dwnSdkLevel).toMatch(/export\s*\{[^}]*\bLevel\b[^}]*\}/);
+    expect(dwnSdkLevel).not.toMatch(/this\.name\s*=\s*["']DwnError["']/);
+
+    const dwnSdkLevelModule = await readFile(
+      new URL('../../dwn-sdk-js/dist/esm/src/store/level-module.js', import.meta.url),
+      'utf8',
+    );
+    expect(dwnSdkLevelModule).toMatch(/export\s*\{\s*Level\s*\}\s*from\s*["']level["']/);
 
     expect(api).not.toContain('class EnboxUserAgent');
     expect(api).not.toContain('createEnboxTestContext');
@@ -43,9 +62,9 @@ describe('browser bundle artifacts', () => {
     for (const artifact of Object.keys(artifactPaths) as BrowserArtifact[]) {
       const source = await readArtifact(artifact);
 
-      expect(source).not.toMatch(/from["']level["']/);
-      expect(source).not.toMatch(/from["']events["']/);
-      expect(source).not.toMatch(/require\(["']events["']\)/);
+      expect(source).not.toMatch(/from\s*["']level["']/);
+      expect(source).not.toMatch(/from\s*["']events["']/);
+      expect(source).not.toMatch(/require\(\s*["']events["']\s*\)/);
       expect(source).not.toContain('process.env');
     }
   });
