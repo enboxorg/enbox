@@ -26,7 +26,7 @@ export type {
   JsonRpcSuccessResponse,
   JsonRpcVersion,
 } from './json-rpc.js';
-export type { JsonRpcSocketOptions } from './json-rpc-socket.js';
+export type { JsonRpcRequestOptions, JsonRpcSocketOptions } from './json-rpc-socket.js';
 export type {
   ProofOfWorkChallengeModel,
   RegistrationData,

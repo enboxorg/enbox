@@ -126,21 +126,365 @@ describe('JsonRpcSocket', () => {
     }
   });
 
-  it('adds a handler to the messageHandlers map when listening for a response to a request', async () => {
+  describe('request options (signal and timeoutMs)', () => {
+    it('rejects immediately before sending when signal is already aborted', async () => {
+      const client = await JsonRpcSocket.connect(socketDwnUrl, { autoReconnect: false });
+      const sendSpy = spyOn(client, 'send');
+      const controller = new AbortController();
+      const reason = new Error('pre-aborted');
+      controller.abort(reason);
+      const addEventListenerSpy = spyOn(controller.signal, 'addEventListener');
+      const request = createJsonRpcRequest('pre-aborted-req', 'dwn.processMessage', {});
+
+      try {
+        const caught = await client.request(request, { signal: controller.signal }).catch((error: unknown) => error);
+        expect(caught).toBe(reason);
+        expect(sendSpy).not.toHaveBeenCalled();
+        expect(addEventListenerSpy).not.toHaveBeenCalled();
+        expect(client['requestHandlers'].size).toBe(0);
+      } finally {
+        client.close();
+      }
+    });
+
+    it('checks signal abort before checking socket connection state', async () => {
+      const client = await JsonRpcSocket.connect(socketDwnUrl, { autoReconnect: false });
+      client.close();
+
+      const controller = new AbortController();
+      const reason = new Error('aborted while disconnected');
+      controller.abort(reason);
+      const request = createJsonRpcRequest('aborted-disconnected-req', 'dwn.processMessage', {});
+
+      const caught = await client.request(request, { signal: controller.signal }).catch((error: unknown) => error);
+      expect(caught).toBe(reason);
+      expect(caught).not.toBeInstanceOf(SocketUnavailableError);
+    });
+
+    it('rejects mid-flight on abort and cleans up handler, timeout, and abort listener', async () => {
+      const client = await JsonRpcSocket.connect(socketDwnUrl, { autoReconnect: false, heartbeatInterval: 0, responseTimeout: 500 });
+      const sendSpy = spyOn(client, 'send').mockImplementation((): void => {});
+
+      const controller = new AbortController();
+      const removeEventListenerSpy = spyOn(controller.signal, 'removeEventListener');
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      const request = createJsonRpcRequest('mid-flight-abort-req', 'dwn.processMessage', {});
+
+      try {
+        const pending = client.request(request, { signal: controller.signal });
+        const wireId = sendSpy.mock.calls[0][0].id as string;
+        expect(wireId).toHaveLength(36);
+        expect(wireId).not.toBe('mid-flight-abort-req');
+        expect(client['requestHandlers'].has(wireId)).toBe(true);
+        expect(clock.countTimers()).toBe(1);
+
+        const reason = new Error('cancelled mid-flight');
+        controller.abort(reason);
+
+        const caught = await pending.catch((error: unknown) => error);
+        expect(caught).toBe(reason);
+        expect(client['requestHandlers'].has(wireId)).toBe(false);
+        expect(clock.countTimers()).toBe(0);
+        expect(removeEventListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+
+        // Ticking well past responseTimeout must not trigger any stale timer.
+        clock.tick(2_000);
+        expect(clock.countTimers()).toBe(0);
+      } finally {
+        clock.restore();
+        client.close();
+      }
+    });
+
+    it('isolates aborted retries with an inherited id and concurrent calls sharing a caller id using per-transmission wire UUIDs', async () => {
+      const client = await JsonRpcSocket.connect(socketDwnUrl, { autoReconnect: false, heartbeatInterval: 0 });
+      const sentWireIds: string[] = [];
+      spyOn(client, 'send').mockImplementation((req): void => {
+        sentWireIds.push(String(req.id));
+      });
+
+      try {
+        // 1. Initially id-less request A gets an id assigned in place, is aborted,
+        //    and retry B inherits that id with distinct parameters.
+        const controllerA = new AbortController();
+        const requestObj = createJsonRpcRequest('unused', 'dwn.processMessage', { call: 'A' });
+        delete requestObj.id;
+
+        const pendingA = client.request(requestObj, { signal: controllerA.signal })
+          .catch((error: unknown) => error);
+        const callerId = requestObj.id!;
+        expect(callerId).toBeDefined();
+        const wireIdA = sentWireIds[0];
+        expect(wireIdA).toHaveLength(36);
+        expect(wireIdA).not.toBe(callerId);
+
+        controllerA.abort(new Error('A aborted'));
+        expect((await pendingA as Error).message).toBe('A aborted');
+        expect(client['requestHandlers'].has(wireIdA)).toBe(false);
+
+        const pendingB = client.request({ ...requestObj, params: { call: 'B' } });
+        const wireIdB = sentWireIds[1];
+        expect(wireIdB).toHaveLength(36);
+        expect(wireIdB).not.toBe(wireIdA);
+
+        // Late reply for A arrives before B's reply — must NOT resolve B with A's payload.
+        client['socket'].dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify(createJsonRpcSuccessResponse(wireIdA, { from: 'A-late' })),
+        }));
+        expect(client['requestHandlers'].has(wireIdB)).toBe(true);
+
+        client['socket'].dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify(createJsonRpcSuccessResponse(wireIdB, { from: 'B' })),
+        }));
+        const responseB = await pendingB;
+        expect(responseB.id).toBe(callerId);
+        expect(responseB.result).toEqual({ from: 'B' });
+        expect(client['requestHandlers'].size).toBe(0);
+
+        // 2. Concurrent calls sharing the same caller id keep distinct handlers and payloads.
+        const concurrent1 = client.request(createJsonRpcRequest('shared-id', 'dwn.processMessage', { call: 1 }));
+        const concurrent2 = client.request(createJsonRpcRequest('shared-id', 'dwn.processMessage', { call: 2 }));
+        const wireId1 = sentWireIds[2];
+        const wireId2 = sentWireIds[3];
+        expect(wireId1).not.toBe(wireId2);
+        expect(client['requestHandlers'].size).toBe(2);
+
+        // Resolve out of order: 2 before 1.
+        client['socket'].dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify(createJsonRpcSuccessResponse(wireId2, { from: 'call-2' })),
+        }));
+        client['socket'].dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify(createJsonRpcSuccessResponse(wireId1, { from: 'call-1' })),
+        }));
+
+        const [res1, res2] = await Promise.all([concurrent1, concurrent2]);
+        expect(res1.id).toBe('shared-id');
+        expect(res1.result).toEqual({ from: 'call-1' });
+        expect(res2.id).toBe('shared-id');
+        expect(res2.result).toEqual({ from: 'call-2' });
+        expect(client['requestHandlers'].size).toBe(0);
+      } finally {
+        client.close();
+      }
+    });
+
+    it('rejects all requests sharing an AbortSignal with AbortError while an unrelated request resolves normally', async () => {
+      const client = await JsonRpcSocket.connect(socketDwnUrl, { autoReconnect: false, heartbeatInterval: 0 });
+      const sentWireIds: string[] = [];
+      spyOn(client, 'send').mockImplementation((req): void => {
+        sentWireIds.push(String(req.id));
+      });
+
+      try {
+        const sharedController = new AbortController();
+        const sharedA = client.request(
+          createJsonRpcRequest('shared-a', 'dwn.processMessage', {}),
+          { signal: sharedController.signal },
+        ).catch((error: unknown) => error);
+        const sharedB = client.request(
+          createJsonRpcRequest('shared-b', 'dwn.processMessage', {}),
+          { signal: sharedController.signal },
+        ).catch((error: unknown) => error);
+        const unrelated = client.request(
+          createJsonRpcRequest('unrelated-c', 'dwn.processMessage', {}),
+        );
+
+        const [wireIdA, wireIdB, wireIdC] = sentWireIds;
+        expect(client['requestHandlers'].size).toBe(3);
+
+        sharedController.abort();
+
+        const [errA, errB] = await Promise.all([sharedA, sharedB]);
+        expect(errA).toBeInstanceOf(DOMException);
+        expect((errA as DOMException).name).toBe('AbortError');
+        expect(errB).toBeInstanceOf(DOMException);
+        expect((errB as DOMException).name).toBe('AbortError');
+
+        expect(client['requestHandlers'].has(wireIdA)).toBe(false);
+        expect(client['requestHandlers'].has(wireIdB)).toBe(false);
+        expect(client['requestHandlers'].has(wireIdC)).toBe(true);
+
+        client['socket'].dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify(createJsonRpcSuccessResponse(wireIdC, { from: 'unrelated-c' })),
+        }));
+        const unrelatedResponse = await unrelated;
+        expect(unrelatedResponse.id).toBe('unrelated-c');
+        expect(unrelatedResponse.result).toEqual({ from: 'unrelated-c' });
+        expect(client['requestHandlers'].size).toBe(0);
+      } finally {
+        client.close();
+      }
+    });
+
+    it('validates timeoutMs edge cases before sending and chunks >32-bit finite delays', async () => {
+      const client = await JsonRpcSocket.connect(socketDwnUrl, { autoReconnect: false, heartbeatInterval: 0 });
+      const sendSpy = spyOn(client, 'send').mockImplementation((): void => {});
+
+      try {
+        for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+          const caught = await client.request(
+            createJsonRpcRequest(`invalid-timeout-${String(invalid)}`, 'dwn.processMessage', {}),
+            { timeoutMs: invalid },
+          ).catch((error: unknown) => error);
+
+          expect(caught).toBeInstanceOf(TypeError);
+        }
+
+        const zeroCaught = await client.request(
+          createJsonRpcRequest('zero-timeout', 'dwn.processMessage', {}),
+          { timeoutMs: 0 },
+        ).catch((error: unknown) => error);
+        expect(zeroCaught).toBeInstanceOf(DOMException);
+        expect((zeroCaught as DOMException).name).toBe('TimeoutError');
+        expect((zeroCaught as DOMException).message).toBe('request timed out');
+
+        expect(sendSpy).not.toHaveBeenCalled();
+        expect(client['requestHandlers'].size).toBe(0);
+
+        // Large finite timeoutMs (> 2^31 - 1) must chunk timers instead of overflowing to 1ms.
+        const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+        try {
+          const largeTimeoutMs = 2_147_483_647 + 500;
+          const largePending = client.request(
+            createJsonRpcRequest('large-timeout', 'dwn.processMessage', {}),
+            { timeoutMs: largeTimeoutMs },
+          ).catch((error: unknown) => error);
+
+          expect(sendSpy).toHaveBeenCalledTimes(1);
+          const largeWireId = sendSpy.mock.calls[0][0].id as string;
+          clock.tick(10);
+          expect(client['requestHandlers'].has(largeWireId)).toBe(true);
+
+          clock.tick(2_147_483_647);
+          expect(client['requestHandlers'].has(largeWireId)).toBe(true);
+
+          clock.tick(490);
+          const largeCaught = await largePending;
+          expect(largeCaught).toBeInstanceOf(DOMException);
+          expect((largeCaught as DOMException).name).toBe('TimeoutError');
+          expect(client['requestHandlers'].has(largeWireId)).toBe(false);
+          expect(clock.countTimers()).toBe(0);
+        } finally {
+          clock.restore();
+        }
+      } finally {
+        client.close();
+      }
+    });
+
+    it('removes the abort listener when the request resolves normally or send throws', async () => {
+      const client = await JsonRpcSocket.connect(socketDwnUrl, { autoReconnect: false });
+      const controller = new AbortController();
+      const removeEventListenerSpy = spyOn(controller.signal, 'removeEventListener');
+
+      try {
+        const request = createJsonRpcRequest('normal-with-signal', 'rpc.ping', {});
+        const response = await client.request(request, { signal: controller.signal });
+        expect(response.id).toBe('normal-with-signal');
+        expect(removeEventListenerSpy).toHaveBeenCalledTimes(1);
+
+        spyOn(client, 'send').mockImplementation((): void => { throw new Error('send boom'); });
+        const failedReq = createJsonRpcRequest('send-throw-with-signal', 'rpc.ping', {});
+        await expect(client.request(failedReq, { signal: controller.signal })).rejects.toThrow('send boom');
+        expect(removeEventListenerSpy).toHaveBeenCalledTimes(2);
+        expect(client['requestHandlers'].size).toBe(0);
+      } finally {
+        client.close();
+      }
+    });
+
+    it('honors custom per-request timeoutMs shorter and longer than socket responseTimeout', async () => {
+      const client = await JsonRpcSocket.connect(socketDwnUrl, { autoReconnect: false, heartbeatInterval: 0, responseTimeout: 500 });
+      const sendSpy = spyOn(client, 'send').mockImplementation((): void => {});
+
+      const controller = new AbortController();
+      const removeEventListenerSpy = spyOn(controller.signal, 'removeEventListener');
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+
+      try {
+        // Shorter timeoutMs than socket default (500ms) times out at 50ms and cleans up.
+        const shortReq = createJsonRpcRequest('short-timeout', 'dwn.processMessage', {});
+        const shortPending = client.request(shortReq, { signal: controller.signal, timeoutMs: 50 })
+          .catch((error: unknown): unknown => error);
+        const shortWireId = sendSpy.mock.calls[0][0].id as string;
+        clock.tick(49);
+        expect(client['requestHandlers'].has(shortWireId)).toBe(true);
+        clock.tick(1);
+        const shortError = await shortPending;
+        expect(shortError).toBeInstanceOf(DOMException);
+        expect((shortError as DOMException).name).toBe('TimeoutError');
+        expect((shortError as DOMException).message).toBe('request timed out');
+        expect(client['requestHandlers'].has(shortWireId)).toBe(false);
+        expect(clock.countTimers()).toBe(0);
+        expect(removeEventListenerSpy).toHaveBeenCalledTimes(1);
+
+        // Longer timeoutMs than socket default (500ms) stays open past 500ms and resolves when replied to.
+        const longReq = createJsonRpcRequest('long-timeout', 'dwn.processMessage', {});
+        const longPending = client.request(longReq, { timeoutMs: 2_000 });
+        const longWireId = sendSpy.mock.calls[1][0].id as string;
+        clock.tick(1_000);
+        expect(client['requestHandlers'].has(longWireId)).toBe(true);
+        client['socket'].dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify(createJsonRpcSuccessResponse(longWireId, { reply: { status: { code: 200 } } })),
+        }));
+        const longResponse = await longPending;
+        expect(longResponse.id).toBe('long-timeout');
+        expect(client['requestHandlers'].has(longWireId)).toBe(false);
+        expect(clock.countTimers()).toBe(0);
+      } finally {
+        clock.restore();
+        client.close();
+      }
+    });
+
+    it('cleans up timeout, handler, and abort listener on unexpected socket close', async () => {
+      const client = await JsonRpcSocket.connect(socketDwnUrl, { autoReconnect: false, heartbeatInterval: 0, responseTimeout: 500 });
+      const sendSpy = spyOn(client, 'send').mockImplementation((): void => {});
+
+      const controller = new AbortController();
+      const removeEventListenerSpy = spyOn(controller.signal, 'removeEventListener');
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      const request = createJsonRpcRequest('close-cleanup-req', 'dwn.processMessage', {});
+
+      try {
+        const pending = client.request(request, { signal: controller.signal });
+        const wireId = sendSpy.mock.calls[0][0].id as string;
+        expect(client['requestHandlers'].has(wireId)).toBe(true);
+        expect(clock.countTimers()).toBe(1);
+
+        client['socket'].close();
+        const response = await pending;
+
+        expect(response.id).toBe('close-cleanup-req');
+        expect(response.error?.code).toBe(JsonRpcErrorCodes.TransportError);
+        expect(client['requestHandlers'].has(wireId)).toBe(false);
+        expect(clock.countTimers()).toBe(0);
+        expect(removeEventListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+
+        // Ticking past responseTimeout must not fire a cleared timer.
+        clock.tick(2_000);
+        expect(clock.countTimers()).toBe(0);
+      } finally {
+        clock.restore();
+      }
+    });
+  });
+
+  it('adds a handler to the requestHandlers map when listening for a response to a request', async () => {
     const client = await JsonRpcSocket.connect(socketDwnUrl);
     const { message } = await TestDataGenerator.generateRecordsSubscribe({ author: alice });
     const requestId = crypto.randomUUID();
     const request = createJsonRpcRequest(requestId, 'dwn.processMessage', { target: alice.did, message });
     const response = client.request(request);
-    expect(client['messageHandlers'].has(requestId)).toBe(true);
+    expect(client['requestHandlers'].size).toBe(1);
 
     await response;
 
     // removes the handler after the response is received
-    expect(client['messageHandlers'].has(requestId)).toBe(false);
+    expect(client['requestHandlers'].size).toBe(0);
   });
 
-  it('adds a handler to the messageHandlers map when listening for a response to a subscription', async () => {
+  it('adds a handler to the subscriptionHandlers map when listening for a response to a subscription', async () => {
     const client = await JsonRpcSocket.connect(socketDwnUrl);
     const { message } = await TestDataGenerator.generateRecordsSubscribe({ author: alice });
 
@@ -155,11 +499,11 @@ describe('JsonRpcSocket', () => {
 
     const responseListener = (_response: JsonRpcResponse): void => {};
     const subscription = await client.subscribe(request, responseListener);
-    expect(client['messageHandlers'].has(subscriptionId)).toBe(true);
+    expect(client['subscriptionHandlers'].has(subscriptionId)).toBe(true);
 
     // removes the handler after the subscription is closed
     await subscription.close!();
-    expect(client['messageHandlers'].has(subscriptionId)).toBe(false);
+    expect(client['subscriptionHandlers'].has(subscriptionId)).toBe(false);
   });
 
   it('removes listener if subscription json rpc is rejected ', async () => {
@@ -178,7 +522,7 @@ describe('JsonRpcSocket', () => {
 
     const subscription = await client.subscribe(request, responseListener);
     expect(subscription.response.error).toBeDefined();
-    expect(client['messageHandlers'].has(subscribeId)).toBe(false);
+    expect(client['subscriptionHandlers'].has(subscribeId)).toBe(false);
   });
 
   it('opens a subscription', async () => {
@@ -317,31 +661,15 @@ describe('JsonRpcSocket', () => {
   });
 
   describe('toText helper', () => {
-    // The `toText` helper is called inside `wireSocket` to convert WebSocket
-    // message data (string, ArrayBuffer, or Uint8Array) into a string before
-    // JSON parsing. We verify that messages delivered in each format are correctly
-    // parsed and dispatched to the registered handler.
-    //
-    // NOTE: The original versions of these tests registered handlers that expected
-    // pre-parsed JSON objects. In reality, `wireSocket` calls `toText(event.data)`
-    // and then `parseJson()` internally, but the handler registered in
-    // `messageHandlers` receives the raw `event` object — not parsed JSON.
-    // Rewritten so each handler manually parses event.data (mirroring the real
-    // `request()` flow) and asserts on the parsed response fields.
+    // `wireSocket` calls `toText(event.data)` and `parseJson()` once per frame,
+    // dispatching the parsed `JsonRpcResponse` directly to registered handlers.
 
     it('should correctly parse a JSON-RPC response delivered as ArrayBuffer', async () => {
       const client = await JsonRpcSocket.connect(socketDwnUrl);
 
       const requestId = 'ab-test';
-      // Register a handler that mimics what `request()` does internally:
-      // it receives the raw event and re-parses event.data via toText.
       const responsePromise = new Promise<JsonRpcResponse>((resolve) => {
-        client['messageHandlers'].set(requestId, (event: { data: unknown }) => {
-          const parsed = JSON.parse(typeof event.data === 'string'
-            ? event.data
-            : new TextDecoder().decode(event.data as ArrayBuffer)) as JsonRpcResponse;
-          resolve(parsed);
-        });
+        client['requestHandlers'].set(requestId, resolve);
       });
 
       const responseObj = { jsonrpc: '2.0', id: requestId, result: { reply: { status: { code: 200 } } } };
@@ -361,12 +689,7 @@ describe('JsonRpcSocket', () => {
 
       const requestId = 'u8-test';
       const responsePromise = new Promise<JsonRpcResponse>((resolve) => {
-        client['messageHandlers'].set(requestId, (event: { data: unknown }) => {
-          const parsed = JSON.parse(typeof event.data === 'string'
-            ? event.data
-            : new TextDecoder().decode(event.data as ArrayBuffer)) as JsonRpcResponse;
-          resolve(parsed);
-        });
+        client['requestHandlers'].set(requestId, resolve);
       });
 
       const responseObj = { jsonrpc: '2.0', id: requestId, result: { reply: { status: { code: 201 } } } };
@@ -385,12 +708,7 @@ describe('JsonRpcSocket', () => {
 
       const requestId = 'str-test';
       const responsePromise = new Promise<JsonRpcResponse>((resolve) => {
-        client['messageHandlers'].set(requestId, (event: { data: unknown }) => {
-          const parsed = JSON.parse(typeof event.data === 'string'
-            ? event.data
-            : new TextDecoder().decode(event.data as ArrayBuffer)) as JsonRpcResponse;
-          resolve(parsed);
-        });
+        client['requestHandlers'].set(requestId, resolve);
       });
 
       const responseObj = { jsonrpc: '2.0', id: requestId, result: { reply: { status: { code: 202 } } } };
@@ -429,6 +747,47 @@ describe('JsonRpcSocket', () => {
       expect(client.isConnected).toBe(true);
       client.close();
     });
+
+    it('should silently ignore non-object payloads', async () => {
+      const client = await JsonRpcSocket.connect(socketDwnUrl, { autoReconnect: false, heartbeatInterval: 0 });
+      const handler = mock((): void => {});
+      client['subscriptionHandlers'].set(null, handler);
+
+      try {
+        for (const payload of ['42', '"text"', 'true', '[]']) {
+          client['socket'].dispatchEvent(new MessageEvent('message', { data: payload }));
+        }
+        expect(handler).not.toHaveBeenCalled();
+
+        client['socket'].dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify({ jsonrpc: '2.0', id: null, result: { ok: true } }),
+        }));
+        expect(handler).toHaveBeenCalledTimes(1);
+        expect(client.isConnected).toBe(true);
+      } finally {
+        client.close();
+      }
+    });
+
+    it('removes only the local subscription listener via removeSubscriptionListener without sending rpc.subscribe.close', async () => {
+      const client = await JsonRpcSocket.connect(socketDwnUrl, { autoReconnect: false, heartbeatInterval: 0 });
+      const sendSpy = spyOn(client, 'send');
+      const handler = mock((): void => {});
+      client['subscriptionHandlers'].set('local-sub', handler);
+
+      try {
+        client.removeSubscriptionListener('local-sub');
+        expect(client['subscriptionHandlers'].has('local-sub')).toBe(false);
+        expect(sendSpy).not.toHaveBeenCalled();
+
+        client['socket'].dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify(createJsonRpcSuccessResponse('local-sub', { late: true })),
+        }));
+        expect(handler).not.toHaveBeenCalled();
+      } finally {
+        client.close();
+      }
+    });
   });
 
   describe('subscribe edge cases', () => {
@@ -440,8 +799,8 @@ describe('JsonRpcSocket', () => {
       await expect(client.subscribe(request, (): void => {}, ready)).rejects.toBeInstanceOf(SocketUnavailableError);
       await Bun.sleep(10);
       expect(ready).not.toHaveBeenCalled();
-      expect(client['messageHandlers'].size).toBe(0);
-      expect(client['subscriptionHandlerIds'].size).toBe(0);
+      expect(client['requestHandlers'].size).toBe(0);
+      expect(client['subscriptionHandlers'].size).toBe(0);
     });
 
     it('cleans up a transmitted open when the close-ready observer throws', async (): Promise<void> => {
@@ -452,17 +811,18 @@ describe('JsonRpcSocket', () => {
       const sent = spyOn(client, 'send');
       const ready = mock((): never => {
         expect(sent).toHaveBeenCalledTimes(1);
-        expect(sent.mock.calls[0][0]).toBe(request);
+        expect(sent.mock.calls[0][0]).toEqual({ ...request, id: expect.any(String) });
         throw new Error('close-ready observer failed');
       });
       try {
         await expect(client.subscribe(request, (): void => {}, ready)).rejects.toThrow('close-ready observer failed');
         expect(ready).toHaveBeenCalledTimes(1);
-        expect(client['messageHandlers'].has(request.id!)).toBe(false);
-        expect(client['subscriptionHandlerIds'].has('ready-open')).toBe(false);
+        const openWireId = sent.mock.calls[0][0].id as string;
+        expect(client['requestHandlers'].has(openWireId)).toBe(false);
+        expect(client['subscriptionHandlers'].has('ready-open')).toBe(false);
         await client.request(createJsonRpcRequest('post-ready', 'rpc.ping', {}));
-        expect(client['messageHandlers'].size).toBe(0);
-        expect(sent.mock.calls.map(([request]) => request.method)).toEqual([
+        expect(client['requestHandlers'].size).toBe(0);
+        expect(sent.mock.calls.map(([req]) => req.method)).toEqual([
           'rpc.subscribe.dwn.processMessage', 'rpc.subscribe.close', 'rpc.ping',
         ]);
       } finally {
@@ -478,8 +838,8 @@ describe('JsonRpcSocket', () => {
       try {
         await expect(client.subscribe(request, (): void => {}, ready)).rejects.toThrow('send failed');
         expect(ready).not.toHaveBeenCalled();
-        expect(client['messageHandlers'].size).toBe(0);
-        expect(client['subscriptionHandlerIds'].has('failed-open')).toBe(false);
+        expect(client['requestHandlers'].size).toBe(0);
+        expect(client['subscriptionHandlers'].has('failed-open')).toBe(false);
       } finally {
         client.close();
       }
@@ -490,10 +850,10 @@ describe('JsonRpcSocket', () => {
       const { message } = await TestDataGenerator.generateRecordsSubscribe({ author: alice });
       const first = await client.subscribe(createJsonRpcSubscriptionRequest('first', 'rpc.subscribe.dwn.processMessage',
         { target: alice.did, message }, 'shared-id'), (): void => {});
-      const original = client['messageHandlers'].get('shared-id');
+      const original = client['subscriptionHandlers'].get('shared-id');
       const send = client.send.bind(client);
       const sent = spyOn(client, 'send').mockImplementation((request): void => {
-        if (request.id !== 'duplicate') { send(request); }
+        if (request.method !== 'rpc.subscribe.dwn.processMessage') { send(request); }
       });
       const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
       try {
@@ -501,7 +861,7 @@ describe('JsonRpcSocket', () => {
           { target: alice.did, message }, 'shared-id'), (): void => {}).catch((error: unknown): unknown => error);
         clock.tick(30_001);
         expect(await failed).toBeInstanceOf(Error);
-        expect(client['messageHandlers'].get('shared-id')).toBe(original);
+        expect(client['subscriptionHandlers'].get('shared-id')).toBe(original);
         expect(sent.mock.calls.some(([request]) => request.method === 'rpc.subscribe.close')).toBe(false);
       } finally {
         clock.restore();
@@ -533,10 +893,10 @@ describe('JsonRpcSocket', () => {
       const listener1 = (_response: JsonRpcResponse): void => {};
       const sub1 = await client.subscribe(request1, listener1);
       expect(sub1.response.error).toBeUndefined();
-      expect(client['messageHandlers'].has(subscriptionId)).toBe(true);
+      expect(client['subscriptionHandlers'].has(subscriptionId)).toBe(true);
 
       // Capture the handler that was set by the first subscription
-      const originalHandler = client['messageHandlers'].get(subscriptionId);
+      const originalHandler = client['subscriptionHandlers'].get(subscriptionId);
       expect(originalHandler).toBeDefined();
 
       // Second subscription with same subscriptionId — will get an error response from server
@@ -554,8 +914,8 @@ describe('JsonRpcSocket', () => {
 
       // The server should reject the duplicate subscription (empty params = invalid).
       // Regardless of whether an error was returned, the original handler must survive.
-      expect(client['messageHandlers'].has(subscriptionId)).toBe(true);
-      const restoredHandler = client['messageHandlers'].get(subscriptionId);
+      expect(client['subscriptionHandlers'].has(subscriptionId)).toBe(true);
+      const restoredHandler = client['subscriptionHandlers'].get(subscriptionId);
       expect(restoredHandler).toBe(originalHandler);
 
       // If the server did return an error, verify the error structure too.
@@ -609,16 +969,15 @@ describe('JsonRpcSocket', () => {
 
       // Register a subscription handler
       const subId = 'sub-handler-id';
-      client['subscriptionHandlerIds'].add(subId);
-      const mockHandler = mock((_event: { data: any }): void => {});
-      client['messageHandlers'].set(subId, mockHandler);
+      const mockHandler = mock((_response: JsonRpcResponse): void => {});
+      client['subscriptionHandlers'].set(subId, mockHandler);
 
       // Simulate an unexpected socket close
       client['socket'].close();
       await sleepWhileWaitingForEvents(50);
 
       // Subscription handler should still be in the map
-      expect(client['messageHandlers'].has(subId)).toBe(true);
+      expect(client['subscriptionHandlers'].has(subId)).toBe(true);
       expect(mockHandler).not.toHaveBeenCalled();
     });
 
@@ -730,6 +1089,168 @@ describe('JsonRpcSocket', () => {
       client.close();
       expect(client.isConnected).toBe(false);
     });
+
+    it('isolates throwing onclose, onreconnecting, and onreconnected callbacks through actual close events', async () => {
+      const consoleErrorSpy = spyOn(console, 'error').mockImplementation((): void => {});
+      const unhandledRejections: unknown[] = [];
+      const onUnhandledRejection = (reason: unknown): void => {
+        unhandledRejections.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandledRejection);
+
+      const socketClass = JsonRpcSocket as unknown as {
+        createWebSocket(url: string, timeout: number): Promise<WebSocket>;
+      };
+      const originalCreate = socketClass.createWebSocket;
+
+      try {
+        // 1. Throwing onclose, onreconnecting, and onreconnected all run through real close/reconnect
+        //    without stopping recovery, wedging reconnecting=true, looping, or producing unhandled rejections.
+        const oncloseBoom = new Error('onclose boom');
+        const onreconnectingBoom = new Error('onreconnecting boom');
+        const onreconnectedBoom = new Error('onreconnected boom');
+        let oncloseCalls = 0;
+        let onreconnectingCalls = 0;
+        let onreconnectedCalls = 0;
+        let resolveReconnected!: () => void;
+        const reconnectedDone = new Promise<void>((resolve) => { resolveReconnected = resolve; });
+
+        let createCalls = 0;
+        socketClass.createWebSocket = async (url: string, timeout: number): Promise<WebSocket> => {
+          createCalls += 1;
+          return originalCreate.call(JsonRpcSocket, url, timeout);
+        };
+
+        const client = await JsonRpcSocket.connect(socketDwnUrl, {
+          autoReconnect      : true,
+          baseReconnectDelay : 10,
+          maxReconnectDelay  : 10,
+          heartbeatInterval  : 0,
+          onclose            : (): void => {
+            oncloseCalls += 1;
+            throw oncloseBoom;
+          },
+          onreconnecting: (): void => {
+            onreconnectingCalls += 1;
+            throw onreconnectingBoom;
+          },
+          onreconnected: (): void => {
+            onreconnectedCalls += 1;
+            resolveReconnected();
+            throw onreconnectedBoom;
+          },
+        });
+        createCalls = 0;
+
+        try {
+          // Trigger through the actual WebSocket close event (not wrapping private attemptReconnect).
+          client['socket'].close();
+          await reconnectedDone;
+          await sleepWhileWaitingForEvents(80);
+
+          expect(oncloseCalls).toBe(1);
+          expect(onreconnectingCalls).toBe(1);
+          expect(onreconnectedCalls).toBe(1);
+          expect(createCalls).toBe(1);
+          expect(client.isConnected).toBe(true);
+          expect(client['reconnecting']).toBe(false);
+          expect(unhandledRejections).toHaveLength(0);
+          expect(consoleErrorSpy).toHaveBeenCalledWith('JsonRpcSocket onclose callback threw:', oncloseBoom);
+          expect(consoleErrorSpy).toHaveBeenCalledWith('JsonRpcSocket onreconnecting callback threw:', onreconnectingBoom);
+          expect(consoleErrorSpy).toHaveBeenCalledWith('JsonRpcSocket onreconnected callback threw:', onreconnectedBoom);
+
+          const ping = await client.request(createJsonRpcRequest('post-observer-throw', 'rpc.ping', {}));
+          expect(ping.error).toBeUndefined();
+        } finally {
+          const closeSpy = spyOn(client['socket'], 'close');
+          expect(() => client.close()).not.toThrow();
+          expect(closeSpy).toHaveBeenCalledTimes(1);
+        }
+
+        // 2. Throwing onreconnecting that closes the client stops before arming backoff and resets reconnecting=false.
+        consoleErrorSpy.mockClear();
+        createCalls = 0;
+        const client2 = await JsonRpcSocket.connect(socketDwnUrl, {
+          autoReconnect      : true,
+          baseReconnectDelay : 10,
+          maxReconnectDelay  : 10,
+          heartbeatInterval  : 0,
+          onreconnecting     : (): void => {
+            client2.close();
+            throw new Error('close then throw in onreconnecting');
+          },
+        });
+        createCalls = 0;
+        client2['socket'].close();
+        await sleepWhileWaitingForEvents(60);
+        expect(client2['reconnecting']).toBe(false);
+        expect(client2.isConnected).toBe(false);
+        expect(createCalls).toBe(0);
+        expect(unhandledRejections).toHaveLength(0);
+        expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        socketClass.createWebSocket = originalCreate;
+        process.off('unhandledRejection', onUnhandledRejection);
+        consoleErrorSpy.mockRestore();
+      }
+    }, 10_000);
+
+    it('observes rejections from async onreconnecting and onreconnected callbacks without unhandled rejections', async () => {
+      const consoleErrorSpy = spyOn(console, 'error').mockImplementation((): void => {});
+      const unhandledRejections: unknown[] = [];
+      const onUnhandledRejection = (reason: unknown): void => {
+        unhandledRejections.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandledRejection);
+
+      const onreconnectingRejection = new Error('async onreconnecting rejection');
+      const onreconnectedRejection = new Error('async onreconnected rejection');
+      let onreconnectingCalls = 0;
+      let onreconnectedCalls = 0;
+      let resolveReconnected!: () => void;
+      const reconnectedDone = new Promise<void>((resolve) => { resolveReconnected = resolve; });
+
+      let client: JsonRpcSocket | undefined;
+      try {
+        client = await JsonRpcSocket.connect(socketDwnUrl, {
+          autoReconnect      : true,
+          baseReconnectDelay : 10,
+          maxReconnectDelay  : 10,
+          heartbeatInterval  : 0,
+          onreconnecting     : async (): Promise<void> => {
+            onreconnectingCalls += 1;
+            await Promise.resolve();
+            throw onreconnectingRejection;
+          },
+          onreconnected: async (): Promise<void> => {
+            onreconnectedCalls += 1;
+            resolveReconnected();
+            throw onreconnectedRejection;
+          },
+        });
+
+        // Drive reconnect through a real WebSocket close event.
+        client['socket'].close();
+        await reconnectedDone;
+        await sleepWhileWaitingForEvents(80);
+
+        expect(onreconnectingCalls).toBe(1);
+        expect(onreconnectedCalls).toBe(1);
+        expect(client.isConnected).toBe(true);
+        expect(client['reconnecting']).toBe(false);
+        expect(unhandledRejections).toHaveLength(0);
+        expect(consoleErrorSpy).toHaveBeenCalledWith('JsonRpcSocket onreconnecting callback rejected:', onreconnectingRejection);
+        expect(consoleErrorSpy).toHaveBeenCalledWith('JsonRpcSocket onreconnected callback rejected:', onreconnectedRejection);
+        expect(consoleErrorSpy).toHaveBeenCalledTimes(2);
+
+        const ping = await client.request(createJsonRpcRequest('post-async-observer-reject', 'rpc.ping', {}));
+        expect(ping.error).toBeUndefined();
+      } finally {
+        client?.close();
+        process.off('unhandledRejection', onUnhandledRejection);
+        consoleErrorSpy.mockRestore();
+      }
+    }, 10_000);
   });
 
   describe('connect timeout', () => {
@@ -796,8 +1317,8 @@ describe('JsonRpcSocket', () => {
       // where pings go out but no pongs come back).
       client['send'] = (): void => {};
 
-      // Remove all message handlers so no pong can be received.
-      client['messageHandlers'].clear();
+      // Remove all request handlers so no pong can be received.
+      client['requestHandlers'].clear();
 
       // Wait for heartbeat to fire and timeout.
       await sleepWhileWaitingForEvents(200);
@@ -832,6 +1353,120 @@ describe('JsonRpcSocket', () => {
       expect(healthy).toBe(false);
       expect(client.isConnected).toBe(false);
       expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('settles pending requests and fires onclose once when a missed health probe reconnects before delayed native close', async () => {
+      const onclose = mock((): void => {});
+      let resolveReconnected!: () => void;
+      const reconnected = new Promise<void>((resolve) => { resolveReconnected = resolve; });
+      const onreconnected = mock((): void => { resolveReconnected(); });
+
+      const client = await JsonRpcSocket.connect(socketDwnUrl, {
+        autoReconnect      : true,
+        baseReconnectDelay : 60_000,
+        maxReconnectDelay  : 60_000,
+        heartbeatInterval  : 0,
+        healthProbeTimeout : 50,
+        onclose,
+        onreconnected,
+      });
+
+      const originalSocket = client['socket'];
+      const realOriginalClose = originalSocket.close.bind(originalSocket);
+      let originalCloseCalls = 0;
+      originalSocket.close = (): void => { originalCloseCalls += 1; };
+
+      const originalSend = client.send.bind(client);
+      spyOn(client, 'send').mockImplementation((req): void => {
+        if (client['socket'] === originalSocket) {
+          return;
+        }
+        originalSend(req);
+      });
+
+      try {
+        const pendingBeforeProbe = client.request(
+          createJsonRpcRequest('pending-before-probe', 'dwn.processMessage', {}),
+          { timeoutMs: 30_000 },
+        );
+
+        // Missed health probe disconnects synchronously even though native `close` is delayed.
+        expect(await client.checkHealth()).toBe(false);
+        expect(originalCloseCalls).toBe(1);
+        expect(client.isConnected).toBe(false);
+        expect(onclose).toHaveBeenCalledTimes(1);
+
+        const settledPending = await pendingBeforeProbe;
+        expect(settledPending.id).toBe('pending-before-probe');
+        expect(settledPending.error?.code).toBe(JsonRpcErrorCodes.TransportError);
+        expect(client['requestHandlers'].size).toBe(0);
+
+        // Second checkHealth() fast-forwards reconnect and connects the replacement socket.
+        expect(await client.checkHealth()).toBe(false);
+        await reconnected;
+        expect(client.isConnected).toBe(true);
+        expect(client['socket']).not.toBe(originalSocket);
+        expect(onreconnected).toHaveBeenCalledTimes(1);
+
+        // Delayed original `close` and stale messages arrive after replacement is live.
+        originalSocket.dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify(createJsonRpcSuccessResponse('pending-before-probe', { stale: true })),
+        }));
+        originalSocket.dispatchEvent(new Event('close'));
+        await sleepWhileWaitingForEvents(20);
+
+        expect(onclose).toHaveBeenCalledTimes(1);
+        expect(client.isConnected).toBe(true);
+
+        const freshResp = await client.request(createJsonRpcRequest('fresh-on-replacement', 'rpc.ping', {}));
+        expect(freshResp.id).toBe('fresh-on-replacement');
+        expect(freshResp.error).toBeUndefined();
+      } finally {
+        realOriginalClose();
+        client.close();
+      }
+    }, 10_000);
+
+    it('closes the socket, resolves checkHealth false, and schedules reconnect when onclose throws', async () => {
+      const consoleErrorSpy = spyOn(console, 'error').mockImplementation((): void => {});
+      const oncloseBoom = new Error('onclose boom');
+      const onclose = mock((): void => {
+        throw oncloseBoom;
+      });
+
+      try {
+        const clientA = await JsonRpcSocket.connect(socketDwnUrl, {
+          autoReconnect     : false,
+          heartbeatInterval : 0,
+          onclose,
+        });
+        const closeSpyA = spyOn(clientA['socket'], 'close');
+        expect(() => clientA.close()).not.toThrow();
+        expect(closeSpyA).toHaveBeenCalledTimes(1);
+        expect(clientA.isConnected).toBe(false);
+
+        const clientB = await JsonRpcSocket.connect(socketDwnUrl, {
+          autoReconnect      : true,
+          baseReconnectDelay : 60_000,
+          maxReconnectDelay  : 60_000,
+          heartbeatInterval  : 0,
+          healthProbeTimeout : 40,
+          onclose,
+        });
+        const closeSpyB = spyOn(clientB['socket'], 'close');
+        clientB['send'] = (): void => {};
+        try {
+          expect(await clientB.checkHealth()).toBe(false);
+          expect(closeSpyB).toHaveBeenCalledTimes(1);
+          expect(clientB.isConnected).toBe(false);
+          expect(clientB['reconnecting']).toBe(true);
+          expect(consoleErrorSpy).toHaveBeenCalledWith('JsonRpcSocket onclose callback threw:', oncloseBoom);
+        } finally {
+          clientB.close();
+        }
+      } finally {
+        consoleErrorSpy.mockRestore();
+      }
     });
 
     it('should make the dead-connection transition idempotent', async () => {
@@ -920,12 +1555,12 @@ describe('JsonRpcSocket', () => {
       }
       const staleId = client['_heartbeatPingId'] as string;
       expect(staleId).toBeDefined();
-      expect(client['messageHandlers'].has(staleId)).toBe(true);
+      expect(client['requestHandlers'].has(staleId)).toBe(true);
 
       // A successful probe supersedes the outstanding heartbeat completely:
       // deadline cleared AND the stale pong handler removed.
       expect(await client.checkHealth()).toBe(true);
-      expect(client['messageHandlers'].has(staleId)).toBe(false);
+      expect(client['requestHandlers'].has(staleId)).toBe(false);
       expect(client['_heartbeatPingId']).toBeUndefined();
       expect(client['_awaitingPong']).toBe(false);
 

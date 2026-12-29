@@ -131,25 +131,31 @@ export type DwnRpcRequest = {
   targetDid: string;
 
   /**
-   * Optional caller-provided abort signal. When supplied, the underlying
-   * HTTP client races each attempt against this signal in addition to its
-   * own per-attempt timeout via `AbortSignal.any([signal, perAttemptTimeout])`.
+   * Optional caller-provided abort signal. Honoured by both HTTP and
+   * WebSocket one-shot requests (subscription cancellation is handled
+   * separately via `subscription.close()`).
+   *
+   * Over HTTP, each attempt races against this signal in addition to its
+   * own per-attempt timeout via `AbortSignal.any([signal, perAttemptTimeout])`,
+   * and aborting short-circuits the retry loop — `AbortError` is treated as
+   * non-retryable, so the request fails fast rather than burning the full
+   * retry budget. Over WebSocket, an already-aborted signal fails before
+   * send and a mid-flight abort rejects immediately and cleans up the
+   * pending request.
    *
    * Pass `AbortSignal.timeout(budgetMs)` from latency-sensitive paths
    * (e.g. the wallet-connect "Authorizing" hot path) to cap the worst-case
-   * wall-clock time a single request can consume. Aborting short-circuits
-   * the retry loop — `AbortError` is treated as non-retryable, so the
-   * request fails fast rather than burning the full retry budget.
-   *
-   * Currently honoured by `HttpDwnRpcClient`. WebSocket transport ignores
-   * this field (subscription cancellation is handled separately).
+   * wall-clock time a single request can consume.
    */
   signal?: AbortSignal;
 
   /**
-   * Optional HTTP per-attempt timeout in milliseconds. When supplied, this
-   * replaces the transport default timeout; use this for legitimate large
-   * uploads that need more than the default budget.
+   * Optional per-attempt request timeout in milliseconds for one-shot requests
+   * (ignored for subscriptions). Honoured by both HTTP (per-attempt timeout)
+   * and WebSocket (response timeout), replacing the transport default. Pass
+   * `AbortSignal.timeout(...)` via `signal` to cap total wall-clock time
+   * across retries or transport fallbacks. Use this for legitimate large
+   * uploads or latency-sensitive calls that need a custom per-attempt budget.
    */
   timeoutMs?: number;
 
@@ -208,13 +214,16 @@ export type DwnReplicationApplyRequest = {
   /** The DID of the target tenant to which the message is addressed. */
   targetDid: string;
 
-  /** Optional caller-provided abort signal. Honoured by the HTTP transport. */
+  /** Optional caller-provided abort signal. Honoured by both HTTP and WebSocket transports. */
   signal?: AbortSignal;
 
   /**
-   * Optional HTTP per-attempt timeout in milliseconds. When omitted, HTTP
-   * replicated apply uses a larger default for data-bearing RecordsWrite
-   * messages so large sync uploads are not aborted by the normal short budget.
+   * Optional per-attempt request timeout in milliseconds. Honoured by both
+   * HTTP (per-attempt timeout) and WebSocket (response timeout). Pass
+   * `AbortSignal.timeout(...)` via `signal` to cap total wall-clock time
+   * across retries or transport fallbacks. When omitted, HTTP replicated apply
+   * uses a larger default for data-bearing RecordsWrite messages so large sync
+   * uploads are not aborted by the normal short budget.
    */
   timeoutMs?: number;
 };

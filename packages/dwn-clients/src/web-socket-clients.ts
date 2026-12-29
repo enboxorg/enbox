@@ -1,3 +1,4 @@
+import type { JsonRpcRequestOptions } from './json-rpc-socket.js';
 import type {
   DwnReplicationApplyRequest,
   DwnRpc,
@@ -29,7 +30,7 @@ import {
   WS_JSON_RPC_ENVELOPE_BYTES,
 } from './ws-payload-size.js';
 import { createJsonRpcAck, createJsonRpcRequest, createJsonRpcSubscriptionRequest, JsonRpcErrorCodes } from './json-rpc.js';
-import { DataStream, DwnInterfaceName, DwnMethodName, Encoder } from '@enbox/dwn-sdk-js';
+import { DataStream, DwnInterfaceName, DwnMethodName, Encoder, executeUnlessAborted } from '@enbox/dwn-sdk-js';
 import {
   DwnRpcError,
   SocketUnavailableError,
@@ -39,6 +40,30 @@ import {
 
 const DEFAULT_MAX_WS_JSON_RPC_PAYLOAD_BYTES = maxWsJsonRpcPayloadBytes(DEFAULT_MAX_WS_RAW_RECORD_DATA_BYTES);
 const FRAME_MEASUREMENT_ID = '00000000-0000-0000-0000-000000000000';
+const noopAsync = async (): Promise<void> => {};
+
+function clearTrackedClose(
+  tracked: TrackedSubscription | undefined,
+  subscriptionId: string,
+  socket: JsonRpcSocket,
+): void {
+  if (
+    tracked !== undefined &&
+    tracked.currentId === subscriptionId &&
+    tracked.currentConnection?.socket === socket
+  ) {
+    tracked.currentClose = noopAsync;
+  }
+}
+
+function detachTrackedSubscriptionListener(
+  tracked: TrackedSubscription | undefined,
+  subscriptionId: string,
+  socket: JsonRpcSocket,
+): void {
+  socket.removeSubscriptionListener(subscriptionId);
+  clearTrackedClose(tracked, subscriptionId, socket);
+}
 
 /**
  * The stable identity of one logical subscription across every transport
@@ -282,20 +307,26 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
       throw new Error(`Invalid websocket protocol ${url.protocol}`);
     }
 
-    const connection = await this.getConnection(request.dwnUrl);
     const { targetDid, message, subscription } = request;
-    const wireMessage = toWireDwnMessage(message);
-
     if (subscription) {
+      const connection = await this.getConnection(request.dwnUrl);
+      const wireMessage = toWireDwnMessage(message);
       return WebSocketDwnRpcClient.subscriptionRequest(
         connection, targetDid, wireMessage, subscription.handler, subscription.resubscribeFactory
       );
     }
 
-    return WebSocketDwnRpcClient.processMessage(connection, targetDid, wireMessage);
+    request.signal?.throwIfAborted();
+    const connection = await executeUnlessAborted(this.getConnection(request.dwnUrl), request.signal);
+    return WebSocketDwnRpcClient.processMessage(
+      connection,
+      targetDid,
+      toWireDwnMessage(message),
+      { signal: request.signal, timeoutMs: request.timeoutMs },
+    );
   }
 
-  /** Whether a message has complete non-streaming request and response parity over WebSocket. */
+  /** Whether a message can be sent over WebSocket (with HTTP fallback for large RecordsRead payloads). */
   private static canSendDwnMessage(message: Partial<GenericMessage>): boolean {
     const descriptor = message.descriptor;
     if (descriptor === undefined) {
@@ -304,14 +335,19 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
     if (descriptor.interface === DwnInterfaceName.Records && descriptor.method === DwnMethodName.Write) {
       return false;
     }
-    return descriptor.method !== DwnMethodName.Read;
+    if (descriptor.method === DwnMethodName.Read) {
+      return descriptor.interface === DwnInterfaceName.Records;
+    }
+    return true;
   }
 
   /** Sends an eligible ordinary request only through an existing pooled socket. */
   public async sendDwnRequestIfConnected(
     request: DwnRpcRequest,
   ): Promise<{ reply: DwnRpcResponse } | undefined> {
-    if (request.data !== undefined || request.signal !== undefined || request.timeoutMs !== undefined) {
+    request.signal?.throwIfAborted();
+
+    if (request.data !== undefined) {
       return undefined;
     }
 
@@ -333,25 +369,41 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
       return undefined;
     }
 
-    const reply = await WebSocketDwnRpcClient.processMessage(
-      connection,
-      request.targetDid,
-      wireMessage,
-    );
-    return { reply };
+    const isRead = isRecordsReadMessage(wireMessage);
+    let reply: DwnRpcResponse;
+    try {
+      reply = await WebSocketDwnRpcClient.processMessage(
+        connection,
+        request.targetDid,
+        wireMessage,
+        { signal: request.signal, timeoutMs: request.timeoutMs },
+      );
+    } catch (error: unknown) {
+      // Reads are idempotent, so an unexpected drop or timeout falls back to HTTP.
+      if (isRead && isRetryableRecordsReadSocketError(error, connection.socket, request.signal)) {
+        return undefined;
+      }
+      throw error;
+    }
+    // The server omits bodies too large for a frame; the caller streams them over HTTP.
+    return isRead && omitsRecordData(wireMessage, reply) ? undefined : { reply };
   }
 
   async applyReplicatedMessage(request: DwnReplicationApplyRequest): Promise<ReplicationApplyResult> {
+    request.signal?.throwIfAborted();
     if (request.includeMaterializationConfirmation === true) {
       throw new DwnRpcError(JsonRpcErrorCodes.InvalidParams, 'materialization confirmation requires HTTP transport');
     }
 
     const wireRequest = toWireReplicationApplyRequest(request);
     WebSocketDwnRpcClient.assertReplicatedApplyDataIsPresent(wireRequest);
-    const maxPayloadBytes = await this.maxPayloadBytesForReplicatedApply(wireRequest);
+    const maxPayloadBytes = await executeUnlessAborted(this.maxPayloadBytesForReplicatedApply(wireRequest), request.signal);
     WebSocketDwnRpcClient.assertReplicatedApplyDataSizeIsSupported(wireRequest, maxPayloadBytes);
-    const connection = await this.getConnection(request.dwnUrl);
-    const encodedData = wireRequest.data === undefined ? undefined : await dataToBase64Url(wireRequest.data);
+    const connection = await executeUnlessAborted(this.getConnection(request.dwnUrl), request.signal);
+    const encodedData = wireRequest.data === undefined
+      ? undefined
+      : await dataToBase64Url(wireRequest.data, request.signal);
+
     return WebSocketDwnRpcClient.applyReplicatedMessage(
       connection,
       request.targetDid,
@@ -359,6 +411,7 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
       encodedData,
       maxPayloadBytes,
       wireRequest.ancestryOnly,
+      { signal: request.signal, timeoutMs: request.timeoutMs },
     );
   }
 
@@ -366,6 +419,8 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
   public async applyReplicatedMessageIfConnected(
     request: DwnReplicationApplyRequest,
   ): Promise<ReplicationApplyResult | undefined> {
+    request.signal?.throwIfAborted();
+
     if (request.includeMaterializationConfirmation === true) {
       return undefined;
     }
@@ -402,7 +457,9 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
       return undefined;
     }
 
-    const encodedData = wireRequest.data === undefined ? undefined : await dataToBase64Url(wireRequest.data);
+    const encodedData = wireRequest.data === undefined
+      ? undefined
+      : await dataToBase64Url(wireRequest.data, request.signal);
     const currentConnection = this.getConnectedConnection(wireRequest.dwnUrl);
     if (currentConnection === undefined) {
       return undefined;
@@ -414,6 +471,7 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
       encodedData,
       WS_JSON_RPC_ENVELOPE_BYTES,
       wireRequest.ancestryOnly,
+      { signal: request.signal, timeoutMs: request.timeoutMs },
     );
   }
 
@@ -502,6 +560,7 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
   private static async createConnection(url: URL): Promise<SocketConnection> {
     const key = connectionCacheKey(url);
     const subscriptions = new Map<string, TrackedSubscription>();
+    const connection = { subscriptions, url: url.toString() } as SocketConnection;
 
     const socket = await JsonRpcSocket.connect(url.toString(), {
       onclose: (): void => {
@@ -557,26 +616,29 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
         }
 
         // Re-register this connection in the map (it was deleted on close).
-        const conn = { socket, subscriptions, url: url.toString() };
-        WebSocketDwnRpcClient.connections.set(key, conn);
+        WebSocketDwnRpcClient.connections.set(key, connection);
 
         // Resubscribe all tracked subscriptions with their last known cursor;
         // resubscribeAll reports each failed subscription to its handler.
-        void WebSocketDwnRpcClient.resubscribeAll(conn);
+        void WebSocketDwnRpcClient.resubscribeAll(connection);
       },
     });
 
-    return { socket, subscriptions, url: url.toString() };
+    connection.socket = socket;
+    return connection;
   }
 
   private static async processMessage(
-    connection: SocketConnection, target: string, message: GenericMessage
+    connection: SocketConnection,
+    target: string,
+    message: GenericMessage,
+    options?: JsonRpcRequestOptions,
   ): Promise<DwnRpcResponse> {
     const requestId = crypto.randomUUID();
     const request = createJsonRpcRequest(requestId, 'dwn.processMessage', { target, message });
 
     const { socket } = connection;
-    const response = await socket.request(request);
+    const response = await socket.request(request, options);
 
     // Classify JSON-RPC errors exactly as the HTTP and subscription paths
     // do, so socket-routed requests keep rate-limit and terminal semantics.
@@ -585,7 +647,12 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
       throwJsonRpcError(error);
     }
 
-    return result.reply as DwnRpcResponse;
+    const reply = result.reply as DwnRpcResponse;
+    if (isRecordsReadMessage(message)) {
+      hydrateInlineRecordsReadReply(reply);
+    }
+
+    return reply;
   }
 
   private static async applyReplicatedMessage(
@@ -595,6 +662,7 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
     encodedData?: string,
     maxPayloadBytes: number = DEFAULT_MAX_WS_JSON_RPC_PAYLOAD_BYTES,
     ancestryOnly?: true,
+    options?: JsonRpcRequestOptions,
   ): Promise<ReplicationApplyResult> {
     const requestId = crypto.randomUUID();
     const request = createJsonRpcRequest(requestId, 'dwn.applyReplicatedMessage', {
@@ -606,7 +674,7 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
     WebSocketDwnRpcClient.assertPayloadFitsFrame(request, encodedData, maxPayloadBytes);
 
     const { socket } = connection;
-    const response = await socket.request(request);
+    const response = await socket.request(request, options);
 
     const { error, result } = response;
     if (error !== undefined) {
@@ -749,10 +817,14 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
         tracked.currentConnection = connection;
         tracked.currentClose = close;
       }
+    }).catch((error: unknown): never => {
+      clearTrackedClose(tracked, subscriptionId, socket);
+      throw error;
     });
 
     const { error, result } = response;
     if (error !== undefined) {
+      clearTrackedClose(tracked, subscriptionId, socket);
       throwJsonRpcError(error);
     }
 
@@ -813,9 +885,10 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
       } else {
         subscriptions.set(subscriptionId, tracked);
       }
-    } else if (close !== undefined) {
-      // A DWN rejection has no handle for the caller to close.
-      void close().catch((): void => {});
+    } else {
+      // A DWN rejection has no server-side subscription or caller handle to close;
+      // drop the local response listener immediately without sending rpc.subscribe.close.
+      detachTrackedSubscriptionListener(tracked, subscriptionId, socket);
     }
 
     return reply;
@@ -915,10 +988,11 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
     from: Map<string, TrackedSubscription>,
     winner: SocketConnection,
   ): void {
-    const entries = [...from.values()];
+    const entries = [...from.entries()];
     from.clear();
 
-    for (const tracked of entries) {
+    for (const [oldId, tracked] of entries) {
+      detachTrackedSubscriptionListener(tracked, oldId, tracked.currentConnection.socket);
       void WebSocketDwnRpcClient.resubscribeTracked(winner, tracked).catch((error: unknown): void => {
         WebSocketDwnRpcClient.notifyRecoveryFailed(tracked, error);
       });
@@ -932,6 +1006,10 @@ export class WebSocketDwnRpcClient implements DwnRpc, DwnServerInfoRpc {
     // Snapshot the current subscriptions — resubscription will re-populate the map.
     const entries = [...connection.subscriptions.entries()];
     connection.subscriptions.clear();
+
+    for (const [oldId, tracked] of entries) {
+      detachTrackedSubscriptionListener(tracked, oldId, connection.socket);
+    }
 
     for (const [, tracked] of entries) {
       try {
@@ -1036,22 +1114,71 @@ function estimatedJsonRpcPayloadBytes(request: ReturnType<typeof createJsonRpcRe
   return utf8ByteLength(JSON.stringify(requestWithoutData)) + encodedDataLength;
 }
 
+async function cancelReaderWithoutWaiting(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  reason: unknown,
+): Promise<void> {
+  try {
+    await reader.cancel(reason);
+  } catch {
+    // Best-effort cancellation on abort; do not surface secondary cancel failures.
+  }
+}
 
+async function readStreamToBytes(
+  stream: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  try {
+    while (true) {
+      const { done, value } = await executeUnlessAborted(reader.read(), signal);
+      if (done) {
+        break;
+      }
+      chunks.push(value);
+    }
+  } catch (error: unknown) {
+    void cancelReaderWithoutWaiting(reader, error);
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
 
-async function dataToBase64Url(data: DwnReplicationApplyRequest['data']): Promise<string> {
+  if (chunks.length === 1) {
+    return chunks[0];
+  }
+  return new Uint8Array(await executeUnlessAborted(new Blob(chunks as BlobPart[]).arrayBuffer(), signal));
+}
+
+async function dataToBase64Url(
+  data: DwnReplicationApplyRequest['data'],
+  signal?: AbortSignal,
+): Promise<string> {
+  signal?.throwIfAborted();
+
   if (data instanceof Blob) {
-    return Encoder.bytesToBase64Url(new Uint8Array(await data.arrayBuffer()));
+    return Encoder.bytesToBase64Url(
+      new Uint8Array(await executeUnlessAborted(data.arrayBuffer(), signal)),
+    );
   }
 
   if (data instanceof ReadableStream) {
-    return Encoder.bytesToBase64Url(await DataStream.toBytes(data as ReadableStream<Uint8Array>));
+    const stream = data as ReadableStream<Uint8Array>;
+    const bytes = signal === undefined
+      ? await DataStream.toBytes(stream)
+      : await readStreamToBytes(stream, signal);
+    return Encoder.bytesToBase64Url(bytes);
   }
 
   if (data instanceof Uint8Array) {
     return Encoder.bytesToBase64Url(data);
   }
 
-  return Encoder.bytesToBase64Url(new Uint8Array(await new Blob([data] as BlobPart[]).arrayBuffer()));
+  return Encoder.bytesToBase64Url(
+    new Uint8Array(await executeUnlessAborted(new Blob([data] as BlobPart[]).arrayBuffer(), signal)),
+  );
 }
 
 function replayableDataByteLength(data: DwnReplicationApplyRequest['data']): number | undefined {
@@ -1067,6 +1194,7 @@ function replayableDataByteLength(data: DwnReplicationApplyRequest['data']): num
   return undefined;
 }
 
+/** Converts a DWN message or message wrapper with `.toJSON()` to its plain wire object. */
 function toWireDwnMessage(message: DwnRpcRequest['message']): GenericMessage {
   const candidate = message as { toJSON?: () => GenericMessage } | undefined;
   if (typeof candidate?.toJSON === 'function') {
@@ -1086,4 +1214,40 @@ function recordsWriteDataSize(message: DwnReplicationApplyRequest['message']): n
     typeof descriptor.dataSize === 'number'
     ? descriptor.dataSize
     : undefined;
+}
+
+function isRecordsReadMessage(message: Partial<GenericMessage>): boolean {
+  return message.descriptor?.interface === DwnInterfaceName.Records &&
+    message.descriptor.method === DwnMethodName.Read;
+}
+
+/** Whether a `RecordsRead` socket failure came from an unexpected drop or timeout rather than shutdown or abort. */
+function isRetryableRecordsReadSocketError(
+  error: unknown,
+  socket: JsonRpcSocket,
+  signal?: AbortSignal,
+): boolean {
+  if (socket.isClosedByUser || signal?.aborted === true) {
+    return false;
+  }
+  const dropped = error instanceof DwnRpcError && error.code === JsonRpcErrorCodes.TransportError;
+  const timedOut = error instanceof DOMException && error.name === 'TimeoutError';
+  return dropped || timedOut;
+}
+
+/** Exposes an inline WebSocket body through the same `entry.data` stream the HTTP transport returns. */
+function hydrateInlineRecordsReadReply({ status, entry }: DwnRpcResponse): void {
+  if (status?.code === 200 && entry?.encodedData !== undefined) {
+    entry.data = DataStream.fromBytes(Encoder.base64UrlToBytes(entry.encodedData));
+    delete entry.encodedData;
+  }
+}
+
+/** Whether a successful `RecordsRead` left out a body that did not fit in the socket reply. */
+function omitsRecordData(message: GenericMessage, reply: DwnRpcResponse): boolean {
+  const { includeReplicationSupport } = message.descriptor as { includeReplicationSupport?: boolean };
+  return includeReplicationSupport !== true &&
+    reply.status?.code === 200 &&
+    reply.entry?.recordsWrite !== undefined &&
+    reply.entry.data === undefined;
 }

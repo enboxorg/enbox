@@ -34,6 +34,7 @@ export type EnboxRpcClientOptions = {
  * Client used to communicate with DWN servers across HTTP and WebSocket transports.
  */
 export class EnboxRpcClient implements EnboxRpc {
+  private closeGeneration = 0;
   private readonly authenticatedTransportClients: Map<string, EnboxRpc>;
   private readonly endpointBearerTokens = new Map<string, string>();
   private readonly transportClients: Map<string, EnboxRpc>;
@@ -90,6 +91,7 @@ export class EnboxRpcClient implements EnboxRpc {
 
   /** Closes every distinct transport client (the same client may serve multiple schemes). */
   async close(): Promise<void> {
+    this.closeGeneration++;
     const closed = new Set<EnboxRpc>();
     const clients = [
       ...this.authenticatedTransportClients.values(),
@@ -101,6 +103,13 @@ export class EnboxRpcClient implements EnboxRpc {
       }
       closed.add(client);
       await client.close();
+    }
+  }
+
+  /** Rejects a queued HTTP fallback when {@link close} started after routing. */
+  private assertNotClosed(generation: number): void {
+    if (generation !== this.closeGeneration) {
+      throw new DwnRpcError(JsonRpcErrorCodes.TransportError, 'Client closed before HTTP fallback');
     }
   }
 
@@ -121,7 +130,7 @@ export class EnboxRpcClient implements EnboxRpc {
     return this.requireTransportClient(url, request.dwnUrl).sendDwnRequest(request);
   }
 
-  /** Routes subscriptions and bounded control requests through an existing connected socket. */
+  /** Routes subscriptions, bounded control requests, and RecordsRead through an existing connected socket. */
   private resolveSocketRoute(request: DwnRpcRequest, url: URL): Promise<DwnRpcResponse> | undefined {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
       return undefined;
@@ -138,17 +147,25 @@ export class EnboxRpcClient implements EnboxRpc {
       return undefined;
     }
 
+    // Closing the client invalidates queued fallbacks while allowing subsequent requests.
+    const generation = this.closeGeneration;
+    const fallback = (): Promise<DwnRpcResponse> => {
+      this.assertNotClosed(generation);
+      return this.sendDwnRequestOverScheme(request, url);
+    };
+
     const socketRequest: DwnRpcRequest = { ...request, dwnUrl: resolved.socketUrl };
-    return resolved.socketClient.sendDwnRequestIfConnected(socketRequest)
-      .then((outcome) => outcome === undefined
-        ? this.sendDwnRequestOverScheme(request, url)
-        : outcome.reply)
-      .catch((error: unknown) => {
+    return resolved.socketClient.sendDwnRequestIfConnected(socketRequest).then(
+      (outcome) => outcome === undefined
+        ? fallback()
+        : outcome.reply,
+      (error: unknown) => {
         if (error instanceof SocketUnavailableError) {
-          return this.sendDwnRequestOverScheme(request, url);
+          return fallback();
         }
         throw error;
-      });
+      },
+    );
   }
 
   applyReplicatedMessage(request: DwnReplicationApplyRequest): Promise<ReplicationApplyResult> {
@@ -175,8 +192,7 @@ export class EnboxRpcClient implements EnboxRpc {
     request: DwnReplicationApplyRequest,
     url: URL,
   ): Promise<ReplicationApplyResult> | undefined {
-    if (request.includeMaterializationConfirmation === true ||
-      request.signal !== undefined || request.timeoutMs !== undefined) {
+    if (request.includeMaterializationConfirmation === true) {
       return undefined;
     }
 
@@ -185,15 +201,23 @@ export class EnboxRpcClient implements EnboxRpc {
       return undefined;
     }
 
+    // Closing the client invalidates queued fallbacks while allowing subsequent requests.
+    const generation = this.closeGeneration;
+    const fallback = (): Promise<ReplicationApplyResult> => {
+      this.assertNotClosed(generation);
+      return this.applyReplicatedMessageOverScheme(request, url);
+    };
+
     const socketRequest: DwnReplicationApplyRequest = { ...request, dwnUrl: resolved.socketUrl };
-    return resolved.socketClient.applyReplicatedMessageIfConnected(socketRequest)
-      .then((result) => result ?? this.applyReplicatedMessageOverScheme(request, url))
-      .catch((error: unknown) => {
+    return resolved.socketClient.applyReplicatedMessageIfConnected(socketRequest).then(
+      (result) => result ?? fallback(),
+      (error: unknown) => {
         if (error instanceof SocketUnavailableError || isUnsupportedAncestrySocketApply(request, error)) {
-          return this.applyReplicatedMessageOverScheme(request, url);
+          return fallback();
         }
         throw error;
-      });
+      },
+    );
   }
 
   async getServerInfo(dwnUrl: string): Promise<ServerInfo> {

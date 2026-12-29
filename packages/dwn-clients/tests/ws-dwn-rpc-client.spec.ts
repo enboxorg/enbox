@@ -11,8 +11,10 @@ import { RateLimitError } from '../src/rate-limit-error.js';
 import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { WebSocketDwnRpcClient } from '../src/web-socket-clients.js';
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
-import { createJsonRpcErrorResponse, createJsonRpcRequest, JsonRpcErrorCodes } from '../src/json-rpc.js';
-import { DwnErrorCode, DwnInterfaceName, DwnMethodName, Encoder, Jws, Message, MessagesRead, ModulesConfigure, RecordsRead } from '@enbox/dwn-sdk-js';
+import { createJsonRpcErrorResponse, createJsonRpcRequest, createJsonRpcSubscriptionRequest, JsonRpcErrorCodes } from '../src/json-rpc.js';
+import {
+  DataStream, DwnConstant, DwnErrorCode, DwnInterfaceName, DwnMethodName, Encoder, Jws, Message, MessagesRead, ModulesConfigure, RecordsRead,
+} from '@enbox/dwn-sdk-js';
 import { DwnRpcError, SocketUnavailableError, SubscriptionHandlerTerminalError } from '../src/dwn-rpc-error.js';
 
 /**
@@ -277,44 +279,58 @@ describe('WebSocketDwnRpcClient', () => {
       expect(rejectedReply.status.errorCode).toBe(DwnErrorCode.MessagesReadAuthorizationFailed);
     });
 
-    it('responds to a RecordsRead message', async () => {
-      // install the default test module so the DWN accepts the record
+    it('responds to RecordsRead messages with inline hydration for <= 30 KB and 0-byte records and omits data for > 30 KB', async () => {
+      // install the default test module so the DWN accepts the records
       await installDefaultTestModuleViaHttp(httpClient, testDwnUrl, alice);
 
-      // create a generic record with schema `foo/bar`
-      const { message: writeMessage, dataBytes } = await TestDataGenerator.generateRecordsWrite({
-        author : alice,
-        schema : 'foo/bar'
-      });
+      const writeViaHttp = async (data: Uint8Array): Promise<string> => {
+        const { message: writeMessage } = await TestDataGenerator.generateRecordsWrite({
+          author : alice,
+          schema : 'foo/bar',
+          data,
+        });
+        const writeResponse = await httpClient.sendDwnRequest({
+          dwnUrl    : testDwnUrl,
+          targetDid : alice.did,
+          message   : writeMessage,
+          data,
+        });
+        expect(writeResponse.status.code).toBe(202);
+        return writeMessage.recordId;
+      };
 
-      // write the message using the http client as we currently do not support `RecordsWrite` via sockets.
-      const writeResponse = await httpClient.sendDwnRequest({
-        dwnUrl    : testDwnUrl,
-        targetDid : alice.did,
-        message   : writeMessage,
-        data      : dataBytes,
-      });
-      expect(writeResponse.status.code).toBe(202);
+      const smallData = new TextEncoder().encode('direct ws inline payload');
+      const emptyData = new Uint8Array(0);
+      const largeData = new Uint8Array(DwnConstant.maxDataSizeAllowedToBeEncoded + 1024);
+      for (let i = 0; i < largeData.length; i++) {
+        largeData[i] = i % 251;
+      }
 
-      // query for records matching the schema of the record we inserted
-      const { message: readMessage } = await RecordsRead.create({
-        signer : alice.signer,
-        filter : {
-          recordId: writeMessage.recordId,
-        }
-      });
+      const smallRecordId = await writeViaHttp(smallData);
+      const emptyRecordId = await writeViaHttp(emptyData);
+      const largeRecordId = await writeViaHttp(largeData);
 
-      // now we send a `RecordsRead` request using the socket client
-      const readResponse = await client.sendDwnRequest({
-        dwnUrl    : socketDwnUrl,
-        targetDid : alice.did,
-        message   : readMessage,
-      });
+      const readViaWs = async (recordId: string): ReturnType<WebSocketDwnRpcClient['sendDwnRequest']> => {
+        const { message } = await RecordsRead.create({ signer: alice.signer, filter: { recordId } });
+        return client.sendDwnRequest({ dwnUrl: socketDwnUrl, targetDid: alice.did, message });
+      };
 
-      // should return success, and the record we inserted
-      expect(readResponse.status.code).toBe(200);
-      expect(readResponse.entry).toBeDefined();
-      expect(readResponse.entry?.recordsWrite?.recordId).toBe(writeMessage.recordId);
+      // Small (<= 30 KB) and 0-byte records hydrate inline encodedData into a ReadableStream.
+      for (const [recordId, expectedBytes] of [[smallRecordId, smallData], [emptyRecordId, emptyData]] as const) {
+        const response = await readViaWs(recordId);
+        expect(response.status.code).toBe(200);
+        expect(response.entry?.recordsWrite?.recordId).toBe(recordId);
+        expect(response.entry?.encodedData).toBeUndefined();
+        expect(response.entry?.data).toBeInstanceOf(ReadableStream);
+        expect(await DataStream.toBytes(response.entry!.data!)).toEqual(expectedBytes);
+      }
+
+      // > 30 KB record returns 200 metadata without encodedData or data over direct ws://.
+      const largeResponse = await readViaWs(largeRecordId);
+      expect(largeResponse.status.code).toBe(200);
+      expect(largeResponse.entry?.recordsWrite?.recordId).toBe(largeRecordId);
+      expect(largeResponse.entry?.encodedData).toBeUndefined();
+      expect(largeResponse.entry?.data).toBeUndefined();
     });
 
     it('subscribes to updates to a record', async () => {
@@ -453,6 +469,154 @@ describe('WebSocketDwnRpcClient', () => {
           expect(error).toBeInstanceOf(RateLimitError);
           expect(error.retryAfterSec).toBe(9);
         }
+      });
+
+      it('aborts direct ws:// sendDwnRequest while getConnection is pending without disrupting concurrent callers', async () => {
+        const realCreateConnection = (WebSocketDwnRpcClient as any)['createConnection'].bind(WebSocketDwnRpcClient);
+        let releaseConnect!: () => void;
+        const gate = new Promise<void>((resolve) => { releaseConnect = resolve; });
+        const createStub = sinon.stub(WebSocketDwnRpcClient as any, 'createConnection').callsFake(async (url: URL) => {
+          await gate;
+          return realCreateConnection(url);
+        });
+
+        const { message } = await TestDataGenerator.generateRecordsQuery({
+          author : alice,
+          filter : { schema: 'foo/bar' },
+        });
+
+        const controllerA = new AbortController();
+        const abortReason = new Error('caller A cancelled during connect');
+        try {
+          const callerA = client.sendDwnRequest({
+            dwnUrl    : socketDwnUrl,
+            targetDid : alice.did,
+            message,
+            signal    : controllerA.signal,
+          }).catch((error: unknown) => error);
+          const callerB = client.sendDwnRequest({
+            dwnUrl    : socketDwnUrl,
+            targetDid : alice.did,
+            message,
+          });
+
+          expect(createStub.calledOnce).toBe(true);
+          controllerA.abort(abortReason);
+          expect(await callerA).toBe(abortReason);
+
+          releaseConnect();
+          const replyB = await callerB;
+          expect(replyB.status.code).toBe(200);
+        } finally {
+          await WebSocketDwnRpcClient.closeAllConnections();
+        }
+      });
+
+      it('aborts direct ws:// applyReplicatedMessage while getServerInfo or stream encoding is pending', async () => {
+        const { message: writeMessage } = await TestDataGenerator.generateRecordsWrite({ author: alice });
+
+        // 1. Abort while maxPayloadBytesForReplicatedApply (getServerInfo) is pending.
+        let releaseInfo!: (info: ServerInfo) => void;
+        (client.getServerInfo as sinon.SinonStub).callsFake(() => new Promise<ServerInfo>((resolve) => {
+          releaseInfo = resolve;
+        }));
+        const infoAbort = new AbortController();
+        const infoReason = new Error('aborted during server info');
+        const infoPending = client.applyReplicatedMessage({
+          dwnUrl    : socketDwnUrl,
+          targetDid : alice.did,
+          message   : writeMessage,
+          data      : new Uint8Array([1, 2, 3]),
+          signal    : infoAbort.signal,
+        }).catch((error: unknown) => error);
+        infoAbort.abort(infoReason);
+        expect(await infoPending).toBe(infoReason);
+        releaseInfo(testServerInfo());
+
+        // 2. Abort while dataToBase64Url awaits a stalled ReadableStream: cancels and unlocks without manual close.
+        (client.getServerInfo as sinon.SinonStub).resolves(testServerInfo());
+        const socketRequest = sinon.stub().resolves({
+          jsonrpc : '2.0',
+          id      : 'id',
+          result  : { result: { kind: 'Applied' } },
+        });
+        sinon.stub(WebSocketDwnRpcClient as any, 'createConnection').resolves({
+          socket        : { isConnected: true, request: socketRequest, close: (): void => {} },
+          subscriptions : new Map(),
+          url           : socketDwnUrl,
+        });
+        let cancelCalled = false;
+        let cancelReason: unknown;
+        const stalledStream = new ReadableStream<Uint8Array>({
+          start(): void {
+            // Intentionally stalled — never enqueues or closes on its own.
+          },
+          cancel(reason: unknown): void {
+            cancelCalled = true;
+            cancelReason = reason;
+          },
+        });
+        const streamAbort = new AbortController();
+        const streamPending = client.applyReplicatedMessage({
+          dwnUrl    : socketDwnUrl,
+          targetDid : alice.did,
+          message   : writeMessage,
+          data      : stalledStream,
+          signal    : streamAbort.signal,
+        }).catch((error: unknown) => error);
+        await waitForCondition(() => stalledStream.locked);
+        streamAbort.abort();
+        const streamAbortErr = await streamPending;
+        expect(streamAbortErr).toBeInstanceOf(DOMException);
+        expect((streamAbortErr as DOMException).name).toBe('AbortError');
+        expect(cancelCalled).toBe(true);
+        expect(cancelReason).toBe(streamAbortErr);
+        expect(stalledStream.locked).toBe(false);
+        expect(socketRequest.called).toBe(false);
+
+        // 3. Abort a ReadableStream.tee() branch with an idle sibling: does not hang on cancel() and unlocks the branch.
+        const teeSource = new ReadableStream<Uint8Array>({
+          start(): void {},
+        });
+        const [teeBranchA, teeBranchB] = teeSource.tee();
+        const teeAbort = new AbortController();
+        const teePending = client.applyReplicatedMessage({
+          dwnUrl    : socketDwnUrl,
+          targetDid : alice.did,
+          message   : writeMessage,
+          data      : teeBranchA,
+          signal    : teeAbort.signal,
+        }).catch((error: unknown) => error);
+        await waitForCondition(() => teeBranchA.locked);
+        teeAbort.abort();
+        const teeAbortErr = await teePending;
+        expect(teeAbortErr).toBeInstanceOf(DOMException);
+        expect((teeAbortErr as DOMException).name).toBe('AbortError');
+        expect(teeBranchA.locked).toBe(false);
+        expect(teeBranchB.locked).toBe(false);
+        expect(socketRequest.called).toBe(false);
+        await teeBranchB.cancel();
+
+        // 4. Multi-chunk ReadableStream with a live signal encodes all chunks accurately.
+        const multiChunk = new ReadableStream<Uint8Array>({
+          start(controller): void {
+            controller.enqueue(new Uint8Array([1, 2]));
+            controller.enqueue(new Uint8Array([3, 4, 5]));
+            controller.close();
+          },
+        });
+        const applied = await client.applyReplicatedMessage({
+          dwnUrl    : socketDwnUrl,
+          targetDid : alice.did,
+          message   : writeMessage,
+          data      : multiChunk,
+          signal    : new AbortController().signal,
+        });
+        expect(applied).toEqual({ kind: 'Applied' });
+        expect(socketRequest.calledOnce).toBe(true);
+        expect(socketRequest.firstCall.args[0].params.encodedData).toBe(
+          Encoder.bytesToBase64Url(new Uint8Array([1, 2, 3, 4, 5])),
+        );
       });
     });
 
@@ -668,6 +832,111 @@ describe('WebSocketDwnRpcClient', () => {
           data      : new Uint8Array(),
         })).rejects.toThrow('malformed dwn.applyReplicatedMessage result');
       });
+
+      function seedPooledSocket(requestHandler: (request: any) => Promise<any>): void {
+        const connectionKey = connectionKeyForDwnUrl(socketDwnUrl);
+        (WebSocketDwnRpcClient as any)['connections'].set(connectionKey, {
+          socket        : { isConnected: true, request: requestHandler },
+          subscriptions : new Map(),
+          url           : socketDwnUrl,
+        });
+      }
+
+      function seedAppliedSocket(): any[] {
+        const requests: any[] = [];
+        seedPooledSocket(async (request: any): Promise<any> => {
+          requests.push(request);
+          return {
+            jsonrpc : '2.0',
+            id      : request.id,
+            result  : { result: { kind: 'Applied' } },
+          };
+        });
+        return requests;
+      }
+
+      it('returns ReplicationApplyResult | undefined directly from applyReplicatedMessageIfConnected', async () => {
+        const { message } = await TestDataGenerator.generateRecordsWrite({ author: alice, data: new Uint8Array([1, 2, 3]) });
+
+        // Without a pooled socket, returns undefined.
+        const disconnectedResult = await client.applyReplicatedMessageIfConnected({
+          dwnUrl    : socketDwnUrl,
+          targetDid : alice.did,
+          message,
+          data      : new Uint8Array([1, 2, 3]),
+        });
+        expect(disconnectedResult).toBeUndefined();
+
+        // With a connected pooled socket, returns ReplicationApplyResult directly (unwrapped).
+        seedAppliedSocket();
+
+        const connectedResult = await client.applyReplicatedMessageIfConnected({
+          dwnUrl    : socketDwnUrl,
+          targetDid : alice.did,
+          message,
+          data      : new Uint8Array([1, 2, 3]),
+        });
+        expect(connectedResult).toEqual({ kind: 'Applied' });
+        expect(connectedResult?.kind).toBe('Applied');
+      });
+
+      it('returns { reply } | undefined from sendDwnRequestIfConnected, returning undefined when RecordsRead omits data', async () => {
+        const { message: readMessage } = await RecordsRead.create({
+          signer : alice.signer,
+          filter : { recordId: 'rec-large-fallback' },
+        });
+
+        // Without a pooled socket, returns undefined.
+        const disconnectedOutcome = await client.sendDwnRequestIfConnected({
+          dwnUrl    : socketDwnUrl,
+          targetDid : alice.did,
+          message   : readMessage,
+        });
+        expect(disconnectedOutcome).toBeUndefined();
+
+        // With a connected socket returning 200 without inline data, returns undefined so callers fall back to HTTP.
+        seedPooledSocket(async (request: any): Promise<any> => ({
+          jsonrpc : '2.0',
+          id      : request.id,
+          result  : {
+            reply: {
+              status : { code: 200, detail: 'OK' },
+              entry  : { recordsWrite: { recordId: 'rec-large-fallback' } },
+            },
+          },
+        }));
+
+        const omittedOutcome = await client.sendDwnRequestIfConnected({
+          dwnUrl    : socketDwnUrl,
+          targetDid : alice.did,
+          message   : readMessage,
+        });
+        expect(omittedOutcome).toBeUndefined();
+
+        // With inline encodedData, returns { reply } with hydrated data stream.
+        seedPooledSocket(async (request: any): Promise<any> => ({
+          jsonrpc : '2.0',
+          id      : request.id,
+          result  : {
+            reply: {
+              status : { code: 200, detail: 'OK' },
+              entry  : {
+                recordsWrite : { recordId: 'rec-inline' },
+                encodedData  : Encoder.bytesToBase64Url(new Uint8Array([1, 2, 3])),
+              },
+            },
+          },
+        }));
+
+        const inlineOutcome = await client.sendDwnRequestIfConnected({
+          dwnUrl    : socketDwnUrl,
+          targetDid : alice.did,
+          message   : readMessage,
+        });
+        expect(inlineOutcome?.reply.status.code).toBe(200);
+        expect(inlineOutcome?.reply.entry?.data).toBeInstanceOf(ReadableStream);
+        expect(await DataStream.toBytes(inlineOutcome!.reply.entry!.data!)).toEqual(new Uint8Array([1, 2, 3]));
+      });
     });
 
     it('deduplicates concurrent first-use WebSocket connections', async () => {
@@ -865,6 +1134,74 @@ describe('WebSocketDwnRpcClient', () => {
         // confirm close was called and subscription was removed
         expect(closeSpy).toHaveBeenCalledTimes(1);
         expect(subscriptions.size).toBe(0);
+      });
+
+      it('cleans up the local subscription handler without sending rpc.subscribe.close when DWN rejects a subscribe reply', async () => {
+        const bob = await TestDataGenerator.generateDidKeyPersona();
+        const { message: unauthorizedSubscribe } = await TestDataGenerator.generateMessagesSubscribe({
+          author: bob,
+        });
+
+        // Warm the pooled socket so we can observe subscriptionHandlers and outbound frames.
+        const { message: queryMessage } = await TestDataGenerator.generateRecordsQuery({
+          author : alice,
+          filter : { schema: 'foo/bar' },
+        });
+        const queryReply = await client.sendDwnRequest({
+          dwnUrl    : socketDwnUrl,
+          targetDid : alice.did,
+          message   : queryMessage,
+        });
+        expect(queryReply.status.code).toBe(200);
+
+        const connectionKey = connectionKeyForDwnUrl(socketDwnUrl);
+        const connection = (WebSocketDwnRpcClient as any)['connections'].get(connectionKey) as {
+          socket: JsonRpcSocket;
+          subscriptions: Map<string, unknown>;
+        };
+        const socket = connection.socket;
+        const subscriptionHandlers = (socket as any)['subscriptionHandlers'] as Map<unknown, unknown>;
+        const sendSpy = spyOn(socket, 'send');
+
+        try {
+          // 1. Live DWN 401 Unauthorized inside a JSON-RPC success envelope (no reply.subscription).
+          const unauthorizedReply = await client.sendDwnRequest({
+            dwnUrl       : socketDwnUrl,
+            targetDid    : alice.did,
+            message      : unauthorizedSubscribe,
+            subscription : { handler: (): void => {} },
+          });
+          expect(unauthorizedReply.status.code).toBe(401);
+          expect(unauthorizedReply.subscription).toBeUndefined();
+          expect(connection.subscriptions.size).toBe(0);
+          expect(subscriptionHandlers.size).toBe(0);
+          expect(sendSpy.mock.calls.some(([req]) => req.method === 'rpc.subscribe.close')).toBe(false);
+
+          // 2. Live DWN 410 ProgressGap (stale cursor) inside a JSON-RPC success envelope.
+          const { message: gapSubscribe } = await TestDataGenerator.generateMessagesSubscribe({
+            author : alice,
+            cursor : {
+              streamId   : 'stale-stream',
+              epoch      : 'stale-epoch',
+              position   : '1',
+              messageCid : 'bafyreigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi',
+            },
+          });
+          const gapReply = await client.sendDwnRequest({
+            dwnUrl       : socketDwnUrl,
+            targetDid    : alice.did,
+            message      : gapSubscribe,
+            subscription : { handler: (): void => {} },
+          });
+          expect(gapReply.status.code).toBe(410);
+          expect(gapReply.subscription).toBeUndefined();
+          expect(connection.subscriptions.size).toBe(0);
+          expect(subscriptionHandlers.size).toBe(0);
+          expect(sendSpy.mock.calls.some(([req]) => req.method === 'rpc.subscribe.close')).toBe(false);
+        } finally {
+          sendSpy.mockRestore();
+          await WebSocketDwnRpcClient.closeAllConnections();
+        }
       });
     });
 
@@ -1952,6 +2289,415 @@ describe('WebSocketDwnRpcClient', () => {
 
         subscriptionRequestStub.restore();
         socket.close();
+      });
+
+      it('should clean up superseded physical subscription handlers across repeated reconnects without disturbing direct listeners', async () => {
+        await installDefaultTestModuleViaHttp(httpClient, testDwnUrl, alice);
+
+        const received: DwnSubscriptionMessage[] = [];
+        const factoryCursors: Array<ProgressToken | undefined> = [];
+        const resubscribeFactory: ResubscribeFactory = async (cursor?: ProgressToken): Promise<GenericMessage> => {
+          factoryCursors.push(cursor);
+          const { message } = await TestDataGenerator.generateRecordsSubscribe({
+            author : alice,
+            filter : { schema: 'foo/bar' },
+            cursor,
+          });
+          return message;
+        };
+
+        const { message: subscribeMessage } = await TestDataGenerator.generateRecordsSubscribe({
+          author : alice,
+          filter : { schema: 'foo/bar' },
+        });
+
+        const subscribeReply = await client.sendDwnRequest({
+          dwnUrl       : socketDwnUrl,
+          targetDid    : alice.did,
+          message      : subscribeMessage,
+          subscription : {
+            handler: (msg: DwnSubscriptionMessage): void => {
+              received.push(msg);
+            },
+            resubscribeFactory,
+          },
+        });
+        expect(subscribeReply.status.code).toBe(200);
+        expect(subscribeReply.subscription).toBeDefined();
+
+        // Trigger a real record event so the logical subscription records a live cursor.
+        const { message: writeMessage, dataBytes } = await TestDataGenerator.generateRecordsWrite({
+          author     : alice,
+          schema     : 'foo/bar',
+          dataFormat : 'text/plain',
+        });
+        const writeReply = await httpClient.sendDwnRequest({
+          dwnUrl    : testDwnUrl,
+          targetDid : alice.did,
+          message   : writeMessage,
+          data      : dataBytes,
+        });
+        expect(writeReply.status.code).toBe(202);
+
+        const connectionKey = connectionKeyForDwnUrl(socketDwnUrl);
+        const connection = (WebSocketDwnRpcClient as any)['connections'].get(connectionKey) as {
+          socket: JsonRpcSocket;
+          subscriptions: Map<string, { lastCursor?: ProgressToken }>;
+        };
+        await waitForCondition(() => [...connection.subscriptions.values()][0]?.lastCursor !== undefined);
+        const expectedCursor = [...connection.subscriptions.values()][0].lastCursor;
+        expect(expectedCursor).toBeDefined();
+
+        const socket = connection.socket;
+        const subscriptionHandlers = (socket as any)['subscriptionHandlers'] as Map<unknown, unknown>;
+        expect(subscriptionHandlers.size).toBe(1);
+
+        const socketOptions = (socket as any)['options'];
+        socketOptions.baseReconnectDelay = 10;
+        socketOptions.maxReconnectDelay = 10;
+
+        const directSubId = `direct-${crypto.randomUUID()}`;
+        try {
+          // Reconnect 4 times: superseded physical bindings are removed so size stays 1 (not 5).
+          for (let reconnect = 1; reconnect <= 4; reconnect++) {
+            (socket as any)['socket'].close();
+            await waitForCondition(() => received.filter((m) => m.type === 'reconnected').length === reconnect);
+            await waitForCondition(() => connection.subscriptions.size === 1);
+            expect(subscriptionHandlers.size).toBe(1);
+            const activeId = [...connection.subscriptions.keys()][0];
+            expect(subscriptionHandlers.has(activeId)).toBe(true);
+          }
+
+          expect(factoryCursors).toHaveLength(4);
+          for (const cursor of factoryCursors) {
+            expect(cursor).toEqual(expectedCursor);
+          }
+          expect([...connection.subscriptions.values()][0].lastCursor).toEqual(expectedCursor);
+
+          // Register an unrelated direct low-level JsonRpcSocket subscription on the same socket.
+          const { message: directMessage } = await TestDataGenerator.generateRecordsSubscribe({
+            author : alice,
+            filter : { schema: 'foo/direct' },
+          });
+          const directSub = await socket.subscribe(
+            createJsonRpcSubscriptionRequest(
+              crypto.randomUUID(),
+              'rpc.subscribe.dwn.processMessage',
+              { target: alice.did, message: directMessage },
+              directSubId,
+            ),
+            (): void => {},
+          );
+          expect(directSub.response.error).toBeUndefined();
+          expect(subscriptionHandlers.size).toBe(2);
+          expect(subscriptionHandlers.has(directSubId)).toBe(true);
+
+          // One more reconnect removes the superseded logical binding without touching the direct listener.
+          (socket as any)['socket'].close();
+          await waitForCondition(() => received.filter((m) => m.type === 'reconnected').length === 5);
+          await waitForCondition(() => connection.subscriptions.size === 1);
+          expect(subscriptionHandlers.size).toBe(2);
+          expect(subscriptionHandlers.has(directSubId)).toBe(true);
+
+          // Closing the logical subscription via its original handle cleans up only its own handler.
+          await subscribeReply.subscription!.close();
+          expect(connection.subscriptions.size).toBe(0);
+          expect(subscriptionHandlers.size).toBe(1);
+          expect(subscriptionHandlers.has(directSubId)).toBe(true);
+
+          // Removing the direct listener leaves the handler map completely empty.
+          socket.removeSubscriptionListener(directSubId);
+          expect(subscriptionHandlers.size).toBe(0);
+        } finally {
+          socket.removeSubscriptionListener(directSubId);
+          await WebSocketDwnRpcClient.closeAllConnections();
+        }
+      }, 10_000);
+
+      it('should remove superseded subscription listeners from the losing socket during adoptSubscriptions even if recovery fails', async () => {
+        const losingSocket = await JsonRpcSocket.connect(socketDwnUrl, { autoReconnect: false, heartbeatInterval: 0 });
+        const winningSocket = await JsonRpcSocket.connect(socketDwnUrl, { autoReconnect: false, heartbeatInterval: 0 });
+        const losingHandlers = (losingSocket as any)['subscriptionHandlers'] as Map<unknown, unknown>;
+        const directSubId = 'direct-losing-sub';
+        const adoptedSubId = 'adopted-losing-sub';
+        losingHandlers.set(directSubId, (): void => {});
+        losingHandlers.set(adoptedSubId, (): void => {});
+
+        const received: DwnSubscriptionMessage[] = [];
+        const losingConn = { socket: losingSocket, subscriptions: new Map(), url: socketDwnUrl };
+        const winningConn = { socket: winningSocket, subscriptions: new Map(), url: socketDwnUrl };
+        const oldClose = mock(async (): Promise<void> => {});
+        const tracked = {
+          subscription       : { id: adoptedSubId, close: async (): Promise<void> => {} },
+          target             : alice.did,
+          message            : { descriptor: { interface: 'Records', method: 'Subscribe' } } as any,
+          handler            : (msg: DwnSubscriptionMessage): void => { received.push(msg); },
+          resubscribeFactory : async (): Promise<GenericMessage> => { throw new Error('recovery failed'); },
+          currentId          : adoptedSubId,
+          currentConnection  : losingConn,
+          currentClose       : oldClose,
+          closed             : false,
+        };
+        losingConn.subscriptions.set(adoptedSubId, tracked);
+
+        try {
+          (WebSocketDwnRpcClient as any).adoptSubscriptions(losingConn.subscriptions, winningConn);
+          await waitForCondition(() => received.some((m) => m.type === 'error'));
+
+          expect(losingHandlers.has(adoptedSubId)).toBe(false);
+          expect(losingHandlers.has(directSubId)).toBe(true);
+          expect(losingHandlers.size).toBe(1);
+          await tracked.currentClose();
+          expect(oldClose).not.toHaveBeenCalled();
+        } finally {
+          losingSocket.close();
+          winningSocket.close();
+        }
+      });
+
+      it('clears stale pre-disconnect currentClose on reconnect while keeping offline close() local cleanup', async () => {
+        const { message: subscribeMsg } = await TestDataGenerator.generateMessagesSubscribe({ author: alice });
+
+        let sub1FactoryStarted = false;
+        let sub1FactoryFinished = false;
+        let sub2FactoryCalled = false;
+        let releaseSub1Factory!: () => void;
+        const sub1FactoryGate = new Promise<void>((resolve) => { releaseSub1Factory = resolve; });
+
+        const sub1Reply = await client.sendDwnRequest({
+          dwnUrl       : socketDwnUrl,
+          targetDid    : alice.did,
+          message      : subscribeMsg,
+          subscription : {
+            handler            : (): void => {},
+            resubscribeFactory : async (): Promise<GenericMessage> => {
+              sub1FactoryStarted = true;
+              await sub1FactoryGate;
+              sub1FactoryFinished = true;
+              return subscribeMsg;
+            },
+          },
+        });
+        const sub2Reply = await client.sendDwnRequest({
+          dwnUrl       : socketDwnUrl,
+          targetDid    : alice.did,
+          message      : subscribeMsg,
+          subscription : {
+            handler            : (): void => {},
+            resubscribeFactory : async (): Promise<GenericMessage> => {
+              sub2FactoryCalled = true;
+              return subscribeMsg;
+            },
+          },
+        });
+        expect(sub1Reply.status.code).toBe(200);
+        expect(sub2Reply.status.code).toBe(200);
+
+        const connectionKey = connectionKeyForDwnUrl(socketDwnUrl);
+        const connections = (WebSocketDwnRpcClient as any)['connections'] as Map<string, any>;
+        const initialConnection = connections.get(connectionKey);
+        const socket = initialConnection.socket as JsonRpcSocket;
+        const subscriptionHandlers = (socket as any)['subscriptionHandlers'] as Map<unknown, unknown>;
+        const socketOptions = (socket as any)['options'];
+        socketOptions.baseReconnectDelay = 10;
+        socketOptions.maxReconnectDelay = 10;
+
+        const sendSpy = spyOn(socket, 'send');
+        try {
+          // 1. Live reconnect: close() while sub1 awaits resubscribeFactory and sub2 is queued behind it.
+          (socket as any)['socket'].close();
+          await waitForCondition(() => socket.isConnected && sub1FactoryStarted);
+          expect(connections.get(connectionKey)).toBe(initialConnection);
+          expect(subscriptionHandlers.size).toBe(0);
+
+          await sub1Reply.subscription!.close();
+          await sub2Reply.subscription!.close();
+          releaseSub1Factory();
+          await waitForCondition(() => sub1FactoryFinished);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+
+          expect(sendSpy.mock.calls.some(([req]) => req.method === 'rpc.subscribe.close')).toBe(false);
+          expect(sub2FactoryCalled).toBe(false);
+          expect(initialConnection.subscriptions.size).toBe(0);
+          expect(subscriptionHandlers.size).toBe(0);
+
+          // 2. Offline close() before reconnect still removes oldId locally from subscriptionHandlers.
+          socketOptions.baseReconnectDelay = 60_000;
+          socketOptions.maxReconnectDelay = 60_000;
+          const offlineReply = await client.sendDwnRequest({
+            dwnUrl       : socketDwnUrl,
+            targetDid    : alice.did,
+            message      : subscribeMsg,
+            subscription : { handler: (): void => {} },
+          });
+          expect(offlineReply.status.code).toBe(200);
+          expect(subscriptionHandlers.size).toBe(1);
+
+          (socket as any)['socket'].close();
+          await waitForCondition(() => !socket.isConnected);
+          expect(subscriptionHandlers.size).toBe(1);
+
+          await offlineReply.subscription!.close();
+          expect(subscriptionHandlers.size).toBe(0);
+          expect(sendSpy.mock.calls.some(([req]) => req.method === 'rpc.subscribe.close')).toBe(false);
+        } finally {
+          releaseSub1Factory();
+          sendSpy.mockRestore();
+          await WebSocketDwnRpcClient.closeAllConnections();
+        }
+      }, 10_000);
+
+      it('does not send a spurious rpc.subscribe.close after a 410 resubscription rejection and owner-handoff close()', async () => {
+        const { message: initialSubscribe } = await TestDataGenerator.generateMessagesSubscribe({
+          author: alice,
+        });
+
+        let factoryCalls = 0;
+        let ownerFactoryStarted = false;
+        let releaseOwnerFactory!: () => void;
+        const ownerFactoryGate = new Promise<void>((resolve) => {
+          releaseOwnerFactory = resolve;
+        });
+
+        const resubscribeFactory: ResubscribeFactory = async (): Promise<GenericMessage> => {
+          factoryCalls += 1;
+          if (factoryCalls === 1) {
+            // Stale cursor triggers a real 410 ProgressGap (no reply.subscription) from the DWN server.
+            const { message } = await TestDataGenerator.generateMessagesSubscribe({
+              author : alice,
+              cursor : {
+                streamId   : 'stale-stream',
+                epoch      : 'stale-epoch',
+                position   : '1',
+                messageCid : 'bafyreigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi',
+              },
+            });
+            return message;
+          }
+
+          ownerFactoryStarted = true;
+          await ownerFactoryGate;
+          const { message } = await TestDataGenerator.generateMessagesSubscribe({ author: alice });
+          return message;
+        };
+
+        const initialReply = await client.sendDwnRequest({
+          dwnUrl       : socketDwnUrl,
+          targetDid    : alice.did,
+          message      : initialSubscribe,
+          subscription : {
+            handler: (): void => {},
+            resubscribeFactory,
+          },
+        });
+        expect(initialReply.status.code).toBe(200);
+        expect(initialReply.subscription).toBeDefined();
+
+        const connectionKey = connectionKeyForDwnUrl(socketDwnUrl);
+        const connections = (WebSocketDwnRpcClient as any)['connections'] as Map<string, any>;
+        const oldConnection = connections.get(connectionKey) as {
+          socket: JsonRpcSocket;
+          subscriptions: Map<string, unknown>;
+          url: string;
+        };
+
+        const ownerSocket = await JsonRpcSocket.connect(socketDwnUrl, {
+          autoReconnect     : false,
+          heartbeatInterval : 0,
+        });
+        const ownerConnection = {
+          socket        : ownerSocket,
+          subscriptions : new Map(),
+          url           : socketDwnUrl,
+        };
+        connections.set(connectionKey, ownerConnection);
+
+        const oldSendSpy = spyOn(oldConnection.socket, 'send');
+        const ownerSendSpy = spyOn(ownerSocket, 'send');
+
+        try {
+          const resubscribePromise = (WebSocketDwnRpcClient as any).resubscribeAll(oldConnection);
+          await waitForCondition(() => ownerFactoryStarted);
+
+          // Caller closes the logical subscription while the owner handoff is awaiting resubscribeFactory.
+          // The rejected 410 attempt on oldConnection must NOT leave a dangling currentClose.
+          await initialReply.subscription!.close();
+          releaseOwnerFactory();
+          await resubscribePromise;
+
+          expect(oldSendSpy.mock.calls.filter(([req]) => req.method === 'rpc.subscribe.dwn.processMessage')).toHaveLength(1);
+          expect(oldSendSpy.mock.calls.some(([req]) => req.method === 'rpc.subscribe.close')).toBe(false);
+          expect(((oldConnection.socket as any)['subscriptionHandlers'] as Map<unknown, unknown>).size).toBe(0);
+          expect(ownerSendSpy).not.toHaveBeenCalled();
+          expect(ownerConnection.subscriptions.size).toBe(0);
+        } finally {
+          releaseOwnerFactory();
+          oldSendSpy.mockRestore();
+          ownerSendSpy.mockRestore();
+          oldConnection.socket.close();
+          ownerSocket.close();
+          await WebSocketDwnRpcClient.closeAllConnections();
+        }
+      });
+
+      it('resets tracked.currentClose on JSON-RPC error or subscribe rejection after onCloseReady', async () => {
+        const { message } = await TestDataGenerator.generateRecordsSubscribe({
+          author : alice,
+          filter : { schema: 'foo/bar' },
+        });
+
+        for (const failureMode of ['json-rpc-error', 'subscribe-rejection'] as const) {
+          const initialClose = mock(async (): Promise<void> => {});
+          const failedAttemptClose = mock(async (): Promise<void> => {});
+          let subscribeCalls = 0;
+          const connection = {
+            socket: {
+              subscribe: async (
+                _request: any,
+                _listener: any,
+                onCloseReady?: (close: () => Promise<void>) => void,
+              ): Promise<any> => {
+                subscribeCalls += 1;
+                if (subscribeCalls === 1) {
+                  return {
+                    response: {
+                      jsonrpc : '2.0',
+                      id      : 'init',
+                      result  : { reply: { status: { code: 200, detail: 'OK' }, subscription: { id: 'sub-initial', close: initialClose } } },
+                    },
+                    close: initialClose,
+                  };
+                }
+                onCloseReady?.(failedAttemptClose);
+                if (failureMode === 'json-rpc-error') {
+                  return {
+                    response: { jsonrpc: '2.0', id: 'resub-err', error: { code: JsonRpcErrorCodes.BadRequest, message: 'subscribe rejected' } },
+                  };
+                }
+                throw new Error('subscribe open timed out');
+              },
+              removeSubscriptionListener : mock((): void => {}),
+              send                       : mock((): void => {}),
+            },
+            subscriptions : new Map(),
+            url           : socketDwnUrl,
+          };
+
+          const initialReply = await WebSocketDwnRpcClient['subscriptionRequest'](
+            connection as any, alice.did, message, (): void => {},
+          );
+          const tracked = [...connection.subscriptions.values()][0];
+          connection.subscriptions.clear();
+
+          await expect(WebSocketDwnRpcClient['subscriptionRequest'](
+            connection as any, alice.did, message, (): void => {}, undefined, tracked,
+          )).rejects.toThrow();
+
+          await initialReply.subscription!.close();
+          expect(failedAttemptClose).not.toHaveBeenCalled();
+          expect(initialClose).not.toHaveBeenCalled();
+          expect(connection.subscriptions.size).toBe(0);
+        }
       });
     });
   });

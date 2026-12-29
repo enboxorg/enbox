@@ -7,7 +7,7 @@ import { base64url } from 'multiformats/bases/base64';
 import { TestDataGenerator } from '@enbox/dwn-sdk-js/testing';
 import { useFakeTimers } from 'sinon';
 import { WebSocket } from 'ws';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { DataStream, DwnConstant, Encoder, Message, RecordsRead } from '@enbox/dwn-sdk-js';
 
 import { config } from '../src/config.js';
@@ -15,7 +15,10 @@ import { getTestDwn } from './test-dwn.js';
 import { HttpApi } from '../src/http-api.js';
 import { WsApi } from '../src/ws-api.js';
 import { assertQuotaErrorRequestIdEcho, createRecordsWriteMessage, expectAppliedResultWithPosition, sendHttpMessage, sendWsMessage, waitUntil } from './utils.js';
-import { createJsonRpcAck, createJsonRpcRequest, createJsonRpcSubscriptionRequest, HttpDwnRpcClient, JsonRpcErrorCodes, JsonRpcSocket, WebSocketDwnRpcClient } from '@enbox/dwn-clients';
+import {
+  createJsonRpcAck, createJsonRpcRequest, createJsonRpcSubscriptionRequest, DwnRpcError,
+  EnboxRpcClient, HttpDwnRpcClient, JsonRpcErrorCodes, JsonRpcSocket, WebSocketDwnRpcClient,
+} from '@enbox/dwn-clients';
 
 describe('websocket api', function () {
   let httpApi: HttpApi;
@@ -200,6 +203,175 @@ describe('websocket api', function () {
       expect(largeResponse.result.reply.entry.data).toBeUndefined();
     } finally {
       connection.close();
+    }
+  });
+
+  it('falls back to HTTP and returns 410 via EnboxRpcClient when a > 30 KB record blob is evicted from DataStore', async function () {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+    const rpcClient = new EnboxRpcClient();
+    const processMessageSpy = spyOn(dwn, 'processMessage');
+    const socketRequestSpy = spyOn(JsonRpcSocket.prototype, 'request');
+    const httpSendSpy = spyOn(HttpDwnRpcClient.prototype, 'sendDwnRequest');
+
+    try {
+      // Establish an active pooled WebSocket connection via subscription over the HTTP endpoint.
+      const { message: subscribeMessage } = await TestDataGenerator.generateMessagesSubscribe({ author: alice });
+      const subscribeReply = await rpcClient.sendDwnRequest({
+        dwnUrl       : httpUrl,
+        targetDid    : alice.did,
+        message      : subscribeMessage,
+        subscription : { handler: (): void => {} },
+      });
+      expect(subscribeReply.status.code).toBe(200);
+
+      // Write a > 30 KB record (stored in DataStore rather than inline in MessageStore).
+      const largeBytes = TestDataGenerator.randomBytes(DwnConstant.maxDataSizeAllowedToBeEncoded + 1024);
+      const { recordsWrite: largeWrite } = await createRecordsWriteMessage(alice, { data: largeBytes });
+      const writeReply = await rpcClient.sendDwnRequest({
+        dwnUrl    : httpUrl,
+        targetDid : alice.did,
+        message   : largeWrite.toJSON(),
+        data      : new Blob([largeBytes]),
+      });
+      expect(writeReply.status.code).toBe(202);
+
+      // Evict the record's blob from the server's real DataStore.
+      await dwn.storage.dataStore.delete(alice.did, largeWrite.message.recordId, largeWrite.message.descriptor.dataCid);
+
+      processMessageSpy.mockClear();
+      socketRequestSpy.mockClear();
+      httpSendSpy.mockClear();
+
+      // Read through EnboxRpcClient with the active pooled WS connection:
+      // WS runs first (inlineDataOnly: true) -> 200 OK without data, then
+      // EnboxRpcClient falls back to HTTP (inlineDataOnly: false) -> 410.
+      const largeRead = await RecordsRead.create({
+        signer : alice.signer,
+        filter : { recordId: largeWrite.message.recordId },
+      });
+      const readReply = await rpcClient.sendDwnRequest({
+        dwnUrl    : httpUrl,
+        targetDid : alice.did,
+        message   : largeRead.toJSON(),
+      });
+
+      expect(socketRequestSpy).toHaveBeenCalledTimes(1);
+      const wsResponse = await socketRequestSpy.mock.results[0].value;
+      expect(wsResponse.error).toBeUndefined();
+      expect(wsResponse.result.reply.status.code).toBe(200);
+      expect(wsResponse.result.reply.entry.recordsWrite).toEqual(largeWrite.message);
+      expect(wsResponse.result.reply.entry.encodedData).toBeUndefined();
+      expect(wsResponse.result.reply.entry.data).toBeUndefined();
+
+      expect(httpSendSpy).toHaveBeenCalledTimes(1);
+      expect(processMessageSpy).toHaveBeenCalledTimes(2);
+      expect(processMessageSpy.mock.calls[0][2]).toEqual(expect.objectContaining({ inlineDataOnly: true }));
+      expect(processMessageSpy.mock.calls[1][2]).toEqual(expect.objectContaining({ inlineDataOnly: false }));
+
+      expect(readReply.status.code).toBe(410);
+      expect(readReply.entry?.recordsWrite).toEqual(largeWrite.message);
+      expect(readReply.entry?.data).toBeUndefined();
+      expect(readReply.entry?.encodedData).toBeUndefined();
+
+      await subscribeReply.subscription?.close();
+    } finally {
+      processMessageSpy.mockRestore();
+      socketRequestSpy.mockRestore();
+      httpSendSpy.mockRestore();
+      await rpcClient.close();
+    }
+  });
+
+  it('falls back to HTTP via EnboxRpcClient when the WebSocket drops mid-RecordsRead, but not mid-RecordsQuery', async function () {
+    const alice = await TestDataGenerator.generateDidKeyPersona();
+    await TestDataGenerator.installDefaultTestModule(dwn, alice);
+
+    const rpcClient = new EnboxRpcClient();
+    const socketRequestSpy = spyOn(JsonRpcSocket.prototype, 'request');
+    const httpSendSpy = spyOn(HttpDwnRpcClient.prototype, 'sendDwnRequest');
+
+    // Write a small <= 30 KB record (normally served inline over WebSocket).
+    const smallBytes = new TextEncoder().encode('mid-request drop recovery payload');
+    const { recordsWrite: smallWrite } = await createRecordsWriteMessage(alice, { data: smallBytes });
+    const writeReply = await rpcClient.sendDwnRequest({
+      dwnUrl    : httpUrl,
+      targetDid : alice.did,
+      message   : smallWrite.toJSON(),
+      data      : new Blob([smallBytes]),
+    });
+    expect(writeReply.status.code).toBe(202);
+
+    const originalProcessMessage = dwn.processMessage.bind(dwn);
+    let dropNextWsMessage = false;
+    const processMessageSpy = spyOn(dwn, 'processMessage').mockImplementation((async (tenant: string, message: any, options?: any) => {
+      if (dropNextWsMessage && options?.inlineDataOnly !== false) {
+        dropNextWsMessage = false;
+        await wsApi.connectionManager.closeAll();
+      }
+      return originalProcessMessage(tenant, message, options);
+    }) as typeof dwn.processMessage);
+
+    try {
+      const openPooledSocket = async (): Promise<void> => {
+        const { message: subscribeMessage } = await TestDataGenerator.generateMessagesSubscribe({ author: alice });
+        const subscribeReply = await rpcClient.sendDwnRequest({
+          dwnUrl       : httpUrl,
+          targetDid    : alice.did,
+          message      : subscribeMessage,
+          subscription : { handler: (): void => {} },
+        });
+        expect(subscribeReply.status.code).toBe(200);
+      };
+
+      // 1. Mid-RecordsRead WS drop: falls back to HTTP and returns 200 OK with the full record data.
+      await openPooledSocket();
+      socketRequestSpy.mockClear();
+      httpSendSpy.mockClear();
+      dropNextWsMessage = true;
+
+      const smallRead = await RecordsRead.create({
+        signer : alice.signer,
+        filter : { recordId: smallWrite.message.recordId },
+      });
+      const readReply = await rpcClient.sendDwnRequest({
+        dwnUrl    : httpUrl,
+        targetDid : alice.did,
+        message   : smallRead,
+      });
+
+      expect(socketRequestSpy).toHaveBeenCalledTimes(1);
+      expect(httpSendSpy).toHaveBeenCalledTimes(1);
+      expect(readReply.status.code).toBe(200);
+      expect(readReply.entry?.data).toBeInstanceOf(ReadableStream);
+      expect(await DataStream.toBytes(readReply.entry!.data!)).toEqual(smallBytes);
+
+      // 2. Mid-RecordsQuery WS drop: rejects with TransportError and makes 0 HTTP requests.
+      await openPooledSocket();
+      socketRequestSpy.mockClear();
+      httpSendSpy.mockClear();
+      dropNextWsMessage = true;
+
+      const { message: queryMessage } = await TestDataGenerator.generateRecordsQuery({
+        author : alice,
+        filter : { recordId: smallWrite.message.recordId },
+      });
+      const queryError = await rpcClient.sendDwnRequest({
+        dwnUrl    : httpUrl,
+        targetDid : alice.did,
+        message   : queryMessage,
+      }).catch((error: unknown) => error);
+
+      expect(socketRequestSpy).toHaveBeenCalledTimes(1);
+      expect(httpSendSpy).toHaveBeenCalledTimes(0);
+      expect(queryError).toBeInstanceOf(DwnRpcError);
+      expect((queryError as DwnRpcError).code).toBe(JsonRpcErrorCodes.TransportError);
+    } finally {
+      processMessageSpy.mockRestore();
+      socketRequestSpy.mockRestore();
+      httpSendSpy.mockRestore();
+      await rpcClient.close();
     }
   });
 
