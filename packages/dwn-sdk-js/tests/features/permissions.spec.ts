@@ -584,77 +584,39 @@ export function testPermissions(): void {
 
       const permissionRevocationBytes = Encoder.objectToBytes({ description: 'Revoking the grant' });
 
-      // Missing recipient must be rejected with 400 / Invalid.
-      const revokeMissingRecipient = await RecordsWrite.create({
-        signer          : Jws.createSigner(alice),
-        parentContextId : grantWrite.dataEncodedMessage.recordId,
-        module          : PermissionsModule.uri,
-        modulePath      : PermissionsModule.revocationPath,
-        dataFormat      : 'application/json',
-        data            : permissionRevocationBytes,
-        tags            : { module: grantModule },
-      });
+      // Missing and wrong recipients must be rejected with 400 / Invalid for both bodyful and bodyless writes.
+      for (const invalidRecipient of [undefined, carol.did]) {
+        const invalidRevoke = await RecordsWrite.create({
+          signer          : Jws.createSigner(alice),
+          recipient       : invalidRecipient,
+          parentContextId : grantWrite.dataEncodedMessage.recordId,
+          module          : PermissionsModule.uri,
+          modulePath      : PermissionsModule.revocationPath,
+          dataFormat      : 'application/json',
+          data            : permissionRevocationBytes,
+          tags            : { module: grantModule },
+        });
 
-      const missingRecipientReply = await dwn.processMessage(alice.did, revokeMissingRecipient.message, {
-        dataStream: DataStream.fromBytes(permissionRevocationBytes),
-      });
-      expect(missingRecipientReply.status.code).toBe(400);
-      expect(missingRecipientReply.status.detail).toContain(DwnErrorCode.PermissionsModuleValidateRevocationRecipientMismatch);
+        for (const withData of [true, false]) {
+          const reply = await dwn.processMessage(
+            alice.did,
+            invalidRevoke.message,
+            withData ? { dataStream: DataStream.fromBytes(permissionRevocationBytes) } : undefined,
+          );
+          expect(reply.status.code).toBe(400);
+          expect(reply.status.detail).toContain(DwnErrorCode.PermissionsModuleValidateRevocationRecipientMismatch);
 
-      // Bodyless initial write without recipient must also be rejected (not stored as 204 ancestry-only).
-      const missingRecipientBodylessReply = await dwn.processMessage(alice.did, revokeMissingRecipient.message);
-      expect(missingRecipientBodylessReply.status.code).toBe(400);
-      expect(missingRecipientBodylessReply.status.detail).toContain(DwnErrorCode.PermissionsModuleValidateRevocationRecipientMismatch);
-
-      const missingRecipientReplicationResult = await dwn.applyReplicatedMessage(alice.did, revokeMissingRecipient.message, {
-        dataStream: DataStream.fromBytes(permissionRevocationBytes),
-      });
-      expect(missingRecipientReplicationResult).toEqual({
-        kind   : 'Invalid',
-        reason : expect.stringContaining(DwnErrorCode.PermissionsModuleValidateRevocationRecipientMismatch),
-      });
-
-      const missingRecipientBodylessReplicationResult = await dwn.applyReplicatedMessage(alice.did, revokeMissingRecipient.message);
-      expect(missingRecipientBodylessReplicationResult).toEqual({
-        kind   : 'Invalid',
-        reason : expect.stringContaining(DwnErrorCode.PermissionsModuleValidateRevocationRecipientMismatch),
-      });
-
-      // Wrong recipient must be rejected with 400 / Invalid.
-      const revokeWrongRecipient = await RecordsWrite.create({
-        signer          : Jws.createSigner(alice),
-        recipient       : carol.did,
-        parentContextId : grantWrite.dataEncodedMessage.recordId,
-        module          : PermissionsModule.uri,
-        modulePath      : PermissionsModule.revocationPath,
-        dataFormat      : 'application/json',
-        data            : permissionRevocationBytes,
-        tags            : { module: grantModule },
-      });
-
-      const wrongRecipientReply = await dwn.processMessage(alice.did, revokeWrongRecipient.message, {
-        dataStream: DataStream.fromBytes(permissionRevocationBytes),
-      });
-      expect(wrongRecipientReply.status.code).toBe(400);
-      expect(wrongRecipientReply.status.detail).toContain(DwnErrorCode.PermissionsModuleValidateRevocationRecipientMismatch);
-
-      const wrongRecipientBodylessReply = await dwn.processMessage(alice.did, revokeWrongRecipient.message);
-      expect(wrongRecipientBodylessReply.status.code).toBe(400);
-      expect(wrongRecipientBodylessReply.status.detail).toContain(DwnErrorCode.PermissionsModuleValidateRevocationRecipientMismatch);
-
-      const wrongRecipientReplicationResult = await dwn.applyReplicatedMessage(alice.did, revokeWrongRecipient.message, {
-        dataStream: DataStream.fromBytes(permissionRevocationBytes),
-      });
-      expect(wrongRecipientReplicationResult).toEqual({
-        kind   : 'Invalid',
-        reason : expect.stringContaining(DwnErrorCode.PermissionsModuleValidateRevocationRecipientMismatch),
-      });
-
-      const wrongRecipientBodylessReplicationResult = await dwn.applyReplicatedMessage(alice.did, revokeWrongRecipient.message);
-      expect(wrongRecipientBodylessReplicationResult).toEqual({
-        kind   : 'Invalid',
-        reason : expect.stringContaining(DwnErrorCode.PermissionsModuleValidateRevocationRecipientMismatch),
-      });
+          const replicationResult = await dwn.applyReplicatedMessage(
+            alice.did,
+            invalidRevoke.message,
+            withData ? { dataStream: DataStream.fromBytes(permissionRevocationBytes) } : undefined,
+          );
+          expect(replicationResult).toEqual({
+            kind   : 'Invalid',
+            reason : expect.stringContaining(DwnErrorCode.PermissionsModuleValidateRevocationRecipientMismatch),
+          });
+        }
+      }
 
       // Matching recipient (grant.grantee) succeeds.
       const revokeMatchingRecipient = await PermissionsModule.createRevocation({
