@@ -52,6 +52,18 @@
   --enbox-mark-mid: var(--enbox-gray-400);
   --enbox-grid-dot: rgba(255, 255, 255, 0.08);
   --enbox-callout-bg: #101214;
+  --enbox-status-done-text: #8ec9a3;
+  --enbox-status-done-bg: rgba(110, 185, 138, 0.1);
+  --enbox-status-done-border: rgba(110, 185, 138, 0.28);
+  --enbox-status-done-bar: #6eb98a;
+  --enbox-status-progress-text: #d8b578;
+  --enbox-status-progress-bg: rgba(212, 168, 95, 0.1);
+  --enbox-status-progress-border: rgba(212, 168, 95, 0.28);
+  --enbox-status-progress-bar: #c9a05d;
+  --enbox-status-planned-text: #95b0cf;
+  --enbox-status-planned-bg: rgba(132, 166, 206, 0.1);
+  --enbox-status-planned-border: rgba(132, 166, 206, 0.26);
+  --enbox-status-planned-bar: #7c9ec4;
 
   --color-fd-background: var(--enbox-gray-950);
   --color-fd-foreground: var(--enbox-gray-50);
@@ -90,6 +102,18 @@
   --enbox-mark-mid: #6e6860;
   --enbox-grid-dot: rgba(24, 21, 18, 0.1);
   --enbox-callout-bg: #f4f0e8;
+  --enbox-status-done-text: #256441;
+  --enbox-status-done-bg: rgba(45, 118, 76, 0.08);
+  --enbox-status-done-border: rgba(45, 118, 76, 0.26);
+  --enbox-status-done-bar: #3d835b;
+  --enbox-status-progress-text: #7d571a;
+  --enbox-status-progress-bg: rgba(154, 108, 34, 0.09);
+  --enbox-status-progress-border: rgba(154, 108, 34, 0.28);
+  --enbox-status-progress-bar: #a87a2e;
+  --enbox-status-planned-text: #35587c;
+  --enbox-status-planned-bg: rgba(66, 108, 152, 0.08);
+  --enbox-status-planned-border: rgba(66, 108, 152, 0.26);
+  --enbox-status-planned-bar: #547ba4;
 
   --color-fd-background: #fffcf9;
   --color-fd-foreground: #1a1816;

@@ -1,6 +1,6 @@
-import { Check, CircleDashed } from 'lucide-react';
+import { Check, CircleDashed, CircleDot } from 'lucide-react';
 
-type StatusKind = 'done' | 'in-progress';
+type StatusKind = 'done' | 'in-progress' | 'in-planning';
 
 interface PlatformCapability {
   readonly area: string;
@@ -74,13 +74,6 @@ const PLATFORM_CAPABILITIES: readonly PlatformCapability[] = [
     status: 'done',
   },
   {
-    area: 'Runtimes',
-    title: 'Native Rust & Go libraries',
-    description:
-      'Core DWN, DID, and cryptography implementations outside TypeScript for native and server runtimes.',
-    status: 'done',
-  },
-  {
     area: 'Hosting',
     title: 'Public dev DWN & admin UI',
     description:
@@ -116,36 +109,76 @@ const PLATFORM_CAPABILITIES: readonly PlatformCapability[] = [
     status: 'in-progress',
   },
   {
+    area: 'Runtimes',
+    title: 'Native Rust & Go libraries',
+    description:
+      'Core DWN, DID, and cryptography implementations outside TypeScript for native and server runtimes.',
+    status: 'in-progress',
+  },
+  {
     area: 'Assurance',
     title: 'Independent security audits',
     description:
       'External cryptographic and codebase reviews of the DWN engine, server, and SDKs before production use.',
     status: 'in-progress',
   },
+  {
+    area: 'Identity',
+    title: 'Bitcoin-backed DID method',
+    description:
+      'Modern DID method anchored to Bitcoin for independent, long-lived identity resolution.',
+    status: 'in-planning',
+  },
 ] as const;
 
-function StatusBadge({ status }: Readonly<{ status: StatusKind }>) {
+const STATUS_STYLES: Record<StatusKind, { label: string; className: string }> = {
+  done: {
+    label: 'Done',
+    className:
+      'border border-[var(--enbox-status-done-border)] bg-[var(--enbox-status-done-bg)] text-[var(--enbox-status-done-text)]',
+  },
+  'in-progress': {
+    label: 'In progress',
+    className:
+      'border border-dashed border-[var(--enbox-status-progress-border)] bg-[var(--enbox-status-progress-bg)] text-[var(--enbox-status-progress-text)]',
+  },
+  'in-planning': {
+    label: 'In planning',
+    className:
+      'border border-dotted border-[var(--enbox-status-planned-border)] bg-[var(--enbox-status-planned-bg)] text-[var(--enbox-status-planned-text)]',
+  },
+};
+
+function StatusIcon({ status }: Readonly<{ status: StatusKind }>) {
   if (status === 'done') {
-    return (
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--enbox-border-strong)] bg-[var(--enbox-surface-2)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--enbox-ink-strong)]">
-        <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
-        Done
-      </span>
-    );
+    return <Check className="w-3 h-3 shrink-0" aria-hidden="true" />;
   }
+  if (status === 'in-progress') {
+    return <CircleDashed className="w-3 h-3 shrink-0" aria-hidden="true" />;
+  }
+  return <CircleDot className="w-3 h-3 shrink-0" aria-hidden="true" />;
+}
+
+function StatusBadge({ status }: Readonly<{ status: StatusKind }>) {
+  const { label, className } = STATUS_STYLES[status];
 
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-[var(--enbox-border-strong)] bg-transparent px-2.5 py-0.5 font-mono text-[11px] text-[var(--enbox-text-secondary)]">
-      <CircleDashed className="w-3 h-3 shrink-0" aria-hidden="true" />
-      In progress
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[11px] ${className}`}
+    >
+      <StatusIcon status={status} />
+      {label}
     </span>
   );
 }
 
 export function PlatformStatus() {
+  const total = PLATFORM_CAPABILITIES.length;
   const doneCount = PLATFORM_CAPABILITIES.filter((item) => item.status === 'done').length;
-  const inProgressCount = PLATFORM_CAPABILITIES.length - doneCount;
-  const donePercent = Math.round((doneCount / PLATFORM_CAPABILITIES.length) * 100);
+  const inProgressCount = PLATFORM_CAPABILITIES.filter(
+    (item) => item.status === 'in-progress',
+  ).length;
+  const inPlanningCount = total - doneCount - inProgressCount;
 
   return (
     <div className="enbox-surface-card rounded-xl overflow-hidden">
@@ -154,14 +187,22 @@ export function PlatformStatus() {
           Platform capabilities
         </span>
         <span className="font-mono text-[11px] text-[var(--enbox-text-secondary)]">
-          {`${doneCount} done · ${inProgressCount} in progress`}
+          {`${doneCount} done · ${inProgressCount} in progress · ${inPlanningCount} in planning`}
         </span>
       </div>
 
-      <div aria-hidden="true" className="h-[2px] w-full bg-[var(--enbox-border-subtle)]">
+      <div aria-hidden="true" className="flex h-[2px] w-full bg-[var(--enbox-border-subtle)]">
         <div
-          className="h-full bg-[var(--enbox-ink-strong)] opacity-75"
-          style={{ width: `${donePercent}%` }}
+          className="h-full bg-[var(--enbox-status-done-bar)]"
+          style={{ width: `${(doneCount / total) * 100}%` }}
+        />
+        <div
+          className="h-full bg-[var(--enbox-status-progress-bar)]"
+          style={{ width: `${(inProgressCount / total) * 100}%` }}
+        />
+        <div
+          className="h-full bg-[var(--enbox-status-planned-bar)]"
+          style={{ width: `${(inPlanningCount / total) * 100}%` }}
         />
       </div>
 
