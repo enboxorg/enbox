@@ -15,7 +15,7 @@ https://dev.dwn.enbox.id
 - **Capabilities:** HTTP and WebSocket transport, up to ~95 MB per record, backed by Cloudflare Workers, Durable Objects SQLite, and R2.
 - **SDK default:** `@enbox/auth` and `@enbox/api` use `https://dev.dwn.enbox.id` when no `dwnEndpoints` override is passed.
 
-<Callout type="warn" title="Development only — data may be wiped">
+<Callout type="warn" title="Development only: data may be wiped">
   `https://dev.dwn.enbox.id` is a shared test node for prototyping and integration testing. Data stored on it may be wiped at any time without notice during protocol or infrastructure updates. Do not store sensitive, private, or irreplaceable data on it.
 </Callout>
 
@@ -29,9 +29,9 @@ curl https://dev.dwn.enbox.id/info
 
 When you need persistence, custom quotas, or control over where records live, run your own multi-tenant node with [`@enbox/dwn-server`](/docs/packages/dwn-server).
 
-### Docker Compose
+### Local development stack (Docker Compose)
 
-The compose stack in `packages/dwn-server` starts the DWN server alongside PostgreSQL, a `did:dht` gateway (Pkarr relay), and NATS:
+The compose file in `packages/dwn-server` starts a local development stack with PostgreSQL, a local `--testnet` `did:dht` gateway (Pkarr relay), and NATS:
 
 ```bash
 git clone https://github.com/enboxorg/enbox.git
@@ -46,6 +46,10 @@ curl http://localhost:3000/health
 curl http://localhost:3000/info
 ```
 
+<Callout type="warn" title="Local development defaults">
+  `packages/dwn-server/docker-compose.yaml` is configured for localhost development. It ships with `DWN_BASE_URL=http://localhost:3000`, `DWN_ADMIN_TOKEN=dev-admin-token`, `POSTGRES_PASSWORD=dwn_password`, a placeholder Terms of Service file, debug logging, and a local `--testnet` Pkarr relay. Do not expose it publicly without changing those settings.
+</Callout>
+
 ### Running from source (Bun)
 
 ```bash
@@ -58,20 +62,41 @@ bun run --filter @enbox/dwn-server server
 
 ### Storage backends
 
-Select a backend with the `DWN_STORAGE` environment variable (or override `DWN_STORAGE_MESSAGES` and `DWN_STORAGE_DATA` independently):
+Select a backend with `DWN_STORAGE` (or override `DWN_STORAGE_MESSAGES`, `DWN_STORAGE_DATA`, and `DWN_STORAGE_RESUMABLE_TASKS` individually):
 
 | Scheme | Example | Notes |
 | --- | --- | --- |
 | `level://` | `level://data` | Default file-based LevelDB store; good for single-node setups |
-| `sqlite://` | `sqlite://dwn.db` | Single-file SQLite store for development or small deployments |
+| `sqlite://` | `sqlite://data/dwn.db` | Single-file SQLite store (`sqlite://` alone is in-memory; relative file URLs need a directory prefix like `data/dwn.db`) |
 | `postgres://` | `postgres://user:pass@host:5432/dwn` | Recommended for production (`bun add pg pg-cursor`) |
 | `mysql://` | `mysql://user:pass@host:3306/dwn` | Alternative SQL backend (`bun add mysql2`) |
 
+<Callout type="info" title="SQL backends require matching DWN_TTL_CACHE_URL">
+  When `DWN_STORAGE` (or `DWN_REGISTRATION_STORE_URL`) points to SQLite, PostgreSQL, or MySQL, you must also set `DWN_TTL_CACHE_URL` to the **same SQL URL** so the server migration tables share one database. Setting a SQL `DWN_STORAGE` also activates the tenant registration gate. To run an open SQL node, set the per-store variables (`DWN_STORAGE_MESSAGES`, `DWN_STORAGE_DATA`, `DWN_STORAGE_RESUMABLE_TASKS`) instead of `DWN_STORAGE`.
+</Callout>
+
+Example startup with file-backed SQLite:
+
+```bash
+DWN_STORAGE=sqlite://data/dwn.db \
+DWN_TTL_CACHE_URL=sqlite://data/dwn.db \
+bun run --filter @enbox/dwn-server server
+```
+
+### Before exposing publicly
+
+For a public or production deployment, build `packages/dwn-server/Dockerfile` directly (see [`SELF-HOSTING.md`](https://github.com/enboxorg/enbox/blob/main/SELF-HOSTING.md)) or override every development default:
+
+- **HTTPS & WebSockets:** Terminate TLS in front of the server (reverse proxy, PaaS, or tunnel) forwarding both HTTP and WebSocket upgrades, and set `DWN_BASE_URL=https://dwn.example.com`.
+- **Secrets & admin surface:** Use a strong database password, and either set a strong `DWN_ADMIN_TOKEN` or leave it blank (`DWN_ADMIN_TOKEN=`) to disable the admin API/UI.
+- **Database & cache:** Set `DWN_STORAGE` and `DWN_TTL_CACHE_URL` to the same SQL connection string, and configure your tenant registration method (Proof-of-Work, Provider Auth, or pre-registered DIDs).
+- **Public DID resolution & logs:** Omit the compose file's local `--testnet` `DID_DHT_GATEWAY_URI` / `DID_DHT_ALLOW_PRIVATE_GATEWAY` overrides for public DIDs, replace `terms-of-service.dev.txt` if ToS is enabled, and set `DWN_SERVER_LOG_LEVEL=info`.
+
 ### Advertising your node
 
-Hosting the server is only half of the setup: to let apps and peers discover your node, include its public HTTPS URL in the `DecentralizedWebNode` service entry of your DID document.
+Once your public HTTPS server is running, include its URL in the `DecentralizedWebNode` service entry of your DID document so apps and peers can discover it.
 
-For full environment variables, TLS reverse proxy notes, registration options, and DID document setup, see:
+For full environment variables, reverse proxy notes, registration setup, and DID document examples, see:
 
 - [`@enbox/dwn-server` reference](/docs/packages/dwn-server)
 - [`docs/HOSTING.md`](https://github.com/enboxorg/enbox/blob/main/docs/HOSTING.md)

@@ -5,41 +5,51 @@ description: Getting started with Enbox, an open personal data store built on De
 
 ## What is Enbox?
 
-Enbox is an open-source stack for building apps on [Decentralized Web Nodes](https://identity.foundation/decentralized-web-node/spec/) (DWNs) and DIDs. Instead of storing user data in an app-owned database, each person keeps an encrypted personal data store and grants apps scoped permission to read and write to it.
+Enbox is an open-source stack for building apps on [Decentralized Web Nodes](https://identity.foundation/decentralized-web-node/spec/) (DWNs) and DIDs. Instead of storing user data in an app-owned database, each person keeps a personal data store and grants apps scoped permission to read and write to it.
 
 The SDK handles:
 
 - **Identity:** DIDs (`did:dht`, `did:jwk`, `did:web`) held in the user's wallet.
 - **Local-first storage & live sync:** IndexedDB/LevelDB replica on device, synced over WebSockets to the user's remote DWN.
-- **Typed modules:** Portable schemas, access rules, and end-to-end record encryption.
+- **Typed modules:** Portable schemas, access rules, and per-type end-to-end encryption (`encryptionRequired: true`).
 - **Wallet auth:** Delegated, revocable per-module grants with automatic renewal.
 
 <Callout type="warn" title="Research preview">
   Enbox is under active development and has not been externally audited. The default development DWN (`https://dev.dwn.enbox.id`) is free to use without an invite, but **data on it may be wiped at any time without notice**. Do not store sensitive or irreplaceable data yet.
 </Callout>
 
-## Installation
+## Fastest start: scaffold a browser dapp
 
-For browser apps (the recommended starting point):
+For a new React + Vite browser app, scaffold the complete starter (service worker, offline shell, live WebSocket store, and wallet connect already wired up with no Workbox dependencies):
+
+```bash
+bun create @enbox/dapp
+# or: npm create @enbox/dapp@latest
+```
+
+## Manual setup (browser dapp)
+
+Enbox browser apps use a **service-worker-first, WebSocket-first** architecture:
+
+1. A small **service worker** intercepts Decentralized Resource Locators (DRLs) and precaches the offline shell in production.
+2. One **page-owned application runtime** manages the wallet session, local IndexedDB replica, and live WebSocket record collections.
+
+### Installation
 
 ```bash
 bun add @enbox/browser
+bun add -d vite-plugin-pwa workbox-precaching workbox-routing
 # Optional React bindings:
 bun add @enbox/react
 ```
 
 Non-browser runtimes (Node, Bun scripts, CLIs) can install `@enbox/api` or `@enbox/cli` directly.
 
-## Quick start (browser dapp)
-
-Enbox browser apps use a **service-worker-first, WebSocket-first** architecture:
-
-1. A small **service worker** intercepts Decentralized Resource Locators (DRLs) and precaches the offline shell in production.
-2. One **page-owned application runtime** manages the wallet session, encrypted local replica, and live WebSocket record collections.
-
 ### 1. Add the service worker
 
-Create `src/sw.ts` so `activatePolyfills()` intercepts DRL fetches and Workbox precaches your production shell:
+First configure `VitePWA({ strategies: 'injectManifest', srcDir: 'src', filename: 'sw.ts', ... })` in `vite.config.ts` so Vite compiles `src/sw.ts` and injects `self.__WB_MANIFEST` — see the exact Vite config in [Build a browser dapp](/docs/guides/browser-dapp#install-the-dweb-service-worker).
+
+Then create `src/sw.ts` so `activatePolyfills()` intercepts DRL fetches and Workbox precaches your production shell:
 
 ```ts title="src/sw.ts"
 /// <reference lib="webworker" />
@@ -64,7 +74,7 @@ activatePolyfills();
 
 ### 2. Define a module and live store
 
-Declare your encrypted schema with `defineModule()` and expose live WebSocket-backed collections with `defineStore()`:
+Declare your schema with `defineModule()` (set `encryptionRequired: true` on private record types) and expose live WebSocket-backed collections with `defineStore()`:
 
 ```ts title="src/features/tasks/store.ts"
 import { defineModule, defineStore, recordCodecs } from '@enbox/browser';
@@ -107,7 +117,10 @@ Await `prepareBrowser()` before initializing Enbox or rendering your UI. Omit `s
 import { createApplication, prepareBrowser } from '@enbox/browser';
 import { TasksStore } from './features/tasks/store.js';
 
-await prepareBrowser('/sw.js', { registrationOptions: { type: 'module' } });
+const workerUrl = `${import.meta.env.BASE_URL}${import.meta.env.DEV ? 'dev-sw.js?dev-sw' : 'sw.js'}`;
+await prepareBrowser(workerUrl, {
+  registrationOptions: { type: 'module', scope: import.meta.env.BASE_URL },
+});
 
 const app = createApplication({
   stores     : { tasks: TasksStore },

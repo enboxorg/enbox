@@ -119,7 +119,7 @@ See the [Browser Dapp Guide](https://enbox.id/docs/guides/browser-dapp) for the 
 
 1. The app writes to an on-device local DWN (IndexedDB/LevelDB) so it works offline.
 2. The agent signs DWN messages with the active DID and encrypts records when `encryptionRequired: true`.
-3. Live WebSocket sync pushes and pulls encrypted records with the user's remote DWN.
+3. Live WebSocket sync pushes and pulls records with the user's remote DWN.
 4. Other devices and authorized apps converge through the same remote DWN.
 
 ## Dev DWN & Self-Hosting
@@ -130,7 +130,7 @@ Use the public development DWN for prototyping and testing (free, no invite requ
 | --- | --- | --- |
 | Public Dev DWN | `https://dev.dwn.enbox.id` | Free, open-auth (`provider-auth-v0`), HTTP + WebSocket. **Data may be wiped at any time without notice.** |
 
-Run your own DWN server with `@enbox/dwn-server`:
+Run a local development stack with `@enbox/dwn-server`:
 
 ```bash
 git clone https://github.com/enboxorg/enbox.git
@@ -138,7 +138,7 @@ cd enbox/packages/dwn-server
 docker compose up -d --build
 ```
 
-See [docs/HOSTING.md](./docs/HOSTING.md), [SELF-HOSTING.md](./SELF-HOSTING.md), and the [Hosting guide](https://enbox.id/docs/guides/hosting).
+The compose file ships with local development defaults (`localhost:3000`, `dev-admin-token`, `dwn_password`). Override secrets, `DWN_BASE_URL`, TLS, and registration settings before exposing a node publicly — see [docs/HOSTING.md](./docs/HOSTING.md), [SELF-HOSTING.md](./SELF-HOSTING.md), and the [Hosting guide](https://enbox.id/docs/guides/hosting).
 
 ## Packages
 

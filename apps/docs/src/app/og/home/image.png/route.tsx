@@ -51,7 +51,7 @@ export async function GET() {
           Personal data storage for web apps.
         </div>
         <div style={{ fontSize: '26px', lineHeight: 1.45, color: '#a0a9b4' }}>
-          Open-source Decentralized Web Nodes, DIDs, and typed encrypted modules.
+          Open-source Decentralized Web Nodes, DIDs, and typed modules.
         </div>
       </div>
 

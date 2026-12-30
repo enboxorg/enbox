@@ -13,7 +13,16 @@ feature as soon as wallet approval or session restoration succeeds.
 
 ## Create the project
 
-The example uses React and Vite, but the Enbox pieces are framework-neutral.
+The fastest way to scaffold this setup (including the service worker and
+production app-shell caching with no Workbox dependencies) is the official starter:
+
+```bash
+bun create @enbox/dapp
+# or: npm create @enbox/dapp@latest
+```
+
+To wire an existing Vite + React project manually (the Enbox pieces themselves
+are framework-neutral):
 
 ```bash
 bun create vite my-dapp --template react-ts

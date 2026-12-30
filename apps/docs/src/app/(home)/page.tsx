@@ -1,10 +1,35 @@
 import { AlertTriangle, ArrowRight, ArrowUpRight } from 'lucide-react';
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import { EnboxMark } from '@/components/enbox-mark';
 import { CodePanel, type CodeTab } from '@/components/home/code-panel';
 import { CopyButton } from '@/components/home/copy-button';
 import { EcosystemDiagram } from '@/components/home/ecosystem-diagram';
 import { InstallTabs } from '@/components/home/install-tabs';
+
+export const metadata: Metadata = {
+  title: {
+    absolute: 'Enbox — Personal data storage for web apps',
+  },
+  description:
+    'An open-source ecosystem built on Decentralized Web Nodes and DIDs. Users keep a personal data store and grant apps scoped permission to read and write.',
+  openGraph: {
+    type: 'website',
+    url: 'https://enbox.id',
+    siteName: 'Enbox',
+    title: 'Enbox — Personal data storage for web apps',
+    description:
+      'Open-source Decentralized Web Nodes, DIDs, and typed modules. Start on the free dev DWN or host your own.',
+    images: ['/og/home/image.png'],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'Enbox — Personal data storage for web apps',
+    description:
+      'Open-source Decentralized Web Nodes, DIDs, and typed modules. Start on the free dev DWN or host your own.',
+    images: ['/og/home/image.png'],
+  },
+};
 
 const DEV_DWN_URL = 'https://dev.dwn.enbox.id';
 
@@ -66,19 +91,10 @@ await app.initialize();
     filename: 'src/sw.ts',
     code: `/// <reference lib="webworker" />
 import { activatePolyfills } from '@enbox/browser';
-import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching';
-import { NavigationRoute, registerRoute } from 'workbox-routing';
 
-declare let self: ServiceWorkerGlobalScope;
-
-// Precache the app shell in production so the local replica works offline
-if (import.meta.env.PROD) {
-  precacheAndRoute(self.__WB_MANIFEST);
-  cleanupOutdatedCaches();
-  registerRoute(new NavigationRoute(createHandlerBoundToURL('index.html')));
-}
-
-// Intercept Decentralized Resource Locators (DRLs) for <img>, <video>, and fetch()
+// Intercept Decentralized Resource Locators (DRLs) for <img>, <video>, and fetch().
+// Scaffold with \`bun create @enbox/dapp\` or see the Browser dapp guide to also
+// cache your production app shell for offline startup.
 activatePolyfills();`,
   },
 ];
@@ -86,7 +102,7 @@ activatePolyfills();`,
 const CORE_IDEAS = [
   {
     title: 'Personal data nodes (DWNs)',
-    body: 'A Decentralized Web Node stores encrypted records and relays messages for a user. Apps write to a local replica first so they work offline, then sync over HTTP and WebSockets. Users can self-host or change providers later by updating their DID.',
+    body: 'A Decentralized Web Node stores records and relays messages for a user, encrypting payloads end-to-end for module types marked encryptionRequired. Apps write to a local replica first so they work offline, then sync over HTTP and WebSockets. Users can self-host or change providers later by updating their DID.',
   },
   {
     title: 'Portable identity and scoped grants',
@@ -191,8 +207,8 @@ export default function HomePage() {
 
             <p className="text-[16px] sm:text-[17.5px] leading-[1.6] text-[var(--enbox-text-secondary)] max-w-[58ch] mb-8">
               Enbox is an open-source ecosystem built on Decentralized Web Nodes (DWNs) and DIDs.
-              Instead of every app keeping user data in its own database, people run or pick an
-              encrypted personal data store and grant apps scoped permission to use it.
+              Instead of every app keeping user data in its own database, people run or pick a
+              personal data store and grant apps scoped permission to use it.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 mb-8">
@@ -365,10 +381,10 @@ export default function HomePage() {
                   URL in your DID document so clients discover it automatically.
                 </p>
 
-                <div className="rounded-lg border border-[var(--enbox-border-default)] bg-[var(--enbox-bg)] overflow-hidden">
+                <div className="rounded-lg border border-[var(--enbox-border-default)] bg-[var(--enbox-bg)] overflow-hidden mb-3">
                   <div className="flex items-center justify-between px-3.5 py-2 border-b border-[var(--enbox-border-subtle)] bg-[var(--enbox-surface-2)]">
                     <span className="font-mono text-[11px] text-[var(--enbox-text-tertiary)]">
-                      Docker Compose
+                      Docker Compose (local dev)
                     </span>
                     <CopyButton text={SELF_HOST_COMMAND} />
                   </div>
@@ -376,6 +392,22 @@ export default function HomePage() {
                     <code>{SELF_HOST_COMMAND}</code>
                   </pre>
                 </div>
+
+                <p className="text-[12.5px] leading-[1.6] text-[var(--enbox-text-tertiary)] m-0">
+                  Ships with local dev defaults (
+                  <code className="font-mono text-[12px] text-[var(--enbox-text-secondary)]">
+                    localhost:3000
+                  </code>
+                  ,{' '}
+                  <code className="font-mono text-[12px] text-[var(--enbox-text-secondary)]">
+                    dev-admin-token
+                  </code>
+                  ). Override secrets,{' '}
+                  <code className="font-mono text-[12px] text-[var(--enbox-text-secondary)]">
+                    DWN_BASE_URL
+                  </code>
+                  , and TLS before exposing publicly.
+                </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-5">
@@ -413,7 +445,7 @@ export default function HomePage() {
               </h2>
               <p className="text-[15.5px] leading-[1.65] text-[var(--enbox-text-secondary)] m-0">
                 Browser apps ship two entry points: a service worker for DWeb fetches and offline
-                caching, and a single page-owned runtime for sessions, encrypted IndexedDB storage,
+                caching, and a single page-owned runtime for sessions, a local IndexedDB replica,
                 and live record collections.
               </p>
             </div>

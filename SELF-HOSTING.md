@@ -109,7 +109,7 @@ individually with `DWN_STORAGE_MESSAGES`, `DWN_STORAGE_DATA`, and
 | Backend    | Connection URL example              | Notes                                                                            |
 | ---------- | ----------------------------------- | -------------------------------------------------------------------------------- |
 | LevelDB    | `level://data`                      | Single-node only. Two slashes for relative paths, three for absolute.            |
-| SQLite     | `sqlite://dwn.db`                   | `sqlite://` alone is in-memory. A file path persists to disk.                    |
+| SQLite     | `sqlite://data/dwn.db`              | `sqlite://` alone is in-memory. Relative file URLs require a directory prefix (e.g. `data/dwn.db`). |
 | MySQL      | `mysql://user:pass@host:3306/db`    | [Connection options](https://github.com/mysqljs/mysql#connection-options) as query params. |
 | PostgreSQL | `postgres://user:pass@host:5432/db` | Recommended for production. Also honors standard `PG*` env vars.                  |
 

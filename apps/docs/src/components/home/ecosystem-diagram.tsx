@@ -16,9 +16,9 @@ function FlowDiagram() {
     >
       <title id="enbox-flow-title">How data flows in Enbox</title>
       <desc id="enbox-flow-desc">
-        Apps on a user device read and write through a local DWN using scoped grants from the
-        user wallet, then sync end-to-end encrypted records over HTTP and WebSockets with a remote
-        DWN server and other devices.
+        Apps on a user device read and write through a local DWN using scoped grants from the user
+        wallet, then sync records over HTTP and WebSockets with a remote DWN server and other
+        devices, with end-to-end encryption for module types marked encryptionRequired.
       </desc>
 
       <defs>
@@ -349,7 +349,7 @@ function FlowDiagram() {
         fontFamily="var(--enbox-font-mono)"
         fontSize="10"
       >
-        ciphertext only (operator-blind)
+        E2EE payloads per module type
       </text>
 
       {/* Arrow: Remote DWN <-> Other devices */}
@@ -394,7 +394,7 @@ function FlowDiagram() {
         discovered via DID document
       </text>
 
-      {/* Bidirectional Encrypted Sync arrows (rendered above container borders) */}
+      {/* Bidirectional Live Sync arrows (rendered above container borders) */}
       <line
         x1="472"
         y1="92"
@@ -416,34 +416,17 @@ function FlowDiagram() {
 
       {/* Center sync label pill */}
       <rect
-        x="512"
+        x="520"
         y="60"
-        width="104"
+        width="88"
         height="22"
         rx="11"
         fill="var(--enbox-surface-2)"
         stroke="var(--enbox-border-strong)"
         strokeWidth="1"
       />
-      {/* Monochrome padlock icon */}
-      <rect
-        x="524"
-        y="69.5"
-        width="7.5"
-        height="5.5"
-        rx="1"
-        stroke="var(--enbox-ink-strong)"
-        strokeWidth="1.1"
-        fill="none"
-      />
-      <path
-        d="M 525.7 69.5 V 67.5 A 2 2 0 0 1 529.7 67.5 V 69.5"
-        stroke="var(--enbox-ink-strong)"
-        strokeWidth="1.1"
-        fill="none"
-      />
       <text
-        x="572"
+        x="564"
         y="74.5"
         textAnchor="middle"
         fill="var(--enbox-ink-strong)"
@@ -451,7 +434,7 @@ function FlowDiagram() {
         fontSize="10"
         fontWeight="500"
       >
-        E2EE sync
+        Live sync
       </text>
       <text
         x="564"
@@ -839,7 +822,7 @@ function CompareDiagram() {
         fontFamily="var(--enbox-font-mono)"
         fontSize="9.5"
       >
-        encrypted · portable
+        E2EE per type · portable
       </text>
 
       <text
@@ -849,7 +832,7 @@ function CompareDiagram() {
         fontFamily="var(--enbox-font-sans)"
         fontSize="12"
       >
-        One identity and one encrypted store across compatible apps.
+        One identity and one personal data store across compatible apps.
       </text>
       <text
         x="492"
