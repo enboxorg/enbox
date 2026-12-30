@@ -62,11 +62,11 @@ bun run --filter @enbox/dwn-server server
 
 ### Storage backends
 
-Select a backend with `DWN_STORAGE` (or override `DWN_STORAGE_MESSAGES`, `DWN_STORAGE_DATA`, and `DWN_STORAGE_RESUMABLE_TASKS` individually):
+LevelDB (`level://data`) is the default when `DWN_STORAGE` is unset. For SQL backends, set `DWN_STORAGE` (or override `DWN_STORAGE_MESSAGES`, `DWN_STORAGE_DATA`, and `DWN_STORAGE_RESUMABLE_TASKS` individually):
 
 | Scheme | Example | Notes |
 | --- | --- | --- |
-| `level://` | `level://data` | Default file-based LevelDB store; good for single-node setups |
+| `level://` | `level://data` | Default when `DWN_STORAGE` is unset. Do not set `DWN_STORAGE=level://...` (the registration store falls back to `DWN_STORAGE` and requires SQL); for a custom LevelDB path, set the per-store `DWN_STORAGE_*` variables instead. |
 | `sqlite://` | `sqlite://data/dwn.db` | Single-file SQLite store (`sqlite://` alone is in-memory; relative file URLs need a directory prefix like `data/dwn.db`) |
 | `postgres://` | `postgres://user:pass@host:5432/dwn` | Recommended for production (`bun add pg pg-cursor`) |
 | `mysql://` | `mysql://user:pass@host:3306/dwn` | Alternative SQL backend (`bun add mysql2`) |
@@ -88,7 +88,7 @@ bun run --filter @enbox/dwn-server server
 For a public or production deployment, build `packages/dwn-server/Dockerfile` directly (see [`SELF-HOSTING.md`](https://github.com/enboxorg/enbox/blob/main/SELF-HOSTING.md)) or override every development default:
 
 - **HTTPS & WebSockets:** Terminate TLS in front of the server (reverse proxy, PaaS, or tunnel) forwarding both HTTP and WebSocket upgrades, and set `DWN_BASE_URL=https://dwn.example.com`.
-- **Secrets & admin surface:** Use a strong database password, and either set a strong `DWN_ADMIN_TOKEN` or leave it blank (`DWN_ADMIN_TOKEN=`) to disable the admin API/UI.
+- **Secrets & admin surface:** Use a strong database password, and either set a strong `DWN_ADMIN_TOKEN` or omit it in a standalone run to disable the admin API/UI. Under `docker-compose.yaml`, `${DWN_ADMIN_TOKEN:-dev-admin-token}` falls back to `dev-admin-token` whenever the variable is empty, so disabling administration under Compose requires overriding the container `environment:` directly (for example setting `DWN_ADMIN_TOKEN: ""` in a Compose override file).
 - **Database & cache:** Set `DWN_STORAGE` and `DWN_TTL_CACHE_URL` to the same SQL connection string, and configure your tenant registration method (Proof-of-Work, Provider Auth, or pre-registered DIDs).
 - **Public DID resolution & logs:** Omit the compose file's local `--testnet` `DID_DHT_GATEWAY_URI` / `DID_DHT_ALLOW_PRIVATE_GATEWAY` overrides for public DIDs, replace `terms-of-service.dev.txt` if ToS is enabled, and set `DWN_SERVER_LOG_LEVEL=info`.
 

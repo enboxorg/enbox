@@ -13,8 +13,7 @@ description: Self-hostable Decentralized Web Node server with PostgreSQL, MySQL,
 docker run -d \
   --name dwn-server \
   -p 3000:3000 \
-  -e DWN_STORAGE=level://data \
-  -v dwn-data:/data \
+  -v dwn-data:/app/packages/dwn-server/data \
   ghcr.io/enboxorg/dwn-server:latest
 ```
 
@@ -59,7 +58,7 @@ Storage URLs use a scheme prefix to select the backend:
 
 | Scheme | Example | Description |
 |---|---|---|
-| `level://` | `level://data` | LevelDB (default, file-based) |
+| `level://` | `level://data` | Default file-based LevelDB store when `DWN_STORAGE` is unset (do not set `DWN_STORAGE=level://...`, because `DWN_REGISTRATION_STORE_URL` falls back to `DWN_STORAGE` and requires SQL; use per-store `DWN_STORAGE_*` vars for a custom LevelDB path) |
 | `sqlite://` | `sqlite://data/dwn.db` | SQLite (`sqlite://` is in-memory; relative file URLs require a directory prefix like `data/dwn.db`) |
 | `postgres://` | `postgres://user:pass@host:5432/dwn` | PostgreSQL (recommended for production) |
 | `mysql://` | `mysql://user:pass@host:3306/dwn` | MySQL |

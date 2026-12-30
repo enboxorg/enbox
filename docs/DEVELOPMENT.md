@@ -107,7 +107,7 @@ The compose file defaults `DWN_ADMIN_TOKEN` to `dev-admin-token` so the bundled 
 - **UI**: http://localhost:3000/admin/
 - **API**: `curl -H 'Authorization: Bearer dev-admin-token' http://localhost:3000/admin/api/tenants`
 
-Use it to inspect/pre-register/suspend tenants, adjust quotas and rate limits, browse audit logs, and register passkeys. Override the token via `.env`; blank it out (`DWN_ADMIN_TOKEN=`) to disable the admin surface entirely.
+Use it to inspect/pre-register/suspend tenants, adjust quotas and rate limits, browse audit logs, and register passkeys. Override the token via `.env`. Because `docker-compose.yaml` uses `${DWN_ADMIN_TOKEN:-dev-admin-token}`, setting `DWN_ADMIN_TOKEN=` in `.env` still falls back to `dev-admin-token`; to disable the admin surface under Compose, override the container `environment:` directly (for example `DWN_ADMIN_TOKEN: ""` in a Compose override file).
 
 ### 3. Send DWN requests
 
