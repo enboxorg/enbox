@@ -1,8 +1,15 @@
 'use client';
 
 import { useState } from 'react';
+import { MessageFlow } from './message-flow';
 
-type DiagramMode = 'flow' | 'compare';
+const VIEWS = [
+  { id: 'message', label: 'Message flow' },
+  { id: 'flow', label: 'Local sync' },
+  { id: 'compare', label: 'Compare' },
+] as const;
+
+type DiagramMode = (typeof VIEWS)[number]['id'];
 
 function FlowDiagram() {
   return (
@@ -848,11 +855,11 @@ function CompareDiagram() {
 }
 
 export function EcosystemDiagram() {
-  const [mode, setMode] = useState<DiagramMode>('flow');
+  const [mode, setMode] = useState<DiagramMode>('message');
 
   return (
     <figure className="enbox-surface-card rounded-xl overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[var(--enbox-border-subtle)] bg-[var(--enbox-surface-2)]">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-3 sm:px-4 py-3 border-b border-[var(--enbox-border-subtle)] bg-[var(--enbox-surface-2)]">
         <span className="font-mono text-xs text-[var(--enbox-text-tertiary)] uppercase tracking-[0.06em]">
           Architecture
         </span>
@@ -861,49 +868,45 @@ export function EcosystemDiagram() {
           aria-label="Architecture diagram view"
           className="inline-flex items-center gap-1 p-0.5 rounded-md border border-[var(--enbox-border-subtle)] bg-[var(--enbox-bg)]"
         >
-          <button
-            id="diagram-tab-flow"
-            type="button"
-            role="tab"
-            aria-selected={mode === 'flow'}
-            aria-controls="diagram-panel"
-            onClick={() => setMode('flow')}
-            className={`px-3 py-1 rounded text-xs font-mono transition-colors cursor-pointer ${
-              mode === 'flow'
-                ? 'bg-[var(--enbox-ink-strong)] text-[var(--enbox-ink-inverse)] font-medium'
-                : 'text-[var(--enbox-text-tertiary)] hover:text-[var(--enbox-text-primary)]'
-            }`}
-          >
-            How data flows
-          </button>
-          <button
-            id="diagram-tab-compare"
-            type="button"
-            role="tab"
-            aria-selected={mode === 'compare'}
-            aria-controls="diagram-panel"
-            onClick={() => setMode('compare')}
-            className={`px-3 py-1 rounded text-xs font-mono transition-colors cursor-pointer ${
-              mode === 'compare'
-                ? 'bg-[var(--enbox-ink-strong)] text-[var(--enbox-ink-inverse)] font-medium'
-                : 'text-[var(--enbox-text-tertiary)] hover:text-[var(--enbox-text-primary)]'
-            }`}
-          >
-            Traditional vs. Enbox
-          </button>
+          {VIEWS.map(({ id, label }) => (
+            <button
+              key={id}
+              id={`diagram-tab-${id}`}
+              type="button"
+              role="tab"
+              aria-selected={mode === id}
+              aria-controls="diagram-panel"
+              onClick={() => setMode(id)}
+              className={`px-1 sm:px-3 py-1 rounded text-xs font-mono transition-colors cursor-pointer ${
+                mode === id
+                  ? 'bg-[var(--enbox-ink-strong)] text-[var(--enbox-ink-inverse)] font-medium'
+                  : 'text-[var(--enbox-text-tertiary)] hover:text-[var(--enbox-text-primary)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       </div>
 
       <div
         id="diagram-panel"
         role="tabpanel"
-        aria-labelledby={mode === 'flow' ? 'diagram-tab-flow' : 'diagram-tab-compare'}
-        className="p-4 sm:p-6 overflow-x-auto bg-[var(--enbox-bg)]"
+        aria-labelledby={`diagram-tab-${mode}`}
+        className="bg-[var(--enbox-bg)]"
       >
-        {mode === 'flow' ? <FlowDiagram /> : <CompareDiagram />}
-      </div>
-      <div className="md:hidden px-4 py-2 border-t border-[var(--enbox-border-subtle)] bg-[var(--enbox-surface-2)] font-mono text-[11px] text-[var(--enbox-text-tertiary)]">
-        Scroll horizontally to view full diagram →
+        {mode === 'message' ? (
+          <MessageFlow />
+        ) : (
+          <>
+            <div className="p-4 sm:p-6 overflow-x-auto">
+              {mode === 'flow' ? <FlowDiagram /> : <CompareDiagram />}
+            </div>
+            <div className="md:hidden px-4 py-2 border-t border-[var(--enbox-border-subtle)] bg-[var(--enbox-surface-2)] font-mono text-[11px] text-[var(--enbox-text-tertiary)]">
+              Scroll horizontally to view full diagram →
+            </div>
+          </>
+        )}
       </div>
     </figure>
   );

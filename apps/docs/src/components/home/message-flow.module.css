@@ -1,0 +1,184 @@
+.scene {
+  --accent: var(--enbox-status-done-text);
+  background: radial-gradient(var(--enbox-grid-dot) 1px, transparent 1px) center / 20px 20px;
+  padding-top: 78px;
+}
+
+.map {
+  position: relative;
+  pointer-events: none;
+  --duration: 3s;
+  height: clamp(130px, 19vw, 166px);
+  margin: 0 18% 78px;
+}
+
+.routes,
+.packet {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.routes {
+  stroke: var(--enbox-border-strong);
+  stroke-dasharray: 3 5;
+  stroke-linecap: round;
+}
+
+.active {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-dasharray: none;
+}
+
+.packet {
+  animation: travel var(--duration) cubic-bezier(0.32, 0.18, 0.68, 0.82) both;
+}
+
+.packet svg {
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--enbox-ink-inverse);
+  padding: 6px;
+  box-shadow:
+    0 0 0 5px var(--enbox-status-done-bg),
+    0 0 20px var(--enbox-status-done-border);
+}
+
+@keyframes travel {
+  0%,
+  10% {
+    transform: var(--from);
+  }
+  90%,
+  100% {
+    transform: var(--to);
+  }
+}
+
+.node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 58px;
+  height: 58px;
+  border: 1px solid var(--enbox-border-strong);
+  border-radius: 16px;
+  background: var(--enbox-surface-1);
+  color: var(--enbox-text-secondary);
+}
+
+.node[data-active='true'] {
+  color: var(--accent);
+  border-color: currentColor;
+  box-shadow: 0 0 0 5px var(--enbox-status-done-bg);
+}
+
+.ripple {
+  position: absolute;
+  inset: -1px;
+  border: 1px solid currentColor;
+  border-radius: inherit;
+  animation: receive var(--duration) ease-out both;
+}
+
+@keyframes receive {
+  0%,
+  82% {
+    opacity: 0;
+    transform: scale(1);
+  }
+  84% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.6);
+  }
+}
+
+.map[data-playing='false'] :is(.packet, .ripple) {
+  animation-play-state: paused;
+}
+
+/* Show the message in transit while stepping or when reduced motion is enabled. */
+.map[data-manual='true'] .packet {
+  animation-delay: calc(-0.5 * var(--duration));
+}
+
+.above,
+.below {
+  position: absolute;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--enbox-text-primary);
+}
+
+.above {
+  bottom: calc(100% + 10px);
+}
+.below {
+  top: calc(100% + 10px);
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px;
+  border-top: 1px solid var(--enbox-border-default);
+  background: var(--enbox-surface-1);
+  font-size: 14px;
+}
+
+.count {
+  color: var(--accent);
+  font: 12px var(--enbox-font-mono);
+  white-space: nowrap;
+}
+
+.controls {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.controls button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  cursor: pointer;
+  border-radius: 50%;
+}
+
+.controls .play,
+.controls button:hover {
+  background: var(--enbox-surface-3);
+}
+
+@media (max-width: 639px) {
+  .node {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+  }
+
+  .node span {
+    font-size: 12px;
+  }
+  .footer {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .footer p {
+    order: 1;
+    width: 100%;
+    min-height: 3em;
+  }
+}
