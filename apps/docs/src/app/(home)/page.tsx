@@ -488,15 +488,14 @@ export default function HomePage() {
         >
           <div className="mb-8 max-w-[62ch]">
             <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--enbox-text-tertiary)] mb-2.5">
-              Platform status
+              Status
             </p>
             <h2 className="text-[clamp(1.5rem,3vw,2rem)] font-semibold tracking-[-0.025em] leading-[1.18] text-[var(--enbox-ink-strong)] mb-3">
-              What works today, and what&apos;s left.
+              Platform status
             </h2>
             <p className="text-[15.5px] leading-[1.65] text-[var(--enbox-text-secondary)] m-0">
-              The core DWN engine, server, identity layer, encryption, and SDKs are built and
-              published. The remaining work focuses on next-generation replication, large-group
-              cryptography, and independent security reviews.
+              Core storage, identity, encryption, and SDK packages are built and published. Five
+              items are still in progress before a production release.
             </p>
           </div>
 
