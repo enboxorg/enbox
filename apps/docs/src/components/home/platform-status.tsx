@@ -2,6 +2,8 @@ import { Check, CircleDashed, CircleDot } from 'lucide-react';
 
 type StatusKind = 'done' | 'in-progress' | 'in-planning';
 
+type CapabilityRow = readonly [area: string, title: string, description: string];
+
 interface PlatformCapability {
   readonly area: string;
   readonly title: string;
@@ -9,127 +11,109 @@ interface PlatformCapability {
   readonly status: StatusKind;
 }
 
+const DONE_CAPABILITIES: readonly CapabilityRow[] = [
+  [
+    'Core',
+    'DWN engine & data modules',
+    'Processes DWN messages, enforces typed module schemas, and checks role-based permissions.',
+  ],
+  [
+    'Server',
+    'Self-hostable DWN server',
+    'Multi-tenant HTTP and WebSocket server with LevelDB, SQLite, Postgres, MySQL, quotas, and OAuth/PoW.',
+  ],
+  [
+    'Identity',
+    'Portable DIDs & encrypted vaults',
+    'Creates, resolves, and stores keys in encrypted vaults for did:dht, did:jwk, did:key, and did:web.',
+  ],
+  [
+    'Auth',
+    'Wallet connect & scoped grants',
+    'Apps request delegated, revocable per-module grants from a wallet with automatic renewal.',
+  ],
+  [
+    'Security',
+    'End-to-end record encryption',
+    'Per-type encrypted payloads using derived module keys, X25519 key agreement, and selective publishing.',
+  ],
+  [
+    'Sync',
+    'Local-first storage & live updates',
+    'On-device IndexedDB or LevelDB replica for offline writes with real-time WebSocket subscriptions.',
+  ],
+  [
+    'Collaboration',
+    'Shared contexts & role access',
+    'Multi-user spaces with invitations, member roles, and encrypted key sharing across participants.',
+  ],
+  [
+    'SDK',
+    'Browser, React, Node & CLI SDKs',
+    'Typed live stores, service-worker DWeb fetches, React hooks, CLI tools, and app scaffolding.',
+  ],
+  [
+    'Specs',
+    'Open wire specifications',
+    'Published specifications for DWN transport, WebSocket JSON-RPC, sync, and Web5 Connect.',
+  ],
+  [
+    'Hosting',
+    'Public dev DWN & admin UI',
+    'Free hosted test node (dev.dwn.enbox.id) with open registration, server admin UI, and local harness.',
+  ],
+];
+
+const IN_PROGRESS_CAPABILITIES: readonly CapabilityRow[] = [
+  [
+    'Sync',
+    'Next-generation sync engine',
+    'Resumable, bounded multi-remote replication with automatic dependency repair and fair scheduling.',
+  ],
+  [
+    'Security',
+    'Post-quantum key exchange',
+    'Hybrid post-quantum key encapsulation for delivering encrypted record keys between peers and devices.',
+  ],
+  [
+    'Collaboration',
+    'Scalable group delivery',
+    'Efficient key distribution and record fan-out built for shared spaces with large member counts.',
+  ],
+  [
+    'Security',
+    'Automated key rotation',
+    'Rotates shared context and device keys after membership changes so future writes exclude removed members.',
+  ],
+  [
+    'Runtimes',
+    'Native Rust & Go libraries',
+    'Core DWN, DID, and cryptography implementations outside TypeScript for native and server runtimes.',
+  ],
+  [
+    'Assurance',
+    'Independent security audits',
+    'External cryptographic and codebase reviews of the DWN engine, server, and SDKs before production use.',
+  ],
+];
+
+const IN_PLANNING_CAPABILITIES: readonly CapabilityRow[] = [
+  [
+    'Identity',
+    'Bitcoin-backed DID method',
+    'Modern DID method anchored to Bitcoin for independent, long-lived identity resolution.',
+  ],
+];
+
+function toCapabilities(rows: readonly CapabilityRow[], status: StatusKind): PlatformCapability[] {
+  return rows.map(([area, title, description]) => ({ area, title, description, status }));
+}
+
 const PLATFORM_CAPABILITIES: readonly PlatformCapability[] = [
-  {
-    area: 'Core',
-    title: 'DWN engine & data modules',
-    description:
-      'Processes DWN messages, enforces typed module schemas, and checks role-based permissions.',
-    status: 'done',
-  },
-  {
-    area: 'Server',
-    title: 'Self-hostable DWN server',
-    description:
-      'Multi-tenant HTTP and WebSocket server with LevelDB, SQLite, Postgres, MySQL, quotas, and OAuth/PoW.',
-    status: 'done',
-  },
-  {
-    area: 'Identity',
-    title: 'Portable DIDs & encrypted vaults',
-    description:
-      'Creates, resolves, and stores keys in encrypted vaults for did:dht, did:jwk, did:key, and did:web.',
-    status: 'done',
-  },
-  {
-    area: 'Auth',
-    title: 'Wallet connect & scoped grants',
-    description:
-      'Apps request delegated, revocable per-module grants from a wallet with automatic renewal.',
-    status: 'done',
-  },
-  {
-    area: 'Security',
-    title: 'End-to-end record encryption',
-    description:
-      'Per-type encrypted payloads using derived module keys, X25519 key agreement, and selective publishing.',
-    status: 'done',
-  },
-  {
-    area: 'Sync',
-    title: 'Local-first storage & live updates',
-    description:
-      'On-device IndexedDB or LevelDB replica for offline writes with real-time WebSocket subscriptions.',
-    status: 'done',
-  },
-  {
-    area: 'Collaboration',
-    title: 'Shared contexts & role access',
-    description:
-      'Multi-user spaces with invitations, member roles, and encrypted key sharing across participants.',
-    status: 'done',
-  },
-  {
-    area: 'SDK',
-    title: 'Browser, React, Node & CLI SDKs',
-    description:
-      'Typed live stores, service-worker DWeb fetches, React hooks, CLI tools, and app scaffolding.',
-    status: 'done',
-  },
-  {
-    area: 'Specs',
-    title: 'Open wire specifications',
-    description:
-      'Published specifications for DWN transport, WebSocket JSON-RPC, sync, and Web5 Connect.',
-    status: 'done',
-  },
-  {
-    area: 'Hosting',
-    title: 'Public dev DWN & admin UI',
-    description:
-      'Free hosted test node (dev.dwn.enbox.id) with open registration, server admin UI, and local harness.',
-    status: 'done',
-  },
-  {
-    area: 'Sync',
-    title: 'Next-generation sync engine',
-    description:
-      'Resumable, bounded multi-remote replication with automatic dependency repair and fair scheduling.',
-    status: 'in-progress',
-  },
-  {
-    area: 'Security',
-    title: 'Post-quantum key exchange',
-    description:
-      'Hybrid post-quantum key encapsulation for delivering encrypted record keys between peers and devices.',
-    status: 'in-progress',
-  },
-  {
-    area: 'Collaboration',
-    title: 'Scalable group delivery',
-    description:
-      'Efficient key distribution and record fan-out built for shared spaces with large member counts.',
-    status: 'in-progress',
-  },
-  {
-    area: 'Security',
-    title: 'Automated key rotation',
-    description:
-      'Rotates shared context and device keys after membership changes so future writes exclude removed members.',
-    status: 'in-progress',
-  },
-  {
-    area: 'Runtimes',
-    title: 'Native Rust & Go libraries',
-    description:
-      'Core DWN, DID, and cryptography implementations outside TypeScript for native and server runtimes.',
-    status: 'in-progress',
-  },
-  {
-    area: 'Assurance',
-    title: 'Independent security audits',
-    description:
-      'External cryptographic and codebase reviews of the DWN engine, server, and SDKs before production use.',
-    status: 'in-progress',
-  },
-  {
-    area: 'Identity',
-    title: 'Bitcoin-backed DID method',
-    description:
-      'Modern DID method anchored to Bitcoin for independent, long-lived identity resolution.',
-    status: 'in-planning',
-  },
-] as const;
+  ...toCapabilities(DONE_CAPABILITIES, 'done'),
+  ...toCapabilities(IN_PROGRESS_CAPABILITIES, 'in-progress'),
+  ...toCapabilities(IN_PLANNING_CAPABILITIES, 'in-planning'),
+];
 
 const STATUS_STYLES: Record<StatusKind, { label: string; className: string }> = {
   done: {
@@ -174,11 +158,9 @@ function StatusBadge({ status }: Readonly<{ status: StatusKind }>) {
 
 export function PlatformStatus() {
   const total = PLATFORM_CAPABILITIES.length;
-  const doneCount = PLATFORM_CAPABILITIES.filter((item) => item.status === 'done').length;
-  const inProgressCount = PLATFORM_CAPABILITIES.filter(
-    (item) => item.status === 'in-progress',
-  ).length;
-  const inPlanningCount = total - doneCount - inProgressCount;
+  const doneCount = DONE_CAPABILITIES.length;
+  const inProgressCount = IN_PROGRESS_CAPABILITIES.length;
+  const inPlanningCount = IN_PLANNING_CAPABILITIES.length;
 
   return (
     <div className="enbox-surface-card rounded-xl overflow-hidden">
