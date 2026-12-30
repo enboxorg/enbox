@@ -6,6 +6,7 @@ import { CodePanel, type CodeTab } from '@/components/home/code-panel';
 import { CopyButton } from '@/components/home/copy-button';
 import { EcosystemDiagram } from '@/components/home/ecosystem-diagram';
 import { InstallTabs } from '@/components/home/install-tabs';
+import { RotatingAudience } from '@/components/home/rotating-audience';
 
 export const metadata: Metadata = {
   title: {
@@ -201,8 +202,12 @@ export default function HomePage() {
               Research preview · Apache-2.0
             </p>
 
-            <h1 className="text-[clamp(2.35rem,5.2vw,3.6rem)] font-bold tracking-[-0.032em] leading-[1.06] text-[var(--enbox-ink-strong)] mb-5 max-w-[16ch]">
-              Personal data storage for web apps.
+            <h1 className="text-[clamp(2.1rem,5.2vw,3.6rem)] font-bold tracking-[-0.032em] leading-[1.12] text-[var(--enbox-ink-strong)] mb-5">
+              <span className="block">Personal data storage</span>
+              <span className="block whitespace-nowrap">
+                {'for '}
+                <RotatingAudience />
+              </span>
             </h1>
 
             <p className="text-[16px] sm:text-[17.5px] leading-[1.6] text-[var(--enbox-text-secondary)] max-w-[58ch] mb-8">
