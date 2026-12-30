@@ -332,12 +332,11 @@ export default function HomePage() {
                 </div>
 
                 <p className="text-[14.5px] leading-[1.65] text-[var(--enbox-text-secondary)] mb-5">
-                  Hosted by Enbox for development and testing. Open registration (
+                  {'Hosted by Enbox for development and testing. Open registration ('}
                   <code className="font-mono text-[13px] text-[var(--enbox-text-primary)]">
                     provider-auth-v0
                   </code>
-                  ), HTTP and WebSockets, up to ~95 MB per record, and already configured as the SDK
-                  default.{' '}
+                  {'), HTTP and WebSockets, up to ~95 MB per record, and already configured as the SDK default. '}
                   <a
                     href={`${DEV_DWN_URL}/info`}
                     target="_blank"
@@ -394,19 +393,19 @@ export default function HomePage() {
                 </div>
 
                 <p className="text-[12.5px] leading-[1.6] text-[var(--enbox-text-tertiary)] m-0">
-                  Ships with local dev defaults (
+                  {'Ships with local dev defaults ('}
                   <code className="font-mono text-[12px] text-[var(--enbox-text-secondary)]">
                     localhost:3000
                   </code>
-                  ,{' '}
+                  {', '}
                   <code className="font-mono text-[12px] text-[var(--enbox-text-secondary)]">
                     dev-admin-token
                   </code>
-                  ). Override secrets,{' '}
+                  {'). Override secrets, '}
                   <code className="font-mono text-[12px] text-[var(--enbox-text-secondary)]">
                     DWN_BASE_URL
                   </code>
-                  , and TLS before exposing publicly.
+                  {', and TLS before exposing publicly.'}
                 </p>
               </div>
 

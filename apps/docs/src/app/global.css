@@ -126,25 +126,43 @@
   background: var(--enbox-ink-strong);
   color: var(--enbox-ink-inverse);
   border: 1px solid var(--enbox-ink-strong);
-  transition: opacity 160ms ease, transform 160ms ease;
 }
 
 .enbox-btn-primary:hover {
   opacity: 0.9;
-  transform: translateY(-1px);
 }
 
 .enbox-btn-secondary {
   background: transparent;
   color: var(--enbox-text-primary);
   border: 1px solid var(--enbox-border-strong);
-  transition: background-color 160ms ease, border-color 160ms ease, transform 160ms ease;
 }
 
 .enbox-btn-secondary:hover {
   background: var(--enbox-surface-2);
   border-color: var(--enbox-ink-strong);
-  transform: translateY(-1px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .enbox-btn-primary {
+    transition: opacity 160ms ease, transform 160ms ease;
+  }
+
+  .enbox-btn-primary:hover {
+    transform: translateY(-1px);
+  }
+
+  .enbox-btn-secondary {
+    transition: background-color 160ms ease, border-color 160ms ease, transform 160ms ease;
+  }
+
+  .enbox-btn-secondary:hover {
+    transform: translateY(-1px);
+  }
+
+  .enbox-repo-row {
+    transition: background-color 140ms ease;
+  }
 }
 
 .enbox-copy-btn {
@@ -158,22 +176,18 @@
   border-color: var(--enbox-border-strong);
 }
 
-.enbox-repo-row {
-  transition: background-color 140ms ease;
-}
-
 .enbox-repo-row:hover {
   background: var(--enbox-surface-2);
 }
 
 /* ---- Selection ---- */
 ::selection {
-  background: rgba(255, 255, 255, 0.14);
-  color: var(--enbox-gray-50);
+  background: #2a2f35;
+  color: #ffffff;
 }
 .light ::selection,
 [data-theme='light'] ::selection {
-  background: rgba(8, 9, 10, 0.1);
+  background: #e3dfd9;
   color: #141311;
 }
 
