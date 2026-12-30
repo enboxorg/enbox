@@ -6,6 +6,7 @@ import { CodePanel, type CodeTab } from '@/components/home/code-panel';
 import { CopyButton } from '@/components/home/copy-button';
 import { EcosystemDiagram } from '@/components/home/ecosystem-diagram';
 import { InstallTabs } from '@/components/home/install-tabs';
+import { PlatformStatus } from '@/components/home/platform-status';
 import { RotatingAudience } from '@/components/home/rotating-audience';
 
 export const metadata: Metadata = {
@@ -258,7 +259,13 @@ export default function HomePage() {
                 Research preview:
               </strong>{' '}
               Unaudited and under active development. APIs may break, and data on the hosted dev DWN
-              may be wiped. Do not store sensitive or irreplaceable data yet.
+              may be wiped. Do not store sensitive or irreplaceable data yet.{' '}
+              <a
+                href="#status"
+                className="font-mono text-[12.5px] text-[var(--enbox-text-primary)] underline decoration-[var(--enbox-border-strong)] underline-offset-4 hover:text-[var(--enbox-ink-strong)] whitespace-nowrap"
+              >
+                Platform status
+              </a>
             </span>
           </p>
         </div>
@@ -472,6 +479,27 @@ export default function HomePage() {
           </div>
 
           <CodePanel tabs={BROWSER_EXAMPLE_TABS} />
+        </section>
+
+        {/* ---- Platform status ---- */}
+        <section
+          id="status"
+          className="scroll-mt-16 border-t border-[var(--enbox-border-subtle)] px-5 sm:px-10 py-14 sm:py-18"
+        >
+          <div className="mb-8 max-w-[62ch]">
+            <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--enbox-text-tertiary)] mb-2.5">
+              Status
+            </p>
+            <h2 className="text-[clamp(1.5rem,3vw,2rem)] font-semibold tracking-[-0.025em] leading-[1.18] text-[var(--enbox-ink-strong)] mb-3">
+              Platform status
+            </h2>
+            <p className="text-[15.5px] leading-[1.65] text-[var(--enbox-text-secondary)] m-0">
+              Core storage, identity, encryption, and SDK packages are built and published. The
+              remaining items cover sync, group cryptography, native runtimes, and security audits.
+            </p>
+          </div>
+
+          <PlatformStatus />
         </section>
 
         {/* ---- Open source ---- */}
