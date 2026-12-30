@@ -1,168 +1,159 @@
 ---
 title: Introduction
-description: Getting started with the Enbox SDK — decentralized identity, data, and authentication for TypeScript.
+description: Getting started with Enbox, an open personal data store built on Decentralized Web Nodes and DIDs.
 ---
 
 ## What is Enbox?
 
-Enbox is a TypeScript SDK for building applications where **users own their data**. Instead of storing user data in your database, Enbox gives each user a [Decentralized Web Node](https://identity.foundation/decentralized-web-node/spec/) (DWN) — a personal data vault they control. Your app reads and writes to it with their permission.
+Enbox is an open-source stack for building apps on [Decentralized Web Nodes](https://identity.foundation/decentralized-web-node/spec/) (DWNs) and DIDs. Instead of storing user data in an app-owned database, each person keeps a personal data store and grants apps scoped permission to read and write to it.
 
 The SDK handles:
 
-- **Identity** — Decentralized Identifiers (DIDs) that users own, not your server
-- **Storage** — Module-defined records in personal DWN vaults, synced across devices
-- **Authentication** — Passwordless auth with vault encryption, recovery phrases, and multi-identity
-- **Encryption** — End-to-end encrypted records with ECDH key agreement
+- **Identity:** DIDs (`did:dht`, `did:jwk`, `did:web`) held in the user's wallet.
+- **Local-first storage & live sync:** IndexedDB/LevelDB replica on device, synced over WebSockets to the user's remote DWN.
+- **Typed modules:** Portable schemas, access rules, and per-type end-to-end encryption (`encryptionRequired: true`).
+- **Wallet auth:** Delegated, revocable per-module grants with automatic renewal.
 
-## Installation
+<Callout type="warn" title="Research preview">
+  Enbox is under active development and has not been externally audited. The default development DWN (`https://dev.dwn.enbox.id`) is free to use without an invite, but **data on it may be wiped at any time without notice**. Do not store sensitive or irreplaceable data yet.
+</Callout>
+
+## Fastest start: scaffold a browser dapp
+
+For a new React + Vite browser app, scaffold the complete starter (service worker, offline shell, live WebSocket store, and wallet connect already wired up with no Workbox dependencies):
+
+```bash
+bun create @enbox/dapp
+# or: npm create @enbox/dapp@latest
+```
+
+## Manual setup (browser dapp)
+
+Enbox browser apps use a **service-worker-first, WebSocket-first** architecture:
+
+1. A small **service worker** intercepts Decentralized Resource Locators (DRLs) and precaches the offline shell in production.
+2. One **page-owned application runtime** manages the wallet session, local IndexedDB replica, and live WebSocket record collections.
+
+### Installation
 
 ```bash
 bun add @enbox/browser
+bun add -d vite-plugin-pwa workbox-precaching workbox-routing
+# Optional React bindings:
+bun add @enbox/react
 ```
 
-For a browser application, start with [Build a browser
-dapp](/docs/guides/browser-dapp). It includes wallet auth, the required DWeb
-service worker, offline storage, live views, deployment headers, and an
-end-to-end gate. Non-browser runtimes can install `@enbox/api` directly.
+Non-browser runtimes (Node, Bun scripts, CLIs) can install `@enbox/api` or `@enbox/cli` directly.
 
-## Quick start
+### 1. Add the service worker
 
-### 1. Prepare the browser
+First configure `VitePWA({ strategies: 'injectManifest', srcDir: 'src', filename: 'sw.ts', ... })` in `vite.config.ts` so Vite compiles `src/sw.ts` and injects `self.__WB_MANIFEST` — see the exact Vite config in [Build a browser dapp](/docs/guides/browser-dapp#install-the-dweb-service-worker).
 
-Use the [browser dapp scaffold](/docs/guides/browser-dapp) to bundle a service
-worker that calls `activatePolyfills()`. In the page entry point, await
-`prepareBrowser()` for that worker before mounting the UI or initializing
-Enbox. For an ES module worker served at the origin root:
+Then create `src/sw.ts` so `activatePolyfills()` intercepts DRL fetches and Workbox precaches your production shell:
 
-```ts
-import { prepareBrowser } from '@enbox/browser';
-
-await prepareBrowser('/sw.js', { registrationOptions: { type: 'module' } });
-```
-
-### 2. Define a module
-
-A module describes the data your app works with — its schema, structure, and access rules.
-
-```ts
-import { defineModule, recordCodecs } from '@enbox/browser';
-
-const TaskDefinition = {
-  module:  'https://example.com/tasks',
-  published: true,
-  types: {
-    task: {
-      schema:      'https://example.com/schemas/task',
-      dataFormats: ['application/json'],
-    },
-  },
-  structure: {
-    task: {},
-  },
-} as const;
-
-const TaskModule = defineModule({ definition: TaskDefinition, codecs: {
-  task: recordCodecs.json<{ title: string; done: boolean }>(),
-} });
-```
-
-### 3. Connect and use
-
-```ts
+```ts title="src/sw.ts"
+/// <reference lib="webworker" />
+import { activatePolyfills } from '@enbox/browser';
 import {
-  BrowserConnectHandler,
-  createConnectionStore,
-  defineApplicationManifest,
-} from '@enbox/browser';
+  cleanupOutdatedCaches,
+  createHandlerBoundToURL,
+  precacheAndRoute,
+} from 'workbox-precaching';
+import { NavigationRoute, registerRoute } from 'workbox-routing';
 
-const application = defineApplicationManifest({
-  modules: [TaskModule],
-} as const);
-const store = createConnectionStore({
-  application,
-  connectHandler: BrowserConnectHandler({ appName: 'Tasks' }),
-  monitor: { autoRefresh: {} },
-});
+declare let self: ServiceWorkerGlobalScope;
 
-await store.initialize();
-// In the Connect button's click handler, call store.connect().
-// In the connected view, use the current snapshot:
-function getTasks() {
-  const snapshot = store.getSnapshot();
-  if (snapshot.phase !== 'connected') throw new Error('Connect the wallet first.');
-  return snapshot.enbox.using(TaskModule);
-}
-```
-
-The connection store owns session restore, connection, module readiness, and
-facade replacement for common apps. Read the active API from `snapshot.enbox`.
-Create one store for the application/data path and keep it for the application
-lifetime. If no session is restored, render a connect button and call
-`store.connect()` directly from its click handler so the wallet popup keeps the
-browser's user gesture. The browser-dapp guide contains the complete component
-and required service-worker startup.
-
-### 4. CRUD operations
-
-```ts
-// Inside a connected UI action:
-const tasks = getTasks();
-
-// Create
-const record = await tasks.records.create('task', {
-  data: { title: 'Buy milk', done: false },
-});
-
-// Read
-const task = await record.value();        // { title: 'Buy milk', done: false }
-const raw  = await record.data.text();    // raw JSON string
-const blob = await record.data.blob();    // Blob
-const bytes = await record.data.bytes();  // Uint8Array
-
-// Update
-await record.update({
-  data: { title: 'Buy milk', done: true },
-});
-
-// Query all tasks
-const { records } = await tasks.records.query('task');
-for (const r of records) {
-  console.log(await r.value());
+if (import.meta.env.PROD) {
+  precacheAndRoute(self.__WB_MANIFEST);
+  cleanupOutdatedCaches();
+  registerRoute(new NavigationRoute(createHandlerBoundToURL('index.html')));
 }
 
-// Delete
-await record.delete();
+activatePolyfills();
 ```
 
-When the user signs out or the application shuts down, release the lifecycle:
+### 2. Define a module and live store
 
-```ts
-await store.disconnect();
-await store.dispose();
+Declare your schema with `defineModule()` (set `encryptionRequired: true` on private record types) and expose live WebSocket-backed collections with `defineStore()`:
+
+```ts title="src/features/tasks/store.ts"
+import { defineModule, defineStore, recordCodecs } from '@enbox/browser';
+
+export const TaskModule = defineModule({
+  definition: {
+    module    : 'https://tasks.example/modules/tasks/v1',
+    published : false,
+    types     : {
+      task: {
+        schema             : 'https://tasks.example/schemas/task/v1',
+        dataFormats        : ['application/json'],
+        encryptionRequired : true,
+      },
+    },
+    structure: { task: {} },
+  } as const,
+  codecs: {
+    task: recordCodecs.json<{ title: string; done: boolean }>(),
+  },
+});
+
+export const TasksStore = defineStore({
+  modules: { tasks: TaskModule },
+  create({ modules }) {
+    const tasks = modules.tasks.collection('task', { pagination: { limit: 50 } });
+    return {
+      tasks,
+      addTask: (title: string) => tasks.create.run({ title: title.trim(), done: false }),
+    };
+  },
+});
 ```
+
+### 3. Wait for the worker, then create one application
+
+Await `prepareBrowser()` before initializing Enbox or rendering your UI. Omit `sync` so live WebSocket sync runs automatically:
+
+```ts title="src/main.ts"
+import { createApplication, prepareBrowser } from '@enbox/browser';
+import { TasksStore } from './features/tasks/store.js';
+
+const workerUrl = `${import.meta.env.BASE_URL}${import.meta.env.DEV ? 'dev-sw.js?dev-sw' : 'sw.js'}`;
+await prepareBrowser(workerUrl, {
+  registrationOptions: { type: 'module', scope: import.meta.env.BASE_URL },
+});
+
+const app = createApplication({
+  stores     : { tasks: TasksStore },
+  wallet     : { appName: 'Tasks' },
+  connection : { monitor: { autoRefresh: {} } },
+});
+
+await app.initialize();
+// Bind app.connection.connect() to a Connect button click handler so the wallet
+// popup keeps the browser user gesture.
+```
+
+In React, pass `app` to `<EnboxProvider application={app}>` from `@enbox/react` and read live state with `useEnboxConnection()`, `useFeature(TasksStore)`, and `useStore(feature.tasks)`. See [Build a browser dapp](/docs/guides/browser-dapp) for the full Vite, worker, UI, and deployment recipe.
 
 ## Packages
 
 | Package | Description |
-|---|---|
-| [`@enbox/api`](/docs/packages/api) | High-level SDK — connection lifecycle, typed modules, records CRUD |
-| [`@enbox/browser`](/docs/packages/browser) | Browser entrypoint — app APIs, auth helpers, wallet connect, DWeb utilities |
-| [`@enbox/cli`](/docs/packages/cli) | CLI entrypoint — app APIs, auth helpers, relay wallet connect |
-| [`@enbox/auth`](/docs/guides/auth) | Authentication — connect, lock, disconnect, multi-identity |
-| [`@enbox/dwn-server`](/docs/packages/dwn-server) | Self-hostable DWN server with PostgreSQL, MySQL, SQLite |
-| [`@enbox/agent`](/docs/packages/agent) | Low-level agent runtime for DID and DWN operations |
-| [`@enbox/modules`](/docs/packages/modules) | Module definitions and type-safe schema helpers |
-| [`@enbox/dids`](/docs/packages/dids) | DID creation, resolution, and key management |
-| [`@enbox/crypto`](/docs/packages/crypto) | Cryptographic primitives (JOSE, key wrapping, ECDH) |
-| [`@enbox/common`](/docs/packages/common) | Shared utilities (TTL cache, LevelStore) |
-| [`@enbox/dwn-sdk-js`](/docs/packages/dwn-sdk-js) | Decentralized Web Node module engine |
-| `@enbox/dwn-sql-store` | SQL storage backends for the DWN |
-| `@enbox/dwn-clients` | HTTP and WebSocket DWN transport clients |
+| --- | --- |
+| [`@enbox/browser`](/docs/packages/browser) | Browser entrypoint: app runtime, wallet connect, service-worker helpers |
+| [`@enbox/api`](/docs/packages/api) | Platform-neutral SDK: typed modules, stores, live views, records |
+| [`@enbox/cli`](/docs/packages/cli) | CLI entrypoint and relay wallet connect handler |
+| [`@enbox/auth`](/docs/guides/auth) | Lower-level auth, vaults, and session management |
+| [`@enbox/dwn-server`](/docs/packages/dwn-server) | Self-hostable DWN server (LevelDB, SQLite, PostgreSQL, MySQL) |
+| [`@enbox/agent`](/docs/packages/agent) | Agent runtime, encrypted vault, local DWN, and sync engine |
+| [`@enbox/modules`](/docs/packages/modules) | Shared module definitions and schema helpers |
+| [`@enbox/dids`](/docs/packages/dids) | DID creation and resolution |
+| [`@enbox/crypto`](/docs/packages/crypto) | Cryptographic primitives (JOSE, key wrapping, X25519) |
+| [`@enbox/dwn-sdk-js`](/docs/packages/dwn-sdk-js) | Core DWN engine and message handlers |
 
 ## Next steps
 
 <Cards>
+  <Card title="Build a browser dapp" href="/docs/guides/browser-dapp" />
+  <Card title="Hosting & Dev DWN" href="/docs/guides/hosting" />
   <Card title="@enbox/api" href="/docs/packages/api" />
-  <Card title="DWN Server" href="/docs/packages/dwn-server" />
-  <Card title="Authentication" href="/docs/guides/auth" />
 </Cards>

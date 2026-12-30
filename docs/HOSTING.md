@@ -45,7 +45,7 @@ POSTGRES_PASSWORD=change-me-in-production
 | `DID_DHT_GATEWAY_PORT` | `7527` | Host port for the did:dht gateway (Pkarr relay) |
 | `DWN_NATS_PORT` | `4222` | Host port for NATS |
 | `MAX_RECORD_DATA_SIZE` | `100mb` | Maximum record data size accepted by the server |
-| `DWN_ADMIN_TOKEN` | `dev-admin-token` in the local compose (override or blank to disable) | Bearer token enabling the admin API/UI and protecting `/metrics` |
+| `DWN_ADMIN_TOKEN` | `dev-admin-token` in the local compose (override in `.env`, or override the container `environment:` directly to disable) | Bearer token enabling the admin API/UI and protecting `/metrics` |
 | `DWN_REGISTRATION_PROOF_OF_WORK_ENABLED` | `true` in the local compose | Require proof-of-work for tenant registration |
 | `DWN_SERVER_LOG_LEVEL` | `DEBUG` | Log level (`trace`/`debug`/`info`/`warn`/`error`) |
 

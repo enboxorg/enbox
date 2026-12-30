@@ -13,7 +13,16 @@ feature as soon as wallet approval or session restoration succeeds.
 
 ## Create the project
 
-The example uses React and Vite, but the Enbox pieces are framework-neutral.
+The fastest way to scaffold this setup (including the service worker and
+production app-shell caching with no Workbox dependencies) is the official starter:
+
+```bash
+bun create @enbox/dapp
+# or: npm create @enbox/dapp@latest
+```
+
+To wire an existing Vite + React project manually (the Enbox pieces themselves
+are framework-neutral):
 
 ```bash
 bun create vite my-dapp --template react-ts
@@ -162,7 +171,8 @@ export default defineConfig({
       manifest       : false,
       injectManifest : {
         maximumFileSizeToCacheInBytes : 8_000_000,
-        globPatterns                  : ['**/*.{js,css,html,json,svg,png,ico}'],
+        globPatterns                  : ['**/*.{js,css,html,json,svg,png,ico,woff2}'],
+        rollupFormat                  : 'es',
       },
       devOptions: {
         enabled : true,
@@ -170,6 +180,11 @@ export default defineConfig({
       },
     }),
   ],
+  optimizeDeps: {
+    // Worker-only imports live outside Vite's HTML scan; pre-bundling avoids a
+    // reload during initial service-worker registration in dev.
+    include: ['workbox-precaching', 'workbox-routing'],
+  },
 });
 ```
 
@@ -190,9 +205,13 @@ import { NavigationRoute, registerRoute } from 'workbox-routing';
 
 declare let self: ServiceWorkerGlobalScope;
 
-precacheAndRoute(self.__WB_MANIFEST);
-cleanupOutdatedCaches();
-registerRoute(new NavigationRoute(createHandlerBoundToURL('index.html')));
+// Keep Workbox precaching to production builds so Vite serves fresh dev
+// modules across restarts while activatePolyfills() still runs in dev.
+if (import.meta.env.PROD) {
+  precacheAndRoute(self.__WB_MANIFEST);
+  cleanupOutdatedCaches();
+  registerRoute(new NavigationRoute(createHandlerBoundToURL('index.html')));
+}
 
 activatePolyfills();
 ```
@@ -245,9 +264,8 @@ not activate page polyfills after cancellation or failure.
 
 ### Reuse a PWA registration
 
-Keep URL registration above for this module-worker recipe. If an existing PWA
-registrar owns registration, pass its `ServiceWorkerRegistration` through its
-callback instead of adding another registration path:
+If an existing PWA tool (such as `workbox-window`) owns registration, pass its
+`ServiceWorkerRegistration` to `prepareBrowser(registration)` once registered:
 
 ```ts
 function onRegisteredSW(
@@ -262,27 +280,14 @@ function onRegisteredSW(
 }
 ```
 
-The existing registrar must match the worker's actual format: `module` for
-ES-module output, or `classic` for a classic/IIFE build. For example,
-`virtual:pwa-register` uses classic registration in production, so it cannot
-register the ES-module worker above. `registrationOptions` applies only to URL
-inputs; passing a registration does not register it again or change its type.
-Use a registration from this page's `navigator.serviceWorker`, not a wrapper
-obtained from another window.
+Match the registration's `type` to the built worker format (`'module'` for ES
+output, `'classic'` for IIFE output). `activatePolyfills()` claims clients on
+initial activation, while leaving waiting updates for your app to approve after
+flushing pending work.
 
-An existing active worker controlling this page is sufficient even when an
-update is waiting. Preparation does not call `skipWaiting()`, claim clients,
-or reload the page. Worker-side `activatePolyfills()` claims clients when the
-worker activates, enabling initial bootstrap without forcing waiting updates
-to activate. The application owns update policy: finish pending work before
-requesting `skipWaiting()` and reloading. The preparation timeout starts when
-the helper is called, after the external registrar has returned a registration.
-In React, keep that registrar mounted outside the SDK subtree being gated, and
-mount or initialize the subtree only after preparation succeeds.
-
-The page owns the runtime, native connection, and WebSockets. The service worker owns
-fetch interception and precaching; browsers may terminate it between events,
-so it must not host the long-lived Enbox session.
+The **page** owns the runtime, session, and WebSockets. The **service worker**
+owns DRL fetch interception and precaching; browsers can terminate it between
+events, so never host the long-lived Enbox session inside the worker.
 
 ## Make records drive the UI
 

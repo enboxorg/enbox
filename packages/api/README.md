@@ -3,7 +3,7 @@
 > **Research Preview** -- Enbox is under active development. APIs may change without notice.
 
 High-level SDK for Enbox applications. For a browser dapp, start with
-[`@enbox/browser` and its service-worker setup](https://enbox-docs.pages.dev/docs/guides/browser-dapp).
+[`@enbox/browser` and its service-worker setup](https://enbox.id/docs/guides/browser-dapp).
 The examples below cover the platform-neutral API.
 
 ## Install
@@ -767,7 +767,7 @@ decoded application value rides beside the handle, not inside it.
 ### Delta history compaction
 
 The typed records API exposes the timestamp and `squash` primitives needed by
-delta-based applications. The canonical [API guide](https://enbox-docs.pages.dev/docs/packages/api)
+delta-based applications. The canonical [API guide](https://enbox.id/docs/packages/api)
 documents the bounded rebase recipe and machine-readable squash backstop.
 `record.squash` reports the immutable initial-write fact and remains stable
 after updates and deletion; anonymous `ReadOnlyRecord` handles expose it too.
@@ -889,7 +889,7 @@ methods only when an advanced workflow must preserve an exact signed message.
 
 Use `@enbox/browser`, which re-exports this API with browser auth, wallet
 connect, and DWeb helpers. The canonical
-[browser dapp guide](https://enbox-docs.pages.dev/docs/guides/browser-dapp)
+[browser dapp guide](https://enbox.id/docs/guides/browser-dapp)
 covers its service worker, persistent storage, and build setup.
 
 ## Exports

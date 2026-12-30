@@ -13,8 +13,7 @@ description: Self-hostable Decentralized Web Node server with PostgreSQL, MySQL,
 docker run -d \
   --name dwn-server \
   -p 3000:3000 \
-  -e DWN_STORAGE=level://data \
-  -v dwn-data:/data \
+  -v dwn-data:/app/packages/dwn-server/data \
   ghcr.io/enboxorg/dwn-server:latest
 ```
 
@@ -59,8 +58,8 @@ Storage URLs use a scheme prefix to select the backend:
 
 | Scheme | Example | Description |
 |---|---|---|
-| `level://` | `level://data` | LevelDB (default, file-based) |
-| `sqlite://` | `sqlite://dwn.db` | SQLite (single file, good for dev) |
+| `level://` | `level://data` | Default file-based LevelDB store when `DWN_STORAGE` is unset (do not set `DWN_STORAGE=level://...`, because `DWN_REGISTRATION_STORE_URL` falls back to `DWN_STORAGE` and requires SQL; use per-store `DWN_STORAGE_*` vars for a custom LevelDB path) |
+| `sqlite://` | `sqlite://data/dwn.db` | SQLite (`sqlite://` is in-memory; relative file URLs require a directory prefix like `data/dwn.db`) |
 | `postgres://` | `postgres://user:pass@host:5432/dwn` | PostgreSQL (recommended for production) |
 | `mysql://` | `mysql://user:pass@host:3306/dwn` | MySQL |
 
@@ -82,6 +81,8 @@ Optional backend packages:
 | `DWN_TTL_CACHE_URL` | `sqlite://` | TTL cache (session/state). SQL only. |
 
 You can point different stores at different backends — for example, keep messages in PostgreSQL but store blobs on the filesystem with LevelDB.
+
+When `DWN_STORAGE` (or `DWN_REGISTRATION_STORE_URL`) points to a SQL backend (`sqlite://`, `postgres://`, `mysql://`), you must also set `DWN_TTL_CACHE_URL` to the same SQL URL so server migrations and `cacheEntries` share one database. Setting a SQL `DWN_STORAGE` also activates the tenant registration gate.
 
 ### PostgreSQL pool tuning
 
@@ -199,6 +200,7 @@ docker run -d \
   --name dwn-server \
   -p 3000:3000 \
   -e DWN_STORAGE=postgres://dwn:secret@db:5432/dwn \
+  -e DWN_TTL_CACHE_URL=postgres://dwn:secret@db:5432/dwn \
   -e DWN_BASE_URL=https://dwn.example.com \
   -e DWN_ADMIN_TOKEN=your-secret-token \
   -e DWN_RATE_LIMIT_REQUESTS_PER_SECOND=30 \

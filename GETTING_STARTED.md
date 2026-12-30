@@ -2,49 +2,25 @@
 
 ## Prerequisites
 
-This project uses [Bun](https://bun.sh) as its runtime and package manager.
-
-### Install Bun (one-time setup)
+Enbox uses [Bun](https://bun.sh) **>= 1.4.5** (exact version pinned in `package.json`'s `packageManager` field).
 
 ```bash
-# macOS/Linux
+# macOS / Linux
 curl -fsSL https://bun.sh/install | bash
 
 # Windows
 powershell -c "irm bun.sh/install.ps1 | iex"
 ```
 
-### Quick Start
+## Quick Start
 
-1. **Clone and enter the project:**
-   ```bash
-   git clone https://github.com/enboxorg/enbox.git
-   cd enbox
-   ```
+```bash
+git clone https://github.com/enboxorg/enbox.git
+cd enbox
+bun install
+bun run build
+bun run dev:ensure   # starts local did:dht gateway + :3000 DWN server + writes .env.test
+bun run test:node
+```
 
-2. **Install dependencies:**
-   ```bash
-   bun install
-   ```
-
-3. **Build all packages:**
-   ```bash
-   bun run build
-   ```
-
-4. **Run tests:**
-   ```bash
-   bun run test:node
-   ```
-
-## Alternative Version Managers
-
-If you use a version manager:
-
-- **asdf**: `asdf install` (reads `.tool-versions`)
-
-## Verified Versions
-
-- **Bun**: >= 1.0.0
-
-The `.tool-versions` file pins the exact Bun version used by this project.
+See [AGENTS.md](./AGENTS.md) for contributor workflow and [docs/TESTING.md](./docs/TESTING.md) for database-backed and browser test suites.
