@@ -37,58 +37,61 @@ policy.
 import { defineModule, recordCodecs } from '@enbox/browser';
 
 export const NotebookModule = defineModule({
-  module  : 'https://example.com/modules/notebooks',
-  published : true,
-  types     : {
-    notebook : { dataFormats: ['application/json'] },
-    page     : { dataFormats: ['application/json'], encryptionRequired: true },
-    title    : { dataFormats: ['application/json'], encryptionRequired: true },
-    change   : { dataFormats: ['application/json'], encryptionRequired: true },
-    member   : { dataFormats: ['application/json'] },
-    viewer   : { dataFormats: ['application/json'] },
-  },
-  structure: {
-    notebook: {
-      page: {
-        $actions: [
-          { role: 'notebook/page/member', can: ['read'] },
-          { role: 'notebook/page/viewer', can: ['read'] },
-        ],
-        title: {
+  definition: {
+    module    : 'https://example.com/modules/notebooks',
+    published : true,
+    types     : {
+      notebook : { dataFormats: ['application/json'] },
+      page     : { dataFormats: ['application/json'], encryptionRequired: true },
+      title    : { dataFormats: ['application/json'], encryptionRequired: true },
+      change   : { dataFormats: ['application/json'], encryptionRequired: true },
+      member   : { dataFormats: ['application/json'] },
+      viewer   : { dataFormats: ['application/json'] },
+    },
+    structure: {
+      notebook: {
+        page: {
           $actions: [
-            { role: 'notebook/page/member', can: ['read', 'co-update'] },
+            { role: 'notebook/page/member', can: ['read'] },
             { role: 'notebook/page/viewer', can: ['read'] },
           ],
-          $recordLimit: { max: 1 },
-        },
-        change: {
-          $squash: true,
-          $actions: [
-            {
-              role : 'notebook/page/member',
-              can  : ['create', 'read', 'update', 'delete', 'co-update', 'co-delete'],
-            },
-            { role: 'notebook/page/viewer', can: ['read'] },
-          ],
-        },
-        member: {
-          $actions : [{ who: 'recipient', can: ['co-delete'] }],
-          $role    : true,
-        },
-        viewer: {
-          $actions : [{ who: 'recipient', can: ['co-delete'] }],
-          $role    : true,
+          title: {
+            $actions: [
+              { role: 'notebook/page/member', can: ['read', 'co-update'] },
+              { role: 'notebook/page/viewer', can: ['read'] },
+            ],
+            $recordLimit: { max: 1 },
+          },
+          change: {
+            $squash: true,
+            $actions: [
+              {
+                role : 'notebook/page/member',
+                can  : ['create', 'read', 'update', 'delete', 'co-update', 'co-delete'],
+              },
+              { role: 'notebook/page/viewer', can: ['read'] },
+            ],
+          },
+          member: {
+            $actions : [{ who: 'recipient', can: ['co-delete'] }],
+            $role    : true,
+          },
+          viewer: {
+            $actions : [{ who: 'recipient', can: ['co-delete'] }],
+            $role    : true,
+          },
         },
       },
     },
+  } as const,
+  codecs: {
+    notebook : recordCodecs.json<{ name: string }>(),
+    page     : recordCodecs.json<{ summary: string }>(),
+    title    : recordCodecs.json<{ title: string }>(),
+    change   : recordCodecs.json<{ body: string }>(),
+    member   : recordCodecs.json<{ name: string }>(),
+    viewer   : recordCodecs.json<{ name: string }>(),
   },
-} as const, {
-  notebook : recordCodecs.json<{ name: string }>(),
-  page     : recordCodecs.json<{ summary: string }>(),
-  title    : recordCodecs.json<{ title: string }>(),
-  change   : recordCodecs.json<{ body: string }>(),
-  member   : recordCodecs.json<{ name: string }>(),
-  viewer   : recordCodecs.json<{ name: string }>(),
 });
 ```
 

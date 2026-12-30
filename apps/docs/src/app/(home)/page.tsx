@@ -1,396 +1,596 @@
-'use client';
-
+import { AlertTriangle, ArrowRight, ArrowUpRight } from 'lucide-react';
 import Link from 'next/link';
-import { useState } from 'react';
+import { EnboxMark } from '@/components/enbox-mark';
+import { CodePanel, type CodeTab } from '@/components/home/code-panel';
+import { CopyButton } from '@/components/home/copy-button';
+import { EcosystemDiagram } from '@/components/home/ecosystem-diagram';
+import { InstallTabs } from '@/components/home/install-tabs';
 
-/* ------------------------------------------------------------------ */
-/* Enbox mark — three overlapping rounded rects + central node        */
-/* ------------------------------------------------------------------ */
-function EnboxMark({ size = 56 }: Readonly<{ size?: number }>) {
+const DEV_DWN_URL = 'https://dev.dwn.enbox.id';
+
+const SELF_HOST_COMMAND = `git clone https://github.com/enboxorg/enbox.git
+cd enbox/packages/dwn-server
+docker compose up -d --build`;
+
+const BROWSER_EXAMPLE_TABS: readonly CodeTab[] = [
+  {
+    id: 'app',
+    filename: 'src/main.ts',
+    code: `import {
+  createApplication,
+  defineModule,
+  defineStore,
+  prepareBrowser,
+  recordCodecs,
+} from '@enbox/browser';
+
+const NotesModule = defineModule({
+  definition: {
+    module: 'https://notes.example/v1',
+    published: false,
+    types: {
+      note: {
+        schema: 'https://notes.example/schemas/note/v1',
+        dataFormats: ['application/json'],
+        encryptionRequired: true,
+      },
+    },
+    structure: { note: {} },
+  } as const,
+  codecs: { note: recordCodecs.json<{ title: string; body: string }>() },
+});
+
+const NotesStore = defineStore({
+  modules: { notes: NotesModule },
+  create: ({ modules }) => ({
+    // Live, WebSocket-backed collection synced with the user's DWN
+    notes: modules.notes.collection('note', { pagination: { limit: 50 } }),
+  }),
+});
+
+// 1. Wait for the app's service worker to control the page before starting Enbox
+await prepareBrowser('/sw.js', { registrationOptions: { type: 'module' } });
+
+// 2. Keep one application runtime for the page lifetime
+const app = createApplication({
+  stores: { notes: NotesStore },
+  wallet: { appName: 'Notes' },
+  connection: { monitor: { autoRefresh: {} } },
+});
+
+await app.initialize();
+// Bind app.connection.connect() to a Connect button click handler.`,
+  },
+  {
+    id: 'sw',
+    filename: 'src/sw.ts',
+    code: `/// <reference lib="webworker" />
+import { activatePolyfills } from '@enbox/browser';
+import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching';
+import { NavigationRoute, registerRoute } from 'workbox-routing';
+
+declare let self: ServiceWorkerGlobalScope;
+
+// Precache the app shell in production so the local replica works offline
+if (import.meta.env.PROD) {
+  precacheAndRoute(self.__WB_MANIFEST);
+  cleanupOutdatedCaches();
+  registerRoute(new NavigationRoute(createHandlerBoundToURL('index.html')));
+}
+
+// Intercept Decentralized Resource Locators (DRLs) for <img>, <video>, and fetch()
+activatePolyfills();`,
+  },
+];
+
+const CORE_IDEAS = [
+  {
+    title: 'Personal data nodes (DWNs)',
+    body: 'A Decentralized Web Node stores encrypted records and relays messages for a user. Apps write to a local replica first so they work offline, then sync over HTTP and WebSockets. Users can self-host or change providers later by updating their DID.',
+  },
+  {
+    title: 'Portable identity and scoped grants',
+    body: 'Users hold cryptographic keys (did:dht, did:jwk, did:web) in a wallet instead of making an account on every site. Apps request access only to the record types they need, and users can revoke access later.',
+  },
+  {
+    title: 'Shared data modules',
+    body: 'Apps define record schemas, nesting, encryption rules, and access policies as open modules. Two apps that understand the same module can read and write the same user records without a custom API integration between them.',
+  },
+  {
+    title: 'Open wire specifications',
+    body: 'Enbox implements open specs for DWN storage, HTTP and WebSocket transport, sync, and wallet connection. Any developer can build a compatible client, wallet, or server in TypeScript, Rust, Go, or another language.',
+  },
+] as const;
+
+const CODE_REPOS = [
+  {
+    name: 'enboxorg/enbox',
+    href: 'https://github.com/enboxorg/enbox',
+    description:
+      'TypeScript monorepo: @enbox/browser, @enbox/api, @enbox/auth, @enbox/agent, @enbox/dwn-sdk-js, @enbox/dwn-server, and CLI.',
+  },
+  {
+    name: 'enboxorg/enbox-react',
+    href: 'https://github.com/enboxorg/enbox-react',
+    description: 'React provider and hooks for wallet connections and live observed records.',
+  },
+  {
+    name: 'enboxorg/enbox-rust-core',
+    href: 'https://github.com/enboxorg/enbox-rust-core',
+    description: 'Native Rust DWN engine, sync engine, and vault bindings.',
+  },
+  {
+    name: 'enboxorg/enbox-go',
+    href: 'https://github.com/enboxorg/enbox-go',
+    description: 'Go libraries for DWNs, DIDs, and cryptography.',
+  },
+  {
+    name: 'github.com/enboxorg',
+    href: 'https://github.com/enboxorg',
+    description: 'All public repositories, including CRDT sync, shared contexts, and test tooling.',
+  },
+] as const;
+
+const DOCS_AND_SPECS = [
+  {
+    name: 'Developer documentation',
+    href: '/docs',
+    external: false,
+    description: 'Browser dapp guide, authentication, self-hosting, and package reference.',
+  },
+  {
+    name: 'Browser dapp guide',
+    href: '/docs/guides/browser-dapp',
+    external: false,
+    description: 'End-to-end setup for the service worker, live WebSocket stores, and offline shell.',
+  },
+  {
+    name: 'enboxorg/dwn-transport-spec',
+    href: 'https://github.com/enboxorg/dwn-transport-spec',
+    external: true,
+    description: 'HTTP, WebSocket, JSON-RPC wire format, sync orchestration, and registration.',
+  },
+  {
+    name: 'enboxorg/web5-connect-spec',
+    href: 'https://github.com/enboxorg/web5-connect-spec',
+    external: true,
+    description: 'Wallet-to-app connection handshake and delegated DID permission grants.',
+  },
+  {
+    name: 'DIF DWN Specification',
+    href: 'https://identity.foundation/decentralized-web-node/spec/',
+    external: true,
+    description: 'Upstream Decentralized Web Node specification.',
+  },
+] as const;
+
+function GitHubIcon({ className }: Readonly<{ className?: string }>) {
   return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 40 40"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      aria-label="Enbox"
-    >
-      <rect x="4" y="4" width="20" height="20" rx="4" stroke="var(--enbox-gray-600)" strokeWidth="1.5" fill="none" />
-      <rect x="10" y="10" width="20" height="20" rx="4" stroke="var(--enbox-gray-400)" strokeWidth="1.5" fill="none" />
-      <rect x="16" y="16" width="20" height="20" rx="4" stroke="currentColor" strokeWidth="1.5" fill="none" />
-      <circle cx="26" cy="26" r="2.5" fill="currentColor" />
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+      <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
     </svg>
   );
 }
 
-/* ------------------------------------------------------------------ */
-/* Bun logo — small inline SVG                                        */
-/* ------------------------------------------------------------------ */
-function BunLogo({ size = 16 }: Readonly<{ size?: number }>) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 80 70"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      aria-label="Bun"
-    >
-      <path
-        d="M71.1 32.2C71.1 52 55.2 68.2 35.8 68.2S.5 52 .5 32.2c0-6.4 1.7-12.4 4.6-17.6C9.3 6.5 17.3 1 26.6 1c3.5 0 6.8.8 9.7 2.3a26 26 0 0 1 9.7-2.3c9.3 0 17.3 5.5 21.5 13.6 2.3 4.3 3.6 9.2 3.6 14.3v3.3Z"
-        fill="#fbf0df"
-        stroke="#000"
-        strokeWidth="1.5"
-      />
-      <ellipse cx="22.5" cy="37.5" rx="4.5" ry="5.5" fill="#000" />
-      <ellipse cx="40" cy="37.5" rx="4.5" ry="5.5" fill="#000" />
-      <ellipse cx="23" cy="36" rx="1.5" ry="2" fill="#fff" />
-      <ellipse cx="40.5" cy="36" rx="1.5" ry="2" fill="#fff" />
-      <path d="M28 48c2.5 3 7.5 3 10 0" stroke="#000" strokeWidth="2" strokeLinecap="round" fill="none" />
-      <path d="M27 14c-2-6 3-12 8-10M38 14c2-6-3-12-8-10M32.5 12c0-7 5-11 5-11" stroke="#3b6e2c" strokeWidth="2.5" strokeLinecap="round" fill="none" />
-    </svg>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* Copy button with check animation                                    */
-/* ------------------------------------------------------------------ */
-function CopyButton({ text }: Readonly<{ text: string }>) {
-  const [copied, setCopied] = useState(false);
-
-  async function copy() {
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  }
-
-  return (
-    <button
-      type="button"
-      onClick={copy}
-      className="inline-flex items-center justify-center w-8 h-8 rounded-lg shrink-0 transition-colors cursor-pointer"
-      style={{
-        background: 'var(--enbox-gray-800)',
-        color: copied ? 'var(--enbox-gray-50)' : 'var(--enbox-gray-400)',
-      }}
-      aria-label={copied ? 'Copied' : 'Copy to clipboard'}
-    >
-      {copied ? (
-        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M20 6 9 17l-5-5" />
-        </svg>
-      ) : (
-        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-        </svg>
-      )}
-    </button>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* Install bar — pill shape, mono font, accent prompt, copy button    */
-/* ------------------------------------------------------------------ */
-function InstallBar({ command }: Readonly<{ command: string }>) {
-  return (
-    <div
-      className="inline-flex items-center gap-3 px-3 py-2 rounded-full font-mono text-sm max-w-full"
-      style={{
-        background: 'var(--enbox-gray-900)',
-        border: '1px solid rgba(255, 255, 255, 0.10)',
-        color: 'var(--enbox-gray-100)',
-      }}
-    >
-      <span className="select-none" style={{ color: 'var(--enbox-white)' }}>$</span>
-      <span className="flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis">{command}</span>
-      <CopyButton text={command} />
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* Code block — terminal-style with dots and language badge            */
-/* ------------------------------------------------------------------ */
-function CodeBlock({ language, filename, children }: Readonly<{ language: string; filename?: string; children: string }>) {
-  return (
-    <div
-      className="rounded-xl overflow-hidden"
-      style={{
-        background: 'var(--enbox-gray-900)',
-        border: '1px solid rgba(255, 255, 255, 0.06)',
-      }}
-    >
-      <div
-        className="flex items-center justify-between px-4 py-3"
-        style={{
-          borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
-          background: 'var(--enbox-gray-850)',
-        }}
-      >
-        <div className="flex items-center gap-2">
-          <div className="flex gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full" style={{ background: '#ff5f57' }} />
-            <span className="w-2.5 h-2.5 rounded-full" style={{ background: '#febc2e' }} />
-            <span className="w-2.5 h-2.5 rounded-full" style={{ background: '#28c840' }} />
-          </div>
-          {filename && (
-            <span className="ml-2 font-mono text-xs" style={{ color: 'var(--enbox-gray-400)' }}>
-              {filename}
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          <span
-            className="font-mono text-xs uppercase tracking-wider"
-            style={{ color: 'var(--enbox-gray-500)', letterSpacing: '0.04em' }}
-          >
-            {language}
-          </span>
-          <CopyButton text={children} />
-        </div>
-      </div>
-      <div className="p-6 overflow-x-auto">
-        <pre
-          className="font-mono text-sm leading-relaxed m-0"
-          style={{ background: 'transparent', border: 'none', color: 'var(--enbox-gray-100)' }}
-        >
-          {children}
-        </pre>
-      </div>
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* Feature card — design system card pattern                           */
-/* ------------------------------------------------------------------ */
-function FeatureCard({ title, description }: Readonly<{ title: string; description: string }>) {
-  return (
-    <div
-      className="flex flex-col gap-4 p-8 rounded-2xl border border-[rgba(255,255,255,0.06)] transition-all duration-200 hover:border-[rgba(255,255,255,0.10)] hover:shadow-[0_4px_24px_rgba(0,0,0,0.3)]"
-      style={{
-        background: 'var(--enbox-gray-900)',
-      }}
-    >
-      <h3 className="text-lg font-semibold" style={{ color: 'var(--enbox-gray-50)' }}>{title}</h3>
-      <p className="text-base leading-relaxed" style={{ color: 'var(--enbox-gray-300)' }}>{description}</p>
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* Main page                                                           */
-/* ------------------------------------------------------------------ */
 export default function HomePage() {
   return (
-    <div className="flex flex-col items-center flex-1">
+    <div className="flex-1 bg-[var(--enbox-bg)] text-[var(--enbox-text-primary)]">
+      <div className="mx-auto w-full max-w-[980px] lg:border-x lg:border-[var(--enbox-border-subtle)]">
+        {/* ---- Hero ---- */}
+        <section className="relative overflow-hidden px-5 sm:px-10 pt-14 pb-14 sm:pt-20 sm:pb-16">
+          <div aria-hidden="true" className="enbox-hero-grid pointer-events-none absolute inset-0" />
 
-      {/* ---- Hero ---- */}
-      <section className="relative w-full flex flex-col items-center text-center pt-4 pb-8">
-        <div className="flex flex-col items-center gap-6 w-full" style={{ maxWidth: '1080px', padding: '0 clamp(1.25rem, 5vw, 3rem)' }}>
+          <div className="relative max-w-[680px]">
+            <p className="inline-block font-mono text-[11px] px-2.5 py-0.5 rounded-full border border-[var(--enbox-border-default)] bg-[var(--enbox-surface-1)] text-[var(--enbox-text-secondary)] mb-6">
+              Research preview · Apache-2.0
+            </p>
 
-          {/* Mark */}
-          <div className="flex justify-center mb-4 pt-12">
-            <EnboxMark size={64} />
+            <h1 className="text-[clamp(2.35rem,5.2vw,3.6rem)] font-bold tracking-[-0.032em] leading-[1.06] text-[var(--enbox-ink-strong)] mb-5 max-w-[16ch]">
+              Personal data storage for web apps.
+            </h1>
+
+            <p className="text-[16px] sm:text-[17.5px] leading-[1.6] text-[var(--enbox-text-secondary)] max-w-[58ch] mb-8">
+              Enbox is an open-source ecosystem built on Decentralized Web Nodes (DWNs) and DIDs.
+              Instead of every app keeping user data in its own database, people run or pick an
+              encrypted personal data store and grant apps scoped permission to use it.
+            </p>
+
+            <div className="flex flex-wrap items-center gap-3 mb-8">
+              <Link
+                href="/docs"
+                className="enbox-btn-primary inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-medium no-underline"
+              >
+                Developer Docs
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </Link>
+              <a
+                href="https://github.com/enboxorg/enbox"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="enbox-btn-secondary inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-medium no-underline"
+              >
+                <GitHubIcon className="w-4 h-4" />
+                GitHub
+              </a>
+              <a
+                href="#dev-dwn"
+                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2.5 text-sm font-mono text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
+              >
+                Free Dev DWN
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </a>
+            </div>
+
+            <InstallTabs />
           </div>
+        </section>
 
-          {/* Title */}
-          <h1
-            className="font-bold tracking-tight"
-            style={{
-              fontSize: 'clamp(3rem, 6vw, 3.75rem)',
-              lineHeight: '1.15',
-              color: 'var(--enbox-gray-50)',
-              maxWidth: '16ch',
-              margin: '0 auto',
-            }}
-          >
-            en<span className="font-extrabold">b</span>ox
-          </h1>
-
-          {/* Subtitle */}
-          <p
-            className="leading-snug"
-            style={{
-              fontSize: 'clamp(1.125rem, 2.5vw, 1.3125rem)',
-              color: 'var(--enbox-gray-300)',
-              maxWidth: '52ch',
-              margin: '0 auto',
-            }}
-          >
-            A TypeScript SDK for decentralised identity and personal data storage.
-            Your users own their data. You build the experience.
-          </p>
-
-          {/* Actions */}
-          <div className="flex items-center justify-center gap-4 flex-wrap mt-2">
-            <Link
-              href="/docs"
-              className="inline-flex items-center justify-center gap-2 rounded-full text-sm font-medium no-underline whitespace-nowrap transition-all duration-200"
-              style={{
-                padding: '12px 32px',
-                background: 'var(--enbox-white)',
-                color: 'var(--enbox-gray-950)',
-                border: '1px solid var(--enbox-white)',
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.transform = 'translateY(-1px)';
-                e.currentTarget.style.boxShadow = '0 4px 16px rgba(255, 255, 255, 0.15)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.transform = 'translateY(0)';
-                e.currentTarget.style.boxShadow = 'none';
-              }}
-            >
-              Get Started
-            </Link>
-            <a
-              href="https://github.com/enboxorg/enbox"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center justify-center gap-2 rounded-full text-sm font-medium no-underline whitespace-nowrap transition-all duration-200"
-              style={{
-                padding: '12px 32px',
-                background: 'transparent',
-                color: 'var(--enbox-gray-50)',
-                border: '1px solid rgba(255, 255, 255, 0.16)',
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = 'var(--enbox-gray-850)';
-                e.currentTarget.style.transform = 'translateY(-1px)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = 'transparent';
-                e.currentTarget.style.transform = 'translateY(0)';
-              }}
-            >
-              GitHub
-            </a>
-          </div>
-
-          {/* Install bar */}
-          <div className="mt-4">
-            <InstallBar command="bun add @enbox/api" />
-          </div>
-
-          {/* Bun note */}
-          <p className="flex items-center gap-2 text-sm font-medium" style={{ color: 'var(--enbox-gray-300)' }}>
-            Built with <BunLogo size={20} /> Bun
+        {/* ---- Concise research preview note ---- */}
+        <div className="border-y border-[var(--enbox-border-subtle)] bg-[var(--enbox-callout-bg)] px-5 sm:px-10 py-3.5">
+          <p className="m-0 flex items-start gap-2.5 text-[13.5px] leading-[1.6] text-[var(--enbox-text-secondary)]">
+            <AlertTriangle
+              className="w-4 h-4 mt-0.5 shrink-0 text-[var(--enbox-ink-strong)]"
+              aria-hidden="true"
+            />
+            <span>
+              <strong className="font-semibold text-[var(--enbox-text-primary)]">
+                Research preview:
+              </strong>{' '}
+              Unaudited and under active development. APIs may break, and data on the hosted dev DWN
+              may be wiped. Do not store sensitive or irreplaceable data yet.
+            </span>
           </p>
         </div>
-      </section>
 
-      {/* ---- Code example ---- */}
-      <section
-        className="w-full flex justify-center"
-        style={{ padding: 'var(--enbox-section-padding, 48px) clamp(1.25rem, 5vw, 3rem)' }}
-      >
-        <div className="w-full" style={{ maxWidth: '720px' }}>
-          <CodeBlock language="ts" filename="example.ts">
-{`import {
-  createConnectionStore,
-  defineApplicationManifest,
-  defineModule,
-  recordCodecs,
-} from '@enbox/api';
+        {/* ---- How it works ---- */}
+        <section id="how-it-works" className="scroll-mt-16 px-5 sm:px-10 py-14 sm:py-18">
+          <div className="mb-8 max-w-[62ch]">
+            <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--enbox-text-tertiary)] mb-2.5">
+              How it works
+            </p>
+            <h2 className="text-[clamp(1.5rem,3vw,2rem)] font-semibold tracking-[-0.025em] leading-[1.18] text-[var(--enbox-ink-strong)] mb-3">
+              Move the database out of the app.
+            </h2>
+            <p className="text-[15.5px] leading-[1.65] text-[var(--enbox-text-secondary)] m-0">
+              Instead of every site running its own backend and trapping user records behind a
+              login, Enbox separates identity, storage, and data schemas into open layers.
+            </p>
+          </div>
 
-// Define a typed module
-const NotesDefinition = {
-  module:  'https://example.com/notes',
-  published: true,
-  types: {
-    note: {
-      schema:      'https://example.com/note',
-      dataFormats: ['application/json'],
-    },
-  },
-  structure: { note: {} },
-} as const;
+          <div className="mb-8">
+            <EcosystemDiagram />
+          </div>
 
-const Notes = defineModule(NotesDefinition, {
-  note: recordCodecs.json<{ title: string; body: string }>(),
-});
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-px rounded-xl overflow-hidden border border-[var(--enbox-border-default)] bg-[var(--enbox-border-subtle)]">
+            {CORE_IDEAS.map((idea) => (
+              <div key={idea.title} className="bg-[var(--enbox-surface-1)] p-6">
+                <h3 className="text-[15.5px] font-semibold tracking-[-0.015em] text-[var(--enbox-ink-strong)] mb-2">
+                  {idea.title}
+                </h3>
+                <p className="text-[14.5px] leading-[1.65] text-[var(--enbox-text-secondary)] m-0">
+                  {idea.body}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
 
-// Connect and use the module
-const application = defineApplicationManifest({ modules: [Notes] } as const);
-const store = createConnectionStore({ application });
-let snapshot = await store.initialize();
-if (snapshot.phase === 'disconnected') {
-  snapshot = await store.connectVault({ createIdentity: true });
-}
-if (snapshot.phase !== 'connected') {
-  throw snapshot.error ?? new Error('Connection was not established.');
-}
-const notes = snapshot.enbox.using(Notes);
+        {/* ---- Free Dev DWN & Self-Hosting ---- */}
+        <section
+          id="dev-dwn"
+          className="scroll-mt-16 border-t border-[var(--enbox-border-subtle)] px-5 sm:px-10 py-14 sm:py-18"
+        >
+          <div className="mb-8 max-w-[62ch]">
+            <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--enbox-text-tertiary)] mb-2.5">
+              Infrastructure
+            </p>
+            <h2 className="text-[clamp(1.5rem,3vw,2rem)] font-semibold tracking-[-0.025em] leading-[1.18] text-[var(--enbox-ink-strong)] mb-3">
+              Start on the free dev DWN, or host your own.
+            </h2>
+            <p className="text-[15.5px] leading-[1.65] text-[var(--enbox-text-secondary)] m-0">
+              Use our public test node while prototyping (no server setup required), then switch to
+              your own{' '}
+              <code className="font-mono text-[14px] text-[var(--enbox-text-primary)]">
+                @enbox/dwn-server
+              </code>{' '}
+              whenever you need persistence or control.
+            </p>
+          </div>
 
-// Create
-const record = await notes.records.create('note', {
-  data: { title: 'First note', body: 'Hello from Enbox!' },
-});
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Free Dev DWN */}
+            <div className="enbox-surface-card rounded-xl p-6 flex flex-col justify-between gap-5">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-4">
+                  <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--enbox-text-tertiary)]">
+                    Public Dev DWN
+                  </span>
+                  <span className="font-mono text-[11px] px-2 py-0.5 rounded border border-[var(--enbox-border-default)] text-[var(--enbox-text-secondary)]">
+                    Free · No invite
+                  </span>
+                </div>
 
-// Read
-const data = await record.value();
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg border border-[var(--enbox-border-strong)] bg-[var(--enbox-bg)] font-mono text-[13.5px] mb-4">
+                  <span className="truncate text-[var(--enbox-ink-strong)]">{DEV_DWN_URL}</span>
+                  <CopyButton text={DEV_DWN_URL} />
+                </div>
 
-// Update
-await record.update({
-  data: { title: 'Updated note', body: 'Changed.' },
-});
+                <p className="text-[14.5px] leading-[1.65] text-[var(--enbox-text-secondary)] mb-5">
+                  Hosted by Enbox for development and testing. Open registration (
+                  <code className="font-mono text-[13px] text-[var(--enbox-text-primary)]">
+                    provider-auth-v0
+                  </code>
+                  ), HTTP and WebSockets, up to ~95 MB per record, and already configured as the SDK
+                  default.{' '}
+                  <a
+                    href={`${DEV_DWN_URL}/info`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-mono text-[13px] text-[var(--enbox-text-primary)] underline decoration-[var(--enbox-border-strong)] underline-offset-4 hover:text-[var(--enbox-ink-strong)]"
+                  >
+                    GET /info
+                  </a>
+                </p>
+              </div>
 
-// Query
-const { records } = await notes.records.query('note');
+              <div className="rounded-lg border border-[var(--enbox-border-strong)] border-l-2 border-l-[var(--enbox-ink-strong)] bg-[var(--enbox-callout-bg)] p-4">
+                <p className="text-[13px] leading-[1.6] text-[var(--enbox-text-secondary)] m-0">
+                  <strong className="block font-semibold text-[var(--enbox-ink-strong)] mb-1">
+                    Data may be wiped without notice
+                  </strong>
+                  <code className="font-mono text-[12px] text-[var(--enbox-text-primary)]">
+                    dev.dwn.enbox.id
+                  </code>{' '}
+                  is reset during protocol and server updates. Keep real or irreplaceable records on
+                  a self-hosted node.
+                </p>
+              </div>
+            </div>
 
-// Delete
-await record.delete();
+            {/* Self-hosting */}
+            <div className="enbox-surface-card rounded-xl p-6 flex flex-col justify-between gap-5">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-4">
+                  <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--enbox-text-tertiary)]">
+                    Self-Host
+                  </span>
+                  <span className="font-mono text-[11px] px-2 py-0.5 rounded border border-[var(--enbox-border-default)] text-[var(--enbox-text-secondary)]">
+                    @enbox/dwn-server
+                  </span>
+                </div>
 
-// Sign out and release app-lifetime resources
-await store.disconnect();
-await store.dispose();`}
-          </CodeBlock>
-        </div>
-      </section>
+                <p className="text-[14.5px] leading-[1.65] text-[var(--enbox-text-secondary)] mb-4">
+                  Run your own multi-tenant DWN with Docker or Bun (LevelDB, SQLite, PostgreSQL, or
+                  MySQL) with built-in WebSocket sync, quotas, and rate limits. Advertise its HTTPS
+                  URL in your DID document so clients discover it automatically.
+                </p>
 
-      {/* ---- Section divider ---- */}
-      <div className="w-full" style={{ maxWidth: '1080px', padding: '0 clamp(1.25rem, 5vw, 3rem)' }}>
-        <div style={{ borderTop: '1px solid rgba(255, 255, 255, 0.06)' }} />
+                <div className="rounded-lg border border-[var(--enbox-border-default)] bg-[var(--enbox-bg)] overflow-hidden">
+                  <div className="flex items-center justify-between px-3.5 py-2 border-b border-[var(--enbox-border-subtle)] bg-[var(--enbox-surface-2)]">
+                    <span className="font-mono text-[11px] text-[var(--enbox-text-tertiary)]">
+                      Docker Compose
+                    </span>
+                    <CopyButton text={SELF_HOST_COMMAND} />
+                  </div>
+                  <pre className="m-0 p-3.5 font-mono text-[12.5px] leading-[1.65] text-[var(--enbox-text-primary)] overflow-x-auto">
+                    <code>{SELF_HOST_COMMAND}</code>
+                  </pre>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-5">
+                <Link
+                  href="/docs/guides/hosting"
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--enbox-ink-strong)] hover:opacity-80 transition-opacity no-underline"
+                >
+                  Hosting guide
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </Link>
+                <Link
+                  href="/docs/packages/dwn-server"
+                  className="inline-flex items-center gap-1.5 text-sm text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
+                >
+                  Server reference
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </Link>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* ---- Quick look: Worker-first + WebSocket-first browser SDK ---- */}
+        <section
+          id="sdk"
+          className="scroll-mt-16 border-t border-[var(--enbox-border-subtle)] px-5 sm:px-10 py-14 sm:py-18"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
+            <div className="max-w-[58ch]">
+              <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--enbox-text-tertiary)] mb-2.5">
+                Browser SDK
+              </p>
+              <h2 className="text-[clamp(1.5rem,3vw,2rem)] font-semibold tracking-[-0.025em] leading-[1.18] text-[var(--enbox-ink-strong)] mb-3">
+                Worker-first offline shell, live WebSocket sync.
+              </h2>
+              <p className="text-[15.5px] leading-[1.65] text-[var(--enbox-text-secondary)] m-0">
+                Browser apps ship two entry points: a service worker for DWeb fetches and offline
+                caching, and a single page-owned runtime for sessions, encrypted IndexedDB storage,
+                and live record collections.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-4 shrink-0">
+              <Link
+                href="/docs/guides/browser-dapp"
+                className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--enbox-ink-strong)] hover:opacity-80 transition-opacity no-underline"
+              >
+                Browser dapp guide
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </Link>
+              <Link
+                href="/docs/packages/api"
+                className="inline-flex items-center gap-1.5 text-sm text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
+              >
+                API reference
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </Link>
+            </div>
+          </div>
+
+          <CodePanel tabs={BROWSER_EXAMPLE_TABS} />
+        </section>
+
+        {/* ---- Open source ---- */}
+        <section
+          id="ecosystem"
+          className="scroll-mt-16 border-t border-[var(--enbox-border-subtle)] px-5 sm:px-10 py-14 sm:py-18"
+        >
+          <div className="mb-8 max-w-[62ch]">
+            <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--enbox-text-tertiary)] mb-2.5">
+              Open source
+            </p>
+            <h2 className="text-[clamp(1.5rem,3vw,2rem)] font-semibold tracking-[-0.025em] leading-[1.18] text-[var(--enbox-ink-strong)] mb-3">
+              Repositories and specifications
+            </h2>
+            <p className="text-[15.5px] leading-[1.65] text-[var(--enbox-text-secondary)] m-0">
+              Core SDKs and the DWN server are Apache-2.0 licensed, alongside open wire
+              specifications on GitHub.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="enbox-surface-card rounded-xl overflow-hidden">
+              <div className="px-5 py-3 border-b border-[var(--enbox-border-subtle)] bg-[var(--enbox-surface-2)]">
+                <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--enbox-text-tertiary)]">
+                  SDKs &amp; Server
+                </span>
+              </div>
+              <ul className="m-0 p-0 list-none divide-y divide-[var(--enbox-border-subtle)]">
+                {CODE_REPOS.map((repo) => (
+                  <li key={repo.name}>
+                    <a
+                      href={repo.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="enbox-repo-row flex items-start justify-between gap-4 px-5 py-3.5 no-underline"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-mono text-[13.5px] font-medium text-[var(--enbox-ink-strong)] mb-0.5">
+                          {repo.name}
+                        </div>
+                        <p className="text-[13.5px] leading-[1.55] text-[var(--enbox-text-secondary)] m-0">
+                          {repo.description}
+                        </p>
+                      </div>
+                      <ArrowUpRight
+                        className="w-4 h-4 mt-0.5 shrink-0 text-[var(--enbox-text-tertiary)]"
+                        aria-hidden="true"
+                      />
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="enbox-surface-card rounded-xl overflow-hidden">
+              <div className="px-5 py-3 border-b border-[var(--enbox-border-subtle)] bg-[var(--enbox-surface-2)]">
+                <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--enbox-text-tertiary)]">
+                  Docs &amp; Specifications
+                </span>
+              </div>
+              <ul className="m-0 p-0 list-none divide-y divide-[var(--enbox-border-subtle)]">
+                {DOCS_AND_SPECS.map((item) => {
+                  const content = (
+                    <>
+                      <div className="min-w-0">
+                        <div className="font-mono text-[13.5px] font-medium text-[var(--enbox-ink-strong)] mb-0.5">
+                          {item.name}
+                        </div>
+                        <p className="text-[13.5px] leading-[1.55] text-[var(--enbox-text-secondary)] m-0">
+                          {item.description}
+                        </p>
+                      </div>
+                      {item.external ? (
+                        <ArrowUpRight
+                          className="w-4 h-4 mt-0.5 shrink-0 text-[var(--enbox-text-tertiary)]"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <ArrowRight
+                          className="w-4 h-4 mt-0.5 shrink-0 text-[var(--enbox-text-tertiary)]"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </>
+                  );
+
+                  return (
+                    <li key={item.name}>
+                      {item.external ? (
+                        <a
+                          href={item.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="enbox-repo-row flex items-start justify-between gap-4 px-5 py-3.5 no-underline"
+                        >
+                          {content}
+                        </a>
+                      ) : (
+                        <Link
+                          href={item.href}
+                          className="enbox-repo-row flex items-start justify-between gap-4 px-5 py-3.5 no-underline"
+                        >
+                          {content}
+                        </Link>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        {/* ---- Footer ---- */}
+        <footer className="border-t border-[var(--enbox-border-subtle)] px-5 sm:px-10 py-8">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-[13px] text-[var(--enbox-text-tertiary)]">
+            <div className="inline-flex items-center gap-2.5">
+              <EnboxMark size={18} />
+              <span className="font-medium text-[var(--enbox-text-primary)]">
+                en<span className="font-bold">b</span>ox
+              </span>
+              <span>·</span>
+              <span className="font-mono text-xs">Apache-2.0</span>
+            </div>
+            <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-5 gap-y-2">
+              <Link
+                href="/docs"
+                className="text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
+              >
+                Docs
+              </Link>
+              <Link
+                href="/docs/guides/hosting"
+                className="text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
+              >
+                Hosting
+              </Link>
+              <a
+                href="https://github.com/enboxorg/enbox"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
+              >
+                GitHub
+              </a>
+              <a
+                href="mailto:security@enboxorg.com"
+                className="text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
+              >
+                Security
+              </a>
+            </nav>
+          </div>
+        </footer>
       </div>
-
-      {/* ---- Features ---- */}
-      <section
-        className="w-full flex justify-center"
-        style={{ padding: '80px clamp(1.25rem, 5vw, 3rem)' }}
-      >
-        <div className="w-full" style={{ maxWidth: '1080px' }}>
-          <div className="grid gap-6" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))' }}>
-            <FeatureCard
-              title="Decentralised Identity"
-              description="DID-based identity that users own. No central account server. Supports did:dht, did:jwk, did:key, and did:web."
-            />
-            <FeatureCard
-              title="Personal Data Vaults"
-              description="Data stored in Decentralised Web Nodes. Users choose where their data lives. Sync across devices automatically."
-            />
-            <FeatureCard
-              title="Type-Safe Modules"
-              description="Define DWN modules with TypeScript types. Compile-time checks for paths, schemas, and record data."
-            />
-            <FeatureCard
-              title="End-to-End Encryption"
-              description="Records encrypted with ECDH key agreement and AES-256-GCM content encryption. Per-module encryption policies."
-            />
-            <FeatureCard
-              title="Offline-First Sync"
-              description="Durable local records stay usable offline and converge with remote DWNs when connectivity returns."
-            />
-            <FeatureCard
-              title="Self-Hostable Server"
-              description="Run your own DWN server with PostgreSQL, MySQL, or SQLite. Rate limiting, quotas, and admin dashboard included."
-            />
-          </div>
-        </div>
-      </section>
-
     </div>
   );
 }

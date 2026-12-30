@@ -145,6 +145,6 @@ startup, live-data, hosting, and verification setup. The rationale lives in
 [browser-issues-badge]: https://img.shields.io/github/issues/enboxorg/enbox/package:%20browser?label=issues
 [browser-issues-link]: https://github.com/enboxorg/enbox/issues?q=is%3Aopen+is%3Aissue+label%3A"package%3A+browser"
 [browser-dapps-link]: https://github.com/enboxorg/enbox/blob/main/docs/architecture/browser-dapps.md
-[browser-dapp-guide-link]: https://enbox-docs.pages.dev/docs/guides/browser-dapp
+[browser-dapp-guide-link]: https://enbox.id/docs/guides/browser-dapp
 [agents-link]: https://github.com/enboxorg/enbox/blob/main/AGENTS.md
 [license-link]: https://github.com/enboxorg/enbox/blob/main/LICENSE

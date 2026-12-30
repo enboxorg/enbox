@@ -15,12 +15,28 @@ const jetbrainsMono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: {
-    template: '%s | Enbox Docs',
-    default: 'Enbox Docs',
+    template: '%s | Enbox',
+    default: 'Enbox — Personal data storage for web apps',
   },
   description:
-    'Documentation for the Enbox SDK — decentralised identity, data, and authentication for JavaScript and TypeScript.',
-  metadataBase: new URL('https://docs.enbox.id'),
+    'An open-source ecosystem built on Decentralized Web Nodes and DIDs. Users keep encrypted personal data stores and grant apps scoped permission to read and write.',
+  metadataBase: new URL('https://enbox.id'),
+  openGraph: {
+    type: 'website',
+    url: 'https://enbox.id',
+    siteName: 'Enbox',
+    title: 'Enbox — Personal data storage for web apps',
+    description:
+      'Open-source Decentralized Web Nodes, DIDs, and typed encrypted modules. Start on the free dev DWN or host your own.',
+    images: ['/og/home/image.png'],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'Enbox — Personal data storage for web apps',
+    description:
+      'Open-source Decentralized Web Nodes, DIDs, and typed encrypted modules. Start on the free dev DWN or host your own.',
+    images: ['/og/home/image.png'],
+  },
 };
 
 export default function Layout({ children }: LayoutProps<'/'>) {

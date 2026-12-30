@@ -1,0 +1,19 @@
+<svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <title>Enbox</title>
+  <style>
+    .r1 { stroke: #766f66; }
+    .r2 { stroke: #4d4841; }
+    .r3 { stroke: #0c0b0a; }
+    .dot { fill: #0c0b0a; }
+    @media (prefers-color-scheme: dark) {
+      .r1 { stroke: #545d69; }
+      .r2 { stroke: #78828f; }
+      .r3 { stroke: #ffffff; }
+      .dot { fill: #ffffff; }
+    }
+  </style>
+  <rect class="r1" x="4" y="4" width="20" height="20" rx="4" stroke-width="2" fill="none" />
+  <rect class="r2" x="10" y="10" width="20" height="20" rx="4" stroke-width="2" fill="none" />
+  <rect class="r3" x="16" y="16" width="20" height="20" rx="4" stroke-width="2" fill="none" />
+  <circle class="dot" cx="26" cy="26" r="2.75" />
+</svg>

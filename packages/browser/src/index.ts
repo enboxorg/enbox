@@ -7,22 +7,20 @@
  *
  * @example Single-import dapp setup
  * ```ts
- * import {
- *   BrowserConnectHandler, createConnectionStore,
- *   defineApplicationManifest, prepareBrowser,
- * } from '@enbox/browser';
- * import { MyModule } from './my-module.js';
+ * import { createApplication, prepareBrowser } from '@enbox/browser';
+ * import { MyStore } from './my-store.js';
  *
- * // Serve a bundled module worker at /sw.js. Its entry point calls activatePolyfills().
+ * // Serve a bundled service worker at /sw.js whose entry point calls activatePolyfills().
  * await prepareBrowser('/sw.js', { registrationOptions: { type: 'module' } });
- * const store = createConnectionStore({
- *   application    : defineApplicationManifest({ modules: [MyModule] }),
- *   connectHandler : BrowserConnectHandler({ appName: 'My App' }),
+ * const app = createApplication({
+ *   stores     : { items: MyStore },
+ *   wallet     : { appName: 'My App' },
+ *   connection : { monitor: { autoRefresh: {} } },
  * });
- * await store.initialize();
- * // Render from store.getSnapshot() and subscribe to changes.
- * // Call store.connect() directly from the user's Connect action.
- * // See https://enbox-docs.pages.dev/docs/guides/browser-dapp for both entry points.
+ * await app.initialize();
+ * // Subscribe to live collections on app.store(MyStore), and call
+ * // app.connection.connect() directly from the user's Connect action.
+ * // See https://enbox.id/docs/guides/browser-dapp for both entry points.
  * ```
  *
  * For non-browser environments (Node.js, CLI, desktop), import from

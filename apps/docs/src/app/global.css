@@ -3,16 +3,13 @@
 @import 'fumadocs-ui/css/preset.css';
 
 /*
- * Enbox design system token overrides.
- * Maps Fumadocs' fd-* CSS variables to Enbox design tokens.
- * Dark-first: .dark is the default, light via [data-theme="light"].
- *
- * Reference: ~/src/enboxorg/design/tokens/tokens.css
+ * Enbox monochrome design tokens.
+ * Maps Fumadocs' fd-* variables and semantic --enbox-* tokens cleanly
+ * across dark (default) and warm-paper light modes.
  */
 
-/* ---- Enbox tokens (subset needed for docs) ---- */
 :root {
-  /* Gray scale */
+  /* Core neutral gray scale */
   --enbox-gray-950: #08090a;
   --enbox-gray-900: #0e1011;
   --enbox-gray-850: #131618;
@@ -29,12 +26,33 @@
   --enbox-white: #ffffff;
 
   /* Typography */
-  --enbox-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --enbox-font-mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', monospace;
+  --enbox-font-sans: var(--font-inter), 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --enbox-font-mono: var(--font-jetbrains-mono), 'JetBrains Mono', 'SF Mono', 'Fira Code', monospace;
+
+  /* Layout width */
+  --fd-layout-width: 1400px;
 }
 
 /* ---- Dark mode (default) ---- */
-.dark, :root {
+.dark,
+:root {
+  --enbox-bg: var(--enbox-gray-950);
+  --enbox-surface-1: var(--enbox-gray-900);
+  --enbox-surface-2: var(--enbox-gray-850);
+  --enbox-surface-3: var(--enbox-gray-800);
+  --enbox-border-subtle: rgba(255, 255, 255, 0.08);
+  --enbox-border-default: rgba(255, 255, 255, 0.13);
+  --enbox-border-strong: rgba(255, 255, 255, 0.24);
+  --enbox-text-primary: var(--enbox-gray-50);
+  --enbox-text-secondary: var(--enbox-gray-300);
+  --enbox-text-tertiary: var(--enbox-gray-400);
+  --enbox-ink-strong: var(--enbox-white);
+  --enbox-ink-inverse: var(--enbox-gray-950);
+  --enbox-mark-back: var(--enbox-gray-600);
+  --enbox-mark-mid: var(--enbox-gray-400);
+  --enbox-grid-dot: rgba(255, 255, 255, 0.08);
+  --enbox-callout-bg: #101214;
+
   --color-fd-background: var(--enbox-gray-950);
   --color-fd-foreground: var(--enbox-gray-50);
   --color-fd-muted: var(--enbox-gray-900);
@@ -43,7 +61,7 @@
   --color-fd-popover-foreground: var(--enbox-gray-100);
   --color-fd-card: var(--enbox-gray-900);
   --color-fd-card-foreground: var(--enbox-gray-50);
-  --color-fd-border: rgba(255, 255, 255, 0.10);
+  --color-fd-border: rgba(255, 255, 255, 0.1);
   --color-fd-primary: var(--enbox-white);
   --color-fd-primary-foreground: var(--enbox-gray-950);
   --color-fd-secondary: var(--enbox-gray-850);
@@ -54,7 +72,25 @@
 }
 
 /* ---- Light mode ---- */
-.light, [data-theme="light"] {
+.light,
+[data-theme='light'] {
+  --enbox-bg: #fffcf9;
+  --enbox-surface-1: #f7f4ef;
+  --enbox-surface-2: #efeae2;
+  --enbox-surface-3: #e4ded4;
+  --enbox-border-subtle: rgba(24, 21, 18, 0.08);
+  --enbox-border-default: rgba(24, 21, 18, 0.14);
+  --enbox-border-strong: rgba(24, 21, 18, 0.28);
+  --enbox-text-primary: #141311;
+  --enbox-text-secondary: #4d4841;
+  --enbox-text-tertiary: #766f66;
+  --enbox-ink-strong: #0c0b0a;
+  --enbox-ink-inverse: #fffcf9;
+  --enbox-mark-back: #b0a99f;
+  --enbox-mark-mid: #6e6860;
+  --enbox-grid-dot: rgba(24, 21, 18, 0.1);
+  --enbox-callout-bg: #f4f0e8;
+
   --color-fd-background: #fffcf9;
   --color-fd-foreground: #1a1816;
   --color-fd-muted: #f9f6f2;
@@ -63,7 +99,7 @@
   --color-fd-popover-foreground: #2d2a26;
   --color-fd-card: #f9f6f2;
   --color-fd-card-foreground: #1a1816;
-  --color-fd-border: rgba(80, 60, 30, 0.10);
+  --color-fd-border: rgba(80, 60, 30, 0.1);
   --color-fd-primary: var(--enbox-gray-950);
   --color-fd-primary-foreground: var(--enbox-white);
   --color-fd-secondary: #f0ece7;
@@ -73,20 +109,72 @@
   --color-fd-ring: var(--enbox-gray-400);
 }
 
-/* ---- Layout width ---- */
-:root {
-  --fd-layout-width: 1400px;
+/* ---- Splash page utilities ---- */
+.enbox-hero-grid {
+  background-image: radial-gradient(var(--enbox-grid-dot) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: radial-gradient(ellipse 85% 75% at 30% 25%, #000 30%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 85% 75% at 30% 25%, #000 30%, transparent 100%);
+}
+
+.enbox-surface-card {
+  background: var(--enbox-surface-1);
+  border: 1px solid var(--enbox-border-default);
+}
+
+.enbox-btn-primary {
+  background: var(--enbox-ink-strong);
+  color: var(--enbox-ink-inverse);
+  border: 1px solid var(--enbox-ink-strong);
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.enbox-btn-primary:hover {
+  opacity: 0.9;
+  transform: translateY(-1px);
+}
+
+.enbox-btn-secondary {
+  background: transparent;
+  color: var(--enbox-text-primary);
+  border: 1px solid var(--enbox-border-strong);
+  transition: background-color 160ms ease, border-color 160ms ease, transform 160ms ease;
+}
+
+.enbox-btn-secondary:hover {
+  background: var(--enbox-surface-2);
+  border-color: var(--enbox-ink-strong);
+  transform: translateY(-1px);
+}
+
+.enbox-copy-btn {
+  background: var(--enbox-surface-3);
+  color: var(--enbox-text-secondary);
+  border: 1px solid var(--enbox-border-subtle);
+}
+
+.enbox-copy-btn:hover {
+  color: var(--enbox-ink-strong);
+  border-color: var(--enbox-border-strong);
+}
+
+.enbox-repo-row {
+  transition: background-color 140ms ease;
+}
+
+.enbox-repo-row:hover {
+  background: var(--enbox-surface-2);
 }
 
 /* ---- Selection ---- */
 ::selection {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.14);
   color: var(--enbox-gray-50);
 }
 .light ::selection,
-[data-theme="light"] ::selection {
-  background: rgba(8, 9, 10, 0.08);
-  color: #1a1816;
+[data-theme='light'] ::selection {
+  background: rgba(8, 9, 10, 0.1);
+  color: #141311;
 }
 
 /* ---- Scrollbar (webkit) ---- */
@@ -102,20 +190,16 @@
   border-radius: 9999px;
 }
 .light ::-webkit-scrollbar-thumb,
-[data-theme="light"] ::-webkit-scrollbar-thumb {
+[data-theme='light'] ::-webkit-scrollbar-thumb {
   background: var(--enbox-gray-300);
 }
 
 /* ---- Sidebar refinements ---- */
 #nd-sidebar {
   transition: width 250ms ease;
-}
-
-/* Reduce sidebar border weight to match design system --border-subtle */
-#nd-sidebar {
   border-color: rgba(255, 255, 255, 0.06);
 }
 .light #nd-sidebar,
-[data-theme="light"] #nd-sidebar {
+[data-theme='light'] #nd-sidebar {
   border-color: rgba(80, 60, 30, 0.06);
 }

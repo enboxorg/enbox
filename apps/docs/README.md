@@ -1,6 +1,6 @@
-# Enbox documentation site
+# Enbox website & documentation
 
-Public documentation site for Enbox. Built with **Fumadocs + Next.js**, deployed as a static export to **Cloudflare Pages** at <https://enbox-docs.pages.dev> (future: `docs.enbox.id`).
+Public splash page (<https://enbox.id>) and developer documentation (<https://enbox.id/docs>) for Enbox. Built with **Fumadocs + Next.js**, deployed as a static export to **Cloudflare Pages** (`enbox-docs`).
 
 Read this when:
 

@@ -24,7 +24,7 @@ const session = await auth.connectVault({
 });
 ```
 
-For browser dapps, follow the [browser startup guide](https://enbox-docs.pages.dev/docs/guides/browser-dapp)
+For browser dapps, follow the [browser startup guide](https://enbox.id/docs/guides/browser-dapp)
 and await `prepareBrowser()` before creating or restoring a session. The
 browser entry point also provides `BrowserConnectHandler`:
 

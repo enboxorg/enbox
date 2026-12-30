@@ -1,26 +1,78 @@
 ---
-title: Hosting
-description: How to host your own Decentralized Web Node (DWN) server.
+title: Hosting & Dev DWN
+description: Use the free public development DWN for prototyping, or self-host your own @enbox/dwn-server node.
 ---
 
-## Overview
+## Free development DWN
 
-A DWN (Decentralized Web Node) server stores and relays data for DID owners. While Enbox provides public DWN endpoints for development, production applications should host their own DWN infrastructure.
+Enbox runs a public development DWN so you can build and test apps without standing up a server first:
 
-## Quick start
-
-```bash
-npx @enbox/dwn-server
+```text
+https://dev.dwn.enbox.id
 ```
 
-This starts a DWN server on `http://localhost:3000` with an in-memory store. For production, configure a persistent database backend.
+- **Cost and access:** Free to use, no invite or account signup required (`provider-auth-v0` open auth).
+- **Capabilities:** HTTP and WebSocket transport, up to ~95 MB per record, backed by Cloudflare Workers, Durable Objects SQLite, and R2.
+- **SDK default:** `@enbox/auth` and `@enbox/api` use `https://dev.dwn.enbox.id` when no `dwnEndpoints` override is passed.
 
-## Configuration
+<Callout type="warn" title="Development only — data may be wiped">
+  `https://dev.dwn.enbox.id` is a shared test node for prototyping and integration testing. Data stored on it may be wiped at any time without notice during protocol or infrastructure updates. Do not store sensitive, private, or irreplaceable data on it.
+</Callout>
 
-The DWN server supports multiple storage backends:
+Inspect the live server capabilities at any time:
 
-- **SQLite** — Good for development and single-node deployments
-- **PostgreSQL** — Recommended for production
-- **MySQL** — Alternative production option
+```bash
+curl https://dev.dwn.enbox.id/info
+```
 
-See the [HOSTING.md](https://github.com/enboxorg/enbox/blob/main/docs/HOSTING.md) guide in the Enbox repository for detailed configuration instructions.
+## Self-hosting a DWN server
+
+When you need persistence, custom quotas, or control over where records live, run your own multi-tenant node with [`@enbox/dwn-server`](/docs/packages/dwn-server).
+
+### Docker Compose
+
+The compose stack in `packages/dwn-server` starts the DWN server alongside PostgreSQL, a `did:dht` gateway (Pkarr relay), and NATS:
+
+```bash
+git clone https://github.com/enboxorg/enbox.git
+cd enbox/packages/dwn-server
+docker compose up -d --build
+```
+
+The server listens on `http://localhost:3000`. Verify it with:
+
+```bash
+curl http://localhost:3000/health
+curl http://localhost:3000/info
+```
+
+### Running from source (Bun)
+
+```bash
+git clone https://github.com/enboxorg/enbox.git
+cd enbox
+bun install
+bun run build
+bun run --filter @enbox/dwn-server server
+```
+
+### Storage backends
+
+Select a backend with the `DWN_STORAGE` environment variable (or override `DWN_STORAGE_MESSAGES` and `DWN_STORAGE_DATA` independently):
+
+| Scheme | Example | Notes |
+| --- | --- | --- |
+| `level://` | `level://data` | Default file-based LevelDB store; good for single-node setups |
+| `sqlite://` | `sqlite://dwn.db` | Single-file SQLite store for development or small deployments |
+| `postgres://` | `postgres://user:pass@host:5432/dwn` | Recommended for production (`bun add pg pg-cursor`) |
+| `mysql://` | `mysql://user:pass@host:3306/dwn` | Alternative SQL backend (`bun add mysql2`) |
+
+### Advertising your node
+
+Hosting the server is only half of the setup: to let apps and peers discover your node, include its public HTTPS URL in the `DecentralizedWebNode` service entry of your DID document.
+
+For full environment variables, TLS reverse proxy notes, registration options, and DID document setup, see:
+
+- [`@enbox/dwn-server` reference](/docs/packages/dwn-server)
+- [`docs/HOSTING.md`](https://github.com/enboxorg/enbox/blob/main/docs/HOSTING.md)
+- [`SELF-HOSTING.md`](https://github.com/enboxorg/enbox/blob/main/SELF-HOSTING.md)
