@@ -2,6 +2,7 @@ import { highlight } from 'fumadocs-core/highlight';
 import { AlertTriangle, ArrowRight, ArrowUpRight } from 'lucide-react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import type { ComponentPropsWithoutRef } from 'react';
 import { EnboxMark } from '@/components/enbox-mark';
 import { CodePanel, type CodeTab } from '@/components/home/code-panel';
 import { CopyButton } from '@/components/home/copy-button';
@@ -197,22 +198,21 @@ function GitHubIcon({ className }: Readonly<{ className?: string }>) {
   );
 }
 
+function HighlightedPre({ children, ...props }: Readonly<ComponentPropsWithoutRef<'pre'>>) {
+  return (
+    <pre {...props} className="m-0 font-mono text-[13px] leading-[1.65] bg-transparent">
+      {children}
+    </pre>
+  );
+}
+
 export default async function HomePage() {
   const highlightedTabs: CodeTab[] = await Promise.all(
     BROWSER_EXAMPLE_TABS.map(async (tab) => ({
       ...tab,
       highlighted: await highlight(tab.code.trimEnd(), {
         lang: 'ts',
-        components: {
-          pre: ({ children, ...props }) => (
-            <pre
-              {...props}
-              className="m-0 font-mono text-[13px] leading-[1.65] bg-transparent"
-            >
-              {children}
-            </pre>
-          ),
-        },
+        components: { pre: HighlightedPre },
       }),
     })),
   );
