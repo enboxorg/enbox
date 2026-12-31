@@ -1,0 +1,305 @@
+---
+title: "Auth, Connect & Registration (@enbox/auth, @enbox/connect, @enbox/dwn-clients)"
+description: API reference for AuthManager, ConnectHandler, ConnectClient, ConnectProvider, DwnRegistrar, and DWN registration capabilities.
+---
+
+Lower-level authentication, wallet connect protocol, and DWN tenant registration APIs. Browser dapps normally access `@enbox/auth` indirectly via `createApplication()` in `@enbox/browser`; wallets, CLIs, servers, and custom hosts use these packages directly.
+
+```bash
+bun add @enbox/auth @enbox/connect @enbox/dwn-clients
+```
+
+---
+
+## `@enbox/auth` — `AuthManager` & `ConnectHandler`
+
+### `AuthManager.create(options?)`
+
+Creates a multi-identity authentication manager owning vault lifecycle, session persistence, delegated grant monitoring, and DWN tenant registration.
+
+```ts
+import { AuthManager } from '@enbox/auth';
+import { Enbox } from '@enbox/api';
+
+const auth = await AuthManager.create({
+  password: process.env.ENBOX_PASSWORD,
+  dwnEndpoints: ['https://dev.dwn.enbox.id'],
+});
+
+const session = (await auth.restoreSession())
+  ?? (await auth.connectVault({ createIdentity: true }));
+
+const enbox = Enbox.fromSession(session);
+```
+
+#### `AuthManagerOptions`
+
+| Property | Type | Default | Description |
+|---|---|---|---|
+| `agent` | `EnboxUserAgent` | Auto-created | Pre-built agent. When set, `dataPath`, `agentVault`, and `localDwnStrategy` are ignored (cannot combine with `didDhtNetwork`). |
+| `agentVault` | `HdIdentityVault` | LevelDB-backed vault | Custom vault implementation. |
+| `didDhtNetwork` | `DidDhtNetworkConfig` | Default DHT gateway | DID DHT gateway config for the created agent. |
+| `localDwnStrategy` | `'prefer' \| 'only' \| 'off'` | `'prefer'` | Passive local-node routing policy (`'prefer'` uses a paired local DWN when ejected, `'only'` requires local DWN for owned DIDs, `'off'` disables local discovery). |
+| `dataPath` | `string` | `'DATA/AGENT'` (browser) / `'~/.enbox'` (CLI) | Storage directory/prefix for the agent. |
+| `storage` | `StorageAdapter` | Auto-detected (`BrowserStorage` / `LevelStorage`) | Persistence adapter for session markers. |
+| `password` | `string` | Insecure dev fallback | Default vault password. Prefer `passwordProvider` for interactive or env-based prompts. |
+| `passwordProvider` | `PasswordProvider` | `undefined` | Composable password source (e.g. `PasswordProvider.chain([PasswordProvider.fromEnv('ENBOX_PASSWORD'), PasswordProvider.fromTty()])`); takes precedence over `password`. |
+| `sync` | `SyncOption` | Live sync (`'5m'` settle cadence) | `'off'`, `'live'`, an interval string (`'30s'`, `'2m'`, `'1h'`), or `{ interval? }`. |
+| `identitySyncModules` | `'all' \| [string, ...string[]] \| { roots: [string, ...string[]] }` | `undefined` | Module scope registered for local identity sync. |
+| `dwnEndpoints` | `string[]` | `undefined` | Default DWN endpoints assigned to newly created identities. |
+| `registration` | `RegistrationOptions` | `undefined` | Tenant registration hooks (`onProviderAuthRequired`, `customRegistrationHandlers`, `termsOfServiceHashes`, `persistTokens`, `registrationTokens`, `onRegistrationTokens`). |
+| `connectHandler` | `ConnectHandler` | `undefined` | Default handler used by `connect({ modules })`. |
+
+---
+
+### `AuthManager` connection & lifecycle methods
+
+| Method | Signature | Description |
+|---|---|---|
+| `connect` | `(options?: ConnectOptions) => Promise<AgentSession>` | Restores a previous session first; otherwise routes to handler-based connect when `modules` or `connectHandler` is provided, or local vault connect otherwise. Rejects `recoveryPhrase` (use `restoreFromPhrase()`). |
+| `connectVault` | `(options?: VaultConnectOptions) => Promise<AgentSession>` | Creates or unlocks the local HD vault. Pass `{ createIdentity: true, password?, dwnEndpoints?, metadata?, sync?, identitySyncModules? }` to auto-create a `did:dht` identity when empty (`createIdentity` defaults to `false`). |
+| `restoreFromPhrase` | `(options: RestoreFromPhraseOptions) => Promise<AgentSession>` | Restores an existing or remote wallet vault from `{ recoveryPhrase, password, dwnEndpoints?, onVaultPasswordCommitted?, ... }`. |
+| `walletConnect` | `(options: WalletConnectOptions) => Promise<AgentSession>` | Direct relay wallet-connect flow with `onWalletUriReady` and `onVerificationReady` callbacks. |
+| `importFromPortable` | `(options: ImportFromPortableOptions) => Promise<AgentSession>` | Imports a `PortableIdentity` and activates its session. |
+| `restoreSession` | `(options?: RestoreSessionOptions) => Promise<AgentSession \| undefined>` | Restores the persisted session, or returns `undefined` if none exists. Supports `{ password?, onPasswordRequired? }`. |
+| `connectHeadless` | `(options?: HeadlessConnectOptions) => Promise<AgentSession>` | Non-interactive unlock and connect for CLI/server scripts. |
+| `refresh` | `(options: RefreshOptions) => Promise<AgentSession>` | Re-grants an existing delegated session via `connectHandler` with `{ modules, connectHandler? }`. |
+| `getConnectionStatus` | `(options?: GetConnectionStatusOptions) => Promise<ConnectionStatus>` | Checks grant expiration/revocation state for the active delegated session. |
+| `syncRemoteGrants` | `(options?: SyncRemoteGrantsOptions) => Promise<SyncRemoteGrantsResult>` | Imports newly issued remote delegate grants (`{ cooldownMs?, force? }`). |
+| `startConnectionMonitor` | `(options?: ConnectionMonitorOptions) => () => void` | Polls delegated connection health (default 5 min), emits `connection-expiring` / `connection-expired`, and optionally auto-refreshes. Returns a stop function. |
+| `stopConnectionMonitor` | `() => void` | Stops the active connection monitor. |
+| `lock` | `(options?: { timeout?: number }) => Promise<void>` | Locks the vault and aborts pending registrations without clearing persisted session markers. |
+| `disconnect` | `(options?: DisconnectOptions) => Promise<void>` | Signs out, revokes delegated grants, and clears session markers (`{ clearStorage?, sync? }`). |
+| `shutdown` | `(options?: ShutdownOptions) => Promise<void>` | Terminal teardown: stops sync, locks vault, and closes storage (preserves session markers for next boot). |
+
+### Identity, registration & local-node methods
+
+| Method | Signature | Description |
+|---|---|---|
+| `listIdentities` | `() => Promise<AgentSessionIdentity[]>` | Lists all identities stored in the unlocked vault. |
+| `switchIdentity` | `(didUri: string) => Promise<AgentSession>` | Switches the active session to another stored identity. |
+| `deleteIdentity` | `(didUri: string) => Promise<void>` | Removes an identity from the vault. |
+| `exportIdentity` | `(didUri: string) => Promise<PortableIdentity>` | Exports an identity to portable JSON. |
+| `registerDwnTenants` | `(options: DwnTenantRegistrationOptions) => Promise<DwnTenantRegistrationResult>` | Registers every DID in `options.dids` at every endpoint in `options.dwnEndpoints`, with optional per-endpoint `termsOfServiceHashes`. Returns `{ registered, failed }` (throws `DwnTenantRegistrationError` on partial/total failure). |
+| `probeLocalNode` | `() => Promise<LocalDwnProbeResult>` | Explicitly probes localhost for a running local-node DWN. |
+| `enableLocalNode` | `(options?) => Promise<LocalDwnPairingRequestResult>` | Initiates pairing with a local DWN server. |
+| `ejectToLocalNode` | `(options?: LocalNodeEjectOptions) => Promise<LocalNodeEjectResult>` | Drains local in-process DWN state to a paired local node so subsequent sessions run in remote mode. |
+
+### `AuthManager` getters & events
+
+- **Getters:** `state` (`'uninitialized' | 'locked' | 'unlocked' | 'connected'`), `session` (`AgentSession | undefined`), `isConnected`, `isLocked`, `isConnecting`, `agent` (`EnboxUserAgent`), `vault` (`HdIdentityVault`), `localDwnEndpoint`, `localDwnStatus`.
+- **Events (`on(event, handler)` / `off(event, handler)`):** `'state-change'`, `'session-start'`, `'session-end'`, `'identity-added'`, `'identity-removed'`, `'vault-locked'`, `'vault-unlocked'`, `'local-dwn-available'`, `'local-dwn-unavailable'`, `'connection-expiring'`, `'connection-expired'`, `'grants-updated'`.
+
+---
+
+### `ConnectHandler`
+
+Interface implemented by environment-specific wallet connect handlers (such as `BrowserConnectHandler` in `@enbox/browser` or custom CLI/native handlers).
+
+```ts
+import type { ConnectHandler, ConnectPermissionRequest, ConnectResult } from '@enbox/auth';
+import type { PortableDid } from '@enbox/dids';
+
+export interface CustomConnectHandler extends ConnectHandler {
+  requestAccess(params: {
+    permissionRequests: ConnectPermissionRequest[];
+    delegatePortableDid?: PortableDid;
+    requestType?: 'connect' | 'refresh';
+    expectedProviderDid?: string;
+  }): Promise<ConnectResult | undefined>;
+}
+```
+
+Returning `undefined` signals that the user denied the request (`AuthManager` throws `ConnectDeniedError`, testable via `isConnectDeniedError(err)`).
+
+---
+
+### `RegistrationOptions`
+
+Shared by `AuthManager.create({ registration })` and `auth.registerDwnTenants()`.
+
+| Property | Type | Default | Description |
+|---|---|---|---|
+| `onProviderAuthRequired` | `(params: ProviderAuthParams) => Promise<ProviderAuthResult>` | `undefined` | App-owned OAuth UI callback for `'provider-auth-v0'` servers when no usable saved token exists. Receives `{ authorizeUrl, dwnEndpoint, state }` and returns `{ code, state }`. |
+| `customRegistrationHandlers` | `Record<string, CustomDwnRegistrationHandler>` | `undefined` | Handlers keyed by requirement string in `serverInfo.registrationRequirements` (e.g. `'blind-token-v1'`). Checked in advertised order before built-in handlers. Receives `{ did, endpoint, requirement, serverInfo, signal }`. |
+| `termsOfServiceHashes` | `Record<string, string>` | `undefined` | Pre-accepted SHA-256 hex ToS hashes keyed by DWN endpoint URL. |
+| `persistTokens` | `boolean` | `true` | Persists provider tokens in the unlocked agent's encrypted `SecretStore`. Set `false` to own persistence via `registrationTokens` + `onRegistrationTokens`. |
+| `registrationTokens` | `Record<string, RegistrationTokenData>` | `undefined` | Initial tokens when `persistTokens: false`. |
+| `onRegistrationTokens` | `(tokens: Record<string, RegistrationTokenData>) => void \| Promise<void>` | `undefined` | Invoked whenever registration tokens are created or rotated. |
+
+---
+
+## `@enbox/connect` — Enbox Connect v2 protocol
+
+### Core types
+
+| Type | Key fields |
+|---|---|
+| `ConnectPermissionRequest` | `{ moduleDefinition: ModuleDefinition; permissionScopes: PermissionScope[] }` |
+| `ConnectRequest` | `{ clientDid, appName, appIcon?, applicationId?, clientMetadata?, authentication?, permissionRequests, requestedSessionTtlSeconds?, delegateDid?, requestType?, expectedProviderDid?, supportedDidMethods, nonce, state, responseKey, reply: ReplyDescriptor }` |
+| `ReplyDescriptor` | `{ mode: 'direct_post'; callbackUrl: string } \| { mode: 'redirect'; callbackUrl: string; redirectUri: string } \| { mode: 'post_message' }` |
+| `ConnectApproval` | `{ delegateDid: string; delegatePortableDid?: PortableDid; delegateGrants: DataEncodedRecordsWriteMessage[]; sessionRevocations: SessionRevocation[]; authenticationProof?: string }` |
+| `ConnectResult` | `{ delegatePortableDid: PortableDid; delegateGrants: DataEncodedRecordsWriteMessage[]; connectedDid: string; sessionRevocations: SessionRevocation[]; authentication?: VerifiedConnectAuthentication }` |
+| `CONNECT_DENIED_TOKEN` | `'DENIED'` — opaque token delivered in place of a sealed response when the user rejects. |
+
+### `ConnectClient` (app side)
+
+Drives one connect or owner-authentication handshake over any `ConnectTransport` (e.g. `RelayClientTransport` from `@enbox/connect` or `PopupClientTransport` from `@enbox/browser`).
+
+```ts
+import { ConnectClient, RelayClientTransport } from '@enbox/connect';
+import type { ConnectPermissionRequest } from '@enbox/connect';
+
+async function runHandshake(permissionRequests: ConnectPermissionRequest[]) {
+  const client = new ConnectClient({
+    transport: new RelayClientTransport({
+      connectServerUrl: 'https://dev.dwn.enbox.id/connect',
+      walletUri: 'https://dev-wallet.enbox.id/connect/app',
+    }),
+    onWalletUriReady: (handoff) => console.log(handoff.walletUri),
+    onVerificationReady: (symbols) => console.log(symbols),
+  });
+
+  return client.connect({
+    appName: 'My CLI',
+    permissionRequests,
+  });
+}
+```
+
+- `client.connect(params: ConnectClientConnectParams): Promise<ConnectResult | undefined>`
+- `client.authenticate(params: ConnectClientAuthenticateParams): Promise<ConnectAuthenticationResult | undefined>` (owner proof without delegate keys or grants)
+
+### `ConnectProvider` (wallet side)
+
+Static envelope operations used by wallet implementations after receiving a sealed JWE request over a relay, redirect, or popup transport.
+
+```ts
+import { assertExpectedProviderDid, ConnectProvider } from '@enbox/connect';
+import type { ConnectApproval, ConnectRequestDecryption } from '@enbox/connect';
+import type { BearerDid } from '@enbox/dids';
+
+async function handleWalletRequest(
+  jwe: string,
+  decryption: ConnectRequestDecryption,
+  providerDid: string,
+  approval: ConnectApproval,
+  signer: BearerDid,
+): Promise<string> {
+  const request = await ConnectProvider.openRequest({ jwe, decryption });
+  assertExpectedProviderDid(request, providerDid);
+
+  return ConnectProvider.sealApprovedResponse({
+    request,
+    providerDid,
+    approval,
+    signer,
+  });
+}
+```
+
+| Static method | Signature | Notes |
+|---|---|---|
+| `ConnectProvider.openRequest` | `({ jwe, decryption }) => Promise<ConnectRequest>` | Decrypts JWE (`mode: 'dir'` or `mode: 'ecdh-es'` with `walletOrigin` `apv` binding), verifies JWT signature, and checks signer against `clientDid`. |
+| `ConnectProvider.sealApprovedResponse` | `({ request, providerDid, approval, signer, handshakeKey?, responseSecret? }) => Promise<string>` | Stamps `aud`/`nonce`/`state` echoes and `exp = iat + 600`, validates channel binding (`handshakeKey` for `direct_post`, 32-byte `responseSecret` for `redirect`, neither for `post_message`), and returns a Compact JWE. |
+| `ConnectProvider.sealAuthenticationResponse` | `({ request, providerDid, approval: { authenticationProof }, signer, handshakeKey?, responseSecret? }) => Promise<string>` | Seals an authentication-only response (`responseType: 'authentication'`). |
+| `ConnectProvider.denyToken` | `() => string` | Returns `CONNECT_DENIED_TOKEN` (`'DENIED'`). |
+
+---
+
+## `@enbox/dwn-clients` — Registration capabilities & `DwnRegistrar`
+
+### `parseDwnRegistrationCapabilities(serverInfo)`
+
+Validates a DWN server's `GET /info` payload and parses its advertised `registrationRequirements` without collapsing overlapping methods into a single enum.
+
+Throws `TypeError` if `serverInfo` is not a plain object or if `registrationRequirements` is missing, not an array, or contains non-string or blank entries.
+
+```ts
+import {
+  DwnRegistrar,
+  EnboxRpcClient,
+  parseDwnRegistrationCapabilities,
+  selectPreferredRegistrationMethod,
+} from '@enbox/dwn-clients';
+
+const rpc = new EnboxRpcClient();
+const serverInfo = await rpc.getServerInfo('https://dev.dwn.enbox.id');
+const caps = parseDwnRegistrationCapabilities(serverInfo);
+
+if (!caps.isSupported) {
+  throw new Error(caps.unsupportedReason);
+}
+
+const method = selectPreferredRegistrationMethod(caps);
+if (method === 'proof-of-work') {
+  await DwnRegistrar.registerTenant('https://dev.dwn.enbox.id', 'did:dht:...', {
+    serverInfo,
+  });
+}
+```
+
+#### `DwnRegistrationCapabilities`
+
+| Property | Type | Description |
+|---|---|---|
+| `methods` | `readonly DwnRegistrationMethod[]` | Supported methods (`'provider-auth' \| 'proof-of-work' \| 'blind-token'`) in the order advertised by the server. |
+| `requiresTermsOfService` | `boolean` | `true` when `'terms-of-service'` is listed in `registrationRequirements`. |
+| `hasNoAdvertisedRequirements` | `boolean` | `true` only when `registrationRequirements` is `[]`. Does not imply open tenancy (pre-registered-only servers also return `[]`). |
+| `providerAuth` | `ProviderAuthInfo \| undefined` | Validated `{ authorizeUrl, tokenUrl, refreshUrl?, managementUrl? }` when `'provider-auth-v0'` is advertised with valid HTTP(S) `authorizeUrl` and `tokenUrl`. |
+| `blindToken` | `Record<string, unknown> \| undefined` | Extension metadata copied from `serverInfo.blindToken` when present as a plain object. |
+| `unknownRequirements` | `readonly string[]` | Unrecognized requirement strings. If a supported method coexists with unknown entries, `isSupported` stays `true` and callers can inspect `unknownRequirements` as a warning. |
+| `isSupported` | `boolean` | `true` when `hasNoAdvertisedRequirements` is `true` or `methods.length > 0`. `false` for ToS-only, unknown-only, or incomplete `providerAuth` metadata. |
+| `unsupportedReason` | `string \| undefined` | Human-readable explanation when `isSupported` is `false`. |
+
+---
+
+### `selectPreferredRegistrationMethod(capabilities, options?)`
+
+Selects one registration method from parsed `DwnRegistrationCapabilities`, or `undefined` when no supported method is advertised.
+
+- Default preference order (`preferBlindToken: false`): `'provider-auth'` → `'proof-of-work'` → `'blind-token'` (avoids silently spending storage credits when a non-credit method is available).
+- With `{ preferBlindToken: true }`: `'blind-token'` → `'provider-auth'` → `'proof-of-work'`.
+
+```ts
+export function selectPreferredRegistrationMethod(
+  capabilities: DwnRegistrationCapabilities,
+  options?: Readonly<{ preferBlindToken?: boolean }>,
+): DwnRegistrationMethod | undefined;
+```
+
+---
+
+### `DwnRegistrar`
+
+Static HTTP client for DWN tenant registration endpoints (`/registration`, `/registration/terms-of-service`, `/registration/proof-of-work`, and provider-auth token exchange).
+
+#### `DwnRegistrar.registerTenant(dwnEndpoint, did, options?)`
+
+Solves the server's proof-of-work challenge and submits `POST /registration`.
+
+| Parameter / Option | Type | Default | Description |
+|---|---|---|---|
+| `dwnEndpoint` | `string` | Required | Base URL of the DWN server. |
+| `did` | `string` | Required | Tenant DID to register. |
+| `options.signal` | `AbortSignal` | `undefined` | Cancels HTTP requests and interrupts PoW hashing. |
+| `options.serverInfo` | `ServerInfo` | `undefined` | Parsed via `parseDwnRegistrationCapabilities()` to determine whether `'terms-of-service'` is required when `requireTermsOfService` is omitted. |
+| `options.termsOfServiceHash` | `string` | `undefined` | Explicit SHA-256 hex ToS hash already accepted by the user. Skips fetching `/registration/terms-of-service`. Must be non-empty if supplied. |
+| `options.requireTermsOfService` | `boolean` | Derived from `serverInfo`, or `true` when both are omitted | Set `false` to skip fetching `/registration/terms-of-service` and omit `termsOfServiceHash` on PoW-only servers. |
+
+#### Other `DwnRegistrar` static methods
+
+| Method | Signature | Description |
+|---|---|---|
+| `registerTenantWithToken` | `(dwnEndpoint: string, did: string, registrationToken: string, termsOfServiceHash?: string) => Promise<void>` | Registers `did` with a provider-auth registration token and optional accepted ToS hash. |
+| `exchangeAuthCode` | `(tokenUrl: string, code: string, redirectUri: string) => Promise<TokenExchangeResponse>` | Exchanges a provider-auth authorization code for `{ registrationToken, refreshToken?, expiresIn? }`. |
+| `refreshRegistrationToken` | `(refreshUrl: string, refreshToken: string) => Promise<TokenExchangeResponse>` | Refreshes an expired registration token. |
+| `hashAsHexString` | `(input: string) => Promise<string>` | Computes lowercase hex SHA-256 (used to hash fetched terms-of-service text). |
+| `findQualifiedResponseNonce` | `(input: { maximumAllowedHashValue: string; challengeNonce: string; requestData: string; signal?: AbortSignal }) => Promise<string>` | Computes a SHA-256 PoW nonce yielding to the event loop every 1,024 iterations for cancellation. |
+
+## Related pages
+
+- [Authentication Guide](/docs/guides/auth)
+- [Custom Wallet Integration](/docs/guides/custom-wallet)
+- [Hosting a DWN Server](/docs/guides/hosting)
+- [`@enbox/browser` API Reference](/docs/api/browser)

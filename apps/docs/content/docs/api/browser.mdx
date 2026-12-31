@@ -1,0 +1,493 @@
+---
+title: "@enbox/browser"
+description: API reference for browser bootstrap, application runtime, wallet connect, redirect/relay helpers, and Blob URL management.
+---
+
+`@enbox/browser` is the single-package entrypoint for browser dapps. In addition to the browser-specific APIs below, it re-exports:
+
+- All exports from `@enbox/api` (see [Modules & Stores](/docs/api/modules-and-stores))
+- Browser-safe exports from `@enbox/auth/browser` (see [Auth & Connect](/docs/api/auth-and-connect))
+- Wallet-side envelope helpers from `@enbox/connect` (`ConnectProvider`, `CONNECT_DENIED_TOKEN`, verification symbol helpers)
+- `createProfileReader` and profile types from `@enbox/modules`
+- `DateSort`, `DwnInterfaceName`, `DwnMethodName`, `ModuleActionRule`, and `ModuleDefinition` from `@enbox/dwn-sdk-js`
+
+```bash
+bun add @enbox/browser
+```
+
+---
+
+## Service worker & DRL polyfills
+
+### `prepareBrowser(worker, options?)`
+
+Registers (or adopts) your application service worker, waits until it controls the current page, and activates page-side DRL polyfills with `serviceWorker: false`. Never calls `skipWaiting()`, never reloads the page, and never unregisters workers.
+
+```ts
+import { prepareBrowser } from '@enbox/browser';
+
+const registration: ServiceWorkerRegistration = await prepareBrowser('/sw.js', {
+  registrationOptions: { type: 'module' },
+  timeoutMs: 20_000,
+});
+```
+
+#### Parameters
+
+| Parameter | Type | Description |
+|---|---|---|
+| `worker` | `string \| URL \| ServiceWorkerRegistration` | Service worker script URL (registered via `navigator.serviceWorker.register`) or an existing `ServiceWorkerRegistration` obtained from this window's `navigator.serviceWorker`. |
+| `options` | `PrepareBrowserOptions` | Optional registration, timeout, abort, and polyfill settings. |
+
+#### `PrepareBrowserOptions`
+
+| Property | Type | Default | Description |
+|---|---|---|---|
+| `registrationOptions` | `RegistrationOptions` | `undefined` | Forwarded to `navigator.serviceWorker.register()` when `worker` is a script URL. Ignored for an existing registration. |
+| `signal` | `AbortSignal` | `undefined` | Aborts waiting without unregistering or cancelling the underlying registration. |
+| `timeoutMs` | `number` | `20_000` | Combined timeout (ms) for registration and controller takeover. Rejects with `DOMException('...', 'TimeoutError')`. |
+| `polyfills` | `Omit<ActivatePolyfillsOptions, 'path' \| 'serviceWorker' \| 'onCacheCheck'>` | `undefined` | Page-side polyfill options applied after controller takeover. |
+
+**Returns:** `Promise<ServiceWorkerRegistration>`
+
+---
+
+### `activatePolyfills(options?)`
+
+Activates DWeb Resource Locator (DRL) interception inside a service worker and/or DRL link/media helpers in a page context. Call `activatePolyfills()` inside your bundled service worker entry point; call `prepareBrowser()` on the page.
+
+```ts
+// sw.ts — bundled to /sw.js
+import { activatePolyfills } from '@enbox/browser';
+
+activatePolyfills({
+  onCacheCheck: (_event, drl) => (drl.includes('/avatar') ? { ttl: 60_000 } : undefined),
+});
+```
+
+#### `ActivatePolyfillsOptions`
+
+| Property | Type | Default | Description |
+|---|---|---|---|
+| `path` | `string` | `document.currentScript.src` / `import.meta.url` | Script URL to register as a Service Worker. Required under strict CSP when `serviceWorker: true`. |
+| `serviceWorker` | `boolean` | `true` | Set to `false` to skip Service Worker registration (forced `false` by `prepareBrowser()`). |
+| `injectStyles` | `boolean` | `true` | Inject DRL loading-overlay CSS in page contexts. |
+| `links` | `boolean` | `true` | Intercept clicks on `dweb://` links in page contexts. |
+| `onCacheCheck` | `CacheCheckCallback` | `undefined` | `(event, drl) => CacheCheckResult \| undefined \| null \| Promise<...>` returning `{ ttl?: number }` to cache a DRL response. |
+| `didResolvers` | `DidMethodResolver[]` | `[DidDht, DidWeb]` | Custom DID method resolvers for DRL resolution. Cannot be combined with `didDhtNetwork`. |
+| `didDhtNetwork` | `DidDhtNetworkConfig` | `undefined` | Configures the default `did:dht` resolver for this realm. Cannot be combined with `didResolvers`. |
+
+Also exported:
+
+- `deactivatePolyfills(): void` — Tears down page-side polyfill listeners and injected styles.
+- `clearDrlCache(): Promise<boolean>` — Clears the browser Cache Storage bucket used for DRL responses.
+
+---
+
+## Application bootstrap
+
+### `createApplication(options)`
+
+Creates an `ApplicationRuntime` that derives the application's module manifest from registered feature stores and owns the browser `ConnectionStore` and its `BrowserConnectHandler`. Construction does not start session restoration; call `application.initialize()` (or mount `<EnboxProvider>`) to restore.
+
+```ts
+import { createApplication } from '@enbox/browser';
+import { NotesStore } from './notes-store.js';
+
+export const app = createApplication({
+  stores: { notes: NotesStore },
+  wallet: {
+    appName: 'Notes',
+  },
+  connection: {
+    monitor: { autoRefresh: {} },
+  },
+});
+
+await app.initialize();
+```
+
+#### `BrowserApplicationOptions<Stores>`
+
+| Property | Type | Required | Description |
+|---|---|---|---|
+| `stores` | `Stores extends Record<string, StoreDefinition>` | Yes | Named feature definitions created with `defineStore()`. Their declared `modules` compose the application manifest. |
+| `modules` | `readonly ApplicationManifestModuleInput[]` | No | Extra modules or explicit permission overrides for modules declared by stores. |
+| `wallet` | `BrowserConnectHandlerOptions` | No | Options passed to `BrowserConnectHandler()`. Mutually exclusive with `connectHandler` and a function `connection`. |
+| `connectHandler` | `ConnectHandler` | No | Custom `ConnectHandler` replacing `BrowserConnectHandler`. Mutually exclusive with `wallet` and a function `connection`. |
+| `connection` | `Omit<ConnectionStoreOptions, 'application' \| 'connectHandler' \| 'auth' \| 'agent'> \| ((manifest: ApplicationManifest) => ConnectionStore)` | No | Either `ConnectionStore` options (`sync`, `monitor`, `storage`, `password`, `restore`, `requireHostedReadiness`, etc.) or a custom `(manifest) => ConnectionStore` factory for tests/custom hosts. |
+
+**Returns:** `ApplicationRuntime` (`{ manifest, connection, subscribe, store, initialize, dispose }`).
+
+### `getApplicationWalletOptions(application)`
+
+Returns the frozen `BrowserConnectHandlerOptions` captured when `application` was created with `wallet` (or default browser wallet options), or `undefined` when constructed with a custom `connectHandler` or connection factory.
+
+```ts
+import { getApplicationWalletOptions } from '@enbox/browser';
+import type { ApplicationRuntime, BrowserConnectHandlerOptions } from '@enbox/browser';
+
+function readDefaults(app: ApplicationRuntime): BrowserConnectHandlerOptions | undefined {
+  return getApplicationWalletOptions(app);
+}
+```
+
+---
+
+## Wallet connect handler
+
+### `BrowserConnectHandler(options?)`
+
+Creates a `ConnectHandler` backed by the built-in browser connect modal. Supports three channels on one surface: cross-device QR/deep-link relay with 3-symbol SAS verification (`'phone'`), same-tab mobile redirect (`'redirect'` when `redirectUri` is set), and in-browser popup + `postMessage` (`'browser'`).
+
+```ts
+import { AuthManager, BrowserConnectHandler } from '@enbox/browser';
+
+const auth = await AuthManager.create({
+  connectHandler: BrowserConnectHandler({
+    appName: 'My App',
+    redirectUri: `${window.location.origin}/connect/callback`,
+  }),
+});
+```
+
+#### `BrowserConnectHandlerOptions`
+
+| Property | Type | Default | Description |
+|---|---|---|---|
+| `wallets` | `WalletOption[]` | `DEFAULT_WALLETS` (`dev-wallet.enbox.id`) | Wallet entries shown in the selector modal. Ignored when `walletUrl` is set. |
+| `walletUrl` | `string` | `undefined` | Explicit wallet origin URL. Skips the wallet selector and connects directly to this wallet. |
+| `timeout` | `number` | `300_000` | Handshake timeout in milliseconds (5 minutes). |
+| `appName` | `string` | `undefined` | Application display name shown in the wallet consent UI. |
+| `appIcon` | `string` | `'/favicon.ico'` | Application icon URL (resolved against page origin) shown in the wallet consent UI. |
+| `applicationId` | `string` | `window.location.origin` | Stable application identifier hint recorded in permission-grant session metadata. |
+| `preferredMethod` | `'phone' \| 'browser' \| 'redirect'` | `'phone'` (desktop) / `'redirect'` or `'browser'` (mobile) | Initial connect method shown when the modal opens; overrides any remembered choice. |
+| `rememberChoice` | `boolean` | `true` | Persist the last successful method and wallet in `localStorage`. Refreshes reuse the route saved per delegate DID. |
+| `connectServerUrl` | `string` | Discovered from `/.well-known/enbox-connect` | Relay server base URL override for the `'phone'` and `'redirect'` flows. |
+| `relayWalletPath` | `string` | `'/connect/app'` | Path appended to the wallet origin to construct the QR/deep-link target URL. |
+| `redirectUri` | `string` | `undefined` | Exact HTTPS (or localhost) return URL with no query string or fragment. Enables same-tab mobile redirect. |
+| `theme` | `ConnectModalTheme` | System light/dark | Optional appearance (`'light' \| 'dark' \| 'system'`) and light/dark palette overrides. |
+
+#### `WalletOption`, `DEV_WALLET`, and `DEFAULT_WALLETS`
+
+```ts
+import type { WalletOption } from '@enbox/browser';
+import { BrowserConnectHandler, DEFAULT_WALLETS, DEV_WALLET } from '@enbox/browser';
+
+const managedWallet: WalletOption = {
+  name: 'Enbox Managed',
+  url: 'https://wallet.enbox.id',
+  description: 'Managed wallet',
+};
+
+// DEFAULT_WALLETS defaults to [DEV_WALLET] (https://dev-wallet.enbox.id, no invite required).
+const defaultHandler = BrowserConnectHandler({ appName: 'My App', wallets: DEFAULT_WALLETS });
+
+// Pass walletUrl or a custom wallets array to target a self-hosted or managed wallet:
+const customHandler = BrowserConnectHandler({
+  appName: 'My App',
+  wallets: [DEV_WALLET, managedWallet],
+});
+```
+
+| Field on `WalletOption` | Type | Required | Description |
+|---|---|---|---|
+| `name` | `string` | Yes | Display label in the wallet selector. |
+| `url` | `string` | Yes | Base URL of the wallet app (e.g. `'https://dev-wallet.enbox.id'`). |
+| `icon` | `string` | No | Optional icon URL; defaults to the wallet's favicon. |
+| `description` | `string` | No | Short subtitle shown under the wallet name. |
+
+<Callout type="info">
+`DEV_WALLET` (`https://dev-wallet.enbox.id`) is backed by the free dev DWN and requires no invite code, so it is the default development target. Pass `walletUrl` or `wallets` when your deployment targets a custom, self-hosted, or managed production wallet (such as `https://wallet.enbox.id`). See [Custom Wallet Integration](/docs/guides/custom-wallet) for self-hosted wallet setup.
+</Callout>
+
+---
+
+## Same-device redirect connect helpers
+
+When `BrowserConnectHandler({ redirectUri })` is used, the handler drives redirect initiation and completion automatically. For custom connect UIs, `@enbox/browser` exports the underlying browser redirect helpers directly.
+
+### `startRedirectConnect(options)`
+
+Prepares a sealed connect request (`reply.mode = 'redirect'`), pushes it to the relay's PAR endpoint, persists the ephemeral `PendingRedirectConnectSession` in `sessionStorage`, and navigates the current tab to the wallet.
+
+```ts
+import { startRedirectConnect } from '@enbox/browser';
+import type { ConnectPermissionRequest } from '@enbox/browser';
+
+async function beginRedirect(permissionRequests: ConnectPermissionRequest[]): Promise<void> {
+  await startRedirectConnect({
+    appName: 'My App',
+    connectServerUrl: 'https://dev.dwn.enbox.id/connect',
+    walletUri: 'https://dev-wallet.enbox.id/connect/app',
+    walletUrl: 'https://dev-wallet.enbox.id',
+    redirectUri: `${window.location.origin}/connect/callback`,
+    permissionRequests,
+  });
+}
+```
+
+#### `StartRedirectConnectOptions`
+
+Accepts all `PrepareRedirectConnectParams` fields except `clientMetadata` (auto-collected from the browser) plus:
+
+| Property | Type | Default | Description |
+|---|---|---|---|
+| `appName` | `string` | Required | Application name shown in the wallet. |
+| `connectServerUrl` | `string` | Required | Relay base URL (`POST /connect/par`). |
+| `walletUri` | `string` | Required | Wallet connect page URL receiving the `request_uri` and `encryption_key` fragment. |
+| `redirectUri` | `string` | Required | Exact HTTPS (or localhost) return URL with no query string or fragment. |
+| `permissionRequests` | `ConnectPermissionRequest[]` | Required for connect | Requested DWN modules and scopes. |
+| `walletUrl` | `string` | `undefined` | Base wallet origin remembered by the modal after return. |
+| `storage` | `RedirectSessionStorage` | `globalThis.sessionStorage` | Custom `getItem`/`setItem`/`removeItem` seam. |
+| `navigate` | `(url: string) => void` | `window.location.assign` | Navigation callback for same-tab redirect. |
+
+**Returns:** `Promise<PendingRedirectConnectSession>`
+
+### `completeRedirectConnectFromWindow(options?)`
+
+Reads the pending session from `sessionStorage`, scrubs `#enbox_state` and `#enbox_key` from `window.location`, fetches the single-use sealed response from the relay, and decrypts it. Returns `undefined` when no redirect return is present or the user denied.
+
+```ts
+import {
+  completeRedirectConnectFromWindow,
+  getPendingRedirectConnectType,
+} from '@enbox/browser';
+
+const pendingType = getPendingRedirectConnectType();
+if (pendingType === 'connect') {
+  const result = await completeRedirectConnectFromWindow();
+  // result is ConnectResult | undefined
+}
+```
+
+#### `CompleteRedirectConnectOptions`
+
+| Property | Type | Default | Description |
+|---|---|---|---|
+| `delegatePortableDid` | `PortableDid` | `undefined` | Local delegate DID re-supplied on `'refresh'` returns (never stored in `sessionStorage`). |
+| `maxAgeMs` | `number` | `600_000` (10 min) | Maximum age of the pending session before rejection. |
+| `fetchFn` | `FetchFn` | `globalThis.fetch` | Custom `fetch` implementation. |
+| `storage` | `RedirectSessionStorage` | `globalThis.sessionStorage` | Storage seam matching `startRedirectConnect`. |
+| `href` | `string` | `window.location.href` | Return URL override (for tests). |
+| `scrubFragment` | `() => void` | `window.history.replaceState` | Callback that strips fragment parameters after reading them. |
+
+**Returns:** `Promise<ConnectResult | undefined>`
+
+#### Related redirect helpers
+
+| Function | Signature | Purpose |
+|---|---|---|
+| `completeRedirectAuthenticationFromWindow` | `(options?: CompleteRedirectConnectOptions) => Promise<ConnectAuthenticationResult \| undefined>` | Completes an authentication-only (`requestType: 'authenticate'`) redirect return. |
+| `getPendingRedirectConnectType` | `(storage?: RedirectSessionStorage) => ConnectRequestType \| undefined` | Peeks at whether a `'connect'`, `'refresh'`, or `'authenticate'` redirect session is waiting in storage. |
+| `isIosStandalonePwa` | `(nav?, win?) => boolean` | Returns `true` inside an iOS Home Screen standalone PWA (where same-tab redirects isolate `sessionStorage` in `SFSafariViewController`; fall back to relay). |
+| `isSessionStorageAvailable` | `(storage?) => boolean` | Probes read/write access to `sessionStorage`. |
+
+---
+
+## Relay & wallet discovery helpers
+
+### `runRelayConnect(options)`
+
+Runs one cross-device relay handshake (QR code / deep link with pre-approval 3-symbol SAS verification) using visibility-aware polling so mobile tabs wake immediately on foreground return.
+
+```ts
+import { runRelayConnect } from '@enbox/browser';
+import type { ConnectPermissionRequest, ConnectResult } from '@enbox/browser';
+
+async function connectByQr(
+  permissionRequests: ConnectPermissionRequest[],
+): Promise<ConnectResult | undefined> {
+  return runRelayConnect({
+    appName: 'My App',
+    connectServerUrl: 'https://dev.dwn.enbox.id/connect',
+    walletUri: 'https://dev-wallet.enbox.id/connect/app',
+    permissionRequests,
+    onWalletUriReady: (handoff) => {
+      console.log('Render QR for:', handoff.walletUri);
+    },
+    onVerificationReady: (symbols) => {
+      console.log('Match symbols:', symbols.map((s) => s.label).join(' '));
+    },
+  });
+}
+```
+
+#### `RelayConnectOptions`
+
+| Property | Type | Required | Description |
+|---|---|---|---|
+| `appName` | `string` | Yes | Application name shown in the wallet. |
+| `connectServerUrl` | `string` | Yes | Relay server base URL. |
+| `permissionRequests` | `ConnectPermissionRequest[]` | Yes | DWN modules and permission scopes requested. |
+| `onWalletUriReady` | `(handoff: WalletUriHandoff) => void` | Yes | Invoked with `{ walletUri, requestUri, expiresIn }` once pushed to the relay. |
+| `onVerificationReady` | `(symbols: readonly ConnectVerificationSymbol[]) => void` | Yes | Invoked once the wallet publishes its ephemeral handshake key and the 3 SAS symbols are derived. |
+| `walletUri` | `string` | No | Wallet connect URL prefix (defaults to `'web5://connect'`). |
+| `appIcon` | `string` | No | Optional app icon URL. |
+| `applicationId` | `string` | No | Stable application identifier hint. |
+| `delegatePortableDid` | `PortableDid` | No | Existing local delegate DID for refresh or pre-supplied delegate flows. |
+| `requestType` | `'connect' \| 'refresh'` | No | Handshake purpose (`'authenticate'` is rejected; use `ConnectClient.authenticate`). |
+| `expectedProviderDid` | `string` | No | Wallet profile DID required during `'refresh'`. |
+| `timeoutMs` | `number` | No | Poll timeout (ms). |
+| `pollIntervalMs` | `number` | No | Delay between polls (ms); wakes early on `visibilitychange`. |
+| `onClaimed` | `() => void` | No | Invoked when the wallet claims the pushed request. |
+| `cancelled` | `Promise<never>` | No | Rejecting promise that aborts polling and rejects `runRelayConnect`. |
+
+**Returns:** `Promise<ConnectResult | undefined>` (`undefined` when the user denies in the wallet).
+
+Also exported: `RelayConnectCancelledError` (error class for UI cancellation), `encodeQr()`, and `qrToSvg()`.
+
+### `fetchWalletWellKnown(origin, options?)` & `probeWalletWellKnown(origin)`
+
+Fetches and validates `{origin}/.well-known/enbox-connect` (`WALLET_WELL_KNOWN_PATH`).
+
+```ts
+import { fetchWalletWellKnown, probeWalletWellKnown } from '@enbox/browser';
+
+const doc = await fetchWalletWellKnown('https://dev-wallet.enbox.id', {
+  timeoutMs: 6_000,
+});
+// doc: { connectServerUrl: string } | undefined
+
+const isWallet = await probeWalletWellKnown('https://dev-wallet.enbox.id');
+// isWallet: boolean
+```
+
+#### `FetchWalletWellKnownOptions`
+
+| Property | Type | Default | Description |
+|---|---|---|---|
+| `fetchFn` | `FetchFn` | `globalThis.fetch` | Custom `fetch` implementation. |
+| `timeoutMs` | `number` | `6_000` | Request timeout in milliseconds. |
+| `onInvalidConnectServerUrl` | `(url: string) => void` | `undefined` | Called when the document exists but its `connectServerUrl` fails HTTP(S) validation. |
+
+**Returns:** `Promise<WalletWellKnownDocument | undefined>` (`{ connectServerUrl: string }`). Resolves `undefined` on non-2xx responses, CORS errors, timeouts, or malformed documents.
+
+---
+
+## Profiles & object URL management
+
+### `createProfileReader(source, options?)`
+
+Re-exported from `@enbox/modules`. Caches and deduplicates reads of other users' public Profile module records (`displayName`, `bio`, `tagline`, `location`, `website`, `pronouns`, plus `avatar` and `hero` `Blob`s) over any connected `enbox.dwn`, `DwnReaderApi` (`Enbox.anonymous()`), or `{ query, read }` surface.
+
+```ts
+import { createProfileReader, Enbox } from '@enbox/browser';
+
+const reader = createProfileReader(Enbox.anonymous(), {
+  images: 'lazy',
+});
+
+const profile = await reader.get('did:dht:...');
+const images = await reader.loadImages('did:dht:...');
+reader.dispose();
+```
+
+#### `ProfileReaderOptions`
+
+| Property | Type | Default | Description |
+|---|---|---|---|
+| `images` | `'lazy' \| 'eager' \| 'off'` | `'lazy'` | `'lazy'` fetches text only until `loadImages(did)`; `'eager'` fetches images automatically once the root profile exists; `'off'` disables image reads (`loadImages()` throws). |
+| `concurrency` | `number` | `4` | Max DIDs fetched concurrently. |
+| `retryDelaysMs` | `readonly number[]` | `[250, 1000, 3000, 10000]` | Per-field retry backoff ladder for retryable failures (`401`, `403`, `408`, `410`, `425`, `429`, `5xx`, transport errors). |
+| `negativeCacheMs` | `readonly number[]` | `[1000, 5000, 30000]` | Access-driven revalidation ladder for `'not-found'` and `'error'` conclusions. |
+| `idleReleaseMs` | `number` | `300_000` (5 min) | Idle time after last watcher unsubscribes before releasing cached entry and Blobs. |
+| `imageByteBudget` | `number` | `134_217_728` (128 MiB) | LRU ceiling for cached image Blobs across entries (text stays cached). |
+| `timers` | `ProfileReaderTimers` | `setTimeout` / `clearTimeout` / `Date.now` | Timer/clock seam for tests. |
+
+#### `ProfileReader` methods
+
+| Method | Signature | Description |
+|---|---|---|
+| `get` | `(did: string) => Promise<PublicProfile>` | Returns cached or freshly fetched `{ did, displayName?, bio?, tagline?, location?, website?, pronouns?, avatar?, hero? }`. Missing profiles resolve `{ did }`; rejects only on terminal profile JSON failure. |
+| `loadImages` | `(did: string) => Promise<ProfileImages>` | Fetches `{ avatar?, hero? }` on demand (throws if `images: 'off'`). |
+| `watch` | `(dids: readonly string[], listener: ProfileWatchListener) => () => void` | Refcounted subscription invoking `listener(snapshot)` immediately per DID and on every field change. |
+| `getSnapshot` | `(did: string) => ProfileSnapshot \| undefined` | Synchronous cache lookup without triggering a fetch. |
+| `dispose` | `() => void` | Clears cache and timers; rejects pending calls. |
+
+---
+
+### `createBlobUrlPool()`
+
+Reference-counted pool for `URL.createObjectURL(blob)` keyed by `Blob` identity. Revokes an object URL only after every active lease (including grace periods) is released, or immediately on `dispose()`.
+
+```ts
+import { createBlobUrlPool } from '@enbox/browser';
+
+const pool = createBlobUrlPool();
+const lease = pool.acquire(new Blob(['hello'], { type: 'text/plain' }));
+// Use lease.url in <img src={lease.url} /> or <a href={lease.url} />
+
+// Keep the URL valid briefly while the DOM swaps elements:
+lease.releaseAfter(5_000);
+
+// Or release immediately on cleanup:
+lease.release();
+pool.dispose();
+```
+
+#### `BlobUrlPool` & `BlobUrlLease`
+
+| Type | Member | Signature | Description |
+|---|---|---|---|
+| `BlobUrlPool` | `acquire` | `(blob: Blob) => BlobUrlLease` | Acquires a refcounted lease for `blob`. Throws if disposed. |
+| `BlobUrlPool` | `dispose` | `() => void` | Immediately revokes all URLs and marks the pool disposed. |
+| `BlobUrlLease` | `url` | `readonly string` | Active `blob:` object URL. |
+| `BlobUrlLease` | `release` | `() => void` | Releases immediately and cancels any pending `releaseAfter()`. Idempotent. |
+| `BlobUrlLease` | `releaseAfter` | `(delayMs: number) => void` | Schedules release after `delayMs` ms (first deferred call wins). |
+
+---
+
+### `createFileEnvelopeUrlStore(options)`
+
+Keyed, bounded object-URL cache for private file records decoded with `recordCodecs.fileEnvelope(...)`. Deduplicates concurrent reads, aborts invalidated reads, and evicts unleased entries by count and total byte budget.
+
+```ts
+import { createFileEnvelopeUrlStore } from '@enbox/browser';
+import type { FileEnvelopeData } from '@enbox/browser';
+
+const fileUrls = createFileEnvelopeUrlStore<{ recordId: string }>({
+  key: (req) => req.recordId,
+  read: async (_req, _signal): Promise<FileEnvelopeData | undefined> => {
+    // Read and decode the record using your TypedEnbox handle
+    return undefined;
+  },
+  blobForUrl: (value) => value.blob,
+  maxEntries: 50,
+  maxBytes: 128 * 1024 * 1024,
+});
+
+const lease = await fileUrls.acquire({ recordId: 'rec-123' });
+if (lease) {
+  console.log(lease.filename, lease.mimeType, lease.url);
+  lease.release();
+}
+fileUrls.dispose();
+```
+
+#### `FileEnvelopeUrlStoreOptions<Request>`
+
+| Property | Type | Default | Description |
+|---|---|---|---|
+| `key` | `(request: Request) => string` | Required | Returns the stable cache key for `request`. |
+| `read` | `(request: Request, signal: AbortSignal) => Promise<FileEnvelopeData \| undefined>` | Required | Fetches and decodes the envelope. `signal` aborts on `invalidate()`, `clear()`, or `dispose()`. |
+| `blobForUrl` | `(value: FileEnvelopeData) => Blob` | Required | Selects or wraps the `Blob` exposed via `URL.createObjectURL` so MIME/render policy stays caller-owned. |
+| `maxEntries` | `number` | `50` | Maximum cached entries (soft while every candidate is actively leased). |
+| `maxBytes` | `number` | `134_217_728` (128 MiB) | Maximum cached bytes (soft while every candidate is actively leased). |
+
+#### `FileEnvelopeUrlStore<Request>` methods
+
+| Method | Signature | Description |
+|---|---|---|
+| `acquire` | `(request: Request) => Promise<FileEnvelopeUrlLease \| undefined>` | Returns a leased `{ url, filename, mimeType, release, releaseAfter }`, reading on cache miss. |
+| `acquireCached` | `(request: Request) => FileEnvelopeUrlLease \| undefined` | Synchronous lease if already cached; `undefined` on miss. |
+| `invalidate` | `(request: Request) => void` | Aborts in-flight read and evicts the entry for `request`. |
+| `clear` | `() => void` | Aborts all in-flight reads and clears the cache. |
+| `dispose` | `() => void` | Terminally clears and revokes all URLs. |
+
+## Related pages
+
+- [Browser Dapp Guide](/docs/guides/browser-dapp)
+- [Browser Bundlers & Exports](/docs/guides/browser-bundlers)
+- [`@enbox/react` API Reference](/docs/api/react)
+- [Modules & Stores API Reference](/docs/api/modules-and-stores)

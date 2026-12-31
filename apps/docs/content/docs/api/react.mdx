@@ -1,0 +1,352 @@
+---
+title: "@enbox/react"
+description: API reference for Enbox React provider, connection, feature store, and profile hooks.
+---
+
+`@enbox/react` binds an `ApplicationRuntime` from `@enbox/browser` into React 18/19 components using `useSyncExternalStore`. Every module is marked `'use client'` for compatibility with React Server Components.
+
+```bash
+bun add @enbox/browser @enbox/react
+```
+
+---
+
+## `EnboxProvider`
+
+Borrows an `ApplicationRuntime` created with `createApplication()` from `@enbox/browser` and exposes its connection controller and feature stores to descendant hooks.
+
+- Starts `application.initialize()` after mount by default (`initializeOnMount = true`).
+- **Does not dispose `application` on unmount.** Unmounting only releases React subscriptions and pending UI controller work; the application owner controls `application.dispose()`.
+
+```tsx
+import { createApplication } from '@enbox/browser';
+import { EnboxProvider } from '@enbox/react';
+import { NotesStore } from './notes-store.js';
+
+const app = createApplication({
+  stores: { notes: NotesStore },
+  wallet: { appName: 'Notes' },
+});
+
+export function App() {
+  return (
+    <EnboxProvider
+      application={app}
+      beforeDisconnect={async () => {
+        // Optional guard before sign-out
+      }}
+    >
+      <Main />
+    </EnboxProvider>
+  );
+}
+```
+
+### `EnboxProviderProps`
+
+| Prop | Type | Default | Description |
+|---|---|---|---|
+| `application` | `ApplicationRuntime` | Required | Runtime created by `createApplication()` from `@enbox/browser`. |
+| `children` | `ReactNode` | `undefined` | Descendant React tree. |
+| `initializeOnMount` | `boolean` | `true` | Automatically calls `application.initialize()` in an effect on mount. |
+| `beforeConnect` | `BeforeConnect` | `undefined` | `(context: { action: 'connect', options } \| { action: 'connectVault', options } & { snapshot: ConnectionSnapshot }) => void \| Promise<void>`. Runs before `connect()` or `connectVault()`; throw to abort. |
+| `beforeDisconnect` | `BeforeDisconnect` | `undefined` | `(options: DisconnectOptions \| undefined) => void \| Promise<void>`. Runs before `disconnect()` unless `options.skipBeforeDisconnect` is `true`; throw to abort. |
+
+---
+
+## `useApplication()`
+
+Returns the `ApplicationRuntime` passed to the nearest `<EnboxProvider>`. Throws if called outside `<EnboxProvider>`.
+
+```tsx
+import { useApplication } from '@enbox/react';
+
+function DebugPanel() {
+  const application = useApplication();
+  // Access application.manifest or application.connection directly when needed
+  return <pre>{JSON.stringify(application.manifest.modules.length)}</pre>;
+}
+```
+
+**Signature:** `useApplication(): ApplicationRuntime`
+
+---
+
+## `useEnboxConnection()`
+
+Subscribes to the provider's connection state and returns guarded connection actions. User wallet denials are treated as a normal cancellation (not exposed as `connectionError`); actionable failures surface both on `connectionError` and as rejected promises from `connect()` / `connectVault()` / `disconnect()`.
+
+```tsx
+import { useEnboxConnection } from '@enbox/react';
+
+function ConnectBar() {
+  const {
+    did,
+    identityName,
+    isConnected,
+    isConnecting,
+    isDisconnecting,
+    walletRepair,
+    connectionError,
+    connect,
+    disconnect,
+  } = useEnboxConnection();
+
+  if (walletRepair) {
+    return (
+      <button onClick={() => void connect()} disabled={walletRepair.status === 'waiting'}>
+        {walletRepair.status === 'waiting'
+          ? 'Waiting for wallet…'
+          : `Reconnect wallet (${walletRepair.reason})`}
+      </button>
+    );
+  }
+
+  if (isConnected) {
+    return (
+      <div>
+        <span>{identityName ?? did}</span>
+        <button onClick={() => void disconnect()} disabled={isDisconnecting}>
+          Disconnect
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <button onClick={() => void connect()} disabled={isConnecting}>
+        {isConnecting ? 'Connecting…' : 'Connect Wallet'}
+      </button>
+      {connectionError && <p role="alert">{connectionError.message}</p>}
+    </div>
+  );
+}
+```
+
+### Returned `EnboxConnection` (`EnboxConnectionState` + actions)
+
+| Property | Type | Description |
+|---|---|---|
+| `enbox` | `Enbox \| undefined` | Active `Enbox` facade when `isConnected` is `true` (including a retained session awaiting wallet repair). |
+| `did` | `string \| undefined` | Connected tenant DID when `isConnected` is `true`. |
+| `identityName` | `string \| undefined` | Trimmed display name from session identity metadata, if non-empty. |
+| `isConnected` | `boolean` | `true` when connected or holding a retained session during repair. |
+| `isConnecting` | `boolean` | `true` during initialization, `connect()`, `connectVault()`, or wallet repair. |
+| `isDisconnecting` | `boolean` | `true` while `disconnect()` is running. |
+| `walletRepair` | `WalletRepairState \| undefined` | Present when delegated grants expired, were revoked, or manifest permissions drifted. Calling `connect()` runs repair. |
+| `connectionError` | `Error \| undefined` | Latest non-denial failure for the current binding; cleared when the next action begins. |
+| `sync` | `SyncStatusSnapshot \| undefined` | Live replication status (`state`, `connectivity`, `lastActivityAt`, `remotes`, `retryingRemoteEndpoint`, `error`). |
+| `remoteDwn` | `DwnEndpointResolution \| undefined` | Resolution status of the connected DID's advertised remote DWN endpoints. |
+| `connect` | `(options?: ConnectOptions) => Promise<void>` | Starts wallet connect (or repairs a retained session when `walletRepair` is set). |
+| `connectVault` | `(options?: VaultConnectOptions) => Promise<void>` | Connects via the local HD vault (`password`, `createIdentity`, `dwnEndpoints`, `metadata`, `sync`, `identitySyncModules`). |
+| `disconnect` | `(options?: DisconnectOptions) => Promise<void>` | Signs out, revoking delegated grants and clearing session markers. |
+| `refreshDwnEndpoints` | `() => Promise<ConnectionSnapshot>` | Re-resolves the connected DID's advertised DWN endpoints and retries sync routing. |
+| `retryRemote` | `(remoteEndpoint: string) => Promise<ConnectionSnapshot>` | Re-validates remote routing and retries quota-blocked messages for `remoteEndpoint`. |
+
+### Connection option & state types
+
+#### `WalletRepairState`
+
+```ts
+type WalletRepairReason = 'expired' | 'revoked' | 'permissions-changed';
+type WalletRepairState = Readonly<{
+  reason: WalletRepairReason;
+  status: 'required' | 'waiting';
+}>;
+```
+
+#### `ConnectOptions`
+
+Accepts per-call overrides from `ConnectionStoreConnectOptions` (e.g. `password`) plus either:
+
+| Property | Type | Description |
+|---|---|---|
+| `wallet` | `BrowserConnectHandlerOptions` | Per-call wallet modal options merged over the application's default `wallet` options (e.g. `{ walletUrl: 'https://wallet.enbox.id' }`). Mutually exclusive with `connectHandler`. |
+| `connectHandler` | `ConnectHandler` | Per-call custom `ConnectHandler`. Mutually exclusive with `wallet`. |
+
+#### `DisconnectOptions`
+
+Extends `@enbox/auth` `DisconnectOptions` (`clearStorage?: boolean`, `sync?: number`) with:
+
+| Property | Type | Default | Description |
+|---|---|---|---|
+| `skipBeforeDisconnect` | `boolean` | `false` | Bypasses the provider's `beforeDisconnect` callback for this call. |
+
+---
+
+## `useFeature(definition)`
+
+Resolves `application.store(definition)` for the current session scope and re-renders whenever the session or `Enbox` facade is replaced.
+
+Resolving a feature does **not** start any observations or queries. Read its collections, observed stores, and commands with `useStore()`.
+
+```tsx
+import { useFeature, useStore } from '@enbox/react';
+import { NotesStore } from './notes-store.js';
+
+function NotesList() {
+  const notes = useFeature(NotesStore);
+  const { status, records } = useStore(notes.items);
+  const { pendingCount, error } = useStore(notes.items.create);
+
+  if (status === 'idle' || status === 'loading') {
+    return <p>Loading…</p>;
+  }
+
+  return (
+    <div>
+      <button
+        disabled={pendingCount > 0}
+        onClick={() => void notes.items.create.run({ title: 'Untitled', body: '' })}
+      >
+        New note
+      </button>
+      {error && <p role="alert">{error.message}</p>}
+      <ul>
+        {records.map(({ record, value }) => (
+          <li key={record.id}>{value.title}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+```
+
+**Signature:** `useFeature<Definition extends StoreDefinition>(definition: Definition): StoreInstance<Definition>`
+
+---
+
+## `useStore(store, options?)`
+
+Subscribes to any external store implementing `StoreSource<Snapshot>` (`ObservedStore`, `StoreCollection`, `StoreCommand`, `ConnectionStore`, or custom store) via `useSyncExternalStoreWithSelector`.
+
+- When `store` is an observed collection or `ObservedStore`, subscribing activates observation automatically; unmounting releases the subscription.
+- When `store` may be `null | undefined`, you **must** pass `{ fallback }`. The fallback value is returned directly and never passed through `selector`.
+- Selected values are compared with `Object.is` unless `isEqual` is provided.
+
+```tsx
+import { useFeature, useStore } from '@enbox/react';
+import { NotesStore } from './notes-store.js';
+
+function NoteCount() {
+  const notes = useFeature(NotesStore);
+  const count = useStore(notes.items, {
+    selector: (state) => state.records.length,
+  });
+  return <span>{count} notes</span>;
+}
+
+function SelectedFolderNotes({ folderId }: { folderId: string | undefined }) {
+  const notes = useFeature(NotesStore);
+  const collection = folderId ? notes.pages.within(folderId) : null;
+  const titles = useStore(collection, {
+    fallback: [] as string[],
+    selector: (state) => state.records.map((item) => item.value.title),
+    isEqual: (a, b) => a.length === b.length && a.every((v, i) => v === b[i]),
+  });
+  return <ul>{titles.map((t, i) => <li key={i}>{t}</li>)}</ul>;
+}
+```
+
+### Overloads & types
+
+```ts
+export type StoreSource<Snapshot> = Readonly<{
+  getSnapshot(): Snapshot;
+  subscribe(notify: () => void): () => void;
+}>;
+
+export function useStore<Snapshot>(store: StoreSource<Snapshot>): Snapshot;
+export function useStore<Snapshot, Selection>(
+  store: StoreSource<Snapshot>,
+  options: Readonly<{
+    selector: (snapshot: Snapshot) => Selection;
+    isEqual?: (previous: Selection, next: Selection) => boolean;
+  }>,
+): Selection;
+export function useStore<Snapshot>(
+  store: StoreSource<Snapshot> | null | undefined,
+  options: Readonly<{ fallback: NoInfer<Snapshot> }>,
+): Snapshot;
+export function useStore<Snapshot, Selection>(
+  store: StoreSource<Snapshot> | null | undefined,
+  options: Readonly<{
+    fallback: NoInfer<Selection>;
+    selector: (snapshot: Snapshot) => Selection;
+    isEqual?: (previous: Selection, next: Selection) => boolean;
+  }>,
+): Selection;
+```
+
+---
+
+## `useProfile(source, did, options?)` & `useProfiles(source, dids, options?)`
+
+Resolves public Profile module records (`displayName`, `bio`, `tagline`, `location`, `website`, `pronouns`, plus `avatarUrl` and `heroUrl`) for one DID or a set of DIDs.
+
+- Backed by shared refcounted `createProfileReader` instances per `(source, policy)` and a shared `createBlobUrlPool()` with a 60-second grace period when releasing object URLs so image swaps do not flicker.
+- **`images` defaults to `'eager'` in React hooks** (unlike `createProfileReader()`, which defaults to `'lazy'`). Pass `{ images: 'lazy' }` and call `profile.loadImages()` to defer downloading avatar/hero Blobs.
+- `useProfiles()` deduplicates and sorts `dids` internally so reordering or duplicate DIDs do not recreate the observer.
+
+```tsx
+import { useEnboxConnection, useProfile, useProfiles } from '@enbox/react';
+
+function AuthorBadge({ did }: { did: string }) {
+  const { enbox } = useEnboxConnection();
+  const profile = useProfile(enbox, did);
+
+  return (
+    <div>
+      {profile.avatarUrl && <img src={profile.avatarUrl} alt={profile.displayName ?? did} />}
+      <span>{profile.displayName ?? did}</span>
+    </div>
+  );
+}
+
+function MemberList({ dids }: { dids: readonly string[] }) {
+  const { enbox } = useEnboxConnection();
+  const profiles = useProfiles(enbox, dids, { images: 'lazy' });
+
+  return (
+    <ul>
+      {dids.map((did) => {
+        const entry = profiles.get(did);
+        return <li key={did}>{entry?.displayName ?? did}</li>;
+      })}
+    </ul>
+  );
+}
+```
+
+### Signatures
+
+```ts
+export function useProfile(
+  source: ProfileSource | null | undefined,
+  did: string | undefined,
+  options?: ProfileOptions,
+): ProfileResult;
+
+export function useProfiles(
+  source: ProfileSource | null | undefined,
+  dids: readonly string[],
+  options?: ProfileOptions,
+): ReadonlyMap<string, ProfileResult>;
+```
+
+### Types
+
+| Type | Definition |
+|---|---|
+| `ProfileSource` | `ProfileReaderSource` — accepts `enbox` (`{ dwn: { records } }`), `enbox.dwn` (`{ records }`), `Enbox.anonymous()`, or a `{ query, read }` object. |
+| `ProfileOptions` | `Readonly<{ enabled?: boolean; images?: 'eager' \| 'lazy' \| 'off' }>` (`enabled` defaults to `true`; `images` defaults to `'eager'`). |
+| `ProfileFieldState` | `Readonly<{ status: 'idle' \| 'loading' \| 'settled' \| 'not-found' \| 'error'; failure?: ProfileReaderFailure }>`. |
+| `ResolvedProfile` | `Readonly<Partial<ProfileData> & { avatarUrl?: string; heroUrl?: string }>`. |
+| `ProfileResult` | `ResolvedProfile & Readonly<{ did: string \| undefined; status: 'idle' \| 'loading' \| 'settled' \| 'not-found' \| 'error'; fields: Readonly<{ profile: ProfileFieldState; avatar: ProfileFieldState; hero: ProfileFieldState }>; loadImages(): Promise<void> }>`. |
+
+## Related pages
+
+- [`@enbox/browser` API Reference](/docs/api/browser)
+- [Modules & Stores API Reference](/docs/api/modules-and-stores)
+- [Browser Dapp Guide](/docs/guides/browser-dapp)
