@@ -1,129 +1,205 @@
 .scene {
-  --accent: var(--enbox-status-done-text);
-  background: radial-gradient(var(--enbox-grid-dot) 1px, transparent 1px) center / 20px 20px;
-  padding-top: 78px;
+  --blue: #81afff;
+  --mint: #69eac4;
+  --violet: #b6a4ff;
+  --amber: #ffd584;
+  --muted: #bbc6db;
+  --screen: #101624;
+  --rim: #667597;
+  background:
+    radial-gradient(ellipse at 48% 35%, #8856fe18, transparent 45%),
+    radial-gradient(ellipse at 13% 60%, #3779ff14, transparent 40%),
+    radial-gradient(var(--enbox-grid-dot) 1px, transparent 1px) center / 20px 20px;
 }
 
-.map {
-  position: relative;
-  pointer-events: none;
-  --duration: 3s;
-  height: clamp(130px, 19vw, 166px);
-  margin: 0 18% 78px;
+:global(.light) .scene {
+  --blue: #245ace;
+  --mint: #08775e;
+  --violet: #7761c9;
+  --amber: #ab6100;
+  --muted: #525e76;
+  --screen: #fffefe;
+  --rim: #808aa2;
 }
 
-.routes,
-.packet {
-  position: absolute;
-  inset: 0;
+.canvas {
   width: 100%;
-  height: 100%;
-  overflow: visible;
+  display: block;
+  margin: auto;
+  aspect-ratio: 864 / 320;
 }
 
-.routes {
-  stroke: var(--enbox-border-strong);
-  stroke-dasharray: 3 5;
-  stroke-linecap: round;
+.shell {
+  fill: var(--enbox-surface-3);
+  stroke: var(--rim);
+  stroke-width: 2;
 }
 
-.active {
-  stroke: var(--accent);
-  stroke-width: 1.5;
-  stroke-dasharray: none;
+.trail {
+  stroke-dasharray: 1;
+  animation: trace 1.4s cubic-bezier(0.28, 0.18, 0.63, 0.72) both;
 }
 
-.packet {
-  animation: travel var(--duration) cubic-bezier(0.32, 0.18, 0.68, 0.82) both;
+.flight {
+  offset-path: var(--route);
+  offset-anchor: 0 0;
+  filter: drop-shadow(0 0 6px currentColor);
+  animation: fly 1.4s cubic-bezier(0.28, 0.18, 0.63, 0.72) both;
 }
 
-.packet svg {
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  background: var(--accent);
-  color: var(--enbox-ink-inverse);
-  padding: 6px;
-  box-shadow:
-    0 0 0 5px var(--enbox-status-done-bg),
-    0 0 20px var(--enbox-status-done-border);
-}
-
-@keyframes travel {
-  0%,
-  10% {
-    transform: var(--from);
+@keyframes fly {
+  from {
+    offset-distance: 12%;
   }
-  90%,
-  100% {
-    transform: var(--to);
+  to {
+    offset-distance: 90%;
   }
 }
 
-.node {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  display: grid;
-  place-items: center;
-  width: 58px;
-  height: 58px;
-  border: 1px solid var(--enbox-border-strong);
-  border-radius: 16px;
-  background: var(--enbox-surface-1);
-  color: var(--enbox-text-secondary);
+@keyframes trace {
+  from {
+    stroke-dashoffset: 0.88;
+  }
+  to {
+    stroke-dashoffset: 0.1;
+  }
 }
 
-.node[data-active='true'] {
-  color: var(--accent);
-  border-color: currentColor;
-  box-shadow: 0 0 0 5px var(--enbox-status-done-bg);
+.pop,
+.received {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pop 0.45s ease-out both;
 }
 
-.ripple {
-  position: absolute;
-  inset: -1px;
-  border: 1px solid currentColor;
-  border-radius: inherit;
-  animation: receive var(--duration) ease-out both;
+.received {
+  animation-delay: 1.16s;
 }
 
-@keyframes receive {
-  0%,
-  82% {
+@keyframes pop {
+  0% {
+    transform: translateY(10px) scale(0.65);
     opacity: 0;
+  }
+  70% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
     transform: scale(1);
   }
-  84% {
-    opacity: 0.85;
-  }
-  100% {
+}
+
+/* The search, send and delivery animations start when their stage mounts. */
+.scan {
+  filter: drop-shadow(0 0 5px #6cf9dd);
+  animation: scan 0.85s ease-in-out 2 alternate both;
+}
+
+@keyframes scan {
+  from {
+    transform: translateY(-19px);
     opacity: 0;
-    transform: scale(1.6);
+  }
+  30%,
+  70% {
+    opacity: 1;
+  }
+  to {
+    transform: translateY(19px);
+    opacity: 0;
   }
 }
 
-.map[data-playing='false'] :is(.packet, .ripple) {
+.pulse,
+.tap {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pulse 1.2s ease-out both;
+}
+
+.tap {
+  animation-duration: 0.55s;
+}
+
+@keyframes pulse {
+  from {
+    transform: scale(0.85);
+    opacity: 1;
+  }
+  to {
+    transform: scale(1.5);
+    opacity: 0;
+  }
+}
+
+.waking {
+  animation: wake 1.15s ease both;
+}
+
+@keyframes wake {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  18%,
+  75% {
+    opacity: 1;
+  }
+}
+
+.timeline {
+  display: flex;
+  gap: 4px;
+}
+
+.timeline > div {
+  flex: 1;
+  height: 3px;
+  background: var(--enbox-surface-3);
+}
+
+.timeline [data-complete='true'],
+.progress {
+  background: var(--blue);
+}
+
+.progress {
+  height: 100%;
+  transform-origin: left;
+  animation: progress linear both;
+}
+
+@keyframes progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.scene[data-playing='false'] * {
   animation-play-state: paused;
 }
 
-/* Show the message in transit while stepping or when reduced motion is enabled. */
-.map[data-manual='true'] .packet {
-  animation-delay: calc(-0.5 * var(--duration));
+.scene[data-manual='true'] * {
+  animation: none;
 }
 
-.above,
-.below {
-  position: absolute;
-  white-space: nowrap;
-  font-size: 14px;
-  font-weight: 550;
-  color: var(--enbox-text-primary);
+.scene[data-manual='true'] :is(.waking, .tap, .pulse, .scan) {
+  display: none;
 }
 
-.above {
-  bottom: calc(100% + 10px);
+.scene[data-manual='true'] .flight {
+  offset-distance: 50%;
 }
-.below {
-  top: calc(100% + 10px);
+
+@media (max-width: 719px) {
+  .canvas {
+    max-width: 430px;
+    aspect-ratio: 380 / 438;
+  }
 }
 
 .footer {
@@ -137,7 +213,8 @@
 }
 
 .count {
-  color: var(--accent);
+  min-width: 10ch;
+  color: var(--blue);
   font: 12px var(--enbox-font-mono);
   white-space: nowrap;
 }
@@ -162,16 +239,7 @@
   background: var(--enbox-surface-3);
 }
 
-@media (max-width: 639px) {
-  .node {
-    width: 44px;
-    height: 44px;
-    border-radius: 12px;
-  }
-
-  .node span {
-    font-size: 12px;
-  }
+@media (max-width: 719px) {
   .footer {
     flex-wrap: wrap;
     gap: 6px;

@@ -1,51 +1,16 @@
 'use client';
 
-import {
-  ChevronLeft,
-  ChevronRight,
-  Cloud,
-  Fingerprint,
-  Laptop,
-  Mail,
-  Pause,
-  Play,
-  Search,
-  Smartphone,
-} from 'lucide-react';
+import { ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { MessageScene } from './message-scene';
 import styles from './message-flow.module.css';
 
-// The SVG paths and the moving icon share the same percentage coordinates.
-const phone = { x: 0, y: 100, icon: Smartphone, label: 'Alice’s phone' };
-const laptop = { x: 100, y: 100, icon: Laptop, label: 'Bob’s laptop' };
-const alice = { x: 0, y: 0, icon: Cloud, label: 'Alice’s DWN' };
-const bob = { x: 100, y: 0, icon: Cloud, label: 'Bob’s DWN' };
-const resolver = { x: 50, y: 100, icon: Fingerprint, label: 'DID resolver' };
-
 const STEPS = [
-  {
-    from: phone,
-    to: resolver,
-    text: 'Alice’s phone looks up Bob’s DID to find his DWN.',
-  },
-  { from: phone, to: bob, text: 'Alice sends a message to Bob’s DWN.' },
-  {
-    from: bob,
-    to: laptop,
-    text: 'Bob’s laptop syncs the message from his DWN.',
-  },
-  {
-    from: laptop,
-    to: resolver,
-    text: 'Bob’s laptop looks up Alice’s DID to find her DWN.',
-  },
-  { from: laptop, to: alice, text: 'Bob sends a reply to Alice’s DWN.' },
-  {
-    from: alice,
-    to: phone,
-    text: 'Alice’s phone syncs the reply from her DWN.',
-  },
-];
+  { name: 'Find', text: 'Alice’s phone uses Bob’s DID to find his node.', duration: 1.9 },
+  { name: 'Send', text: 'Alice sends the invite to Bob’s DWN.', duration: 1.6 },
+  { name: 'Store', text: 'Bob’s DWN stores it while his laptop is offline.', duration: 1.7 },
+  { name: 'Sync', text: 'Bob’s laptop reconnects and syncs the invite.', duration: 2.8 },
+] as const;
 
 export function MessageFlow() {
   const scene = useRef<HTMLDivElement>(null);
@@ -54,7 +19,6 @@ export function MessageFlow() {
   const [index, setIndex] = useState(0);
   const step = STEPS[index];
   const playing = playback === 'playing';
-  const Packet = step.to === resolver ? Search : Mail;
 
   useEffect(() => {
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -78,56 +42,29 @@ export function MessageFlow() {
   }
 
   return (
-    <div ref={scene} className={styles.scene}>
-      <div
-        key={`${index}-${playback === 'manual'}`}
-        className={styles.map}
-        aria-hidden="true"
-        data-playing={playing && visible}
-        data-manual={playback === 'manual'}
-      >
-        <svg className={styles.routes} viewBox="0 0 100 100" preserveAspectRatio="none">
-          <title>Message routes</title>
-          {STEPS.map((route) => (
-            <line
-              key={route.text}
-              className={route === step ? styles.active : undefined}
-              x1={route.from.x}
-              y1={route.from.y}
-              x2={route.to.x}
-              y2={route.to.y}
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
-        </svg>
-        <div
-          className={styles.packet}
-          style={
-            {
-              '--from': `translate(${step.from.x}%, ${step.from.y}%)`,
-              '--to': `translate(${step.to.x}%, ${step.to.y}%)`,
-            } as React.CSSProperties
-          }
-          onAnimationEnd={() => setIndex((index + 1) % STEPS.length)}
-        >
-          <Packet size={28} />
-        </div>
-        {[alice, bob, phone, resolver, laptop].map((node) => (
-          <div
-            key={node.label}
-            className={styles.node}
-            data-active={node === step.from || node === step.to}
-            style={{ left: `${node.x}%`, top: `${node.y}%` }}
-          >
-            {node === step.to && <span className={styles.ripple} />}
-            <node.icon size={26} strokeWidth={1.6} />
-            <span className={node.y === 0 ? styles.above : styles.below}>{node.label}</span>
+    <div
+      ref={scene}
+      className={styles.scene}
+      data-playing={playing && visible}
+      data-manual={playback === 'manual'}
+    >
+      <MessageScene phase={step.name} />
+      <div className={styles.timeline} aria-hidden="true">
+        {STEPS.map(({ name, duration }, i) => (
+          <div key={name} data-complete={i < index}>
+            {i === index && (
+              <div
+                className={styles.progress}
+                style={{ animationDuration: `${duration}s` }}
+                onAnimationEnd={() => setIndex((index + 1) % STEPS.length)}
+              />
+            )}
           </div>
         ))}
       </div>
       <div className={styles.footer}>
         <span className={styles.count}>
-          Step {index + 1} / {STEPS.length}
+          0{index + 1} · {step.name}
         </span>
         <p aria-live={playing ? 'off' : 'polite'}>{step.text}</p>
         <div className={styles.controls}>
