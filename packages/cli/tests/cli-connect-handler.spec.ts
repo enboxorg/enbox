@@ -325,7 +325,9 @@ describe('CliConnectHandler', () => {
 
     const prompts: string[] = [];
     const answers = ['', 'https://relay.example/connect'];
+    const output = createWritableBuffer();
     const handler = CliConnectHandler({
+      output,
       walletPrompt: async (question: string): Promise<string> => {
         prompts.push(question);
         return answers.shift() ?? '';
@@ -344,6 +346,23 @@ describe('CliConnectHandler', () => {
     expect(prompts[1]).toBe('Connect relay URL: ');
     expect(capturedOptions?.walletUri).toBe('https://dev-wallet.enbox.id/connect/app');
     expect(capturedOptions?.connectServerUrl).toBe('https://relay.example/connect');
+    expect(output.text()).toContain('uses the free dev DWN (no invite needed) — data may be deleted at any time.');
+  });
+
+  it('should omit the dev DWN note when connecting to a custom wallet URL', async () => {
+    sinon.stub(WalletConnect, 'initClient').callsFake(async (): Promise<ConnectResult | undefined> => undefined);
+
+    const output = createWritableBuffer();
+    const handler = CliConnectHandler({
+      output,
+      walletUrl        : 'https://wallet.example',
+      connectServerUrl : 'https://relay.example/connect',
+      qrRenderer       : async (): Promise<string> => '[qr]',
+    });
+
+    await handler.requestAccess({ permissionRequests });
+
+    expect(output.text()).not.toContain('dev DWN');
   });
 
   it('should normalize bare prompted wallet hosts and re-prompt invalid wallet URLs', async () => {

@@ -1412,11 +1412,15 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
       await startMethod();
     };
 
-    // ── Footer: identity row (+ catalog panel), method link below ──
+    // ── Footer: identity row (+ catalog panel), description blurb, method link below ──
     const renderFooter = (): void => {
       footer.replaceChildren();
 
-      if (savedRoute === undefined && options.walletUrl === undefined) {
+      if (savedRoute !== undefined) {
+        return;
+      }
+
+      if (options.walletUrl === undefined) {
         composeWalletRow();
         const switcher = buildWalletSwitcher();
         if (switcher.label !== undefined) {
@@ -1426,8 +1430,9 @@ export function runConnectModal(options: ConnectModalOptions): Promise<ConnectRe
         footer.appendChild(switcher.panel);
       }
 
-      if (savedRoute !== undefined) {
-        return;
+      const walletDescription = walletUrl !== undefined ? walletByUrl(walletUrl).description?.trim() : undefined;
+      if (walletDescription !== undefined && walletDescription !== '') {
+        footer.appendChild(el('p', 'wallet-description', walletDescription));
       }
 
       const row = document.createElement('div');
@@ -2093,6 +2098,14 @@ const MODAL_STYLES = `
     .method-link { color: var(--ec-accent); }
 
     .wallet-row-label { font-size: 12px; color: var(--ec-muted); padding: 2px 2px 0; }
+    .wallet-description {
+      font-size: 12px;
+      line-height: 1.4;
+      color: var(--ec-muted);
+      text-align: center;
+      padding: 2px 4px 0;
+      overflow-wrap: break-word;
+    }
 
     .wallet-row {
       display: grid;

@@ -16,6 +16,9 @@ export { WALLET_WELL_KNOWN_PATH };
  */
 export const DEFAULT_CLI_WALLET_URL = 'https://dev-wallet.enbox.id';
 
+const DEFAULT_CLI_WALLET_ORIGIN = new URL(DEFAULT_CLI_WALLET_URL).origin;
+const DEV_WALLET_CLI_NOTE = 'Note: Enbox Dev uses the free dev DWN (no invite needed) — data may be deleted at any time.';
+
 /** Default advisory session TTL requested by CLI connects. */
 export const DEFAULT_CLI_SESSION_TTL_SECONDS = 60 * 60;
 
@@ -125,6 +128,9 @@ export function CliConnectHandler(options: CliConnectHandlerOptions = {}): Conne
       }
 
       const walletUrl = await resolveWalletUrl(options, walletUrlState);
+      if (new URL(walletUrl).origin === DEFAULT_CLI_WALLET_ORIGIN) {
+        writeLine(options, DEV_WALLET_CLI_NOTE);
+      }
       const connectServerUrl = await resolveConnectServerUrl(options, walletUrl);
       const walletUri = buildWalletUri(walletUrl);
       const result = await WalletConnect.initClient({

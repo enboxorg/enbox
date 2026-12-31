@@ -37,11 +37,11 @@ export interface WalletOption {
   description?: string;
 }
 
-/** Development wallet backed by the free dev DWN (no invite needed; data may be wiped). */
+/** Development wallet backed by the free dev DWN (no invite needed; data may be deleted at any time). */
 export const DEV_WALLET: WalletOption = {
   name        : 'Enbox Dev',
   url         : 'https://dev-wallet.enbox.id',
-  description : 'Development wallet backed by the free dev DWN (no invite needed; data may be wiped)',
+  description : 'Uses the free dev DWN (no invite needed) — data may be deleted at any time.',
 };
 
 /**

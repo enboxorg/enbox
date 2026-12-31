@@ -156,7 +156,7 @@ describe('@enbox/browser exports', () => {
     const expectedDevWallet = {
       name        : 'Enbox Dev',
       url         : 'https://dev-wallet.enbox.id',
-      description : 'Development wallet backed by the free dev DWN (no invite needed; data may be wiped)',
+      description : 'Uses the free dev DWN (no invite needed) — data may be deleted at any time.',
     };
     expect(mod.DEV_WALLET).toEqual(expectedDevWallet);
     expect(mod.DEFAULT_WALLETS).toEqual([expectedDevWallet]);
