@@ -151,51 +151,21 @@ describe('@enbox/browser exports', () => {
     expect(typeof mod.createFileEnvelopeUrlStore).toBe('function');
   });
 
-  it('exports the ordered default wallet catalog', async () => {
+  it('exports the production default wallet catalog and dev wallet option', async () => {
     const mod = await getBrowserExports();
     const wallets = mod.DEFAULT_WALLETS as Array<{ name: string; url: string; description?: string }>;
     expect(wallets).toEqual([
       {
         name        : 'Enbox',
-        url         : 'https://enbox-wallet.pages.dev',
+        url         : 'https://wallet.enbox.id',
         description : 'Manage your digital identity and data',
       },
-      {
-        name        : 'Prism',
-        url         : 'https://prism-wallet.pages.dev',
-        description : 'A clear view into your digital identity',
-      },
-      {
-        name        : 'Matcha',
-        url         : 'https://matcha-wallet.pages.dev',
-        description : 'A fresh approach to digital identity',
-      },
-      {
-        name        : 'Sumi',
-        url         : 'https://sumi-wallet.pages.dev',
-        description : 'A refined home for your digital identity',
-      },
-      {
-        name        : 'Taffy',
-        url         : 'https://taffy-wallet.pages.dev',
-        description : 'A playful take on your digital identity',
-      },
-      {
-        name        : 'Astoria',
-        url         : 'https://astoria-wallet.pages.dev',
-        description : 'A grand home for your digital identity',
-      },
-      {
-        name        : 'Quay',
-        url         : 'https://quay-id.pages.dev',
-        description : 'A safe harbor for your digital identity',
-      },
-      {
-        name        : 'Quoin',
-        url         : 'https://quoin-id.pages.dev',
-        description : 'A cornerstone for your digital identity',
-      },
     ]);
+    expect(mod.DEV_WALLET).toEqual({
+      name        : 'Enbox Dev',
+      url         : 'https://dev-wallet.enbox.id',
+      description : 'Development wallet backed by the free dev DWN (no invite needed)',
+    });
   });
 
   it('exports the popup connect flow and transports', async () => {

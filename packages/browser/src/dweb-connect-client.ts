@@ -116,7 +116,7 @@ export class PopupWindowClosedError extends Error {
 
 /** Options for constructing a {@link PopupClientTransport}. */
 export type PopupClientTransportOptions = {
-  /** Base URL of the wallet app (e.g. `https://enbox-wallet.pages.dev`). */
+  /** Base URL of the wallet app (e.g. `https://wallet.enbox.id`). */
   walletUrl: string;
 
   /**
@@ -401,7 +401,7 @@ export class PopupClientTransport implements ConnectTransport {
 
 /** Options for a one-shot {@link connectViaPopup} flow. */
 export type PopupConnectOptions = {
-  /** Base URL of the wallet app (e.g. `https://enbox-wallet.pages.dev`). */
+  /** Base URL of the wallet app (e.g. `https://wallet.enbox.id`). */
   walletUrl: string;
 
   /** DWN modules and permission scopes to request from the wallet. */

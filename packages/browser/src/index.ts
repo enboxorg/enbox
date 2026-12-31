@@ -84,7 +84,7 @@ export type {
 } from './web-features.js';
 export { prepareBrowser } from './prepare-browser.js';
 export type { PrepareBrowserOptions } from './prepare-browser.js';
-export { BrowserConnectHandler, DEFAULT_WALLETS } from './browser-connect-handler.js';
+export { BrowserConnectHandler, DEFAULT_WALLETS, DEV_WALLET } from './browser-connect-handler.js';
 export type { BrowserConnectHandlerOptions, WalletOption } from './browser-connect-handler.js';
 export { authenticateViaPopup, connectViaPopup, PopupClientTransport, PopupWindowClosedError } from './dweb-connect-client.js';
 export type { PopupAuthenticationOptions, PopupClientTransportOptions, PopupConnectOptions } from './dweb-connect-client.js';

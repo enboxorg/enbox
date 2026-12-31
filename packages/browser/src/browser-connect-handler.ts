@@ -27,7 +27,7 @@ export interface WalletOption {
   /** Display name (e.g. "Enbox"). */
   name: string;
 
-  /** Base URL of the wallet app (e.g. "https://enbox-wallet.pages.dev"). */
+  /** Base URL of the wallet app (e.g. "https://wallet.enbox.id"). */
   url: string;
 
   /** Optional icon URL. If omitted, the wallet's favicon is used. */
@@ -37,55 +37,51 @@ export interface WalletOption {
   description?: string;
 }
 
-/** Default wallets shown in the selector when no overrides are provided. */
+/** Development wallet backed by the free dev DWN (no invite needed). */
+export const DEV_WALLET: WalletOption = {
+  name        : 'Enbox Dev',
+  url         : 'https://dev-wallet.enbox.id',
+  description : 'Development wallet backed by the free dev DWN (no invite needed)',
+};
+
+/** Default production wallets shown in the selector when no overrides are provided. */
 export const DEFAULT_WALLETS: WalletOption[] = [
   {
     name        : 'Enbox',
-    url         : 'https://enbox-wallet.pages.dev',
+    url         : 'https://wallet.enbox.id',
     description : 'Manage your digital identity and data',
   },
-  {
-    name        : 'Prism',
-    url         : 'https://prism-wallet.pages.dev',
-    description : 'A clear view into your digital identity',
-  },
-  {
-    name        : 'Matcha',
-    url         : 'https://matcha-wallet.pages.dev',
-    description : 'A fresh approach to digital identity',
-  },
-  {
-    name        : 'Sumi',
-    url         : 'https://sumi-wallet.pages.dev',
-    description : 'A refined home for your digital identity',
-  },
-  {
-    name        : 'Taffy',
-    url         : 'https://taffy-wallet.pages.dev',
-    description : 'A playful take on your digital identity',
-  },
-  {
-    name        : 'Astoria',
-    url         : 'https://astoria-wallet.pages.dev',
-    description : 'A grand home for your digital identity',
-  },
-  {
-    name        : 'Quay',
-    url         : 'https://quay-id.pages.dev',
-    description : 'A safe harbor for your digital identity',
-  },
-  {
-    name        : 'Quoin',
-    url         : 'https://quoin-id.pages.dev',
-    description : 'A cornerstone for your digital identity',
-  },
 ];
+
+const LOCAL_DEV_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Returns `true` when `location` is an explicit-port HTTP(S) loopback origin
+ * (e.g. `http://localhost:5173`, `http://127.0.0.1:3000`, `http://[::1]:5173`).
+ *
+ * Non-HTTP(S) webview origins such as `capacitor://localhost` and portless
+ * `http://localhost` return `false` so native apps stay production-only.
+ */
+export function isLocalDevOrigin(
+  location?: { readonly protocol: string; readonly hostname: string; readonly port: string },
+): boolean {
+  const target = location ?? (typeof window !== 'undefined' ? window.location : undefined);
+  if (target === undefined) {
+    return false;
+  }
+
+  return (target.protocol === 'http:' || target.protocol === 'https:')
+    && LOCAL_DEV_HOSTNAMES.has(target.hostname)
+    && target.port !== '';
+}
 
 /** Options for creating a BrowserConnectHandler. */
 export interface BrowserConnectHandlerOptions {
   /**
    * Known wallets shown in the wallet selector modal.
-   * If omitted, {@link DEFAULT_WALLETS} is used.
+   * When both `wallets` and `walletUrl` are omitted, defaults to
+   * `[DEV_WALLET, ...DEFAULT_WALLETS]` on explicit-port loopback origins
+   * ({@link isLocalDevOrigin}) and {@link DEFAULT_WALLETS} everywhere else.
    */
   wallets?: WalletOption[];
 
@@ -207,7 +203,7 @@ export function BrowserConnectHandler(
   options: BrowserConnectHandlerOptions = {},
 ): ConnectHandler {
   const {
-    wallets = DEFAULT_WALLETS,
+    wallets,
     walletUrl,
     timeout,
     appName,
@@ -254,9 +250,14 @@ export function BrowserConnectHandler(
         }
       }
 
+      const resolvedWallets = wallets ?? (
+        walletUrl === undefined && isLocalDevOrigin()
+          ? [DEV_WALLET, ...DEFAULT_WALLETS]
+          : DEFAULT_WALLETS
+      );
       const appIconBase = window.location.origin === 'null' ? window.location.href : window.location.origin;
       return runConnectModal({
-        wallets,
+        wallets             : resolvedWallets,
         walletUrl,
         preferredMethod,
         rememberChoice,
