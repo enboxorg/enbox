@@ -27,14 +27,13 @@ bun create @enbox/dapp
 # or: npm create @enbox/dapp@latest
 ```
 
-<Callout type="info" title="Connecting with the free dev DWN">
-  No invite code is needed on the development DWN. With the current web wallet:
-
-  1. Before connecting, open `https://enbox-wallet.pages.dev` in the same browser as your app.
-  2. Click **Network options**.
-  3. Change one endpoint to `https://dev.dwn.enbox.id` and remove the second endpoint (the invite-code box disappears).
-  4. Click **Create my wallet** and complete setup.
-  5. Return to your app, click **Connect wallet**, then **No phone? Use this browser**, and approve.
+<Callout type="info" title="Free dev wallet on localhost">
+  `bun create @enbox/dapp` configures `https://dev-wallet.enbox.id` in browser
+  mode during Vite development, backed by the free `https://dev.dwn.enbox.id`
+  node with no invite code required. Explicit-port localhost dev servers (such as
+  `http://localhost:5173`) also list **Enbox Dev** first in the default wallet
+  selector. See [Hosting & Dev DWN](/docs/guides/hosting) for production and
+  self-hosted setups.
 </Callout>
 
 ## Manual setup (browser dapp)
@@ -49,8 +48,8 @@ Enbox browser apps use a **service-worker-first, WebSocket-first** architecture:
 ```bash
 bun add @enbox/browser
 bun add -d vite-plugin-pwa workbox-precaching workbox-routing
-# Optional React bindings (>= 0.0.16, currently on the next dist-tag):
-bun add @enbox/react@next
+# Optional React bindings:
+bun add @enbox/react
 ```
 
 Non-browser runtimes (Node, Bun scripts, CLIs) can install `@enbox/api` or `@enbox/cli` directly.
