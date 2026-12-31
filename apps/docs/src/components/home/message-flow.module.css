@@ -1,0 +1,969 @@
+.scene {
+  --blue: #81afff;
+  --mint: #69eac4;
+  --violet: #b6a4ff;
+  --amber: #ffd584;
+  --muted: #bbc6db;
+  --screen: #101624;
+  --rim: #667597;
+  background:
+    radial-gradient(ellipse at 48% 35%, #8856fe18, transparent 45%),
+    radial-gradient(ellipse at 13% 60%, #3779ff14, transparent 40%),
+    radial-gradient(var(--enbox-grid-dot) 1px, transparent 1px) center / 20px 20px;
+}
+
+:global(.light) .scene {
+  --blue: #245ace;
+  --mint: #08775e;
+  --violet: #7761c9;
+  --amber: #ab6100;
+  --muted: #525e76;
+  --screen: #fffefe;
+  --rim: #808aa2;
+}
+
+.scene [data-reply] {
+  --lookup: var(--violet);
+}
+
+.scene [data-reply='true'] {
+  --lookup: var(--mint);
+}
+
+.scene [data-owner='Bob'] {
+  --rack-top: #a493fa;
+  --rack-side: #5943ac;
+  --rack-shadow: #37276e;
+  --rack-edge: var(--violet);
+}
+
+.scene [data-owner='Alice'] {
+  --rack-top: #56d7d0;
+  --rack-side: #126881;
+  --rack-shadow: #17455b;
+  --rack-edge: #59c7cc;
+}
+
+/* The address starts inside the document and lands above the recipient's DWN. */
+.stage {
+  display: grid;
+  align-items: center;
+  container-type: inline-size;
+  isolation: isolate;
+  overflow: clip;
+  position: relative;
+  padding-top: 60px;
+  min-height: 390px;
+  --handoff: 0.8s;
+  --document-x: 76%;
+  --field-y: calc(50% + 121px);
+}
+
+.intro,
+.resolution {
+  position: absolute;
+  inset: 0;
+  text-align: center;
+}
+
+.chat {
+  position: absolute;
+  top: calc(50% + 32px);
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(90%, 412px);
+  padding: 18px;
+  border: 1px solid var(--enbox-border-strong);
+  border-radius: 22px;
+  background: var(--screen);
+  box-shadow: 0 16px 48px #0002;
+}
+
+.contact {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--enbox-border-default);
+}
+
+.contact svg,
+.contact code {
+  color: var(--lookup);
+}
+
+.contact code {
+  display: block;
+  font: 13px var(--enbox-font-mono);
+  animation: highlight 0.55s 1.6s both;
+}
+
+.bubble {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  width: fit-content;
+  margin: 22px 0 22px auto;
+  background: linear-gradient(140deg, #5085fb, #285ed4);
+  border-radius: 14px 14px 3px 14px;
+  color: white;
+  padding: 12px 18px;
+  font-weight: 600;
+  transform-origin: bottom right;
+  animation: pop 0.35s 1.25s both;
+}
+
+.composer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border: 1px solid var(--enbox-border-strong);
+  border-radius: 24px;
+  padding: 5px 5px 5px 16px;
+  background: var(--enbox-surface-2);
+}
+
+.composer span {
+  white-space: nowrap;
+  font: 15px var(--enbox-font-mono);
+  border-right: 2px solid var(--blue);
+  overflow: hidden;
+  animation: typeInvite 1.3s steps(12) both;
+}
+
+.composer svg {
+  margin-left: auto;
+  background: #427af0;
+  color: white;
+  border-radius: 50%;
+  padding: 6px;
+  animation: press 0.35s 1.08s both;
+}
+
+@keyframes typeInvite {
+  0%,
+  10% {
+    width: 0;
+  }
+  80%,
+  99% {
+    width: 12.3ch;
+    opacity: 1;
+  }
+  100% {
+    width: 12.3ch;
+    opacity: 0;
+  }
+}
+
+@keyframes press {
+  45% {
+    transform: scale(0.75);
+  }
+  80% {
+    box-shadow: 0 0 0 8px #427af033;
+  }
+}
+
+@keyframes highlight {
+  50% {
+    text-shadow: 0 0 10px currentColor;
+  }
+}
+
+.resolution {
+  color: var(--lookup);
+  z-index: 2;
+}
+
+:where([data-phase='Resolve']) .resolution {
+  z-index: auto;
+  animation: dismiss var(--step-time) both;
+}
+
+/* The contact and the returning phone are the two origins for the ID card.
+   End on the normal query position so the next step continues without a cut. */
+:where([data-phase='Compose']) .resolution {
+  --start-x: calc(50% - min(45%, 206px) + 35px);
+  --start-y: calc(50% - 61px);
+}
+
+:where([data-phase='Sync']) .resolution {
+  --lookup: var(--mint);
+  --start-x: 87%;
+  --start-y: calc(50% + 36px);
+}
+
+@media (max-width: 719px) {
+  :where([data-phase='Sync']) .resolution {
+    --start-x: calc(50% + min(34.5%, 148px));
+    --start-y: calc(50% + 51px);
+  }
+}
+
+:where([data-entering='true']) .query {
+  animation: lift var(--handoff) calc(var(--step-time) - var(--handoff)) cubic-bezier(0.36, 0, 0.32, 1) both;
+}
+
+.intro,
+:where([data-phase='Sync']) :is(.canvas, .address) {
+  animation: depart var(--handoff) calc(var(--step-time) - var(--handoff)) both;
+}
+
+.details {
+  position: absolute;
+  inset: 0;
+}
+
+/* Reveal the label after it clears the old UI. Bring the resolver into
+   position as the card settles, but hold its lookup until Resolve starts. */
+:where([data-entering='true']) .query code,
+:where([data-entering='true']) .details {
+  animation: arrive 0.38s calc(var(--step-time) - 0.38s) ease-in-out both;
+}
+
+[data-entering='true'] .details * {
+  animation-play-state: paused;
+}
+
+@keyframes lift {
+  from {
+    opacity: 0;
+    top: var(--start-y);
+    left: var(--start-x);
+    transform: translate(-50%, -50%) scale(0.22) rotate(-6deg);
+  }
+  55% {
+    opacity: 1;
+  }
+}
+
+@keyframes depart {
+  0%,
+  5% {
+    opacity: 1;
+  }
+  62%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.heading {
+  position: absolute;
+  inset: calc(50% - 176px) 0 auto;
+  color: var(--enbox-text-primary);
+  font-size: clamp(20px, 3.5cqw, 27px);
+  letter-spacing: -0.025em;
+  font-weight: 600;
+}
+
+.query,
+.resolver {
+  position: absolute;
+  top: calc(50% - 34px);
+  transform: translateX(-50%);
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 550;
+}
+
+.query {
+  left: 15%;
+}
+
+.query code {
+  color: var(--enbox-text-secondary);
+  font: clamp(13px, 1.7cqw, 16px) var(--enbox-font-mono);
+}
+
+.query b,
+.source b {
+  color: var(--lookup);
+  font-weight: 600;
+}
+
+.resolver {
+  left: 40%;
+}
+
+.query svg,
+.resolver svg {
+  height: 96px;
+  filter: drop-shadow(0 0 14px color-mix(in srgb, currentColor 25%, transparent));
+}
+
+.orbit {
+  animation: spin 1.05s 0.22s cubic-bezier(0.35, 0, 0.3, 1) both;
+}
+
+.request,
+.result {
+  position: absolute;
+  top: calc(50% + 14px);
+  left: calc(15% + 56px);
+  right: calc(60% + 48px);
+  border-top: 2px dashed var(--enbox-border-strong);
+}
+
+.result {
+  left: calc(40% + 48px);
+  right: 44%;
+}
+
+.request span,
+.result span {
+  display: block;
+  width: 10px;
+  height: 10px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 12px currentColor;
+  animation: request 0.55s 0.22s ease-in-out both;
+}
+
+.result span {
+  animation-delay: 0.87s;
+}
+
+.document {
+  position: absolute;
+  left: var(--document-x);
+  top: calc(50% + 35px);
+  transform: translate(-50%, -50%);
+  width: 40%;
+  height: 260px;
+  font: clamp(12px, 1.6cqw, 14px) var(--enbox-font-mono);
+  background: var(--enbox-surface-1);
+  border: 1px solid var(--enbox-border-strong);
+  border-radius: 16px;
+  box-shadow: 0 10px 40px #0002;
+  animation: openDocument 0.32s 1s both;
+}
+
+.document strong,
+.address {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+}
+
+.document strong {
+  height: 50px;
+  border-bottom: 1px solid var(--enbox-border-default);
+  color: var(--enbox-text-primary);
+  font: 600 16px var(--enbox-font-sans);
+}
+
+.document svg {
+  color: var(--lookup);
+}
+
+.source {
+  margin: 12px 0;
+  font-size: clamp(11px, 1.38cqw, 13px);
+  color: var(--enbox-text-secondary);
+}
+
+.document dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  text-align: left;
+  gap: 6px 16px;
+  padding: 10px 5%;
+  color: var(--enbox-text-secondary);
+  border-block: 1px solid var(--enbox-border-subtle);
+}
+
+.document dd {
+  margin: 0;
+  color: var(--enbox-text-primary);
+}
+
+.endpoint {
+  display: block;
+  margin-top: 10px;
+  position: relative;
+  isolation: isolate;
+  animation: selectField 0.45s 1.4s both;
+}
+
+/* Scan the returned service entry and settle on the value used for delivery. */
+.selection {
+  position: absolute;
+  inset: -5px 4%;
+  z-index: -1;
+  border-radius: 5px;
+  border-left: 3px solid currentColor;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  animation: scan 0.58s 1.14s cubic-bezier(0.24, 0.64, 0.4, 1) both;
+}
+
+@keyframes scan {
+  from {
+    transform: translateY(-260%);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes request {
+  0% {
+    opacity: 0;
+    margin-left: 0;
+  }
+  15%,
+  85% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    margin-left: calc(100% - 10px);
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@keyframes openDocument {
+  from {
+    opacity: 0.15;
+    transform: translate(-50%, -50%) scale(0.92);
+  }
+}
+
+@keyframes selectField {
+  from {
+    color: var(--muted);
+  }
+  55% {
+    text-shadow: 0 0 12px currentColor;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@container (max-width: 700px) {
+  .resolution,
+  .address {
+    --document-x: 50%;
+    --field-y: calc(50% + 135px);
+  }
+
+  .query,
+  .resolver {
+    top: calc(50% - 134px);
+    font-size: 12px;
+    gap: 4px;
+  }
+
+  .query {
+    left: 30%;
+  }
+  .resolver {
+    left: 76%;
+  }
+  .query code {
+    font-size: clamp(11px, 3cqw, 13px);
+  }
+  .query svg,
+  .resolver svg {
+    height: 58px;
+  }
+
+  .request {
+    left: calc(30% + 35px);
+    right: calc(24% + 30px);
+    top: calc(50% - 105px);
+  }
+
+  .result {
+    display: none;
+  }
+
+  .document {
+    top: calc(50% + 67px);
+    width: min(94%, 420px);
+    height: 214px;
+    font-size: 12px;
+    animation-delay: 0.85s;
+  }
+
+  .document strong {
+    height: 38px;
+    font-size: 15px;
+  }
+  .document dl {
+    padding-block: 7px;
+  }
+  .source {
+    margin: 7px 0;
+  }
+  .endpoint {
+    margin-top: 6px;
+  }
+}
+
+.address {
+  /* Center above the recipient, keeping enough space for the URL on narrow screens. */
+  --focus-top: calc(50% - clamp(106px, 15cqw, 130px));
+  --inset: max(26.7%, 9em + 18px);
+  --destination: calc(100% - var(--inset));
+  --zoom: 1.08;
+  position: absolute;
+  z-index: 1;
+  top: 30px;
+  left: var(--destination);
+  transform: translate(-50%, -50%);
+  padding: 8px 12px;
+  gap: 6px;
+  border-radius: 10px;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--lookup) 10%, var(--enbox-bg));
+  border: 1px solid color-mix(in srgb, var(--lookup) 60%, transparent);
+  color: var(--lookup);
+  font: 600 clamp(11px, 1.75cqw, 15px) var(--enbox-font-mono);
+}
+
+:where([data-reply='true']) .address {
+  --destination: var(--inset);
+}
+
+@container (max-width: 700px) {
+  .address {
+    --zoom: 1.2;
+    font-size: clamp(11px, 2.6cqw, 15px);
+    padding: 7px;
+    gap: 3px;
+  }
+}
+
+@container (max-width: 310px) {
+  .address {
+    --zoom: 1.06;
+  }
+}
+
+:where([data-phase='Resolve']) .address {
+  top: var(--field-y);
+  left: var(--document-x);
+  transform: translate(-50%, -50%) scale(var(--zoom));
+  animation: extract var(--step-time) both;
+}
+
+/* Lift the selected endpoint out of the document, then keep the address
+   and its DWN together as the rest of the delivery map comes into view. */
+:where([data-phase='Compose'], [data-phase='Resolve']) .canvas {
+  opacity: 0;
+}
+
+:where([data-phase='Locate']) .address {
+  top: var(--focus-top);
+  left: 50%;
+  transform: translate(-50%, -50%) scale(var(--zoom));
+  animation: dock var(--step-time) both;
+}
+
+.pin {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  width: 2px;
+  height: 28px;
+  background: linear-gradient(currentColor, transparent);
+  transform-origin: top;
+  animation: pin var(--step-time) both;
+}
+
+@keyframes pin {
+  from {
+    transform: scaleY(0);
+  }
+  15%,
+  43% {
+    transform: scaleY(1);
+  }
+  60%,
+  100% {
+    transform: scaleY(0);
+  }
+}
+
+.destinationName {
+  position: absolute;
+  inset: calc(50% + clamp(106px, 15cqw, 136px)) 0 auto;
+  font-size: 20px;
+  text-align: center;
+  animation: label var(--step-time) both;
+}
+
+:where([data-phase='Locate']) .canvas {
+  transform-origin: var(--node-x) var(--node-y);
+  transform: var(--close-up);
+  animation: pullBack var(--step-time) both;
+}
+
+:where([data-phase='Locate']) .canvas > :where(g:not(.target)) {
+  opacity: 0;
+  animation: mapIn var(--step-time) both;
+}
+
+:where([data-phase='Locate']) .target {
+  animation: locate var(--step-time) both;
+}
+
+@keyframes extract {
+  0%,
+  47% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.8);
+  }
+  60%,
+  81% {
+    opacity: 1;
+    left: var(--document-x);
+    top: var(--field-y);
+    transform: translate(-50%, -50%) scale(var(--zoom));
+  }
+  to {
+    opacity: 1;
+    top: var(--focus-top);
+    left: 50%;
+    transform: translate(-50%, -50%) scale(var(--zoom));
+  }
+}
+
+@keyframes dismiss {
+  0%,
+  80% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+
+@keyframes dock {
+  0%,
+  43% {
+    top: var(--focus-top);
+    left: 50%;
+    transform: translate(-50%, -50%) scale(var(--zoom));
+  }
+  90%,
+  100% {
+    top: 30px;
+    left: var(--destination);
+    transform: translate(-50%, -50%);
+  }
+}
+
+@keyframes pullBack {
+  0%,
+  43% {
+    transform: var(--close-up);
+  }
+  90%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+}
+
+@keyframes label {
+  0%,
+  55% {
+    opacity: 0;
+  }
+  12%,
+  43% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes mapIn {
+  0%,
+  60% {
+    opacity: 0;
+  }
+  95%,
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes locate {
+  from {
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+    filter: drop-shadow(0 0 12px var(--rack-edge));
+  }
+  60%,
+  100% {
+    opacity: 1;
+    filter: none;
+  }
+}
+
+.later {
+  --delay: 0.85s;
+}
+
+.sleeping {
+  animation: sleep var(--delay) step-end both;
+}
+
+@keyframes sleep {
+  to {
+    opacity: 0;
+  }
+}
+
+/* Center the selected stack, compensating for the address space above the map. */
+.canvas {
+  --close-up: translate(calc(50% - var(--node-x)), calc(50% - var(--node-y) - 26px)) scale(1.55);
+  width: 100%;
+  display: block;
+  margin: auto;
+  aspect-ratio: 880 / 444;
+}
+
+.shell {
+  fill: var(--enbox-surface-3);
+  stroke: var(--rim);
+  stroke-width: 2;
+}
+
+.trail {
+  stroke-dasharray: 1;
+  animation: trace 1.25s cubic-bezier(0.28, 0.18, 0.63, 0.72) var(--delay, 0s) both;
+}
+
+.flight {
+  offset-path: var(--route);
+  offset-anchor: 0 0;
+  filter: drop-shadow(0 0 6px currentColor);
+  animation: fly 1.25s cubic-bezier(0.28, 0.18, 0.63, 0.72) var(--delay, 0s) both;
+}
+
+@keyframes fly {
+  from {
+    offset-distance: 12%;
+  }
+  to {
+    offset-distance: 90%;
+  }
+}
+
+@keyframes trace {
+  from {
+    stroke-dashoffset: 0.88;
+  }
+  to {
+    stroke-dashoffset: 0.1;
+  }
+}
+
+.pop,
+.received {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pop 0.45s ease-out both;
+}
+
+.received {
+  animation-delay: calc(1.05s + var(--delay, 0s));
+}
+
+@keyframes pop {
+  0% {
+    transform: translateY(10px) scale(0.65);
+    opacity: 0;
+  }
+  70% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.pulse,
+.tap {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pulse 1.2s ease-out both;
+}
+
+.pulse {
+  animation-delay: 1s;
+}
+
+.tap {
+  animation-duration: 0.55s;
+}
+
+@keyframes pulse {
+  from {
+    transform: scale(0.85);
+    opacity: 1;
+  }
+  to {
+    transform: scale(1.5);
+    opacity: 0;
+  }
+}
+
+.waking {
+  animation: wake 1s var(--delay) ease both;
+}
+
+@keyframes wake {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  18%,
+  75% {
+    opacity: 1;
+  }
+}
+
+.timeline {
+  display: flex;
+  gap: 4px;
+}
+
+.timeline > div {
+  flex: 1;
+  height: 3px;
+  background: var(--enbox-surface-3);
+}
+
+.timeline [data-complete='true'],
+.progress {
+  background: var(--blue);
+}
+
+.progress {
+  height: 100%;
+  transform-origin: left;
+  animation: progress var(--step-time) linear both;
+}
+
+@keyframes progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.scene[data-playing='false'] * {
+  animation-play-state: paused;
+}
+
+.scene[data-manual='true'] * {
+  animation: none;
+}
+
+.scene[data-manual='true'] [data-entering='true'],
+.scene[data-manual='true']
+  :is(.waking, .tap, .pulse, .sleeping, .request span, .result span, .composer span) {
+  display: none;
+}
+
+.scene[data-manual='true'] .flight {
+  offset-distance: 50%;
+}
+
+@media (max-width: 719px) {
+  .canvas {
+    max-width: 430px;
+    aspect-ratio: 380 / 374;
+  }
+}
+
+.footer {
+  min-height: 72px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px;
+  border-top: 1px solid var(--enbox-border-default);
+  background: var(--enbox-surface-1);
+  font-size: 14px;
+}
+
+.count {
+  min-width: 13ch;
+  color: var(--blue);
+  font: 12px var(--enbox-font-mono);
+  white-space: nowrap;
+}
+
+.controls {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.controls button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  cursor: pointer;
+  border-radius: 50%;
+}
+
+.controls .play,
+.controls button:hover {
+  background: var(--enbox-surface-3);
+}
+
+@media (max-width: 719px) {
+  .footer {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .footer p {
+    order: 1;
+    width: 100%;
+    min-height: 3em;
+  }
+}
