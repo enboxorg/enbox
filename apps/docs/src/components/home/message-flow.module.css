@@ -44,136 +44,229 @@
   --rack-edge: #59c7cc;
 }
 
+.stage {
+  container-type: inline-size;
+  isolation: isolate;
+  position: relative;
+  padding-top: 60px;
+  min-height: 390px;
+}
+
+/* Keep the lookup and the delivery map in the same space. */
 .resolution {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 16px 4%;
-  background: var(--enbox-surface-1);
-  border-bottom: 1px solid var(--enbox-border-default);
-  font-size: 14px;
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-rows: 100px 52px 180px;
+  align-content: center;
+  justify-items: center;
+  text-align: center;
+  animation: dismiss var(--step-time) both;
 }
 
-.identity,
-.document code,
-.resolver {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-
-.identity svg,
-.resolver {
-  color: var(--lookup);
-}
-
-.resolution strong {
-  display: block;
-  margin-bottom: 4px;
+.query strong {
+  font-size: clamp(18px, 4cqw, 27px);
+  letter-spacing: -0.025em;
   font-weight: 600;
 }
 
-.resolution code {
-  font: 13px / 1.55 var(--enbox-font-mono);
-  color: var(--enbox-text-secondary);
+.query code,
+.address,
+.document strong,
+.resolver {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+}
+
+.query code {
+  margin-top: 12px;
+  font: 500 clamp(15px, 3.5cqw, 21px) var(--enbox-font-mono);
+  color: var(--lookup);
+  animation: reveal 0.32s both;
 }
 
 .resolver {
-  flex: 1;
-  justify-content: center;
-  white-space: nowrap;
-  font-weight: 550;
+  align-self: start;
+  font: 13px var(--enbox-font-mono);
+  color: var(--enbox-text-secondary);
 }
 
-.arrow {
-  position: relative;
-  height: 2px;
-  background: var(--enbox-border-strong);
-  flex: 1;
+.resolver svg {
+  color: var(--lookup);
+  animation: lookup 0.65s 0.15s both;
 }
 
-.arrow::after {
-  content: '';
-  position: absolute;
-  right: 0;
-  top: -3px;
-  width: 8px;
-  height: 8px;
-  transform: rotate(45deg);
-  border-top: 2px solid currentColor;
-  border-right: 2px solid currentColor;
+.document {
+  width: min(92%, 450px);
+  background: var(--enbox-surface-1);
+  border: 1px solid var(--enbox-border-strong);
+  border-radius: 16px;
+  box-shadow: 0 10px 40px #0002;
+  animation: reveal 0.35s 0.45s both;
+}
+
+.document strong {
+  height: 48px;
+  border-bottom: 1px solid var(--enbox-border-default);
+  font-size: 16px;
+  font-weight: 600;
 }
 
 .document svg {
-  color: var(--mint);
+  color: var(--lookup);
 }
 
-:where([data-resolving='true']) .arrow {
-  background: linear-gradient(90deg, transparent, currentColor, transparent) no-repeat
-    var(--enbox-border-subtle);
-  background-size: 55% 100%;
-  animation: resolve 0.55s linear both;
+.fields {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 12px 0 4px;
+  color: var(--enbox-text-secondary);
+  font: clamp(11px, 3cqw, 14px) var(--enbox-font-mono);
 }
 
-:where([data-resolving='true']) .arrow:last-child {
-  animation-delay: 0.5s;
+.fields code {
+  padding: 2px 6px;
+  background: var(--enbox-surface-3);
+  border-radius: 5px;
 }
 
-:where([data-resolving='true']) .resolver svg {
-  animation: search 0.55s 0.25s ease-in-out both;
+.endpoint {
+  font: 13px var(--enbox-font-mono);
+  color: var(--lookup);
+  animation: reveal 0.3s 0.85s both;
 }
 
-@keyframes search {
-  50% {
-    transform: scale(1.35) rotate(-20deg);
+.address {
+  /* Center above the recipient, keeping enough space for the URL on narrow screens. */
+  --inset: max(26.7%, 9em + 18px);
+  --destination: calc(100% - var(--inset));
+  --zoom: 1.2;
+  position: absolute;
+  z-index: 1;
+  top: 30px;
+  left: var(--destination);
+  transform: translate(-50%, -50%);
+  padding: 8px 12px;
+  gap: 6px;
+  border-radius: 10px;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--lookup) 10%, var(--enbox-bg));
+  border: 1px solid color-mix(in srgb, var(--lookup) 60%, transparent);
+  color: var(--lookup);
+  font: 600 clamp(11px, 2.6cqw, 15px) var(--enbox-font-mono);
+}
+
+:where([data-reply='true']) .address {
+  --destination: var(--inset);
+}
+
+@container (max-width: 580px) {
+  .address {
+    padding: 7px;
+    gap: 3px;
   }
 }
 
-@keyframes resolve {
-  from {
-    background-position: -125% center;
-  }
-  to {
-    background-position: 225% center;
+@container (max-width: 310px) {
+  .address {
+    --zoom: 1.06;
   }
 }
 
-:where([data-resolving='true']) .document code {
-  animation: reveal 0.4s 1s both;
+:where([data-resolving='true']) .address {
+  top: calc(50% + 131px);
+  left: 50%;
+  transform: translate(-50%, -50%) scale(var(--zoom));
+  animation: extract var(--step-time) both;
+}
+
+:where([data-resolving='true']) .canvas {
+  opacity: 0;
+  animation: mapIn var(--step-time) both;
 }
 
 :where([data-resolving='true']) .target {
-  animation: locate 1s 0.95s both;
+  animation: locate 0.6s 2.6s both;
 }
 
-@keyframes locate {
-  50% {
-    filter: drop-shadow(0 0 12px var(--rack-edge));
-  }
-}
-
-:where([data-resolving='true']) .route {
-  animation: connect 0.35s 1.35s both;
-}
-
-@keyframes connect {
+@keyframes lookup {
   from {
+    transform: translateY(-18px);
     opacity: 0;
   }
+  65% {
+    transform: translateY(6px);
+  }
   to {
+    transform: translateY(0);
     opacity: 1;
   }
 }
 
 @keyframes reveal {
   from {
-    opacity: 0.15;
-    transform: translateY(6px);
+    opacity: 0;
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+@keyframes extract {
+  0%,
+  33% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.8);
+  }
+  44%,
+  72% {
+    opacity: 1;
+    left: 50%;
+    top: calc(50% + 131px);
+    transform: translate(-50%, -50%) scale(var(--zoom));
+  }
+  96%,
+  100% {
+    opacity: 1;
+    left: var(--destination);
+    top: 30px;
+    transform: translate(-50%, -50%);
+  }
+}
+
+@keyframes dismiss {
+  0%,
+  71% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  82%,
+  100% {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+
+@keyframes mapIn {
+  0%,
+  79% {
+    opacity: 0;
+  }
+  94%,
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes locate {
+  50% {
+    filter: drop-shadow(0 0 12px var(--rack-edge));
   }
 }
 
@@ -188,60 +281,6 @@
 @keyframes sleep {
   to {
     opacity: 0;
-  }
-}
-
-@media (max-width: 719px) {
-  .resolution {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 10px 12px;
-    padding: 12px;
-    font-size: 13px;
-  }
-
-  .identity {
-    gap: 5px;
-  }
-  .identity svg {
-    width: 22px;
-  }
-  .resolver {
-    gap: 5px;
-  }
-  .arrow:last-child {
-    display: none;
-  }
-  .resolver svg {
-    width: 16px;
-  }
-  .resolution code {
-    font-size: 12px;
-  }
-  .document {
-    grid-column: 1 / -1;
-  }
-}
-
-@media (max-width: 380px) {
-  .resolution {
-    padding-inline: 8px;
-    gap: 8px;
-  }
-  .identity svg {
-    display: none;
-  }
-  .resolution code {
-    font-size: 11px;
-  }
-}
-@media (min-width: 720px) and (max-width: 880px) {
-  .resolution {
-    padding-inline: 16px;
-    font-size: 13px;
-  }
-  .resolution code {
-    font-size: 12px;
   }
 }
 
@@ -373,7 +412,7 @@
 .progress {
   height: 100%;
   transform-origin: left;
-  animation: progress linear both;
+  animation: progress var(--step-time) linear both;
 }
 
 @keyframes progress {
@@ -395,10 +434,6 @@
 
 .scene[data-manual='true'] :is(.waking, .tap, .pulse, .sleeping) {
   display: none;
-}
-
-.scene[data-manual='true'] .arrow {
-  background: var(--enbox-border-strong);
 }
 
 .scene[data-manual='true'] .flight {

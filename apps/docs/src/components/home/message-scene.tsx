@@ -1,35 +1,48 @@
-import { Check, Coffee, Fingerprint, Mail, MoonStar, Search, Wifi, WifiOff } from 'lucide-react';
+import { ArrowDown, Check, Coffee, FileJson, Fingerprint, Mail, MoonStar, Wifi, WifiOff } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import styles from './message-flow.module.css';
 
 type Owner = 'Alice' | 'Bob';
 type Phase = 'Resolve' | 'Send' | 'Sync' | 'Reply' | 'Receive';
 
-function Resolution({ recipient }: { recipient: Owner }) {
+// The extracted URL stays mounted as it moves from the document to the destination.
+function Resolution({ recipient, resolving }: { recipient: Owner; resolving: boolean }) {
+  const sender = recipient === 'Bob' ? 'Alice' : 'Bob';
   const domain = `${recipient.toLowerCase()}.example`;
   return (
-    <div className={styles.resolution}>
-      <div className={styles.identity}>
-        <Fingerprint size={30} />
-        <div>
-          <strong>{recipient}’s DID</strong>
-          <code>did:web:{domain}</code>
+    <>
+      {resolving && (
+        <div className={styles.resolution}>
+          <div className={styles.query}>
+            <strong>
+              {sender} resolves {recipient}’s DID
+            </strong>
+            <code>
+              <Fingerprint size={24} />
+              did:web:{domain}
+            </code>
+          </div>
+          <div className={styles.resolver}>
+            <ArrowDown size={20} /> DID resolver
+          </div>
+          <div className={styles.document}>
+            <strong>
+              <FileJson size={20} />
+              {recipient}’s DID document
+            </strong>
+            <div className={styles.fields}>
+              <code>#dwn</code>
+              <span>DecentralizedWebNode</span>
+            </div>
+            <code className={styles.endpoint}>serviceEndpoint</code>
+          </div>
         </div>
-      </div>
-      <div className={styles.resolver}>
-        <span className={styles.arrow} />
-        <Search size={20} />
-        DID resolver
-        <span className={styles.arrow} />
-      </div>
-      <div className={styles.document}>
-        <strong>DID document · #dwn</strong>
-        <code>
-          <Check size={15} />
-          https://dwn.{domain}
-        </code>
-      </div>
-    </div>
+      )}
+      <code className={styles.address}>
+        <Check size={18} />
+        https://dwn.{domain}
+      </code>
+    </>
   );
 }
 
@@ -290,8 +303,8 @@ export function MessageScene({ phase, replying }: { phase: Phase; replying: bool
 
   const layout = compact ? narrow : wide;
   return (
-    <div data-reply={replying} data-resolving={phase === 'Resolve'}>
-      <Resolution recipient={replying ? 'Alice' : 'Bob'} />
+    <div className={styles.stage} data-reply={replying} data-resolving={phase === 'Resolve'}>
+      <Resolution recipient={replying ? 'Alice' : 'Bob'} resolving={phase === 'Resolve'} />
       <svg
         aria-hidden="true"
         viewBox={layout.viewBox}

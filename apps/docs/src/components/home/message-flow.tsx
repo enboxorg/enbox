@@ -6,10 +6,10 @@ import { MessageScene } from './message-scene';
 import styles from './message-flow.module.css';
 
 const STEPS = [
-  { name: 'Resolve', to: 'Bob', text: 'Alice looks up Bob’s DID to find his DWN.', duration: 2.1 },
+  { name: 'Resolve', to: 'Bob', text: 'Alice gets the DWN URL from Bob’s DID document.', duration: 3.2 },
   { name: 'Send', to: 'Bob', text: 'Alice sends the invite to Bob’s DWN.', duration: 1.6 },
   { name: 'Sync', to: 'Bob', text: 'Bob’s phone syncs first. His laptop catches up.', duration: 2.8 },
-  { name: 'Resolve', to: 'Alice', text: 'Bob finds Alice’s DWN in her DID document.', duration: 2.1 },
+  { name: 'Resolve', to: 'Alice', text: 'Bob looks up Alice’s DWN URL for his reply.', duration: 3.2 },
   { name: 'Reply', to: 'Alice', text: 'Bob replies “See you!” through Alice’s DWN.', duration: 1.6 },
   { name: 'Receive', to: 'Alice', text: 'Alice’s phone syncs the reply from her DWN.', duration: 2 },
 ] as const;
@@ -46,20 +46,17 @@ export function MessageFlow() {
   return (
     <div
       ref={scene}
+      style={{ '--step-time': `${step.duration}s` } as React.CSSProperties}
       className={styles.scene}
       data-playing={playing && visible}
       data-manual={playback === 'manual'}
     >
       <MessageScene phase={step.name} replying={step.to === 'Alice'} />
       <div className={styles.timeline} aria-hidden="true">
-        {STEPS.map(({ text, duration }, i) => (
+        {STEPS.map(({ text }, i) => (
           <div key={text} data-complete={i < index}>
             {i === index && (
-              <div
-                className={styles.progress}
-                style={{ animationDuration: `${duration}s` }}
-                onAnimationEnd={() => setIndex((index + 1) % STEPS.length)}
-              />
+              <div className={styles.progress} onAnimationEnd={() => setIndex((index + 1) % STEPS.length)} />
             )}
           </div>
         ))}
