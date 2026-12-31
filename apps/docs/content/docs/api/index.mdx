@@ -16,14 +16,13 @@ Exact import paths, signatures, option tables, and types for the Enbox SDK.
 | `@enbox/auth` | Direct vault, multi-identity, or custom wallet-connect lifecycle | `AuthManager`, `ConnectHandler`, `WalletConnect`, `PasswordProvider`, `LevelStorage`, `BrowserStorage` |
 | `@enbox/connect` | Custom wallet providers, connect transports, or owner-auth verifiers | `ConnectClient`, `ConnectProvider`, `RelayClientTransport`, `prepareRedirectConnectRequest`, `completeRedirectConnect`, `fetchWalletWellKnown` |
 | `@enbox/dwn-clients` | Direct DWN HTTP/WebSocket RPC and tenant registration | `DwnRegistrar`, `parseDwnRegistrationCapabilities`, `selectPreferredRegistrationMethod`, `EnboxRpcClient`, `HttpDwnRpcClient`, `WebSocketDwnRpcClient` |
-| `@enbox/cli` | Terminal wallet, identity, DWN, and module commands | `enbox` CLI binary (`did`, `dwn`, `module`, `wallet`, `server`) |
-| `@enbox/dwn-server` | Self-hosted DWN server with HTTP/WebSocket RPC and tenant admission | `DwnServer`, server configuration, registration plugins |
-| `@enbox/agent` | Custom agent composition, sync engine, and key/identity stores | `EnboxUserAgent`, `AgentSession`, `HdIdentityVault`, `SyncEngineLevel` |
+| `@enbox/cli` | Terminal and Node/Bun apps (re-exports `@enbox/api` and `@enbox/auth`) | `CliConnectHandler`, `DEFAULT_CLI_WALLET_URL`, `DEFAULT_CLI_SESSION_TTL_SECONDS`, `WALLET_WELL_KNOWN_PATH` |
+| `@enbox/dwn-server` | Self-hosted DWN server with HTTP/WebSocket RPC and tenant admission | `DwnServer`, `RegistrationManager`, `OpenAuthHandler`, `LocalNodePairingManager`, `defaultDwnServerConfig` |
+| `@enbox/agent` | Custom agent composition, sync engine, and key/identity stores | `EnboxUserAgent`, `AgentSession`, `HdIdentityVault`, `executeConnectApproval` (`SyncEngineLevel` via `@enbox/agent/level`) |
 | `@enbox/dids` | Standalone DID creation, resolution, and DHT/Web/JWK/Key methods | `DidDht`, `DidJwk`, `DidKey`, `DidWeb`, `UniversalResolver` |
 | `@enbox/crypto` | Cryptographic primitives and JWK operations | `Ed25519`, `X25519`, `Secp256k1`, `AesGcm`, `Pbkdf2` |
 | `@enbox/dwn-sdk-js` | Embedded DWN engine, message builders, and module types | `Dwn`, `DateSort`, `ModuleDefinition`, `RecordsWrite`, `ModulesConfigure` |
 | `@enbox/common` | Shared encoding, streaming, URL, and store utilities | `Convert`, `Stream`, `MemoryStore`, `concatenateUrl` |
-| `@enbox/replication-sync` | Low-level DWN replication and sync primitives | Replication cursor, ledger, and sync helpers |
 
 <Callout type="info">
 Browser dapps normally install `@enbox/browser` (plus `@enbox/react` for React bindings and `@enbox/modules` for shared definitions). Avoid mixing `@enbox/browser` and direct `@enbox/api` / `@enbox/auth` imports in the same bundle unless you need `@enbox/api/advanced`.

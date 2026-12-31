@@ -141,8 +141,8 @@ function ConnectBar() {
 | `connect` | `(options?: ConnectOptions) => Promise<void>` | Starts wallet connect (or repairs a retained session when `walletRepair` is set). |
 | `connectVault` | `(options?: VaultConnectOptions) => Promise<void>` | Connects via the local HD vault (`password`, `createIdentity`, `dwnEndpoints`, `metadata`, `sync`, `identitySyncModules`). |
 | `disconnect` | `(options?: DisconnectOptions) => Promise<void>` | Signs out, revoking delegated grants and clearing session markers. |
-| `refreshDwnEndpoints` | `() => Promise<ConnectionSnapshot>` | Re-resolves the connected DID's advertised DWN endpoints and retries sync routing. |
-| `retryRemote` | `(remoteEndpoint: string) => Promise<ConnectionSnapshot>` | Re-validates remote routing and retries quota-blocked messages for `remoteEndpoint`. |
+| `refreshDwnEndpoints` | `() => Promise<DwnEndpointResolution \| undefined>` | Re-resolves the connected DID's advertised DWN endpoints and retries sync routing; rejects on failure. |
+| `retryRemote` | `(remoteEndpoint: string) => Promise<void>` | Re-validates remote routing and retries quota-blocked messages for `remoteEndpoint`; rejects on failure. |
 
 ### Connection option & state types
 

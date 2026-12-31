@@ -166,7 +166,7 @@ const auth = await AuthManager.create({
 | `connectServerUrl` | `string` | Discovered from `/.well-known/enbox-connect` | Relay server base URL override for the `'phone'` and `'redirect'` flows. |
 | `relayWalletPath` | `string` | `'/connect/app'` | Path appended to the wallet origin to construct the QR/deep-link target URL. |
 | `redirectUri` | `string` | `undefined` | Exact HTTPS (or localhost) return URL with no query string or fragment. Enables same-tab mobile redirect. |
-| `theme` | `ConnectModalTheme` | System light/dark | Optional appearance (`'light' \| 'dark' \| 'system'`) and light/dark palette overrides. |
+| `theme` | `ConnectModalTheme` | `{ appearance: 'auto' }` | Optional appearance (`'auto' \| 'light' \| 'dark'`, default `'auto'`) and light/dark palette overrides. |
 
 #### `WalletOption`, `DEV_WALLET`, and `DEFAULT_WALLETS`
 
@@ -265,8 +265,8 @@ if (pendingType === 'connect') {
 
 | Property | Type | Default | Description |
 |---|---|---|---|
-| `delegatePortableDid` | `PortableDid` | `undefined` | Local delegate DID re-supplied on `'refresh'` returns (never stored in `sessionStorage`). |
-| `maxAgeMs` | `number` | `600_000` (10 min) | Maximum age of the pending session before rejection. |
+| `localDelegatePortableDid` | `PortableDid` | `undefined` | Local delegate DID re-supplied on `'refresh'` returns (never stored in `sessionStorage`). |
+| `maxSessionAgeMs` | `number` | `600_000` (10 min) | Maximum age of the pending session before rejection. |
 | `fetchFn` | `FetchFn` | `globalThis.fetch` | Custom `fetch` implementation. |
 | `storage` | `RedirectSessionStorage` | `globalThis.sessionStorage` | Storage seam matching `startRedirectConnect`. |
 | `href` | `string` | `window.location.href` | Return URL override (for tests). |
@@ -319,10 +319,10 @@ async function connectByQr(
 |---|---|---|---|
 | `appName` | `string` | Yes | Application name shown in the wallet. |
 | `connectServerUrl` | `string` | Yes | Relay server base URL. |
+| `walletUri` | `string` | Yes | Wallet connect URL prefix (e.g. `'https://dev-wallet.enbox.id/connect/app'` or `'enbox://connect'`). |
 | `permissionRequests` | `ConnectPermissionRequest[]` | Yes | DWN modules and permission scopes requested. |
 | `onWalletUriReady` | `(handoff: WalletUriHandoff) => void` | Yes | Invoked with `{ walletUri, requestUri, expiresIn }` once pushed to the relay. |
 | `onVerificationReady` | `(symbols: readonly ConnectVerificationSymbol[]) => void` | Yes | Invoked once the wallet publishes its ephemeral handshake key and the 3 SAS symbols are derived. |
-| `walletUri` | `string` | No | Wallet connect URL prefix (defaults to `'web5://connect'`). |
 | `appIcon` | `string` | No | Optional app icon URL. |
 | `applicationId` | `string` | No | Stable application identifier hint. |
 | `delegatePortableDid` | `PortableDid` | No | Existing local delegate DID for refresh or pre-supplied delegate flows. |
