@@ -9,7 +9,7 @@ import { openBrowser as defaultOpenBrowser, promptLine, renderTerminalQr } from 
 
 export { WALLET_WELL_KNOWN_PATH };
 
-export const DEFAULT_CLI_WALLET_URL = 'https://enbox-wallet.pages.dev';
+export const DEFAULT_CLI_WALLET_URL = 'https://wallet.enbox.id';
 
 /** Default advisory session TTL requested by CLI connects. */
 export const DEFAULT_CLI_SESSION_TTL_SECONDS = 60 * 60;
