@@ -151,21 +151,15 @@ describe('@enbox/browser exports', () => {
     expect(typeof mod.createFileEnvelopeUrlStore).toBe('function');
   });
 
-  it('exports the production default wallet catalog and dev wallet option', async () => {
+  it('exports the default dev wallet catalog and DEV_WALLET option', async () => {
     const mod = await getBrowserExports();
-    const wallets = mod.DEFAULT_WALLETS as Array<{ name: string; url: string; description?: string }>;
-    expect(wallets).toEqual([
-      {
-        name        : 'Enbox',
-        url         : 'https://wallet.enbox.id',
-        description : 'Manage your digital identity and data',
-      },
-    ]);
-    expect(mod.DEV_WALLET).toEqual({
+    const expectedDevWallet = {
       name        : 'Enbox Dev',
       url         : 'https://dev-wallet.enbox.id',
-      description : 'Development wallet backed by the free dev DWN (no invite needed)',
-    });
+      description : 'Development wallet backed by the free dev DWN (no invite needed; data may be wiped)',
+    };
+    expect(mod.DEV_WALLET).toEqual(expectedDevWallet);
+    expect(mod.DEFAULT_WALLETS).toEqual([expectedDevWallet]);
   });
 
   it('exports the popup connect flow and transports', async () => {

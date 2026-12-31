@@ -9,7 +9,12 @@ import { openBrowser as defaultOpenBrowser, promptLine, renderTerminalQr } from 
 
 export { WALLET_WELL_KNOWN_PATH };
 
-export const DEFAULT_CLI_WALLET_URL = 'https://wallet.enbox.id';
+/**
+ * Default wallet URL for CLI connects (`https://dev-wallet.enbox.id`, backed by
+ * the free dev DWN with no invite needed). Override via `walletUrl` or the
+ * interactive prompt to target a self-hosted, custom, or invite-only managed wallet.
+ */
+export const DEFAULT_CLI_WALLET_URL = 'https://dev-wallet.enbox.id';
 
 /** Default advisory session TTL requested by CLI connects. */
 export const DEFAULT_CLI_SESSION_TTL_SECONDS = 60 * 60;

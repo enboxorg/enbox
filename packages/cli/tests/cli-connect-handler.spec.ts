@@ -339,10 +339,10 @@ describe('CliConnectHandler', () => {
 
     await handler.requestAccess({ permissionRequests });
 
-    expect(DEFAULT_CLI_WALLET_URL).toBe('https://wallet.enbox.id');
-    expect(prompts[0]).toBe('Wallet [https://wallet.enbox.id]: ');
+    expect(DEFAULT_CLI_WALLET_URL).toBe('https://dev-wallet.enbox.id');
+    expect(prompts[0]).toBe('Wallet [https://dev-wallet.enbox.id]: ');
     expect(prompts[1]).toBe('Connect relay URL: ');
-    expect(capturedOptions?.walletUri).toBe('https://wallet.enbox.id/connect/app');
+    expect(capturedOptions?.walletUri).toBe('https://dev-wallet.enbox.id/connect/app');
     expect(capturedOptions?.connectServerUrl).toBe('https://relay.example/connect');
   });
 

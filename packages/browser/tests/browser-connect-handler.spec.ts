@@ -10,7 +10,6 @@ import {
   BrowserConnectHandler,
   DEFAULT_WALLETS,
   DEV_WALLET,
-  isLocalDevOrigin,
 } from '../src/browser-connect-handler.js';
 import {
   completeRedirectConnectFromWindowWithMeta,
@@ -188,33 +187,14 @@ describe('BrowserConnectHandler', () => {
     }
   });
 
-  it.each([
-    { label: 'http://localhost:5173', location: new URL('http://localhost:5173'), expected: true },
-    { label: 'https://localhost:8443', location: new URL('https://localhost:8443'), expected: true },
-    { label: 'http://127.0.0.1:3000', location: new URL('http://127.0.0.1:3000'), expected: true },
-    { label: 'https://127.0.0.1:8443', location: new URL('https://127.0.0.1:8443'), expected: true },
-    { label: 'http://[::1]:5173', location: new URL('http://[::1]:5173'), expected: true },
-    { label: 'https://app.example.com', location: new URL('https://app.example.com'), expected: false },
-    { label: 'capacitor://localhost', location: { protocol: 'capacitor:', hostname: 'localhost', port: '' }, expected: false },
-    { label: 'capacitor://localhost:8080', location: { protocol: 'capacitor:', hostname: 'localhost', port: '8080' }, expected: false },
-    { label: 'portless http://localhost', location: new URL('http://localhost'), expected: false },
-    { label: 'portless https://localhost', location: new URL('https://localhost'), expected: false },
-    { label: 'portless http://127.0.0.1', location: new URL('http://127.0.0.1'), expected: false },
-    { label: 'portless http://[::1]', location: new URL('http://[::1]'), expected: false },
-    { label: 'http://localhost.example.com:5173', location: new URL('http://localhost.example.com:5173'), expected: false },
-    { label: 'file:///opt/app/index.html', location: new URL('file:///opt/app/index.html'), expected: false },
-  ])('classifies $label local-dev origin as $expected', ({ location, expected }): void => {
-    expect(isLocalDevOrigin(location)).toBe(expected);
-  });
-
-  it('prepends DEV_WALLET on explicit-port local dev origins only when both walletUrl and wallets are omitted', async (): Promise<void> => {
-    expect(isLocalDevOrigin(window.location)).toBe(true);
-
+  it('defaults to DEV_WALLET and respects explicit walletUrl and wallets overrides', async (): Promise<void> => {
     await BrowserConnectHandler().requestAccess({ permissionRequests: [] });
-    expect(vi.mocked(runConnectModal).mock.calls[0][0].wallets).toEqual([DEV_WALLET, ...DEFAULT_WALLETS]);
+    expect(vi.mocked(runConnectModal).mock.calls[0][0].wallets).toEqual([DEV_WALLET]);
+    expect(vi.mocked(runConnectModal).mock.calls[0][0].walletUrl).toBeUndefined();
 
     vi.mocked(runConnectModal).mockClear();
     await BrowserConnectHandler({ walletUrl: 'https://wallet.example' }).requestAccess({ permissionRequests: [] });
+    expect(vi.mocked(runConnectModal).mock.calls[0][0].walletUrl).toBe('https://wallet.example');
     expect(vi.mocked(runConnectModal).mock.calls[0][0].wallets).toEqual(DEFAULT_WALLETS);
 
     vi.mocked(runConnectModal).mockClear();
