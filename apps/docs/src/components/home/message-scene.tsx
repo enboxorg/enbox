@@ -47,67 +47,80 @@ function ResolverGlobe() {
   );
 }
 
-// The extracted URL stays mounted as it moves from the document to the destination.
-function Resolution({ recipient, phase }: { recipient: Owner; phase: Phase }) {
+// Keep the card mounted as it leaves the conversation and becomes the resolver input.
+function Lookup({ recipient, entering }: { recipient: Owner; entering: boolean }) {
   const sender = recipient === 'Bob' ? 'Alice' : 'Bob';
   const domain = `${recipient.toLowerCase()}.example`;
   return (
-    <>
-      {phase === 'Resolve' && (
-        <div className={styles.resolution}>
-          <strong className={styles.heading}>
-            {sender} resolves {recipient}’s DID
-          </strong>
-          <div className={styles.query}>
-            <svg viewBox="0 0 116 88" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-              <title>Decentralized identifier</title>
-              <rect x="10" y="10" width="96" height="68" rx="11" fill="var(--screen)" />
-              <path d="M11 24h94" opacity=".5" />
-              <circle cx="20" cy="17" r="2" fill="currentColor" />
-              <Fingerprint x="20" y="33" size={36} />
-              <path d="M65 40h29M65 51h22M65 62h14" strokeLinecap="round" strokeWidth="3" />
-            </svg>
-            <code>
-              did:web:<b>{domain}</b>
-            </code>
-          </div>
-          <div className={styles.request} aria-hidden="true">
-            <span />
-          </div>
-          <div className={styles.resolver}>
-            <ResolverGlobe />
-            DID resolver
-          </div>
-          <div className={styles.result} aria-hidden="true">
-            <span />
-          </div>
-          <div className={styles.document}>
-            <strong>
-              <FileJson size={20} />
-              {recipient}’s DID document
-            </strong>
-            <div className={styles.source}>
-              <b>{domain}</b>/.well-known/did.json
-            </div>
-            <dl>
-              <dt>id</dt>
-              <dd>#dwn</dd>
-              <dt>type</dt>
-              <dd>DecentralizedWebNode</dd>
-            </dl>
-            <code className={styles.endpoint}>
-              <span aria-hidden="true" className={styles.selection} />
-              serviceEndpoint
-            </code>
-          </div>
+    <div className={styles.resolution} data-entering={entering} aria-hidden={entering}>
+      <div className={styles.query}>
+        <svg viewBox="0 0 116 88" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+          <title>Decentralized identifier</title>
+          <rect x="10" y="10" width="96" height="68" rx="11" fill="var(--screen)" />
+          <path d="M11 24h94" opacity=".5" />
+          <circle cx="20" cy="17" r="2" fill="currentColor" />
+          <Fingerprint x="20" y="33" size={36} />
+          <path d="M65 40h29M65 51h22M65 62h14" strokeLinecap="round" strokeWidth="3" />
+        </svg>
+        <code>
+          did:web:<b>{domain}</b>
+        </code>
+      </div>
+
+      <div className={styles.details}>
+        <strong className={styles.heading}>
+          {sender} resolves {recipient}’s DID
+        </strong>
+        <div className={styles.request} aria-hidden="true">
+          <span />
         </div>
+        <div className={styles.resolver}>
+          <ResolverGlobe />
+          DID resolver
+        </div>
+        <div className={styles.result} aria-hidden="true">
+          <span />
+        </div>
+        <div className={styles.document}>
+          <strong>
+            <FileJson size={20} />
+            {recipient}’s DID document
+          </strong>
+          <div className={styles.source}>
+            <b>{domain}</b>/.well-known/did.json
+          </div>
+          <dl>
+            <dt>id</dt>
+            <dd>#dwn</dd>
+            <dt>type</dt>
+            <dd>DecentralizedWebNode</dd>
+          </dl>
+          <code className={styles.endpoint}>
+            <span aria-hidden="true" className={styles.selection} />
+            serviceEndpoint
+          </code>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// The extracted URL stays mounted as it moves from the document to the destination.
+function Resolution({ recipient, phase }: { recipient: Owner; phase: Phase }) {
+  const entering = phase === 'Compose' || phase === 'Sync';
+  return (
+    <>
+      {(entering || phase === 'Resolve') && (
+        <Lookup recipient={phase === 'Sync' ? 'Alice' : recipient} entering={entering} />
       )}
       {phase === 'Locate' && <strong className={styles.destinationName}>{recipient}’s DWN</strong>}
-      <code className={styles.address}>
-        <Check size={18} />
-        https://dwn.{domain}
-        {phase === 'Locate' && <span className={styles.pin} />}
-      </code>
+      {phase !== 'Compose' && (
+        <code className={styles.address}>
+          <Check size={18} />
+          https://dwn.{recipient.toLowerCase()}.example
+          {phase === 'Locate' && <span className={styles.pin} />}
+        </code>
+      )}
     </>
   );
 }
@@ -372,7 +385,8 @@ export function MessageScene({ phase, replying }: { phase: Phase; replying: bool
   const recipient = replying ? 'Alice' : 'Bob';
   return (
     <div className={styles.stage} data-reply={replying} data-phase={phase}>
-      {phase === 'Compose' ? <Compose /> : <Resolution recipient={recipient} phase={phase} />}
+      {phase === 'Compose' && <Compose />}
+      <Resolution recipient={recipient} phase={phase} />
       <svg
         aria-hidden="true"
         viewBox={`0 0 ${width} ${height}`}

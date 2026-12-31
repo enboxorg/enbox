@@ -54,6 +54,7 @@
   position: relative;
   padding-top: 60px;
   min-height: 390px;
+  --handoff: 0.8s;
   --document-x: 76%;
   --field-y: calc(50% + 121px);
 }
@@ -63,7 +64,6 @@
   position: absolute;
   inset: 0;
   text-align: center;
-  animation: dismiss var(--step-time) both;
 }
 
 .chat {
@@ -96,7 +96,7 @@
 .contact code {
   display: block;
   font: 13px var(--enbox-font-mono);
-  animation: highlight 0.55s 1.8s both;
+  animation: highlight 0.55s 1.6s both;
 }
 
 .bubble {
@@ -174,6 +174,91 @@
 
 .resolution {
   color: var(--lookup);
+  z-index: 2;
+}
+
+:where([data-phase='Resolve']) .resolution {
+  z-index: auto;
+  animation: dismiss var(--step-time) both;
+}
+
+/* The contact and the returning phone are the two origins for the ID card.
+   End on the normal query position so the next step continues without a cut. */
+:where([data-phase='Compose']) .resolution {
+  --start-x: calc(50% - min(45%, 206px) + 35px);
+  --start-y: calc(50% - 61px);
+}
+
+:where([data-phase='Sync']) .resolution {
+  --lookup: var(--mint);
+  --start-x: 87%;
+  --start-y: calc(50% + 36px);
+}
+
+@media (max-width: 719px) {
+  :where([data-phase='Sync']) .resolution {
+    --start-x: calc(50% + min(34.5%, 148px));
+    --start-y: calc(50% + 51px);
+  }
+}
+
+:where([data-entering='true']) .query {
+  animation: lift var(--handoff) calc(var(--step-time) - var(--handoff)) cubic-bezier(0.36, 0, 0.32, 1) both;
+}
+
+.intro,
+:where([data-phase='Sync']) :is(.canvas, .address) {
+  animation: depart var(--handoff) calc(var(--step-time) - var(--handoff)) both;
+}
+
+.details {
+  position: absolute;
+  inset: 0;
+}
+
+/* Reveal the label after it clears the old UI. Bring the resolver into
+   position as the card settles, but hold its lookup until Resolve starts. */
+:where([data-entering='true']) .query code,
+:where([data-entering='true']) .details {
+  animation: arrive 0.38s calc(var(--step-time) - 0.38s) ease-in-out both;
+}
+
+[data-entering='true'] .details * {
+  animation-play-state: paused;
+}
+
+@keyframes lift {
+  from {
+    opacity: 0;
+    top: var(--start-y);
+    left: var(--start-x);
+    transform: translate(-50%, -50%) scale(0.22) rotate(-6deg);
+  }
+  55% {
+    opacity: 1;
+  }
+}
+
+@keyframes depart {
+  0%,
+  5% {
+    opacity: 1;
+  }
+  62%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .heading {
@@ -221,10 +306,6 @@
 .resolver svg {
   height: 96px;
   filter: drop-shadow(0 0 14px color-mix(in srgb, currentColor 25%, transparent));
-}
-
-.query svg {
-  animation: present 0.4s ease-out both;
 }
 
 .orbit {
@@ -345,17 +426,6 @@
   }
   to {
     transform: translateY(0);
-  }
-}
-
-@keyframes present {
-  from {
-    opacity: 0.4;
-    transform: translateY(8px) rotate(-8deg);
-  }
-  to {
-    opacity: 1;
-    transform: none;
   }
 }
 
@@ -831,6 +901,7 @@
   animation: none;
 }
 
+.scene[data-manual='true'] [data-entering='true'],
 .scene[data-manual='true']
   :is(.waking, .tap, .pulse, .sleeping, .request span, .result span, .composer span) {
   display: none;
