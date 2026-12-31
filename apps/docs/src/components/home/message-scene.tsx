@@ -2,22 +2,18 @@ import { Check, Coffee, Fingerprint, Mail, MoonStar, Search, Wifi, WifiOff } fro
 import { useEffect, useState } from 'react';
 import styles from './message-flow.module.css';
 
-type Recipient = { name: string; domain: string; nodes: [string, string] };
-
+type Owner = 'Alice' | 'Bob';
 type Phase = 'Resolve' | 'Send' | 'Sync' | 'Reply' | 'Receive';
 
-const alice: Recipient = { name: 'Alice', domain: 'alice.example', nodes: ['west', 'east'] };
-const bob: Recipient = { name: 'Bob', domain: 'bob.example', nodes: ['home', 'cloud'] };
-
-// Use the same endpoint names in the DID document and on the illustrated nodes.
-function Resolution({ recipient }: { recipient: Recipient }) {
+function Resolution({ recipient }: { recipient: Owner }) {
+  const domain = `${recipient.toLowerCase()}.example`;
   return (
     <div className={styles.resolution}>
       <div className={styles.identity}>
         <Fingerprint size={30} />
         <div>
-          <strong>{recipient.name}’s DID</strong>
-          <code>did:web:{recipient.domain}</code>
+          <strong>{recipient}’s DID</strong>
+          <code>did:web:{domain}</code>
         </div>
       </div>
       <div className={styles.resolver}>
@@ -28,12 +24,10 @@ function Resolution({ recipient }: { recipient: Recipient }) {
       </div>
       <div className={styles.document}>
         <strong>DID document · #dwn</strong>
-        {recipient.nodes.map((node) => (
-          <code key={node}>
-            <Check size={15} />
-            https://{node}.{recipient.domain}
-          </code>
-        ))}
+        <code>
+          <Check size={15} />
+          https://dwn.{domain}
+        </code>
       </div>
     </div>
   );
@@ -51,7 +45,7 @@ function Invitation() {
   );
 }
 
-function Phone({ owner, phase, replying }: { owner: 'Alice' | 'Bob'; phase: Phase; replying: boolean }) {
+function Phone({ owner, phase, replying }: { owner: Owner; phase: Phase; replying: boolean }) {
   const isAlice = owner === 'Alice';
   const hasInvite = isAlice || replying || phase === 'Sync';
   const hasReply = isAlice ? phase === 'Receive' : replying;
@@ -142,11 +136,27 @@ function Laptop({ online, syncing }: { online: boolean; syncing: boolean }) {
   );
 }
 
-function NodeStack({ phase }: { phase: Phase }) {
-  const stored = phase !== 'Resolve';
-  const arriving = phase === 'Send' || phase === 'Reply';
+function NodeStack({ owner, phase, replying }: { owner: Owner; phase: Phase; replying: boolean }) {
+  const isAlice = owner === 'Alice';
+  const target = isAlice === replying;
+  const arriving = target && (phase === 'Send' || phase === 'Reply');
+  // Bob keeps the invite while the reply travels through Alice’s DWN.
+  const stored = isAlice ? phase === 'Reply' || phase === 'Receive' : replying || phase !== 'Resolve';
+
   return (
-    <g>
+    <g data-owner={owner} className={target ? styles.target : undefined}>
+      <defs>
+        <linearGradient id={`rack-${owner}`}>
+          <stop stopColor="var(--rack-side)" />
+          <stop offset=".5" stopColor="var(--rack-shadow)" />
+          <stop offset=".51" stopColor="#181738" />
+          <stop offset="1" stopColor="var(--rack-side)" />
+        </linearGradient>
+        <linearGradient id={`lid-${owner}`} x2="1" y2="1">
+          <stop stopColor="var(--rack-top)" />
+          <stop offset="1" stopColor="var(--rack-side)" />
+        </linearGradient>
+      </defs>
       {arriving && (
         <ellipse className={styles.pulse} rx="88" ry="39" cy="39" fill="none" stroke="var(--mint)" />
       )}
@@ -164,12 +174,12 @@ function NodeStack({ phase }: { phase: Phase }) {
         <g key={layer} transform={`translate(0 ${layer * 23 - 24})`}>
           <path
             d="M-76 0v12q0 4 7 7l61 27q8 4 16 0l61-27q7-3 7-7V0"
-            fill="url(#rack)"
+            fill={`url(#rack-${owner})`}
             stroke="var(--rack-edge)"
           />
           <path
             d="M-70-6l62-27q8-4 16 0L70-6q12 6 0 12L8 33q-8 4-16 0L-70 6q-12-6 0-12Z"
-            fill="url(#lid)"
+            fill={`url(#lid-${owner})`}
             stroke="var(--rack-edge)"
             strokeWidth="1.5"
           />
@@ -180,7 +190,14 @@ function NodeStack({ phase }: { phase: Phase }) {
       ))}
       {stored ? (
         <g className={arriving ? styles.received : undefined}>
-          <rect x="-22" y="-55" width="44" height="38" rx="9" fill="var(--mint)" />
+          <rect
+            x="-22"
+            y="-55"
+            width="44"
+            height="38"
+            rx="9"
+            fill={isAlice ? 'var(--mint)' : 'var(--blue)'}
+          />
           <Mail x="-13" y="-49" size={26} color="var(--enbox-ink-inverse)" />
         </g>
       ) : (
@@ -216,25 +233,26 @@ function Route({ path, active, reply = false }: { path: string; active: boolean;
   );
 }
 
-// The two layouts keep the phones on opposite sides. Each device only
-// needs to sync from one of the published replicas.
+// Both DWNs stay in place. The active diagonal changes direction for the reply.
 const wide = {
-  viewBox: '0 0 880 400',
-  alice: 'translate(118 182)',
-  bob: 'translate(712 96) scale(.74)',
-  laptop: 'translate(712 297) scale(.83)',
-  nodes: ['translate(403 92) scale(.77)', 'translate(403 276) scale(.77)'],
+  viewBox: '0 0 880 444',
+  alice: 'translate(113 295) scale(.95)',
+  bob: 'translate(766 295) scale(.95)',
+  laptop: 'translate(512 324) scale(1.02)',
+  aliceNode: 'translate(235 98) scale(.9)',
+  bobNode: 'translate(645 98) scale(.9)',
   labels: [
-    [118, 327],
-    [712, 206],
-    [712, 386],
-    [403, 178],
-    [403, 362],
+    [113, 427],
+    [766, 427],
+    [512, 427],
+    [235, 28],
+    [645, 28],
   ],
-  send: ['M118 182 Q216 42 403 92', 'M118 182 Q216 325 403 276'],
-  sync: ['M403 92 Q565 20 712 96', 'M403 276 Q565 203 712 297'],
-  reply: ['M712 96 Q565 20 403 92', 'M712 96 Q588 120 403 276'],
-  receive: 'M403 92 Q216 42 118 182',
+  send: 'M113 288 Q372 51 645 98',
+  phoneSync: 'M645 98 Q827 78 766 290',
+  laptopSync: 'M645 98 Q521 127 512 324',
+  reply: 'M766 288 Q508 51 235 98',
+  receive: 'M235 98 Q53 78 113 290',
 };
 
 const narrow = {
@@ -242,7 +260,8 @@ const narrow = {
   alice: 'translate(59 259) scale(.72)',
   bob: 'translate(321 259) scale(.72)',
   laptop: 'translate(190 285) scale(.59)',
-  nodes: ['translate(94 79) scale(.72)', 'translate(286 79) scale(.72)'],
+  aliceNode: 'translate(94 79) scale(.72)',
+  bobNode: 'translate(286 79) scale(.72)',
   labels: [
     [59, 362],
     [321, 362],
@@ -250,11 +269,14 @@ const narrow = {
     [94, 22],
     [286, 22],
   ],
-  send: ['M59 244 Q0 80 94 79', 'M59 244 Q121 105 286 79'],
-  sync: ['M286 79 Q380 80 321 244', 'M94 79 Q191 133 190 285'],
-  reply: ['M321 244 Q380 80 286 79', 'M321 244 Q259 105 94 79'],
+  send: 'M59 244 Q121 105 286 79',
+  phoneSync: 'M286 79 Q380 80 321 244',
+  laptopSync: 'M286 79 Q191 133 190 285',
+  reply: 'M321 244 Q259 105 94 79',
   receive: 'M94 79 Q0 80 59 244',
 };
+
+const labels = ['Alice’s phone', 'Bob’s phone', 'Bob’s laptop', 'Alice’s DWN', 'Bob’s DWN'];
 
 export function MessageScene({ phase, replying }: { phase: Phase; replying: boolean }) {
   const [compact, setCompact] = useState(false);
@@ -266,17 +288,10 @@ export function MessageScene({ phase, replying }: { phase: Phase; replying: bool
     return () => media.removeEventListener('change', update);
   }, []);
 
-  const recipient = replying ? alice : bob;
   const layout = compact ? narrow : wide;
-  const labels = [
-    'Alice’s phone',
-    'Bob’s phone',
-    'Bob’s laptop',
-    ...recipient.nodes.map((node) => `${recipient.name}’s ${node} DWN`),
-  ];
   return (
     <div data-reply={replying} data-resolving={phase === 'Resolve'}>
-      <Resolution recipient={recipient} />
+      <Resolution recipient={replying ? 'Alice' : 'Bob'} />
       <svg
         aria-hidden="true"
         viewBox={layout.viewBox}
@@ -290,36 +305,17 @@ export function MessageScene({ phase, replying }: { phase: Phase; replying: bool
             <stop stopColor="#5085fb" />
             <stop offset="1" stopColor="#285ed4" />
           </linearGradient>
-          <linearGradient id="rack">
-            <stop stopColor="var(--rack-side)" />
-            <stop offset=".5" stopColor="var(--rack-shadow)" />
-            <stop offset=".51" stopColor="#181738" />
-            <stop offset="1" stopColor="var(--rack-side)" />
-          </linearGradient>
-          <linearGradient id="lid" x2="1" y2="1">
-            <stop stopColor="var(--rack-top)" />
-            <stop offset="1" stopColor="var(--rack-side)" />
-          </linearGradient>
         </defs>
         {replying ? (
-          <>
-            {layout.reply.map((path) => (
-              <Route key={path} path={path} active={phase === 'Reply'} reply />
-            ))}
-            <Route path={layout.receive} active={phase === 'Receive'} reply />
-          </>
+          <Route path={layout.reply} active={phase === 'Reply'} reply />
         ) : (
-          <>
-            {layout.send.map((path) => (
-              <Route key={path} path={path} active={phase === 'Send'} />
-            ))}
-            {layout.sync.map((path, i) => (
-              <g key={path} className={i === 1 ? styles.later : undefined}>
-                <Route path={path} active={phase === 'Sync'} />
-              </g>
-            ))}
-          </>
+          <Route path={layout.send} active={phase === 'Send'} />
         )}
+        <Route path={layout.receive} active={phase === 'Receive'} reply />
+        <Route path={layout.phoneSync} active={phase === 'Sync'} />
+        <g className={styles.later}>
+          <Route path={layout.laptopSync} active={phase === 'Sync'} />
+        </g>
         <g transform={layout.alice}>
           <Phone owner="Alice" phase={phase} replying={replying} />
         </g>
@@ -329,13 +325,12 @@ export function MessageScene({ phase, replying }: { phase: Phase; replying: bool
         <g transform={layout.laptop} className={styles.later}>
           <Laptop online={replying} syncing={phase === 'Sync'} />
         </g>
-        {layout.nodes.map((transform) => (
-          <g key={transform} transform={transform}>
-            <g className={styles.node}>
-              <NodeStack phase={phase} />
-            </g>
-          </g>
-        ))}
+        <g transform={layout.aliceNode}>
+          <NodeStack owner="Alice" phase={phase} replying={replying} />
+        </g>
+        <g transform={layout.bobNode}>
+          <NodeStack owner="Bob" phase={phase} replying={replying} />
+        </g>
         <g fontWeight="600" fontSize={compact ? 15 : 17}>
           {labels.map((label, i) => (
             <text key={label} x={layout.labels[i][0]} y={layout.labels[i][1]}>

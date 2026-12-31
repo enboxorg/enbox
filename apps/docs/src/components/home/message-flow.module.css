@@ -23,19 +23,25 @@
 }
 
 .scene [data-reply] {
-  --rack-top: #a493fa;
-  --rack-side: #5943ac;
-  --rack-shadow: #37276e;
-  --rack-edge: var(--violet);
   --lookup: var(--violet);
 }
 
 .scene [data-reply='true'] {
+  --lookup: var(--mint);
+}
+
+.scene [data-owner='Bob'] {
+  --rack-top: #a493fa;
+  --rack-side: #5943ac;
+  --rack-shadow: #37276e;
+  --rack-edge: var(--violet);
+}
+
+.scene [data-owner='Alice'] {
   --rack-top: #56d7d0;
   --rack-side: #126881;
   --rack-shadow: #17455b;
   --rack-edge: #59c7cc;
-  --lookup: var(--mint);
 }
 
 .resolution {
@@ -133,13 +139,18 @@
   }
 }
 
-:where([data-resolving='true']) .document code,
-:where([data-resolving='true']) .node {
+:where([data-resolving='true']) .document code {
   animation: reveal 0.4s 1s both;
 }
 
-:where([data-resolving='true']) .document code:last-child {
-  animation-delay: 1.15s;
+:where([data-resolving='true']) .target {
+  animation: locate 1s 0.95s both;
+}
+
+@keyframes locate {
+  50% {
+    filter: drop-shadow(0 0 12px var(--rack-edge));
+  }
 }
 
 :where([data-resolving='true']) .route {
@@ -238,7 +249,7 @@
   width: 100%;
   display: block;
   margin: auto;
-  aspect-ratio: 880 / 400;
+  aspect-ratio: 880 / 444;
 }
 
 .shell {
