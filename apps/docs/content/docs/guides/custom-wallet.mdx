@@ -571,28 +571,29 @@ export async function registerDidOnEndpoint(params: {
     return;
   }
 
-  let termsOfServiceHash: string | undefined;
-  if (capabilities.requiresTermsOfService) {
+  const acceptTerms = async (): Promise<string | undefined> => {
+    if (!capabilities.requiresTermsOfService) return undefined;
     const tosRes = await fetch(new URL('registration/terms-of-service', baseUrl), {
       signal: params.signal,
     });
     if (!tosRes.ok) {
       throw new Error(`Failed to fetch Terms of Service (${tosRes.status}).`);
     }
-    termsOfServiceHash = await params.getAcceptedTermsHash(await tosRes.text());
-  }
+    return await params.getAcceptedTermsHash(await tosRes.text());
+  };
 
   const method = selectPreferredRegistrationMethod(capabilities);
   if (method === 'proof-of-work') {
     await DwnRegistrar.registerTenant(params.endpoint, params.did, {
       signal                : params.signal,
       requireTermsOfService : capabilities.requiresTermsOfService,
-      termsOfServiceHash,
+      termsOfServiceHash    : await acceptTerms(),
     });
     return;
   }
 
   if (method === 'provider-auth' && capabilities.providerAuth !== undefined) {
+    const termsOfServiceHash = await acceptTerms();
     const token = await params.getProviderAuthToken(
       capabilities.providerAuth.authorizeUrl,
       capabilities.providerAuth.tokenUrl,
