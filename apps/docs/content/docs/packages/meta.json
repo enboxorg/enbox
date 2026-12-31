@@ -5,12 +5,12 @@
     "browser",
     "cli",
     "dwn-server",
-    "replication-sync",
     "agent",
     "modules",
     "dids",
     "crypto",
     "common",
-    "dwn-sdk-js"
+    "dwn-sdk-js",
+    "replication-sync"
   ]
 }

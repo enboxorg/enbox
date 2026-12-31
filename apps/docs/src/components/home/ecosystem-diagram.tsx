@@ -1,7 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { type KeyboardEvent, useRef, useState } from 'react';
 import { MessageFlow } from './message-flow';
+import { getNextTabIndex } from './tab-keyboard';
 
 const VIEWS = [
   { id: 'message', label: 'Message flow' },
@@ -196,7 +197,7 @@ function FlowDiagram() {
         strokeWidth="1.4"
       />
       <text
-        x="282"
+        x="278"
         y="84"
         fill="var(--enbox-ink-strong)"
         fontFamily="var(--enbox-font-sans)"
@@ -206,22 +207,22 @@ function FlowDiagram() {
         Local DWN
       </text>
       <text
-        x="282"
+        x="278"
         y="105"
         fill="var(--enbox-text-secondary)"
         fontFamily="var(--enbox-font-mono)"
-        fontSize="10.5"
+        fontSize="9.5"
       >
         IndexedDB / Level replica
       </text>
       <text
-        x="282"
+        x="278"
         y="124"
         fill="var(--enbox-text-tertiary)"
         fontFamily="var(--enbox-font-mono)"
-        fontSize="10.5"
+        fontSize="9.5"
       >
-        instant reads, offline writes
+        local reads, offline writes
       </text>
 
       {/* Wallet / Identity box */}
@@ -331,7 +332,7 @@ function FlowDiagram() {
         strokeWidth="1.4"
       />
       <text
-        x="674"
+        x="670"
         y="84"
         fill="var(--enbox-ink-strong)"
         fontFamily="var(--enbox-font-sans)"
@@ -341,20 +342,20 @@ function FlowDiagram() {
         Your Remote DWN
       </text>
       <text
-        x="674"
+        x="670"
         y="105"
         fill="var(--enbox-text-secondary)"
         fontFamily="var(--enbox-font-mono)"
-        fontSize="10"
+        fontSize="9.5"
       >
         dev.dwn.enbox.id or self-hosted
       </text>
       <text
-        x="674"
+        x="670"
         y="124"
         fill="var(--enbox-text-tertiary)"
         fontFamily="var(--enbox-font-mono)"
-        fontSize="10"
+        fontSize="9.5"
       >
         E2EE payloads per module type
       </text>
@@ -848,7 +849,7 @@ function CompareDiagram() {
         fontFamily="var(--enbox-font-sans)"
         fontSize="12"
       >
-        Revoke an app or change DWN hosts without losing your data.
+        Revoke future access or change DWN hosts without losing data.
       </text>
     </svg>
   );
@@ -856,10 +857,19 @@ function CompareDiagram() {
 
 export function EcosystemDiagram() {
   const [mode, setMode] = useState<DiagramMode>('message');
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const nextIndex = getNextTabIndex(event, index, VIEWS.length);
+    if (nextIndex === undefined) return;
+    event.preventDefault();
+    setMode(VIEWS[nextIndex].id);
+    tabRefs.current[nextIndex]?.focus();
+  }
 
   return (
     <figure className="enbox-surface-card rounded-xl overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-3 px-3 sm:px-4 py-3 border-b border-[var(--enbox-border-subtle)] bg-[var(--enbox-surface-2)]">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-3 sm:px-4 py-2.5 border-b border-[var(--enbox-border-subtle)] bg-[var(--enbox-surface-2)]">
         <span className="font-mono text-xs text-[var(--enbox-text-tertiary)] uppercase tracking-[0.06em]">
           Architecture
         </span>
@@ -868,24 +878,32 @@ export function EcosystemDiagram() {
           aria-label="Architecture diagram view"
           className="inline-flex items-center gap-1 p-0.5 rounded-md border border-[var(--enbox-border-subtle)] bg-[var(--enbox-bg)]"
         >
-          {VIEWS.map(({ id, label }) => (
-            <button
-              key={id}
-              id={`diagram-tab-${id}`}
-              type="button"
-              role="tab"
-              aria-selected={mode === id}
-              aria-controls="diagram-panel"
-              onClick={() => setMode(id)}
-              className={`px-1 sm:px-3 py-1 rounded text-xs font-mono transition-colors cursor-pointer ${
-                mode === id
-                  ? 'bg-[var(--enbox-ink-strong)] text-[var(--enbox-ink-inverse)] font-medium'
-                  : 'text-[var(--enbox-text-tertiary)] hover:text-[var(--enbox-text-primary)]'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+          {VIEWS.map(({ id, label }, index) => {
+            const isSelected = mode === id;
+            return (
+              <button
+                key={id}
+                ref={(node) => {
+                  tabRefs.current[index] = node;
+                }}
+                id={`diagram-tab-${id}`}
+                type="button"
+                role="tab"
+                tabIndex={isSelected ? 0 : -1}
+                aria-selected={isSelected}
+                aria-controls="diagram-panel"
+                onClick={() => setMode(id)}
+                onKeyDown={(event) => handleKeyDown(event, index)}
+                className={`inline-flex items-center min-h-[34px] px-2.5 sm:px-3 py-1 rounded text-xs font-mono transition-colors cursor-pointer ${
+                  isSelected
+                    ? 'bg-[var(--enbox-ink-strong)] text-[var(--enbox-ink-inverse)] font-medium'
+                    : 'text-[var(--enbox-text-tertiary)] hover:text-[var(--enbox-text-primary)]'
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
       </div>
 

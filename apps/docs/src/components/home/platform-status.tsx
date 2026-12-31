@@ -1,6 +1,6 @@
 import { Check, CircleDashed, CircleDot } from 'lucide-react';
 
-type StatusKind = 'done' | 'in-progress' | 'in-planning';
+type StatusKind = 'implemented' | 'in-progress' | 'in-planning';
 
 type CapabilityRow = readonly [area: string, title: string, description: string];
 
@@ -11,7 +11,7 @@ interface PlatformCapability {
   readonly status: StatusKind;
 }
 
-const DONE_CAPABILITIES: readonly CapabilityRow[] = [
+const IMPLEMENTED_CAPABILITIES: readonly CapabilityRow[] = [
   [
     'Core',
     'DWN engine & data modules',
@@ -55,7 +55,7 @@ const DONE_CAPABILITIES: readonly CapabilityRow[] = [
   [
     'Specs',
     'Open wire specifications',
-    'Published specifications for DWN transport, WebSocket JSON-RPC, sync, and Web5 Connect.',
+    'Published specifications for DWN, transport, sync, and Web5 Connect.',
   ],
   [
     'Hosting',
@@ -90,11 +90,6 @@ const IN_PROGRESS_CAPABILITIES: readonly CapabilityRow[] = [
     'Native Rust & Go libraries',
     'Core DWN, DID, and cryptography implementations outside TypeScript for native and server runtimes.',
   ],
-  [
-    'Assurance',
-    'Independent security audits',
-    'External cryptographic and codebase reviews of the DWN engine, server, and SDKs before production use.',
-  ],
 ];
 
 const IN_PLANNING_CAPABILITIES: readonly CapabilityRow[] = [
@@ -103,6 +98,11 @@ const IN_PLANNING_CAPABILITIES: readonly CapabilityRow[] = [
     'Bitcoin-backed DID method',
     'Modern DID method anchored to Bitcoin for independent, long-lived identity resolution.',
   ],
+  [
+    'Assurance',
+    'Independent security audits',
+    'External cryptographic and codebase reviews of the DWN engine, server, and SDKs before production use.',
+  ],
 ];
 
 function toCapabilities(rows: readonly CapabilityRow[], status: StatusKind): PlatformCapability[] {
@@ -110,14 +110,14 @@ function toCapabilities(rows: readonly CapabilityRow[], status: StatusKind): Pla
 }
 
 const PLATFORM_CAPABILITIES: readonly PlatformCapability[] = [
-  ...toCapabilities(DONE_CAPABILITIES, 'done'),
+  ...toCapabilities(IMPLEMENTED_CAPABILITIES, 'implemented'),
   ...toCapabilities(IN_PROGRESS_CAPABILITIES, 'in-progress'),
   ...toCapabilities(IN_PLANNING_CAPABILITIES, 'in-planning'),
 ];
 
 const STATUS_STYLES: Record<StatusKind, { label: string; className: string }> = {
-  done: {
-    label: 'Done',
+  implemented: {
+    label: 'Implemented',
     className:
       'border border-[var(--enbox-status-done-border)] bg-[var(--enbox-status-done-bg)] text-[var(--enbox-status-done-text)]',
   },
@@ -134,7 +134,7 @@ const STATUS_STYLES: Record<StatusKind, { label: string; className: string }> = 
 };
 
 function StatusIcon({ status }: Readonly<{ status: StatusKind }>) {
-  if (status === 'done') {
+  if (status === 'implemented') {
     return <Check className="w-3 h-3 shrink-0" aria-hidden="true" />;
   }
   if (status === 'in-progress') {
@@ -158,7 +158,7 @@ function StatusBadge({ status }: Readonly<{ status: StatusKind }>) {
 
 export function PlatformStatus() {
   const total = PLATFORM_CAPABILITIES.length;
-  const doneCount = DONE_CAPABILITIES.length;
+  const implementedCount = IMPLEMENTED_CAPABILITIES.length;
   const inProgressCount = IN_PROGRESS_CAPABILITIES.length;
   const inPlanningCount = IN_PLANNING_CAPABILITIES.length;
 
@@ -169,14 +169,14 @@ export function PlatformStatus() {
           Platform capabilities
         </span>
         <span className="font-mono text-[11px] text-[var(--enbox-text-secondary)]">
-          {`${doneCount} done · ${inProgressCount} in progress · ${inPlanningCount} in planning`}
+          {`${implementedCount} implemented · ${inProgressCount} in progress · ${inPlanningCount} in planning`}
         </span>
       </div>
 
       <div aria-hidden="true" className="flex h-[2px] w-full bg-[var(--enbox-border-subtle)]">
         <div
           className="h-full bg-[var(--enbox-status-done-bar)]"
-          style={{ width: `${(doneCount / total) * 100}%` }}
+          style={{ width: `${(implementedCount / total) * 100}%` }}
         />
         <div
           className="h-full bg-[var(--enbox-status-progress-bar)]"

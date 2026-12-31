@@ -18,7 +18,7 @@
   --enbox-gray-700: #2a2f35;
   --enbox-gray-600: #3d444d;
   --enbox-gray-500: #545d69;
-  --enbox-gray-400: #78828f;
+  --enbox-gray-400: #828c99;
   --enbox-gray-300: #a0a9b4;
   --enbox-gray-200: #c4cad1;
   --enbox-gray-100: #e2e5e9;
@@ -28,6 +28,8 @@
   /* Typography */
   --enbox-font-sans: var(--font-inter), 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --enbox-font-mono: var(--font-jetbrains-mono), 'JetBrains Mono', 'SF Mono', 'Fira Code', monospace;
+  --font-sans: var(--enbox-font-sans);
+  --font-mono: var(--enbox-font-mono);
 
   /* Layout width */
   --fd-layout-width: 1400px;
@@ -94,8 +96,8 @@
   --enbox-border-default: rgba(24, 21, 18, 0.14);
   --enbox-border-strong: rgba(24, 21, 18, 0.28);
   --enbox-text-primary: #141311;
-  --enbox-text-secondary: #4d4841;
-  --enbox-text-tertiary: #766f66;
+  --enbox-text-secondary: #433e38;
+  --enbox-text-tertiary: #5c564e;
   --enbox-ink-strong: #0c0b0a;
   --enbox-ink-inverse: #fffcf9;
   --enbox-mark-back: #b0a99f;
@@ -118,7 +120,7 @@
   --color-fd-background: #fffcf9;
   --color-fd-foreground: #1a1816;
   --color-fd-muted: #f9f6f2;
-  --color-fd-muted-foreground: #7a746b;
+  --color-fd-muted-foreground: #5c564e;
   --color-fd-popover: #f0ece7;
   --color-fd-popover-foreground: #2d2a26;
   --color-fd-card: #f9f6f2;
@@ -231,6 +233,14 @@
 
 .enbox-repo-row:hover {
   background: var(--enbox-surface-2);
+}
+
+.enbox-shiki span {
+  color: var(--shiki-dark, inherit);
+}
+.light .enbox-shiki span,
+[data-theme='light'] .enbox-shiki span {
+  color: var(--shiki-light, inherit);
 }
 
 /* ---- Selection ---- */

@@ -5,7 +5,7 @@ description: Getting started with Enbox, an open personal data store built on De
 
 ## What is Enbox?
 
-Enbox is an open-source stack for building apps on [Decentralized Web Nodes](https://identity.foundation/decentralized-web-node/spec/) (DWNs) and DIDs. Instead of storing user data in an app-owned database, each person keeps a personal data store and grants apps scoped permission to read and write to it.
+Enbox is an open-source stack for building apps on [Decentralized Web Nodes](https://dwn-spec.pages.dev) (DWNs) and DIDs. Instead of storing user data in an app-owned database, each person keeps a personal data store and grants apps scoped permission to read and write to it.
 
 The SDK handles:
 
@@ -27,6 +27,10 @@ bun create @enbox/dapp
 # or: npm create @enbox/dapp@latest
 ```
 
+When connecting a new web wallet during local development, if the wallet asks
+for a storage invite code, open **Network options** in the wallet and set the
+DWN endpoint to `https://dev.dwn.enbox.id`.
+
 ## Manual setup (browser dapp)
 
 Enbox browser apps use a **service-worker-first, WebSocket-first** architecture:
@@ -39,8 +43,8 @@ Enbox browser apps use a **service-worker-first, WebSocket-first** architecture:
 ```bash
 bun add @enbox/browser
 bun add -d vite-plugin-pwa workbox-precaching workbox-routing
-# Optional React bindings:
-bun add @enbox/react
+# Optional React bindings (>= 0.0.16, currently on the next dist-tag):
+bun add @enbox/react@next
 ```
 
 Non-browser runtimes (Node, Bun scripts, CLIs) can install `@enbox/api` or `@enbox/cli` directly.
