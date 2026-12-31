@@ -1,4 +1,4 @@
-import type { ProviderAuthInfo, ServerInfo } from './server-info-types.js';
+import type { ProviderAuthInfo } from './server-info-types.js';
 
 import { isHttpUrl, isPlainObject } from '@enbox/common';
 
@@ -23,7 +23,7 @@ export interface DwnRegistrationCapabilities {
    */
   readonly hasNoAdvertisedRequirements: boolean;
   /** Validated `provider-auth-v0` endpoint metadata, when advertised and complete. */
-  readonly providerAuth?: ServerInfo['providerAuth'];
+  readonly providerAuth?: ProviderAuthInfo;
   /** Extension metadata advertised under `serverInfo.blindToken`, when present as a plain object. */
   readonly blindToken?: Record<string, unknown>;
   /** Unrecognized requirement strings advertised in `registrationRequirements`. */
@@ -51,6 +51,15 @@ const REQUIREMENT_PROVIDER_AUTH = 'provider-auth-v0';
 const REQUIREMENT_PROOF_OF_WORK = 'proof-of-work-sha256-v0';
 const REQUIREMENT_BLIND_TOKEN = 'blind-token-v1';
 const REQUIREMENT_TERMS_OF_SERVICE = 'terms-of-service';
+
+type ClassifiedRequirements = {
+  methods: DwnRegistrationMethod[];
+  unknownRequirements: string[];
+  requiresTermsOfService: boolean;
+  providerAuth?: ProviderAuthInfo;
+  blindToken?: Record<string, unknown>;
+  hasIncompleteProviderAuth: boolean;
+};
 
 function isValidHttpUrl(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.trim() === value && isHttpUrl(value);
@@ -103,6 +112,59 @@ function parseProviderAuth(value: unknown): ProviderAuthInfo | undefined {
   };
 }
 
+function parseBlindToken(value: unknown): Record<string, unknown> | undefined {
+  return isPlainObject(value) ? { ...value } : undefined;
+}
+
+function classifyRequirements(
+  info: Record<string, unknown>,
+  requirements: readonly string[],
+): ClassifiedRequirements {
+  const methods: DwnRegistrationMethod[] = [];
+  const unknownRequirements: string[] = [];
+  let requiresTermsOfService = false;
+  let providerAuth: ProviderAuthInfo | undefined;
+  let blindToken: Record<string, unknown> | undefined;
+  let hasIncompleteProviderAuth = false;
+
+  for (const requirement of requirements) {
+    switch (requirement) {
+      case REQUIREMENT_PROVIDER_AUTH: {
+        const parsedProviderAuth = parseProviderAuth(info.providerAuth);
+        if (parsedProviderAuth !== undefined) {
+          providerAuth = parsedProviderAuth;
+          addUnique(methods, 'provider-auth');
+        } else {
+          hasIncompleteProviderAuth = true;
+        }
+        break;
+      }
+      case REQUIREMENT_PROOF_OF_WORK:
+        addUnique(methods, 'proof-of-work');
+        break;
+      case REQUIREMENT_BLIND_TOKEN:
+        addUnique(methods, 'blind-token');
+        blindToken = parseBlindToken(info.blindToken) ?? blindToken;
+        break;
+      case REQUIREMENT_TERMS_OF_SERVICE:
+        requiresTermsOfService = true;
+        break;
+      default:
+        addUnique(unknownRequirements, requirement);
+        break;
+    }
+  }
+
+  return {
+    methods,
+    unknownRequirements,
+    requiresTermsOfService,
+    providerAuth,
+    blindToken,
+    hasIncompleteProviderAuth,
+  };
+}
+
 function buildUnsupportedReason(
   hasIncompleteProviderAuth: boolean,
   unknownRequirements: readonly string[],
@@ -136,35 +198,14 @@ export function parseDwnRegistrationCapabilities(serverInfo: unknown): DwnRegist
     };
   }
 
-  const methods: DwnRegistrationMethod[] = [];
-  const unknownRequirements: string[] = [];
-  let requiresTermsOfService = false;
-  let providerAuth: ProviderAuthInfo | undefined;
-  let blindToken: Record<string, unknown> | undefined;
-  let hasIncompleteProviderAuth = false;
-
-  for (const requirement of requirements) {
-    if (requirement === REQUIREMENT_PROVIDER_AUTH) {
-      const parsedProviderAuth = parseProviderAuth(info.providerAuth);
-      if (parsedProviderAuth !== undefined) {
-        providerAuth = parsedProviderAuth;
-        addUnique(methods, 'provider-auth');
-      } else {
-        hasIncompleteProviderAuth = true;
-      }
-    } else if (requirement === REQUIREMENT_PROOF_OF_WORK) {
-      addUnique(methods, 'proof-of-work');
-    } else if (requirement === REQUIREMENT_BLIND_TOKEN) {
-      addUnique(methods, 'blind-token');
-      if (isPlainObject(info.blindToken)) {
-        blindToken = { ...info.blindToken };
-      }
-    } else if (requirement === REQUIREMENT_TERMS_OF_SERVICE) {
-      requiresTermsOfService = true;
-    } else {
-      addUnique(unknownRequirements, requirement);
-    }
-  }
+  const {
+    methods,
+    unknownRequirements,
+    requiresTermsOfService,
+    providerAuth,
+    blindToken,
+    hasIncompleteProviderAuth,
+  } = classifyRequirements(info, requirements);
 
   const isSupported = methods.length > 0;
   const unsupportedReason = isSupported

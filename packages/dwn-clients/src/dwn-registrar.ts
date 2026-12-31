@@ -48,7 +48,7 @@ export class DwnRegistrar {
     const { signal, serverInfo, termsOfServiceHash, requireTermsOfService } = options;
     signal?.throwIfAborted();
 
-    if (termsOfServiceHash !== undefined && termsOfServiceHash.trim().length === 0) {
+    if (termsOfServiceHash?.trim().length === 0) {
       throw new TypeError('termsOfServiceHash must be a non-empty string when provided.');
     }
 
