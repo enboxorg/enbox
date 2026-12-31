@@ -19,7 +19,7 @@ https://dev.dwn.enbox.id
   2. Click **Network options**.
   3. Change one endpoint to `https://dev.dwn.enbox.id` and remove the second endpoint (the invite-code box disappears).
   4. Click **Create my wallet** and complete setup.
-  5. Return to your app, click **Connect wallet**, select browser mode if prompted, click **Open wallet window**, and approve.
+  5. Return to your app, click **Connect wallet**, then **No phone? Use this browser**, and approve.
 
 <Callout type="warn" title="Development only: data may be wiped">
   `https://dev.dwn.enbox.id` is a shared test node for prototyping and integration testing. Data stored on it may be wiped at any time without notice during protocol or infrastructure updates. Do not store sensitive, private, or irreplaceable data on it.
@@ -37,7 +37,7 @@ When you need persistence, custom quotas, or control over where records live, ru
 
 ### Local development stack (Docker Compose)
 
-The compose file in `packages/dwn-server` starts a local development stack with PostgreSQL, a local `--testnet` `did:dht` gateway (Pkarr relay), and NATS:
+The compose file in `packages/dwn-server` starts a local development stack with PostgreSQL, a local `did:dht` gateway (Pkarr relay), and NATS:
 
 ```bash
 git clone https://github.com/enboxorg/enbox.git
@@ -53,7 +53,7 @@ curl http://localhost:3000/info
 ```
 
 <Callout type="warn" title="Local development defaults">
-  `packages/dwn-server/docker-compose.yaml` is configured for localhost development. It ships with `DWN_BASE_URL=http://localhost:3000`, `DWN_ADMIN_TOKEN=dev-admin-token`, `POSTGRES_PASSWORD=dwn_password`, a placeholder Terms of Service file, debug logging, and a local `--testnet` Pkarr relay. Do not expose it publicly without changing those settings.
+  `packages/dwn-server/docker-compose.yaml` is configured for localhost development. It ships with `DWN_BASE_URL=http://localhost:3000`, `DWN_ADMIN_TOKEN=dev-admin-token`, `POSTGRES_PASSWORD=dwn_password`, a placeholder Terms of Service file, debug logging, and a local Pkarr relay. Do not expose it publicly without changing those settings.
 </Callout>
 
 ### Running from source (Bun)
@@ -96,7 +96,7 @@ For a public or production deployment, build `packages/dwn-server/Dockerfile` di
 - **HTTPS & WebSockets:** Terminate TLS in front of the server (reverse proxy, PaaS, or tunnel) forwarding both HTTP and WebSocket upgrades, and set `DWN_BASE_URL=https://dwn.example.com`.
 - **Secrets & admin surface:** Use a strong database password, and either set a strong `DWN_ADMIN_TOKEN` or omit it in a standalone run to disable the admin API/UI. Under `docker-compose.yaml`, `${DWN_ADMIN_TOKEN:-dev-admin-token}` falls back to `dev-admin-token` whenever the variable is empty, so disabling administration under Compose requires overriding the container `environment:` directly (for example setting `DWN_ADMIN_TOKEN: ""` in a Compose override file).
 - **Database & cache:** Set `DWN_STORAGE` and `DWN_TTL_CACHE_URL` to the same SQL connection string, and configure your tenant registration method (Proof-of-Work, Provider Auth, or pre-registered DIDs).
-- **Public DID resolution & logs:** Omit the compose file's local `--testnet` `DID_DHT_GATEWAY_URI` / `DID_DHT_ALLOW_PRIVATE_GATEWAY` overrides for public DIDs, replace `terms-of-service.dev.txt` if ToS is enabled, and set `DWN_SERVER_LOG_LEVEL=info`.
+- **Public DID resolution & logs:** Omit the compose file's local Pkarr relay `DID_DHT_GATEWAY_URI` / `DID_DHT_ALLOW_PRIVATE_GATEWAY` overrides for public DIDs, replace `terms-of-service.dev.txt` if ToS is enabled, and set `DWN_SERVER_LOG_LEVEL=info`.
 
 ### Advertising your node
 

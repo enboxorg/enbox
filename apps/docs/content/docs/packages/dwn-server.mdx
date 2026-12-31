@@ -10,10 +10,10 @@ description: Self-hostable Decentralized Web Node server with PostgreSQL, MySQL,
 ### Local development (Docker Compose)
 
 <Callout type="warn" title="Local development defaults">
-  `packages/dwn-server/docker-compose.yaml` is configured for local development only. It ships with `DWN_BASE_URL=http://localhost:3000`, `DWN_ADMIN_TOKEN=dev-admin-token` (its `${DWN_ADMIN_TOKEN:-dev-admin-token}` expression falls back to `dev-admin-token` whenever the variable is unset or blank), `POSTGRES_PASSWORD=dwn_password`, and a local `--testnet` Pkarr relay (`DID_DHT_GATEWAY_URI`). Do not expose this stack publicly without overriding those settings — see [Before exposing publicly](/docs/guides/hosting#before-exposing-publicly).
+  `packages/dwn-server/docker-compose.yaml` is configured for local development only. It ships with `DWN_BASE_URL=http://localhost:3000`, `DWN_ADMIN_TOKEN=dev-admin-token` (its `${DWN_ADMIN_TOKEN:-dev-admin-token}` expression falls back to `dev-admin-token` whenever the variable is unset or blank), `POSTGRES_PASSWORD=dwn_password`, and a local Pkarr relay (`DID_DHT_GATEWAY_URI`). Do not expose this stack publicly without overriding those settings — see [Before exposing publicly](/docs/guides/hosting#before-exposing-publicly).
 </Callout>
 
-Build and run the local development stack (PostgreSQL, local `--testnet` `did:dht` gateway, and NATS) from the repository:
+Build and run the local development stack (PostgreSQL, local Pkarr relay `did:dht` gateway, and NATS) from the repository:
 
 ```bash
 git clone https://github.com/enboxorg/enbox.git
