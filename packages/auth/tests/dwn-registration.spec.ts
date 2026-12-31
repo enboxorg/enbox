@@ -1632,4 +1632,196 @@ describe('AuthManager.registerDwnTenants', (): void => {
     expect(tokenRegister.called).toBe(false);
   });
 
+  test('preserves serialization when a queued flight is invalidated synchronously before a new arrival', async (): Promise<void> => {
+    const hashA = 'a'.repeat(64);
+    const hashB = 'b'.repeat(64);
+    const hashD = 'd'.repeat(64);
+    const firstEntered = deferred<void>();
+    const releaseFirst = deferred<void>();
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (): Promise<ServerInfo> => info(['proof-of-work-sha256-v0', 'terms-of-service']),
+    });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const started: Array<string | undefined> = [];
+    sinon.stub(DwnRegistrar, 'registerTenant').callsFake(async (_ep, _did, options): Promise<void> => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      started.push(options?.termsOfServiceHash);
+      if (options?.termsOfServiceHash === hashA) {
+        firstEntered.resolve();
+        await releaseFirst.promise;
+      }
+      inFlight--;
+    });
+    const managerA = await managerFor(agent);
+    const managerB = await managerFor(agent);
+    const managerD = await managerFor(agent);
+
+    const runA = managerA.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashA },
+    });
+    await firstEntered.promise;
+
+    const runB = managerB.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashB },
+    }).catch((failure: unknown) => failure);
+
+    // Trigger managerB session replacement synchronously, then immediately enqueue managerD
+    // before managerB's microtask release handler runs.
+    const replacingB = managerB.connectVault({ password: 'test-password', sync: 'off' });
+    const runD = managerD.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashD },
+    });
+
+    await replacingB;
+    expect((await runB as Error).message).toContain('invalidated');
+    // A is still running, so D must not have started concurrently with A.
+    expect(started).toEqual([hashA]);
+    expect(maxInFlight).toBe(1);
+
+    releaseFirst.resolve();
+    const [resA, resD] = await Promise.all([runA, runD]);
+    expect(resA.failed).toEqual([]);
+    expect(resD.failed).toEqual([]);
+    expect(maxInFlight).toBe(1);
+    expect(started).toEqual([hashA, hashD]);
+    await managerB.disconnect();
+  });
+
+  test('preserves serialization after multi-hop queued invalidations while head flight is still running', async (): Promise<void> => {
+    const hashA = 'a'.repeat(64);
+    const hashB = 'b'.repeat(64);
+    const hashC = 'c'.repeat(64);
+    const hashD = 'd'.repeat(64);
+    const firstEntered = deferred<void>();
+    const releaseFirst = deferred<void>();
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (): Promise<ServerInfo> => info(['proof-of-work-sha256-v0', 'terms-of-service']),
+    });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const started: Array<string | undefined> = [];
+    sinon.stub(DwnRegistrar, 'registerTenant').callsFake(async (_ep, _did, options): Promise<void> => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      started.push(options?.termsOfServiceHash);
+      if (options?.termsOfServiceHash === hashA) {
+        firstEntered.resolve();
+        await releaseFirst.promise;
+      }
+      inFlight--;
+    });
+    const managerA = await managerFor(agent);
+    const managerB = await managerFor(agent);
+    const managerC = await managerFor(agent);
+    const managerD = await managerFor(agent);
+
+    const runA = managerA.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashA },
+    });
+    await firstEntered.promise;
+
+    const runB = managerB.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashB },
+    }).catch((failure: unknown) => failure);
+    const runC = managerC.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashC },
+    }).catch((failure: unknown) => failure);
+
+    // Invalidate B then C sequentially while A is still running.
+    await managerB.connectVault({ password: 'test-password', sync: 'off' });
+    expect((await runB as Error).message).toContain('invalidated');
+    await managerC.connectVault({ password: 'test-password', sync: 'off' });
+    expect((await runC as Error).message).toContain('invalidated');
+
+    const runD = managerD.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashD },
+    });
+    await new Promise<void>((resolve): void => { setTimeout(resolve, 0); });
+    expect(started).toEqual([hashA]);
+    expect(maxInFlight).toBe(1);
+
+    releaseFirst.resolve();
+    const [resA, resD] = await Promise.all([runA, runD]);
+    expect(resA.failed).toEqual([]);
+    expect(resD.failed).toEqual([]);
+    expect(maxInFlight).toBe(1);
+    expect(started).toEqual([hashA, hashD]);
+    await managerB.disconnect();
+    await managerC.disconnect();
+  });
+
+  test('retries an active caller cleanly when the queued flight it joined is invalidated on another manager', async (): Promise<void> => {
+    const hashA = 'a'.repeat(64);
+    const hashB = 'b'.repeat(64);
+    const firstEntered = deferred<void>();
+    const releaseFirst = deferred<void>();
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (): Promise<ServerInfo> => info(['proof-of-work-sha256-v0', 'terms-of-service']),
+    });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const started: Array<string | undefined> = [];
+    sinon.stub(DwnRegistrar, 'registerTenant').callsFake(async (_ep, _did, options): Promise<void> => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      started.push(options?.termsOfServiceHash);
+      if (options?.termsOfServiceHash === hashA) {
+        firstEntered.resolve();
+        await releaseFirst.promise;
+      }
+      inFlight--;
+    });
+    const managerA = await managerFor(agent);
+    const managerB = await managerFor(agent);
+    const managerC = await managerFor(agent);
+
+    const runA = managerA.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashA },
+    });
+    await firstEntered.promise;
+
+    const runB = managerB.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashB },
+    }).catch((failure: unknown) => failure);
+    const runC = managerC.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashB },
+    });
+
+    // Invalidate B's manager while A is still running; active C must still run hashB after A finishes.
+    await managerB.connectVault({ password: 'test-password', sync: 'off' });
+    expect((await runB as Error).message).toContain('invalidated');
+    expect(started).toEqual([hashA]);
+    expect(maxInFlight).toBe(1);
+
+    releaseFirst.resolve();
+    const [resA, resC] = await Promise.all([runA, runC]);
+    expect(resA).toEqual({ registered: [{ did: ownerDid, endpoint }], failed: [] });
+    expect(resC).toEqual({ registered: [{ did: ownerDid, endpoint }], failed: [] });
+    expect(maxInFlight).toBe(1);
+    expect(started).toEqual([hashA, hashB]);
+    await managerB.disconnect();
+  });
+
 });

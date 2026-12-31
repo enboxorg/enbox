@@ -55,13 +55,12 @@ type RegistrationCredential = {
 
 type PairFlight = RegistrationFlight<PairRegistrationResult> & {
   termsOfServiceHash: string | undefined;
-  tail: Promise<void>;
-  settled: boolean;
+  settled: Promise<void>;
 };
 
 type RegistrationState = {
   controller: AbortController;
-  pairFlights: Map<string, PairFlight>;
+  pairFlights: Map<string, PairFlight[]>;
   tokenFlights: Map<string, RegistrationFlight<void>>;
   tokenMutex: FifoMutex;
   callbackTail: Promise<void>;
@@ -190,64 +189,75 @@ async function assertOwner(ctx: RegistrationContext, did: string): Promise<void>
   }
 }
 
-function activeFlight<T extends RegistrationFlight<unknown>>(
-  flights: Map<string, T>,
+function isFlightActive(flight: RegistrationFlight<unknown>): boolean {
+  try {
+    flight.assertActive();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function activeFlight<T>(
+  flights: Map<string, RegistrationFlight<T>>,
   key: string,
-): T | undefined {
+): RegistrationFlight<T> | undefined {
   const flight = flights.get(key);
   if (flight !== undefined) {
-    try {
-      flight.assertActive();
+    if (isFlightActive(flight)) {
       return flight;
-    } catch {
-      flights.delete(key);
     }
+    flights.delete(key);
   }
   return undefined;
 }
 
-function awaitPreviousFlight(
-  previousTail: Promise<void>,
+function awaitPreviousFlights(
+  blockers: readonly Promise<void>[],
   signal: AbortSignal,
 ): Promise<void> {
+  if (signal.aborted) {
+    return Promise.resolve();
+  }
   return new Promise<void>((resolve): void => {
     const finish = (): void => {
       signal.removeEventListener('abort', finish);
       resolve();
     };
     signal.addEventListener('abort', finish, { once: true });
-    void previousTail.then(finish, finish);
+    void Promise.all(blockers).then(finish, finish);
   });
 }
 
 function startPairFlight(
-  flights: Map<string, PairFlight>,
+  flights: Map<string, PairFlight[]>,
   key: string,
   termsOfServiceHash: string | undefined,
   ctx: RegistrationContext,
   promise: Promise<PairRegistrationResult>,
-  previous?: PairFlight,
 ): { operation: Promise<PairRegistrationResult>; ownsFlight: boolean } {
-  const ownSettled = promise.then((): void => undefined, (): void => undefined);
-  const tail = previous === undefined
-    ? ownSettled
-    : previous.tail.then((): Promise<void> => ownSettled);
+  const settled = promise.then((): void => undefined, (): void => undefined);
   const flight: PairFlight = {
     termsOfServiceHash,
     promise,
-    tail,
-    assertActive : (): void => assertActive(ctx),
-    settled      : false,
+    settled,
+    assertActive: (): void => assertActive(ctx),
   };
-  flights.set(key, flight);
+  let queue = flights.get(key);
+  if (queue === undefined) {
+    queue = [];
+    flights.set(key, queue);
+  }
+  queue.push(flight);
   const release = (): void => {
-    flight.settled = true;
-    if (flights.get(key) !== flight) {
+    if (flights.get(key) !== queue) {
       return;
     }
-    if (previous?.settled === false) {
-      flights.set(key, previous);
-    } else {
+    const index = queue.indexOf(flight);
+    if (index !== -1) {
+      queue.splice(index, 1);
+    }
+    if (queue.length === 0) {
       flights.delete(key);
     }
   };
@@ -258,27 +268,29 @@ function startPairFlight(
 /**
  * Coalesce concurrent flights for a `(did, endpoint)` pair only when their
  * terms-of-service acceptance decisions match; serialize differing decisions
- * so distinct acceptances are never silently merged into a single request.
+ * behind all unsettled entries in the pair's queue.
  */
 function enqueuePairFlight(
-  flights: Map<string, PairFlight>,
+  flights: Map<string, PairFlight[]>,
   key: string,
   termsOfServiceHash: string | undefined,
   ctx: RegistrationContext,
   operation: () => Promise<PairRegistrationResult>,
 ): { operation: Promise<PairRegistrationResult>; ownsFlight: boolean } {
-  const previous = activeFlight(flights, key);
-  if (previous === undefined) {
+  const queue = flights.get(key);
+  if (queue === undefined || queue.length === 0) {
     return startPairFlight(flights, key, termsOfServiceHash, ctx, operation());
   }
-  if (previous.termsOfServiceHash === termsOfServiceHash) {
-    return { operation: previous.promise, ownsFlight: false };
+  const last = queue.at(-1)!;
+  if (last.termsOfServiceHash === termsOfServiceHash && isFlightActive(last)) {
+    return { operation: last.promise, ownsFlight: false };
   }
-  const run = awaitPreviousFlight(previous.tail, ctx.operationSignal).then((): Promise<PairRegistrationResult> => {
+  const blockers = queue.map((entry): Promise<void> => entry.settled);
+  const run = awaitPreviousFlights(blockers, ctx.operationSignal).then((): Promise<PairRegistrationResult> => {
     assertActive(ctx);
     return operation();
   });
-  return startPairFlight(flights, key, termsOfServiceHash, ctx, run, previous);
+  return startPairFlight(flights, key, termsOfServiceHash, ctx, run);
 }
 
 function singleFlight<T>(
@@ -684,6 +696,34 @@ function prepareRegistration(
   return { dids, endpoints, termsOfServiceHashes, prepared };
 }
 
+async function awaitReservedPair(
+  ctx: RegistrationContext,
+  reserved: ReservedRegistrationPair,
+  reservePair: (did: string, endpoint: string) => ReservedRegistrationPair,
+): Promise<PairRegistrationResult> {
+  let request = reserved;
+  while (true) {
+    try {
+      const pair = await request.operation; // NOSONAR S9382: pair work is concurrent; collect outcomes in request order.
+      assertActive(ctx);
+      if (!request.ownsFlight && pair.unpreparedOwner) {
+        // The originating batch never passed ownership checks. This caller's
+        // complete batch did, so reserve using its own validated preparation.
+        request = reservePair(request.did, request.endpoint);
+        continue;
+      }
+      return pair;
+    } catch (error: unknown) {
+      assertActive(ctx);
+      if (request.ownsFlight) {
+        throw error;
+      }
+      // The joined flight's caller was invalidated while this caller remains active.
+      request = reservePair(request.did, request.endpoint);
+    }
+  }
+}
+
 /** Pair work is already concurrent; collect in request order to fence each caller's credential commits. */
 async function collectRegistrationResults(
   ctx: RegistrationContext,
@@ -695,16 +735,7 @@ async function collectRegistrationResults(
 
   for (const reserved of pairs) {
     const { did, endpoint } = reserved;
-    let request = reserved;
-    let pair = await request.operation; // NOSONAR S9382: pair work is concurrent; collect credential outcomes in request order.
-    assertActive(ctx);
-    if (!request.ownsFlight && pair.unpreparedOwner) {
-      // The originating batch never passed ownership checks. This caller's
-      // complete batch did, so reserve using its own validated preparation.
-      request = reservePair(did, endpoint);
-      pair = await request.operation; // NOSONAR S9382: finish the authorized retry before committing its credentials.
-      assertActive(ctx);
-    }
+    const pair = await awaitReservedPair(ctx, reserved, reservePair); // NOSONAR S9382: collect pair outcomes in request order.
     if (pair.usedProviderAuth) {
       // A tenant response may outlive a later credential rotation.
       await saveToken(ctx, registration, endpoint); // NOSONAR S9382: ordered caller-owned credential commit.
