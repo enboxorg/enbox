@@ -12,15 +12,15 @@ cleanly isolated:
 | Environment | Wallet URL | Default DWN endpoint(s) | Connect relay | Registration gate | Durability |
 | --- | --- | --- | --- | --- | --- |
 | **Development (SDK default)** | `https://dev-wallet.enbox.id` | `https://dev.dwn.enbox.id` | `https://dev.dwn.enbox.id/connect` | `provider-auth-v0` (free, no invite) | Ephemeral (may be wiped) |
-| **Self-Hosted (HTTPS — recommended for production today)** | `https://dev-wallet.enbox.id`, `https://wallet.enbox.id`, or custom wallet | `https://dwn.yourdomain.com` | Wallet's configured relay | Server-defined (unadvertised, PoW, ToS, OAuth, blind token) | Operator-managed |
-| **Enbox Cloud (Managed preview — invite-only)** | `https://wallet.enbox.id` | `https://cf-east.dwn.enbox.id`, `https://cf-west.dwn.enbox.id` | `https://cf-east.dwn.enbox.id/connect` | `blind-token-v1` (invite-only; invite platform coming soon) | Persistent |
+| **Self-Hosted (HTTPS — recommended for production today)** | Self-hosted / custom wallet (or `https://wallet.enbox.id` / `https://dev-wallet.enbox.id` via Network options) | `https://dwn.yourdomain.com` | Wallet's configured relay | Server-defined (unadvertised, PoW, ToS, OAuth, blind token) | Operator-managed |
+| **Enbox Cloud (Managed preview — invite-only)** | `https://wallet.enbox.id` | `https://cf-east.dwn.enbox.id`, `https://cf-west.dwn.enbox.id` | `https://cf-east.dwn.enbox.id/connect` | `blind-token-v1` (invite-only; invite portal coming soon) | Persistent |
 | **Local HTTP (`localhost:3000`)** | Local `web-wallet` on a fixed port (`http://localhost:5174`) | `http://localhost:3000` | Local or dev relay | Server-defined | Local only |
 
 - **Universal SDK default:** `@enbox/browser` and `@enbox/cli` default to
   `https://dev-wallet.enbox.id` everywhere — both on localhost and on deployed
   origins — so new users are never blocked by an invite-code wall during preview.
 - **Managed Enbox Cloud (`https://wallet.enbox.id`):** Invite-only during
-  preview while an **invite platform is coming soon**. For production apps that
+  preview while an **invite portal is coming soon**. For production apps that
   need persistent storage today, self-host
   [`@enbox/dwn-server`](/docs/packages/dwn-server) and/or
   [inject your own wallet](/docs/guides/custom-wallet) via `walletUrl` or
@@ -60,9 +60,10 @@ catalog, see [Build & inject your own wallet](/docs/guides/custom-wallet).
 
 ### Self-hosted HTTPS DWN (`https://dwn.yourdomain.com`)
 
-Users can connect any compatible wallet (`https://wallet.enbox.id`,
-`https://dev-wallet.enbox.id`, or a custom wallet) to a self-hosted HTTPS DWN by
-opening **Network options** in the wallet and entering `https://dwn.yourdomain.com`.
+Users can connect a self-hosted or custom wallet (or any compatible wallet such
+as `https://wallet.enbox.id` or `https://dev-wallet.enbox.id`) to a self-hosted
+HTTPS DWN by opening **Network options** in the wallet and entering
+`https://dwn.yourdomain.com`.
 The wallet inspects `GET https://dwn.yourdomain.com/info` to detect whether the
 server requires proof-of-work, Terms of Service acceptance, Provider Auth, or
 storage credits.

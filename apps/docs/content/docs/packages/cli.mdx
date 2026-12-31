@@ -49,8 +49,7 @@ const application = defineApplicationManifest({
 const store = createConnectionStore({
   application,
   connectHandler: CliConnectHandler({
-    appName          : 'Notes CLI',
-    connectServerUrl : 'https://your-dwn.example/connect',
+    appName: 'Notes CLI',
   }),
 });
 
@@ -104,7 +103,7 @@ const store = createConnectionStore({
 ```
 
 To target a self-hosted wallet, a custom wallet, or the invite-only managed
-Enbox Cloud preview (`https://wallet.enbox.id` — an invite platform is coming
+Enbox Cloud preview (`https://wallet.enbox.id` — an invite portal is coming
 soon):
 
 1. **In code via `CliConnectHandlerOptions.walletUrl`:** pass `walletUrl: 'https://wallet.example.com'` (the handler discovers `/.well-known/enbox-connect` from that origin when `connectServerUrl` is omitted).

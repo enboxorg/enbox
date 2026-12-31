@@ -12,7 +12,7 @@ The SDK handles:
 - **Identity:** DIDs (`did:dht`, `did:jwk`, `did:web`) held in the user's wallet.
 - **Local-first storage & live sync:** IndexedDB/LevelDB replica on device, synced over WebSockets to the user's remote DWN.
 - **Typed modules:** Portable schemas, access rules, and per-type end-to-end encryption (`encryptionRequired: true`).
-- **Wallet auth:** Delegated, revocable per-module grants with automatic renewal.
+- **Wallet auth:** Delegated, revocable per-module grants with opt-in refresh.
 
 <Callout type="warn" title="Research preview">
   Enbox is under active development and has not been externally audited. Both
@@ -20,7 +20,7 @@ The SDK handles:
   (`https://dev-wallet.enbox.id`) and development DWN (`https://dev.dwn.enbox.id`,
   no invite required), where **data may be wiped at any time without notice**.
   Managed Enbox Cloud storage (`https://wallet.enbox.id`) is invite-only during
-  preview (an invite platform is coming soon). For persistent storage today,
+  preview (an invite portal is coming soon). For persistent storage today,
   self-host [`@enbox/dwn-server`](/docs/packages/dwn-server).
 </Callout>
 

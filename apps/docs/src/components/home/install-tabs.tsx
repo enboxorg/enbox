@@ -7,7 +7,7 @@ import { getNextTabIndex } from './tab-keyboard';
 const TARGETS = [
   { id: 'create', label: 'New app', command: 'bun create @enbox/dapp@latest' },
   { id: 'browser', label: 'Browser', command: 'bun add @enbox/browser' },
-  { id: 'api', label: 'Node / CLI', command: 'bun add @enbox/api' },
+  { id: 'api', label: 'Node / CLI', command: 'bun add @enbox/cli @enbox/api' },
   { id: 'server', label: 'Server', command: 'bun add @enbox/dwn-server' },
 ] as const;
 

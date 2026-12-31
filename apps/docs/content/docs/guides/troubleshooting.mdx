@@ -10,7 +10,7 @@ workers, syncing records, or self-hosting DWN servers.
 
 **Why this happens:** `https://wallet.enbox.id` connects to managed **Enbox
 Cloud** storage (`cf-east.dwn.enbox.id` and `cf-west.dwn.enbox.id`), which is
-**invite-only during preview — an invite platform is coming soon**.
+**invite-only during preview — an invite portal is coming soon**.
 
 **How to proceed without an invite code:**
 
@@ -64,11 +64,21 @@ their exact peer versions match.
 `https://dev.dwn.enbox.id` is a shared development node whose storage may be
 wiped at any time during protocol or server upgrades.
 
-- If your local app still shows stale IndexedDB state after a dev DWN reset,
-  click **Disconnect** (or clear browser site data for both your app and
-  `dev-wallet.enbox.id`) and reconnect to start cleanly.
-- For persistent data, run your own [`@enbox/dwn-server`](/docs/packages/dwn-server)
-  backed by SQLite, PostgreSQL, or MySQL.
+- **Preserve local data first:** If you can still see your records locally,
+  preserve any data you need before resetting anything — immediately after a
+  remote wipe, the local replica may hold your only remaining copy. In the
+  wallet, **Backup & Recovery** provides profile export, and a recovery phrase
+  alone cannot be assumed to restore records that never synced.
+- **Verify wallet, profile, and node:** Check that you opened the same wallet,
+  profile, and app, then check the node's availability
+  (`curl https://dev.dwn.enbox.id/info`).
+- **Avoid wiping shared wallet origins:** For a clean test, use a separate
+  browser profile. Clearing site data deletes local state (and clearing a
+  wallet origin affects every app and profile using that wallet) — only clear
+  site data for a disposable test wallet after verifying your backups.
+- **Need persistent data?** Run your own
+  [`@enbox/dwn-server`](/docs/packages/dwn-server) backed by SQLite,
+  PostgreSQL, or MySQL.
 
 ## Service worker, `self.__WB_MANIFEST`, and Workbox errors
 
@@ -81,16 +91,25 @@ wiped at any time during protocol or server upgrades.
   and that `src/sw.ts` guards Workbox precaching with `if (import.meta.env.PROD)`
   so Vite dev mode serves fresh modules (see
   [Manual browser setup](/docs/guides/browser-dapp#install-the-dweb-service-worker)).
-- **`prepareBrowser()` times out:** Verify `/sw.js` is served as JavaScript
-  (not caught by SPA HTML fallback), returns `Cache-Control: no-cache, no-store, must-revalidate`,
-  and has a valid scope (in dev, set `Service-Worker-Allowed: /` if Vite serves
-  the worker from a nested path).
+- **`prepareBrowser()` fails with a `text/html` MIME error or times out:**
+  Inspect the exact URL passed to `prepareBrowser()`. Calling
+  `prepareBrowser('/sw.js')` under `vite dev` hits Vite's HTML fallback unless
+  a dev worker serves that path. In Vite / `@enbox/create-dapp` projects, use
+  `import workerPath from './sw.ts?worker&url'`; in manual `vite-plugin-pwa` /
+  Workbox projects, use the base-aware dev/production switch
+  (see [Manual browser setup](/docs/guides/browser-dapp#install-the-dweb-service-worker)).
+  In production, verify the built worker URL is served as JavaScript (not
+  caught by SPA HTML fallback), returns
+  `Cache-Control: no-cache, no-store, must-revalidate`, and has a valid scope
+  (in dev, set `Service-Worker-Allowed: /` if the worker is served from a
+  nested path).
 
 ## Sync, offline, and WebSocket issues
 
-- **Live updates do not arrive:** Leave `sync` unset on `defineStore()` and
-  `createApplication()` so WebSocket subscriptions and durable-feed
-  reconciliation stay enabled by default. Do not poll on timers.
+- **Live updates do not arrive:** Leave `connection.sync` unset in
+  `createApplication()` (`sync` options live under `connection` in
+  `createApplication()`, not on `defineStore()`) so WebSocket subscriptions and
+  durable-feed reconciliation stay enabled by default. Do not poll on timers.
 - **Blocked WebSocket connections:** Make sure your Content Security Policy
   allows both `https:` and `wss:` DWN origins in `connect-src`. On a
   self-hosted node, verify your reverse proxy forwards `Upgrade` and
@@ -101,12 +120,15 @@ wiped at any time during protocol or server upgrades.
   (`expired`, `revoked`, or `permissions-changed`), prompt the user to click
   **Reconnect** so the wallet refreshes grants.
 
-## Passkeys fail on localhost or LAN HTTP
+## Passkeys fail on localhost, `127.0.0.1`, or LAN HTTP
 
-- **Secure context required:** WebAuthn passkeys work on `https://` and on
-  loopback (`http://localhost`, `http://127.0.0.1`), but **not** over plain
-  HTTP LAN IP addresses (such as `http://192.168.1.x:5173`). Use HTTPS (or an
-  HTTPS tunnel) when testing passkeys across devices on a local network.
+- **Secure context and valid RP domain required:** WebAuthn passkeys work on
+  `https://` origins and on `http://localhost` without HTTPS, but **not** on
+  `http://127.0.0.1` or plain HTTP LAN IP addresses (such as
+  `http://192.168.1.x:5173`) — Chromium rejects raw IP hostnames with
+  `SecurityError: This is an invalid domain`. Use `http://localhost` locally,
+  or use HTTPS (such as an HTTPS tunnel) or PIN unlock on `127.0.0.1` and LAN
+  IPs.
 - **Sibling domain isolation:** `dev-wallet.enbox.id` and `wallet.enbox.id` are
   separate hostnames under browser RP ID rules, so passkeys registered on one
   cannot unlock the other.
