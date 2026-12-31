@@ -20,12 +20,18 @@ rather than a cached older version:
 
 ```bash
 bun create @enbox/dapp@latest my-tasks
-# or: npm create @enbox/dapp@latest my-tasks
 cd my-tasks
+bun install
+
+# Or with npm:
+# npm create @enbox/dapp@latest my-tasks
+# cd my-tasks
+# npm install
 ```
 
-The generator creates a ready-to-run project and installs `@enbox/browser`,
-`@enbox/react`, React, and Vite.
+The generator writes the project with `@enbox/browser`, `@enbox/react`, React,
+and Vite configured in `package.json` (it does not install packages
+automatically), and `bun install` / `npm install` installs them.
 
 ## 2. Start the dev server
 
