@@ -14,6 +14,7 @@ https://dev.dwn.enbox.id
 - **Cost and access:** Free to use, no invite or account signup required (`provider-auth-v0` open auth).
 - **Capabilities:** HTTP and WebSocket transport, up to ~95 MB per record, backed by Cloudflare Workers, Durable Objects SQLite, and R2.
 - **SDK default:** `@enbox/auth` and `@enbox/api` use `https://dev.dwn.enbox.id` when no `dwnEndpoints` override is passed.
+- **Web wallet setup:** If the web wallet prompts for a storage invite code when creating an identity, open **Network options** in the wallet and replace the default DWN endpoints with `https://dev.dwn.enbox.id`.
 
 <Callout type="warn" title="Development only: data may be wiped">
   `https://dev.dwn.enbox.id` is a shared test node for prototyping and integration testing. Data stored on it may be wiped at any time without notice during protocol or infrastructure updates. Do not store sensitive, private, or irreplaceable data on it.

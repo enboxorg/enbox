@@ -1,13 +1,12 @@
 {
   "title": "Docs",
   "pages": [
-    "---Introduction---",
     "index",
-    "---Packages---",
-    "packages",
     "---Guides---",
-    "guides",
-    "---API Reference---",
-    "api"
+    "...guides",
+    "---Packages---",
+    "...packages",
+    "---Reference---",
+    "...api"
   ]
 }

@@ -1,6 +1,8 @@
+import { highlight } from 'fumadocs-core/highlight';
 import { AlertTriangle, ArrowRight, ArrowUpRight } from 'lucide-react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import type { ComponentPropsWithoutRef } from 'react';
 import { EnboxMark } from '@/components/enbox-mark';
 import { CodePanel, type CodeTab } from '@/components/home/code-panel';
 import { CopyButton } from '@/components/home/copy-button';
@@ -86,7 +88,15 @@ const app = createApplication({
 });
 
 await app.initialize();
-// Bind app.connection.connect() to a Connect button click handler.`,
+
+// 3. Connect from a button click handler, then write locally and read live synced records
+async function onConnectClick() {
+  await app.connection.connect();
+  const { notes } = app.store(NotesStore);
+  await notes.create.run({ title: 'First note', body: 'Stored in my DWN.' });
+  const { records } = await notes.ready();
+  console.log(records.map(({ value }) => value.title));
+}`,
   },
   {
     id: 'sw',
@@ -108,7 +118,7 @@ const CORE_IDEAS = [
   },
   {
     title: 'Portable identity and scoped grants',
-    body: 'Users hold cryptographic keys (did:dht, did:jwk, did:web) in a wallet instead of making an account on every site. Apps request access only to the record types they need, and users can revoke access later.',
+    body: 'Users hold cryptographic keys (did:dht, did:jwk, did:web) in a wallet instead of making an account on every site. Apps request access only to the record types they need, and users can revoke a grant at any time to stop future reads and writes (previously decrypted data requires key rotation).',
   },
   {
     title: 'Shared data modules',
@@ -163,22 +173,23 @@ const DOCS_AND_SPECS = [
     description: 'End-to-end setup for the service worker, live WebSocket stores, and offline shell.',
   },
   {
-    name: 'enboxorg/dwn-transport-spec',
-    href: 'https://github.com/enboxorg/dwn-transport-spec',
+    name: 'Enbox DWN Specification',
+    href: 'https://dwn-spec.pages.dev',
     external: true,
-    description: 'HTTP, WebSocket, JSON-RPC wire format, sync orchestration, and registration.',
+    description:
+      'Enbox DWN core specification (ModulesConfigure, record authorization, and encryption), building on DIF DWN.',
   },
   {
-    name: 'enboxorg/web5-connect-spec',
-    href: 'https://github.com/enboxorg/web5-connect-spec',
+    name: 'DWN Transport Specification',
+    href: 'https://dwn-transport-spec.pages.dev',
+    external: true,
+    description: 'HTTP, WebSocket, JSON-RPC wire format, and tenant registration.',
+  },
+  {
+    name: 'Enbox Connect Specification',
+    href: 'https://web5-connect-spec.pages.dev',
     external: true,
     description: 'Wallet-to-app connection handshake and delegated DID permission grants.',
-  },
-  {
-    name: 'DIF DWN Specification',
-    href: 'https://identity.foundation/decentralized-web-node/spec/',
-    external: true,
-    description: 'Upstream Decentralized Web Node specification.',
   },
 ] as const;
 
@@ -190,7 +201,29 @@ function GitHubIcon({ className }: Readonly<{ className?: string }>) {
   );
 }
 
-export default function HomePage() {
+function HighlightedPre({ children, ...props }: Readonly<ComponentPropsWithoutRef<'pre'>>) {
+  return (
+    <pre {...props} className="m-0 font-mono text-[13px] leading-[1.65] bg-transparent">
+      {children}
+    </pre>
+  );
+}
+
+export default async function HomePage() {
+  const highlightedTabs: CodeTab[] = await Promise.all(
+    BROWSER_EXAMPLE_TABS.map(async (tab) => ({
+      ...tab,
+      highlighted: await highlight(tab.code.trimEnd(), {
+        lang: 'ts',
+        themes: {
+          light: 'github-light-high-contrast',
+          dark: 'github-dark-high-contrast',
+        },
+        components: { pre: HighlightedPre },
+      }),
+    })),
+  );
+
   return (
     <div className="flex-1 bg-[var(--enbox-bg)] text-[var(--enbox-text-primary)]">
       <div className="mx-auto w-full max-w-[980px] lg:border-x lg:border-[var(--enbox-border-subtle)]">
@@ -478,7 +511,7 @@ export default function HomePage() {
             </div>
           </div>
 
-          <CodePanel tabs={BROWSER_EXAMPLE_TABS} />
+          <CodePanel tabs={highlightedTabs} />
         </section>
 
         {/* ---- Platform status ---- */}
@@ -494,8 +527,9 @@ export default function HomePage() {
               Platform status
             </h2>
             <p className="text-[15.5px] leading-[1.65] text-[var(--enbox-text-secondary)] m-0">
-              Core storage, identity, encryption, and SDK packages are built and published. The
-              remaining items cover sync, group cryptography, native runtimes, and security audits.
+              Core storage, identity, encryption, and SDK packages are implemented and published in
+              preview. Remaining work covers next-generation sync, group cryptography, native
+              runtimes, and planned security audits.
             </p>
           </div>
 

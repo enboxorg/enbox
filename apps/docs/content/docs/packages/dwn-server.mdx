@@ -3,18 +3,31 @@ title: "@enbox/dwn-server"
 description: Self-hostable Decentralized Web Node server with PostgreSQL, MySQL, SQLite, and LevelDB storage backends.
 ---
 
-`@enbox/dwn-server` is a standalone HTTP + WebSocket server that hosts Decentralized Web Nodes (DWNs) for multiple tenants. It implements the [DWN specification](https://identity.foundation/decentralized-web-node/spec/) and is designed to run as a long-lived service — in Docker, on bare metal, or in a cloud environment.
+`@enbox/dwn-server` is a standalone HTTP + WebSocket server that hosts Decentralized Web Nodes (DWNs) for multiple tenants. It implements the [Enbox DWN specification](https://dwn-spec.pages.dev) and is designed to run as a long-lived service — in Docker, on bare metal, or in a cloud environment.
 
 ## Quick start
 
 ### Docker (recommended)
 
+Build and run the local development stack (PostgreSQL, local `did:dht` gateway, and NATS) from the repository:
+
 ```bash
+git clone https://github.com/enboxorg/enbox.git
+cd enbox/packages/dwn-server
+docker compose up -d --build
+```
+
+Or build the standalone container image directly from `packages/dwn-server/Dockerfile`:
+
+```bash
+git clone https://github.com/enboxorg/enbox.git
+cd enbox
+docker build -f packages/dwn-server/Dockerfile -t enbox-dwn-server .
 docker run -d \
   --name dwn-server \
   -p 3000:3000 \
   -v dwn-data:/app/packages/dwn-server/data \
-  ghcr.io/enboxorg/dwn-server:latest
+  enbox-dwn-server
 ```
 
 ### From source
@@ -23,7 +36,8 @@ docker run -d \
 git clone https://github.com/enboxorg/enbox.git
 cd enbox
 bun install
-bun --filter @enbox/dwn-server start
+bun run build
+bun run --filter @enbox/dwn-server server
 ```
 
 ### Verify
@@ -205,7 +219,7 @@ docker run -d \
   -e DWN_ADMIN_TOKEN=your-secret-token \
   -e DWN_RATE_LIMIT_REQUESTS_PER_SECOND=30 \
   -e DWN_QUOTA_MAX_STORAGE_BYTES=1073741824 \
-  ghcr.io/enboxorg/dwn-server:latest
+  enbox-dwn-server
 ```
 
 ### Split storage
@@ -225,7 +239,9 @@ Use the `/health` endpoint for container orchestration liveness probes:
 # docker-compose.yml
 services:
   dwn:
-    image: ghcr.io/enboxorg/dwn-server:latest
+    build:
+      context: ../..
+      dockerfile: packages/dwn-server/Dockerfile
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
       interval: 30s

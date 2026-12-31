@@ -4,8 +4,8 @@ description: Scaffold a wallet-connected, offline-capable Enbox dapp with live r
 ---
 
 This guide is the default starting point for a browser dapp. It produces the
-same application and feature-store structure used by the create-dapp starter
-and Notesd: wallet-owned identity, a local IndexedDB replica, shared observable
+same application and feature-store structure used by the official create-dapp
+starter: wallet-owned identity, a local IndexedDB replica, shared observable
 resources, and a service worker for the offline shell and DWeb resources. Every browser
 dapp ships both entry points. The worker calls `activatePolyfills()`. The page
 awaits `prepareBrowser()`, mounts its application, then shows the connected
@@ -28,13 +28,21 @@ are framework-neutral):
 bun create vite my-dapp --template react-ts
 cd my-dapp
 bun install
-bun add @enbox/browser @enbox/react
+bun add @enbox/browser @enbox/react@next
 bun add --dev vite-plugin-pwa workbox-precaching workbox-routing
 ```
 
 `@enbox/browser` supplies the platform-neutral API plus browser wallet and DWeb
-helpers. `@enbox/react` subscribes to the same headless stores. The Enbox pieces
-need no Node-global or standard-library shims in a Vite browser build.
+helpers. `@enbox/react` (`>= 0.0.16`, currently published under the `next` tag)
+subscribes to the same headless stores. The Enbox pieces need no Node-global or
+standard-library shims in a Vite browser build.
+
+<Callout type="info" title="Connecting with the free dev DWN">
+  When creating a new identity in the web wallet during local development, if the
+  wallet prompts for a storage invite code, open **Network options** in the wallet
+  and replace both default DWN endpoints with `https://dev.dwn.enbox.id`. No
+  invite code is required on the dev DWN.
+</Callout>
 
 ## Define the application boundary
 

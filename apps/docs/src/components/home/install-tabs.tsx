@@ -1,7 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { type KeyboardEvent, useRef, useState } from 'react';
 import { CopyButton } from './copy-button';
+import { getNextTabIndex } from './tab-keyboard';
 
 const TARGETS = [
   { id: 'create', label: 'New app', command: 'bun create @enbox/dapp' },
@@ -12,27 +13,41 @@ const TARGETS = [
 
 export function InstallTabs() {
   const [activeId, setActiveId] = useState<(typeof TARGETS)[number]['id']>('create');
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const active = TARGETS.find((target) => target.id === activeId) ?? TARGETS[0];
+
+  function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const nextIndex = getNextTabIndex(event, index, TARGETS.length);
+    if (nextIndex === undefined) return;
+    event.preventDefault();
+    setActiveId(TARGETS[nextIndex].id);
+    tabRefs.current[nextIndex]?.focus();
+  }
 
   return (
     <div className="w-full max-w-[460px]">
       <div
         role="tablist"
         aria-label="Package install targets"
-        className="flex items-center gap-4 mb-2 px-0.5"
+        className="flex flex-wrap items-center gap-4 mb-1.5 px-0.5"
       >
-        {TARGETS.map((target) => {
+        {TARGETS.map((target, index) => {
           const isSelected = target.id === active.id;
           return (
             <button
               key={target.id}
+              ref={(node) => {
+                tabRefs.current[index] = node;
+              }}
               id={`install-tab-${target.id}`}
               type="button"
               role="tab"
+              tabIndex={isSelected ? 0 : -1}
               aria-selected={isSelected}
               aria-controls="install-command-panel"
               onClick={() => setActiveId(target.id)}
-              className={`font-mono text-xs pb-1 border-b transition-colors cursor-pointer ${
+              onKeyDown={(event) => handleKeyDown(event, index)}
+              className={`inline-flex items-center min-h-[38px] sm:min-h-[32px] font-mono text-xs border-b transition-colors cursor-pointer ${
                 isSelected
                   ? 'border-[var(--enbox-ink-strong)] text-[var(--enbox-ink-strong)] font-medium'
                   : 'border-transparent text-[var(--enbox-text-tertiary)] hover:text-[var(--enbox-text-primary)]'
