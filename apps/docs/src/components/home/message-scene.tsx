@@ -1,9 +1,26 @@
-import { ArrowDown, Check, Coffee, FileJson, Fingerprint, Mail, MoonStar, Wifi, WifiOff } from 'lucide-react';
+import { Check, Coffee, FileJson, Fingerprint, Mail, MoonStar, Wifi, WifiOff } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import styles from './message-flow.module.css';
 
 type Owner = 'Alice' | 'Bob';
 type Phase = 'Resolve' | 'Send' | 'Sync' | 'Reply' | 'Receive';
+
+// The ring follows the lookup as the resolver fetches the DID document.
+function ResolverGlobe() {
+  return (
+    <svg viewBox="-52 -52 104 104" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <title>DID resolver</title>
+      <circle r="36" fill="currentColor" fillOpacity=".1" />
+      <ellipse rx="17" ry="36" />
+      <path d="M-36 0H36M-30-20Q0-12 30-20M-30 20Q0 12 30 20" />
+      <circle r="45" strokeDasharray="2 5" opacity=".55" />
+      <g className={styles.orbit}>
+        <path d="M0-45A45 45 0 0 1 45 0" strokeWidth="3" strokeLinecap="round" />
+        <circle cx="45" r="4" fill="currentColor" />
+      </g>
+    </svg>
+  );
+}
 
 // The extracted URL stays mounted as it moves from the document to the destination.
 function Resolution({ recipient, resolving }: { recipient: Owner; resolving: boolean }) {
@@ -13,28 +30,50 @@ function Resolution({ recipient, resolving }: { recipient: Owner; resolving: boo
     <>
       {resolving && (
         <div className={styles.resolution}>
+          <strong className={styles.heading}>
+            {sender} resolves {recipient}’s DID
+          </strong>
           <div className={styles.query}>
-            <strong>
-              {sender} resolves {recipient}’s DID
-            </strong>
+            <svg viewBox="0 0 116 88" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <title>Decentralized identifier</title>
+              <rect x="10" y="10" width="96" height="68" rx="11" fill="var(--screen)" />
+              <path d="M11 24h94" opacity=".5" />
+              <circle cx="20" cy="17" r="2" fill="currentColor" />
+              <Fingerprint x="20" y="33" size={36} />
+              <path d="M65 40h29M65 51h22M65 62h14" strokeLinecap="round" strokeWidth="3" />
+            </svg>
             <code>
-              <Fingerprint size={24} />
-              did:web:{domain}
+              did:web:<b>{domain}</b>
             </code>
           </div>
+          <div className={styles.request} aria-hidden="true">
+            <span />
+          </div>
           <div className={styles.resolver}>
-            <ArrowDown size={20} /> DID resolver
+            <ResolverGlobe />
+            DID resolver
+          </div>
+          <div className={styles.result} aria-hidden="true">
+            <span />
           </div>
           <div className={styles.document}>
             <strong>
               <FileJson size={20} />
               {recipient}’s DID document
             </strong>
-            <div className={styles.fields}>
-              <code>#dwn</code>
-              <span>DecentralizedWebNode</span>
+            <div className={styles.source}>
+              <b>{domain}</b>/.well-known/did.json
             </div>
-            <code className={styles.endpoint}>serviceEndpoint</code>
+            <dl>
+              <dt>id</dt>
+              <dd>#dwn</dd>
+              <dt>type</dt>
+              <dd>DecentralizedWebNode</dd>
+            </dl>
+            <code className={styles.endpoint}>
+              <span aria-hidden="true" className={styles.selection} />
+              serviceEndpoint
+            </code>
           </div>
         </div>
       )}

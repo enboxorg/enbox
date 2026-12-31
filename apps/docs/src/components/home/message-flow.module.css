@@ -44,107 +44,314 @@
   --rack-edge: #59c7cc;
 }
 
+/* The address starts inside the document and lands above the recipient's DWN. */
 .stage {
   container-type: inline-size;
   isolation: isolate;
   position: relative;
   padding-top: 60px;
   min-height: 390px;
+  --document-x: 76%;
+  --field-y: calc(50% + 121px);
 }
 
-/* Keep the lookup and the delivery map in the same space. */
 .resolution {
   position: absolute;
   inset: 0;
-  display: grid;
-  grid-template-rows: 100px 52px 180px;
-  align-content: center;
-  justify-items: center;
   text-align: center;
+  color: var(--lookup);
   animation: dismiss var(--step-time) both;
 }
 
-.query strong {
-  font-size: clamp(18px, 4cqw, 27px);
+.heading {
+  position: absolute;
+  inset: calc(50% - 176px) 0 auto;
+  color: var(--enbox-text-primary);
+  font-size: clamp(20px, 3.5cqw, 27px);
   letter-spacing: -0.025em;
   font-weight: 600;
 }
 
-.query code,
-.address,
-.document strong,
+.query,
 .resolver {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 10px;
+  position: absolute;
+  top: calc(50% - 34px);
+  transform: translateX(-50%);
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 550;
+}
+
+.query {
+  left: 15%;
 }
 
 .query code {
-  margin-top: 12px;
-  font: 500 clamp(15px, 3.5cqw, 21px) var(--enbox-font-mono);
+  color: var(--enbox-text-secondary);
+  font: clamp(13px, 1.7cqw, 16px) var(--enbox-font-mono);
+}
+
+.query b,
+.source b {
   color: var(--lookup);
-  animation: reveal 0.32s both;
+  font-weight: 600;
 }
 
 .resolver {
-  align-self: start;
-  font: 13px var(--enbox-font-mono);
-  color: var(--enbox-text-secondary);
+  left: 40%;
 }
 
+.query svg,
 .resolver svg {
-  color: var(--lookup);
-  animation: lookup 0.65s 0.15s both;
+  height: 96px;
+  filter: drop-shadow(0 0 14px color-mix(in srgb, currentColor 25%, transparent));
+}
+
+.query svg {
+  animation: present 0.4s ease-out both;
+}
+
+.orbit {
+  animation: spin 1.05s 0.22s cubic-bezier(0.35, 0, 0.3, 1) both;
+}
+
+.request,
+.result {
+  position: absolute;
+  top: calc(50% + 14px);
+  left: calc(15% + 56px);
+  right: calc(60% + 48px);
+  border-top: 2px dashed var(--enbox-border-strong);
+}
+
+.result {
+  left: calc(40% + 48px);
+  right: 44%;
+}
+
+.request span,
+.result span {
+  display: block;
+  width: 10px;
+  height: 10px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 12px currentColor;
+  animation: request 0.55s 0.22s ease-in-out both;
+}
+
+.result span {
+  animation-delay: 0.87s;
 }
 
 .document {
-  width: min(92%, 450px);
+  position: absolute;
+  left: var(--document-x);
+  top: calc(50% + 35px);
+  transform: translate(-50%, -50%);
+  width: 40%;
+  height: 260px;
+  font: clamp(12px, 1.6cqw, 14px) var(--enbox-font-mono);
   background: var(--enbox-surface-1);
   border: 1px solid var(--enbox-border-strong);
   border-radius: 16px;
   box-shadow: 0 10px 40px #0002;
-  animation: reveal 0.35s 0.45s both;
+  animation: openDocument 0.32s 1s both;
+}
+
+.document strong,
+.address {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
 }
 
 .document strong {
-  height: 48px;
+  height: 50px;
   border-bottom: 1px solid var(--enbox-border-default);
-  font-size: 16px;
-  font-weight: 600;
+  color: var(--enbox-text-primary);
+  font: 600 16px var(--enbox-font-sans);
 }
 
 .document svg {
   color: var(--lookup);
 }
 
-.fields {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  margin: 12px 0 4px;
+.source {
+  margin: 12px 0;
+  font-size: clamp(11px, 1.38cqw, 13px);
   color: var(--enbox-text-secondary);
-  font: clamp(11px, 3cqw, 14px) var(--enbox-font-mono);
 }
 
-.fields code {
-  padding: 2px 6px;
-  background: var(--enbox-surface-3);
-  border-radius: 5px;
+.document dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  text-align: left;
+  gap: 6px 16px;
+  padding: 10px 5%;
+  color: var(--enbox-text-secondary);
+  border-block: 1px solid var(--enbox-border-subtle);
+}
+
+.document dd {
+  margin: 0;
+  color: var(--enbox-text-primary);
 }
 
 .endpoint {
-  font: 13px var(--enbox-font-mono);
-  color: var(--lookup);
-  animation: reveal 0.3s 0.85s both;
+  display: block;
+  margin-top: 10px;
+  position: relative;
+  isolation: isolate;
+  animation: selectField 0.45s 1.4s both;
+}
+
+/* Scan the returned service entry and settle on the value used for delivery. */
+.selection {
+  position: absolute;
+  inset: -5px 4%;
+  z-index: -1;
+  border-radius: 5px;
+  border-left: 3px solid currentColor;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  animation: scan 0.58s 1.14s cubic-bezier(0.24, 0.64, 0.4, 1) both;
+}
+
+@keyframes scan {
+  from {
+    transform: translateY(-260%);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes present {
+  from {
+    opacity: 0.4;
+    transform: translateY(8px) rotate(-8deg);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes request {
+  0% {
+    opacity: 0;
+    margin-left: 0;
+  }
+  15%,
+  85% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    margin-left: calc(100% - 10px);
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@keyframes openDocument {
+  from {
+    opacity: 0.15;
+    transform: translate(-50%, -50%) scale(0.92);
+  }
+}
+
+@keyframes selectField {
+  from {
+    color: var(--muted);
+  }
+  55% {
+    text-shadow: 0 0 12px currentColor;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@container (max-width: 700px) {
+  .resolution,
+  .address {
+    --document-x: 50%;
+    --field-y: calc(50% + 135px);
+  }
+
+  .query,
+  .resolver {
+    top: calc(50% - 134px);
+    font-size: 12px;
+    gap: 4px;
+  }
+
+  .query {
+    left: 30%;
+  }
+  .resolver {
+    left: 76%;
+  }
+  .query code {
+    font-size: clamp(11px, 3cqw, 13px);
+  }
+  .query svg,
+  .resolver svg {
+    height: 58px;
+  }
+
+  .request {
+    left: calc(30% + 35px);
+    right: calc(24% + 30px);
+    top: calc(50% - 105px);
+  }
+
+  .result {
+    display: none;
+  }
+
+  .document {
+    top: calc(50% + 67px);
+    width: min(94%, 420px);
+    height: 214px;
+    font-size: 12px;
+    animation-delay: 0.85s;
+  }
+
+  .document strong {
+    height: 38px;
+    font-size: 15px;
+  }
+  .document dl {
+    padding-block: 7px;
+  }
+  .source {
+    margin: 7px 0;
+  }
+  .endpoint {
+    margin-top: 6px;
+  }
 }
 
 .address {
   /* Center above the recipient, keeping enough space for the URL on narrow screens. */
   --inset: max(26.7%, 9em + 18px);
   --destination: calc(100% - var(--inset));
-  --zoom: 1.2;
+  --zoom: 1.08;
   position: absolute;
   z-index: 1;
   top: 30px;
@@ -157,15 +364,17 @@
   background: color-mix(in srgb, var(--lookup) 10%, var(--enbox-bg));
   border: 1px solid color-mix(in srgb, var(--lookup) 60%, transparent);
   color: var(--lookup);
-  font: 600 clamp(11px, 2.6cqw, 15px) var(--enbox-font-mono);
+  font: 600 clamp(11px, 1.75cqw, 15px) var(--enbox-font-mono);
 }
 
 :where([data-reply='true']) .address {
   --destination: var(--inset);
 }
 
-@container (max-width: 580px) {
+@container (max-width: 700px) {
   .address {
+    --zoom: 1.2;
+    font-size: clamp(11px, 2.6cqw, 15px);
     padding: 7px;
     gap: 3px;
   }
@@ -178,8 +387,8 @@
 }
 
 :where([data-resolving='true']) .address {
-  top: calc(50% + 131px);
-  left: 50%;
+  top: var(--field-y);
+  left: var(--document-x);
   transform: translate(-50%, -50%) scale(var(--zoom));
   animation: extract var(--step-time) both;
 }
@@ -190,45 +399,20 @@
 }
 
 :where([data-resolving='true']) .target {
-  animation: locate 0.6s 2.6s both;
-}
-
-@keyframes lookup {
-  from {
-    transform: translateY(-18px);
-    opacity: 0;
-  }
-  65% {
-    transform: translateY(6px);
-  }
-  to {
-    transform: translateY(0);
-    opacity: 1;
-  }
-}
-
-@keyframes reveal {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  animation: locate 0.6s 3.2s both;
 }
 
 @keyframes extract {
   0%,
-  33% {
+  42% {
     opacity: 0;
     transform: translate(-50%, -50%) scale(0.8);
   }
-  44%,
-  72% {
+  51%,
+  75% {
     opacity: 1;
-    left: 50%;
-    top: calc(50% + 131px);
+    left: var(--document-x);
+    top: var(--field-y);
     transform: translate(-50%, -50%) scale(var(--zoom));
   }
   96%,
@@ -242,7 +426,7 @@
 
 @keyframes dismiss {
   0%,
-  71% {
+  74% {
     opacity: 1;
     transform: scale(1);
   }
@@ -255,7 +439,7 @@
 
 @keyframes mapIn {
   0%,
-  79% {
+  84% {
     opacity: 0;
   }
   94%,
@@ -432,7 +616,7 @@
   animation: none;
 }
 
-.scene[data-manual='true'] :is(.waking, .tap, .pulse, .sleeping) {
+.scene[data-manual='true'] :is(.waking, .tap, .pulse, .sleeping, .request span, .result span) {
   display: none;
 }
 
