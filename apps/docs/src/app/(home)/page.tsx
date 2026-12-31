@@ -435,9 +435,9 @@ export default async function HomePage() {
                     <CopyButton text={SELF_HOST_COMMAND} />
                   </div>
                   {/* biome-ignore lint/a11y/useSemanticElements: <pre> keeps preformatted semantics while exposing a labelled scrollable region */}
-                  <pre
+                  <pre // NOSONAR: S6819 — <pre> keeps preformatted semantics while exposing a labelled scrollable region
                     // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable code block needs keyboard focus (WCAG 2.1.1)
-                    tabIndex={0}
+                    tabIndex={0} // NOSONAR: S6845 — scrollable code block needs keyboard focus (WCAG 2.1.1)
                     role="region"
                     aria-label="Docker Compose commands"
                     className="m-0 p-3.5 font-mono text-[12.5px] leading-[1.65] text-[var(--enbox-text-primary)] overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--enbox-ink-strong)] focus-visible:-outline-offset-2"
