@@ -22,11 +22,223 @@
   --rim: #808aa2;
 }
 
+.scene [data-reply] {
+  --rack-top: #a493fa;
+  --rack-side: #5943ac;
+  --rack-shadow: #37276e;
+  --rack-edge: var(--violet);
+  --lookup: var(--violet);
+}
+
+.scene [data-reply='true'] {
+  --rack-top: #56d7d0;
+  --rack-side: #126881;
+  --rack-shadow: #17455b;
+  --rack-edge: #59c7cc;
+  --lookup: var(--mint);
+}
+
+.resolution {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 4%;
+  background: var(--enbox-surface-1);
+  border-bottom: 1px solid var(--enbox-border-default);
+  font-size: 14px;
+}
+
+.identity,
+.document code,
+.resolver {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.identity svg,
+.resolver {
+  color: var(--lookup);
+}
+
+.resolution strong {
+  display: block;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.resolution code {
+  font: 13px / 1.55 var(--enbox-font-mono);
+  color: var(--enbox-text-secondary);
+}
+
+.resolver {
+  flex: 1;
+  justify-content: center;
+  white-space: nowrap;
+  font-weight: 550;
+}
+
+.arrow {
+  position: relative;
+  height: 2px;
+  background: var(--enbox-border-strong);
+  flex: 1;
+}
+
+.arrow::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: -3px;
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
+  border-top: 2px solid currentColor;
+  border-right: 2px solid currentColor;
+}
+
+.document svg {
+  color: var(--mint);
+}
+
+:where([data-resolving='true']) .arrow {
+  background: linear-gradient(90deg, transparent, currentColor, transparent) no-repeat
+    var(--enbox-border-subtle);
+  background-size: 55% 100%;
+  animation: resolve 0.55s linear both;
+}
+
+:where([data-resolving='true']) .arrow:last-child {
+  animation-delay: 0.5s;
+}
+
+:where([data-resolving='true']) .resolver svg {
+  animation: search 0.55s 0.25s ease-in-out both;
+}
+
+@keyframes search {
+  50% {
+    transform: scale(1.35) rotate(-20deg);
+  }
+}
+
+@keyframes resolve {
+  from {
+    background-position: -125% center;
+  }
+  to {
+    background-position: 225% center;
+  }
+}
+
+:where([data-resolving='true']) .document code,
+:where([data-resolving='true']) .node {
+  animation: reveal 0.4s 1s both;
+}
+
+:where([data-resolving='true']) .document code:last-child {
+  animation-delay: 1.15s;
+}
+
+:where([data-resolving='true']) .route {
+  animation: connect 0.35s 1.35s both;
+}
+
+@keyframes connect {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes reveal {
+  from {
+    opacity: 0.15;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.later {
+  --delay: 0.85s;
+}
+
+.sleeping {
+  animation: sleep var(--delay) step-end both;
+}
+
+@keyframes sleep {
+  to {
+    opacity: 0;
+  }
+}
+
+@media (max-width: 719px) {
+  .resolution {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 10px 12px;
+    padding: 12px;
+    font-size: 13px;
+  }
+
+  .identity {
+    gap: 5px;
+  }
+  .identity svg {
+    width: 22px;
+  }
+  .resolver {
+    gap: 5px;
+  }
+  .arrow:last-child {
+    display: none;
+  }
+  .resolver svg {
+    width: 16px;
+  }
+  .resolution code {
+    font-size: 12px;
+  }
+  .document {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 380px) {
+  .resolution {
+    padding-inline: 8px;
+    gap: 8px;
+  }
+  .identity svg {
+    display: none;
+  }
+  .resolution code {
+    font-size: 11px;
+  }
+}
+@media (min-width: 720px) and (max-width: 880px) {
+  .resolution {
+    padding-inline: 16px;
+    font-size: 13px;
+  }
+  .resolution code {
+    font-size: 12px;
+  }
+}
+
 .canvas {
   width: 100%;
   display: block;
   margin: auto;
-  aspect-ratio: 864 / 320;
+  aspect-ratio: 880 / 400;
 }
 
 .shell {
@@ -37,14 +249,14 @@
 
 .trail {
   stroke-dasharray: 1;
-  animation: trace 1.4s cubic-bezier(0.28, 0.18, 0.63, 0.72) both;
+  animation: trace 1.25s cubic-bezier(0.28, 0.18, 0.63, 0.72) var(--delay, 0s) both;
 }
 
 .flight {
   offset-path: var(--route);
   offset-anchor: 0 0;
   filter: drop-shadow(0 0 6px currentColor);
-  animation: fly 1.4s cubic-bezier(0.28, 0.18, 0.63, 0.72) both;
+  animation: fly 1.25s cubic-bezier(0.28, 0.18, 0.63, 0.72) var(--delay, 0s) both;
 }
 
 @keyframes fly {
@@ -73,7 +285,7 @@
 }
 
 .received {
-  animation-delay: 1.16s;
+  animation-delay: calc(1.05s + var(--delay, 0s));
 }
 
 @keyframes pop {
@@ -90,32 +302,15 @@
   }
 }
 
-/* The search, send and delivery animations start when their stage mounts. */
-.scan {
-  filter: drop-shadow(0 0 5px #6cf9dd);
-  animation: scan 0.85s ease-in-out 2 alternate both;
-}
-
-@keyframes scan {
-  from {
-    transform: translateY(-19px);
-    opacity: 0;
-  }
-  30%,
-  70% {
-    opacity: 1;
-  }
-  to {
-    transform: translateY(19px);
-    opacity: 0;
-  }
-}
-
 .pulse,
 .tap {
   transform-box: fill-box;
   transform-origin: center;
   animation: pulse 1.2s ease-out both;
+}
+
+.pulse {
+  animation-delay: 1s;
 }
 
 .tap {
@@ -134,7 +329,7 @@
 }
 
 .waking {
-  animation: wake 1.15s ease both;
+  animation: wake 1s var(--delay) ease both;
 }
 
 @keyframes wake {
@@ -187,8 +382,12 @@
   animation: none;
 }
 
-.scene[data-manual='true'] :is(.waking, .tap, .pulse, .scan) {
+.scene[data-manual='true'] :is(.waking, .tap, .pulse, .sleeping) {
   display: none;
+}
+
+.scene[data-manual='true'] .arrow {
+  background: var(--enbox-border-strong);
 }
 
 .scene[data-manual='true'] .flight {
@@ -198,11 +397,12 @@
 @media (max-width: 719px) {
   .canvas {
     max-width: 430px;
-    aspect-ratio: 380 / 438;
+    aspect-ratio: 380 / 374;
   }
 }
 
 .footer {
+  min-height: 72px;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -213,7 +413,7 @@
 }
 
 .count {
-  min-width: 10ch;
+  min-width: 13ch;
   color: var(--blue);
   font: 12px var(--enbox-font-mono);
   white-space: nowrap;

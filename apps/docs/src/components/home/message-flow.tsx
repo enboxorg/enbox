@@ -6,10 +6,12 @@ import { MessageScene } from './message-scene';
 import styles from './message-flow.module.css';
 
 const STEPS = [
-  { name: 'Find', text: 'Alice’s phone uses Bob’s DID to find his node.', duration: 1.9 },
-  { name: 'Send', text: 'Alice sends the invite to Bob’s DWN.', duration: 1.6 },
-  { name: 'Store', text: 'Bob’s DWN stores it while his laptop is offline.', duration: 1.7 },
-  { name: 'Sync', text: 'Bob’s laptop reconnects and syncs the invite.', duration: 2.8 },
+  { name: 'Resolve', to: 'Bob', text: 'Alice looks up Bob’s DID to find his two DWNs.', duration: 2.1 },
+  { name: 'Send', to: 'Bob', text: 'Both of Bob’s DWNs store the coffee invite.', duration: 1.6 },
+  { name: 'Sync', to: 'Bob', text: 'Bob’s phone syncs first. His laptop catches up.', duration: 2.8 },
+  { name: 'Resolve', to: 'Alice', text: 'Bob finds Alice’s DWNs in her DID document.', duration: 2.1 },
+  { name: 'Reply', to: 'Alice', text: 'Bob sends “See you!” to both of Alice’s DWNs.', duration: 1.6 },
+  { name: 'Receive', to: 'Alice', text: 'Alice’s phone syncs the reply from her west DWN.', duration: 2 },
 ] as const;
 
 export function MessageFlow() {
@@ -48,10 +50,10 @@ export function MessageFlow() {
       data-playing={playing && visible}
       data-manual={playback === 'manual'}
     >
-      <MessageScene phase={step.name} />
+      <MessageScene phase={step.name} replying={step.to === 'Alice'} />
       <div className={styles.timeline} aria-hidden="true">
-        {STEPS.map(({ name, duration }, i) => (
-          <div key={name} data-complete={i < index}>
+        {STEPS.map(({ text, duration }, i) => (
+          <div key={text} data-complete={i < index}>
             {i === index && (
               <div
                 className={styles.progress}
