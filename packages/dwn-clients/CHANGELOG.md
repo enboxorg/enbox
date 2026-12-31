@@ -1,5 +1,11 @@
 # @enbox/dwn-clients
 
+## 0.4.48
+
+### Patch Changes
+
+- [#2015](https://github.com/enboxorg/enbox/pull/2015) [`d7774bc`](https://github.com/enboxorg/enbox/commit/d7774bc8e4523b928078e858f3baecf8d0815322) Thanks [@LiranCohen](https://github.com/LiranCohen)! - feat: add shared DWN registration capability parser and PoW-only/ToS-aware tenant registration
+
 ## 0.4.47
 
 ### Patch Changes

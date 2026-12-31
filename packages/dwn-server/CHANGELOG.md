@@ -1,5 +1,12 @@
 # @enbox/dwn-server
 
+## 0.1.56
+
+### Patch Changes
+
+- Updated dependencies [[`d7774bc`](https://github.com/enboxorg/enbox/commit/d7774bc8e4523b928078e858f3baecf8d0815322)]:
+  - @enbox/dwn-clients@0.4.48
+
 ## 0.1.55
 
 ### Patch Changes
