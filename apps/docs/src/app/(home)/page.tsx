@@ -88,12 +88,15 @@ const app = createApplication({
 });
 
 await app.initialize();
-// Bind app.connection.connect() to a Connect button click handler.
 
-// 3. Write locally first and read live WebSocket-synced records
-const { notes } = app.store(NotesStore);
-await notes.create.run({ title: 'First note', body: 'Stored in my DWN.' });
-const { records } = await notes.ready();`,
+// 3. Connect from a button click handler, then write locally and read live synced records
+async function onConnectClick() {
+  await app.connection.connect();
+  const { notes } = app.store(NotesStore);
+  await notes.create.run({ title: 'First note', body: 'Stored in my DWN.' });
+  const { records } = await notes.ready();
+  console.log(records.map(({ value }) => value.title));
+}`,
   },
   {
     id: 'sw',
@@ -177,10 +180,10 @@ const DOCS_AND_SPECS = [
       'Enbox DWN core specification (ModulesConfigure, record authorization, and encryption), building on DIF DWN.',
   },
   {
-    name: 'DWN Transport & Sync Specs',
+    name: 'DWN Transport Specification',
     href: 'https://dwn-transport-spec.pages.dev',
     external: true,
-    description: 'HTTP, WebSocket, JSON-RPC wire format, sync orchestration, and tenant registration.',
+    description: 'HTTP, WebSocket, JSON-RPC wire format, and tenant registration.',
   },
   {
     name: 'Enbox Connect Specification',
@@ -212,6 +215,10 @@ export default async function HomePage() {
       ...tab,
       highlighted: await highlight(tab.code.trimEnd(), {
         lang: 'ts',
+        themes: {
+          light: 'github-light-high-contrast',
+          dark: 'github-dark-high-contrast',
+        },
         components: { pre: HighlightedPre },
       }),
     })),
