@@ -19,7 +19,14 @@ bun add @enbox/browser
 
 ## Service worker & DRL polyfills
 
-### `prepareBrowser(worker, options?)`
+### `prepareBrowser`
+
+```ts
+export function prepareBrowser(
+  worker: string | URL | ServiceWorkerRegistration,
+  options?: PrepareBrowserOptions,
+): Promise<ServiceWorkerRegistration>;
+```
 
 Registers (or adopts) your application service worker, waits until it controls the current page, and activates page-side DRL polyfills with `serviceWorker: false`. Never calls `skipWaiting()`, never reloads the page, and never unregisters workers.
 
@@ -52,7 +59,11 @@ const registration: ServiceWorkerRegistration = await prepareBrowser('/sw.js', {
 
 ---
 
-### `activatePolyfills(options?)`
+### `activatePolyfills`
+
+```ts
+export function activatePolyfills(options?: ActivatePolyfillsOptions): void;
+```
 
 Activates DWeb Resource Locator (DRL) interception inside a service worker and/or DRL link/media helpers in a page context. Call `activatePolyfills()` inside your bundled service worker entry point; call `prepareBrowser()` on the page.
 
@@ -86,7 +97,13 @@ Also exported:
 
 ## Application bootstrap
 
-### `createApplication(options)`
+### `createApplication`
+
+```ts
+export function createApplication<const Stores extends StoreDefinitions>(
+  options: BrowserApplicationOptions<Stores>,
+): ApplicationRuntime;
+```
 
 Creates an `ApplicationRuntime` that derives the application's module manifest from registered feature stores and owns the browser `ConnectionStore` and its `BrowserConnectHandler`. Construction does not start session restoration; call `application.initialize()` (or mount `<EnboxProvider>`) to restore.
 
@@ -107,7 +124,7 @@ export const app = createApplication({
 await app.initialize();
 ```
 
-#### `BrowserApplicationOptions<Stores>`
+#### `BrowserApplicationOptions`
 
 | Property | Type | Required | Description |
 |---|---|---|---|
@@ -119,7 +136,13 @@ await app.initialize();
 
 **Returns:** `ApplicationRuntime` (`{ manifest, connection, subscribe, store, initialize, dispose }`).
 
-### `getApplicationWalletOptions(application)`
+### `getApplicationWalletOptions`
+
+```ts
+export function getApplicationWalletOptions(
+  application: ApplicationRuntime,
+): BrowserConnectHandlerOptions | undefined;
+```
 
 Returns the frozen `BrowserConnectHandlerOptions` captured when `application` was created with `wallet` (or default browser wallet options), or `undefined` when constructed with a custom `connectHandler` or connection factory.
 
@@ -136,7 +159,13 @@ function readDefaults(app: ApplicationRuntime): BrowserConnectHandlerOptions | u
 
 ## Wallet connect handler
 
-### `BrowserConnectHandler(options?)`
+### `BrowserConnectHandler`
+
+```ts
+export function BrowserConnectHandler(
+  options?: BrowserConnectHandlerOptions,
+): ConnectHandler;
+```
 
 Creates a `ConnectHandler` backed by the built-in browser connect modal. Supports three channels on one surface: cross-device QR/deep-link relay with 3-symbol SAS verification (`'phone'`), same-tab mobile redirect (`'redirect'` when `redirectUri` is set), and in-browser popup + `postMessage` (`'browser'`).
 
@@ -207,7 +236,13 @@ const customHandler = BrowserConnectHandler({
 
 When `BrowserConnectHandler({ redirectUri })` is used, the handler drives redirect initiation and completion automatically. For custom connect UIs, `@enbox/browser` exports the underlying browser redirect helpers directly.
 
-### `startRedirectConnect(options)`
+### `startRedirectConnect`
+
+```ts
+export function startRedirectConnect(
+  options: StartRedirectConnectOptions,
+): Promise<PendingRedirectConnectSession>;
+```
 
 Prepares a sealed connect request (`reply.mode = 'redirect'`), pushes it to the relay's PAR endpoint, persists the ephemeral `PendingRedirectConnectSession` in `sessionStorage`, and navigates the current tab to the wallet.
 
@@ -244,9 +279,15 @@ Accepts all `PrepareRedirectConnectParams` fields except `clientMetadata` (auto-
 
 **Returns:** `Promise<PendingRedirectConnectSession>`
 
-### `completeRedirectConnectFromWindow(options?)`
+### Complete a redirect connect
 
-Reads the pending session from `sessionStorage`, scrubs `#enbox_state` and `#enbox_key` from `window.location`, fetches the single-use sealed response from the relay, and decrypts it. Returns `undefined` when no redirect return is present or the user denied.
+`completeRedirectConnectFromWindow` reads the pending session from `sessionStorage`, scrubs `#enbox_state` and `#enbox_key` from `window.location`, fetches the single-use sealed response from the relay, and decrypts it. Returns `undefined` when no redirect return is present or the user denied.
+
+```ts
+export function completeRedirectConnectFromWindow(
+  options?: CompleteRedirectConnectOptions,
+): Promise<ConnectResult | undefined>;
+```
 
 ```ts
 import {
@@ -287,7 +328,13 @@ if (pendingType === 'connect') {
 
 ## Relay & wallet discovery helpers
 
-### `runRelayConnect(options)`
+### `runRelayConnect`
+
+```ts
+export function runRelayConnect(
+  options: RelayConnectOptions,
+): Promise<ConnectResult | undefined>;
+```
 
 Runs one cross-device relay handshake (QR code / deep link with pre-approval 3-symbol SAS verification) using visibility-aware polling so mobile tabs wake immediately on foreground return.
 
@@ -337,7 +384,16 @@ async function connectByQr(
 
 Also exported: `RelayConnectCancelledError` (error class for UI cancellation), `encodeQr()`, and `qrToSvg()`.
 
-### `fetchWalletWellKnown(origin, options?)` & `probeWalletWellKnown(origin)`
+### `fetchWalletWellKnown` & `probeWalletWellKnown`
+
+```ts
+export function fetchWalletWellKnown(
+  origin: string,
+  options?: FetchWalletWellKnownOptions,
+): Promise<WalletWellKnownDocument | undefined>;
+
+export function probeWalletWellKnown(origin: string): Promise<boolean>;
+```
 
 Fetches and validates `{origin}/.well-known/enbox-connect` (`WALLET_WELL_KNOWN_PATH`).
 
@@ -367,7 +423,14 @@ const isWallet = await probeWalletWellKnown('https://dev-wallet.enbox.id');
 
 ## Profiles & object URL management
 
-### `createProfileReader(source, options?)`
+### `createProfileReader`
+
+```ts
+export function createProfileReader(
+  source: ProfileReaderSource,
+  options?: ProfileReaderOptions,
+): ProfileReader;
+```
 
 Re-exported from `@enbox/modules`. Caches and deduplicates reads of other users' public Profile module records (`displayName`, `bio`, `tagline`, `location`, `website`, `pronouns`, plus `avatar` and `hero` `Blob`s) over any connected `enbox.dwn`, `DwnReaderApi` (`Enbox.anonymous()`), or `{ query, read }` surface.
 
@@ -407,7 +470,11 @@ reader.dispose();
 
 ---
 
-### `createBlobUrlPool()`
+### `createBlobUrlPool`
+
+```ts
+export function createBlobUrlPool(): BlobUrlPool;
+```
 
 Reference-counted pool for `URL.createObjectURL(blob)` keyed by `Blob` identity. Revokes an object URL only after every active lease (including grace periods) is released, or immediately on `dispose()`.
 
@@ -438,7 +505,13 @@ pool.dispose();
 
 ---
 
-### `createFileEnvelopeUrlStore(options)`
+### `createFileEnvelopeUrlStore`
+
+```ts
+export function createFileEnvelopeUrlStore<Request>(
+  options: FileEnvelopeUrlStoreOptions<Request>,
+): FileEnvelopeUrlStore<Request>;
+```
 
 Keyed, bounded object-URL cache for private file records decoded with `recordCodecs.fileEnvelope(...)`. Deduplicates concurrent reads, aborts invalidated reads, and evicts unleased entries by count and total byte budget.
 
@@ -465,7 +538,7 @@ if (lease) {
 fileUrls.dispose();
 ```
 
-#### `FileEnvelopeUrlStoreOptions<Request>`
+#### `FileEnvelopeUrlStoreOptions`
 
 | Property | Type | Default | Description |
 |---|---|---|---|
@@ -475,7 +548,7 @@ fileUrls.dispose();
 | `maxEntries` | `number` | `50` | Maximum cached entries (soft while every candidate is actively leased). |
 | `maxBytes` | `number` | `134_217_728` (128 MiB) | Maximum cached bytes (soft while every candidate is actively leased). |
 
-#### `FileEnvelopeUrlStore<Request>` methods
+#### `FileEnvelopeUrlStore` methods
 
 | Method | Signature | Description |
 |---|---|---|

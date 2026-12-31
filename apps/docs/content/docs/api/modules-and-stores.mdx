@@ -15,7 +15,7 @@ bun add @enbox/api @enbox/modules
 
 ## Defining typed modules
 
-### `defineModule(options)`
+### `defineModule`
 
 Pairs a literal `ModuleDefinition` (asserted with `as const satisfies ModuleDefinition`) with runtime `recordCodecs` and optional module `dependencies` (matching `definition.uses`). Returns a frozen `TypedModule<D, C, Deps>` consumed by `enbox.using()` and `defineStore()`.
 
@@ -99,13 +99,21 @@ Built-in `RecordCodec<T>` factories converting between application values and DW
 | `ConnectModule` | `ConnectDefinition` | `https://identity.foundation/modules/connect` | `wallet` (singleton `WalletData`: `{ webWallets: string[] }`). Publicly readable. |
 | `PreferencesModule` | `PreferencesDefinition` | `https://identity.foundation/modules/preferences` | `theme` (singleton `ThemeData`), `locale` (singleton `LocaleData`), `privacy` (encrypted singleton `PrivacyData`), `notification` (`NotificationData`, required `channel` tag). Owner-only. |
 
-`@enbox/modules` also exports `createProfileReader` and `isRetryableProfileReadStatus` (documented in [`@enbox/browser`](/docs/api/browser#createprofilereadersource-options)).
+`@enbox/modules` also exports `createProfileReader` and `isRetryableProfileReadStatus` (documented in [`@enbox/browser`](/docs/api/browser#createprofilereader)).
 
 ---
 
 ## Feature stores (`defineStore`, `ModuleStore`, `StoreCollection`)
 
-### `defineStore(options)`
+### `defineStore`
+
+```ts
+export function defineStore<
+  const Modules extends StoreModules = Record<never, never>,
+  const Stores extends StoreDefinitions = Record<never, never>,
+  Value = unknown,
+>(options: DefineStoreOptions<Modules, Stores, Value>): StoreDefinition<Value>;
+```
 
 Declares a session-scoped feature store without running I/O. Registered stores are instantiated on demand per active session by `createApplication()`, and automatically torn down when the session changes or disconnects.
 
@@ -143,7 +151,7 @@ export const NotebookStore = defineStore({
 });
 ```
 
-#### `StoreContext<Modules, Stores>`
+#### `StoreContext`
 
 | Member | Type | Description |
 |---|---|---|
@@ -172,7 +180,7 @@ export const NotebookStore = defineStore({
 | `pagination` | `Readonly<{ limit: number }>` | `{ limit: 20 }` | Initial window size and `loadMore()` step (positive safe integer). |
 | `loadAll` | `boolean` | `false` | Automatically expand all matching local pages (`ready()` waits for expansion). |
 
-#### `StoreCollection<Value>` & `StoreCommand<Input, Result>`
+#### `StoreCollection` & `StoreCommand`
 
 A `StoreCollection<Value>` combines an `ObservedCollection<TypedMaterializedRecord<Value>>` with three write commands that refresh active selections on completion:
 
@@ -353,7 +361,7 @@ const { records } = await dwn.records.query({
 
 ---
 
-### `createConnectionStore(options)` & headless `createApplication(options)`
+### `createConnectionStore` & headless `createApplication`
 
 Headless apps (Node.js, CLI, non-React UIs) import `createConnectionStore()` and `createApplication()` from `@enbox/api`.
 

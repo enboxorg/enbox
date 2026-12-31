@@ -13,7 +13,11 @@ bun add @enbox/auth @enbox/connect @enbox/dwn-clients
 
 ## `@enbox/auth` — `AuthManager` & `ConnectHandler`
 
-### `AuthManager.create(options?)`
+### `AuthManager.create`
+
+```ts
+static create(options?: AuthManagerOptions): Promise<AuthManager>
+```
 
 Creates a multi-identity authentication manager owning vault lifecycle, session persistence, delegated grant monitoring, and DWN tenant registration.
 
@@ -88,7 +92,7 @@ const enbox = Enbox.fromSession(session);
 ### `AuthManager` getters & events
 
 - **Getters:** `state` (`'uninitialized' | 'locked' | 'unlocked' | 'connected'`), `session` (`AgentSession | undefined`), `isConnected`, `isLocked`, `isConnecting`, `agent` (`EnboxUserAgent`), `vault` (`HdIdentityVault`), `localDwnEndpoint`, `localDwnStatus`.
-- **Events (`on(event, handler)` / `off(event, handler)`):** `'state-change'`, `'session-start'`, `'session-end'`, `'identity-added'`, `'identity-removed'`, `'vault-locked'`, `'vault-unlocked'`, `'local-dwn-available'`, `'local-dwn-unavailable'`, `'connection-expiring'`, `'connection-expired'`, `'grants-updated'`.
+- **Events (`auth.on(event, handler)`):** Returns an `unsubscribe` function (`const unsubscribe = auth.on('state-change', handler); unsubscribe();`). Supported events: `'state-change'`, `'session-start'`, `'session-end'`, `'identity-added'`, `'identity-removed'`, `'vault-locked'`, `'vault-unlocked'`, `'local-dwn-available'`, `'local-dwn-unavailable'`, `'connection-expiring'`, `'connection-expired'`, `'grants-updated'`.
 
 ---
 
@@ -174,26 +178,42 @@ async function runHandshake(permissionRequests: ConnectPermissionRequest[]) {
 
 Static envelope operations used by wallet implementations after receiving a sealed JWE request over a relay, redirect, or popup transport.
 
+The example below covers **popup-only (`reply.mode === 'post_message'`) delegation**. For relay (`direct_post`, which requires `handshakeKey`), redirect (`redirect`, which requires a 32-byte `responseSecret`), and authentication-only (`sealAuthenticationResponse()`) flows, see [Custom Wallet Integration](/docs/guides/custom-wallet).
+
 ```ts
 import { assertExpectedProviderDid, ConnectProvider } from '@enbox/connect';
-import type { ConnectApproval, ConnectRequestDecryption } from '@enbox/connect';
+import type { ConnectApproval, ConnectRequest, ConnectRequestDecryption } from '@enbox/connect';
 import type { BearerDid } from '@enbox/dids';
 
-async function handleWalletRequest(
+// Popup-only (`reply.mode === 'post_message'`) delegation handler.
+async function handlePopupDelegationRequest(
   jwe: string,
-  decryption: ConnectRequestDecryption,
+  decryption: Extract<ConnectRequestDecryption, { mode: 'ecdh-es' }>,
   providerDid: string,
-  approval: ConnectApproval,
-  signer: BearerDid,
+  approveWithUserConsent: (request: ConnectRequest) => Promise<
+    { approved: false } | { approved: true; approval: ConnectApproval; signer: BearerDid }
+  >,
 ): Promise<string> {
   const request = await ConnectProvider.openRequest({ jwe, decryption });
+  if (request.reply.mode !== 'post_message') {
+    throw new Error(`Expected popup ('post_message') request, received '${request.reply.mode}'.`);
+  }
+  if (request.requestType === 'authenticate') {
+    throw new Error('Authentication-only requests must use ConnectProvider.sealAuthenticationResponse().');
+  }
   assertExpectedProviderDid(request, providerDid);
+
+  // Inspect request.appName and request.permissionRequests and obtain consent before minting grants.
+  const decision = await approveWithUserConsent(request);
+  if (!decision.approved) {
+    return ConnectProvider.denyToken();
+  }
 
   return ConnectProvider.sealApprovedResponse({
     request,
     providerDid,
-    approval,
-    signer,
+    approval: decision.approval,
+    signer: decision.signer,
   });
 }
 ```
@@ -209,9 +229,15 @@ async function handleWalletRequest(
 
 ## `@enbox/dwn-clients` — Registration capabilities & `DwnRegistrar`
 
-### `parseDwnRegistrationCapabilities(serverInfo)`
+### Parse registration capabilities
 
-Validates a DWN server's `GET /info` payload and parses its advertised `registrationRequirements` without collapsing overlapping methods into a single enum.
+`parseDwnRegistrationCapabilities` validates a DWN server's `GET /info` payload and parses its advertised `registrationRequirements` without collapsing overlapping methods into a single enum.
+
+```ts
+export function parseDwnRegistrationCapabilities(
+  serverInfo: unknown,
+): DwnRegistrationCapabilities;
+```
 
 Throws `TypeError` if `serverInfo` is not a plain object or if `registrationRequirements` is missing, not an array, or contains non-string or blank entries.
 
@@ -254,9 +280,9 @@ if (method === 'proof-of-work') {
 
 ---
 
-### `selectPreferredRegistrationMethod(capabilities, options?)`
+### Select preferred registration method
 
-Selects one registration method from parsed `DwnRegistrationCapabilities`, or `undefined` when no supported method is advertised.
+`selectPreferredRegistrationMethod` selects one registration method from parsed `DwnRegistrationCapabilities`, or `undefined` when no supported method is advertised.
 
 - Default preference order (`preferBlindToken: false`): `'provider-auth'` → `'proof-of-work'` → `'blind-token'` (avoids silently spending storage credits when a non-credit method is available).
 - With `{ preferBlindToken: true }`: `'blind-token'` → `'provider-auth'` → `'proof-of-work'`.
@@ -274,7 +300,15 @@ export function selectPreferredRegistrationMethod(
 
 Static HTTP client for DWN tenant registration endpoints (`/registration`, `/registration/terms-of-service`, `/registration/proof-of-work`, and provider-auth token exchange).
 
-#### `DwnRegistrar.registerTenant(dwnEndpoint, did, options?)`
+#### `DwnRegistrar.registerTenant`
+
+```ts
+static registerTenant(
+  dwnEndpoint: string,
+  did: string,
+  options?: RegisterTenantOptions,
+): Promise<void>
+```
 
 Solves the server's proof-of-work challenge and submits `POST /registration`.
 

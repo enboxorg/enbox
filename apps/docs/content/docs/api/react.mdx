@@ -54,7 +54,7 @@ export function App() {
 
 ---
 
-## `useApplication()`
+## `useApplication`
 
 Returns the `ApplicationRuntime` passed to the nearest `<EnboxProvider>`. Throws if called outside `<EnboxProvider>`.
 
@@ -72,7 +72,7 @@ function DebugPanel() {
 
 ---
 
-## `useEnboxConnection()`
+## `useEnboxConnection`
 
 Subscribes to the provider's connection state and returns guarded connection actions. User wallet denials are treated as a normal cancellation (not exposed as `connectionError`); actionable failures surface both on `connectionError` and as rejected promises from `connect()` / `connectVault()` / `disconnect()`.
 
@@ -175,7 +175,7 @@ Extends `@enbox/auth` `DisconnectOptions` (`clearStorage?: boolean`, `sync?: num
 
 ---
 
-## `useFeature(definition)`
+## `useFeature`
 
 Resolves `application.store(definition)` for the current session scope and re-renders whenever the session or `Enbox` facade is replaced.
 
@@ -217,7 +217,7 @@ function NotesList() {
 
 ---
 
-## `useStore(store, options?)`
+## `useStore`
 
 Subscribes to any external store implementing `StoreSource<Snapshot>` (`ObservedStore`, `StoreCollection`, `StoreCommand`, `ConnectionStore`, or custom store) via `useSyncExternalStoreWithSelector`.
 
@@ -281,7 +281,7 @@ export function useStore<Snapshot, Selection>(
 
 ---
 
-## `useProfile(source, did, options?)` & `useProfiles(source, dids, options?)`
+## `useProfile` & `useProfiles`
 
 Resolves public Profile module records (`displayName`, `bio`, `tagline`, `location`, `website`, `pronouns`, plus `avatarUrl` and `heroUrl`) for one DID or a set of DIDs.
 
