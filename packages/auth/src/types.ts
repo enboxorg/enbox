@@ -197,6 +197,12 @@ export type DwnTenantRegistrationOptions = {
   dids: readonly string[];
   /** HTTP(S) DWN URLs without queries or fragments. */
   dwnEndpoints: readonly string[];
+  /**
+   * Optional SHA-256 hex terms-of-service hashes accepted by the user for this
+   * registration call, keyed by DWN endpoint URL. Overrides any matching entry
+   * in {@link RegistrationOptions.termsOfServiceHashes}.
+   */
+  termsOfServiceHashes?: Record<string, string>;
 };
 
 export type DwnTenantRegistrationPair = { did: string; endpoint: string };
@@ -226,6 +232,13 @@ export type RegistrationOptions = {
    * an exception rejects registration as a persistence failure.
    */
   onRegistrationTokens?: (tokens: Record<string, RegistrationTokenData>) => void | Promise<void>;
+  /**
+   * Optional SHA-256 hex terms-of-service hashes already accepted by the user,
+   * keyed by DWN endpoint URL. When supplied for an endpoint whose server
+   * requires `'terms-of-service'`, the accepted hash is forwarded to
+   * `DwnRegistrar.registerTenant` and `DwnRegistrar.registerTenantWithToken`.
+   */
+  termsOfServiceHashes?: Record<string, string>;
   /**
    * Restore and merge credentials in the unlocked agent's encrypted SecretStore.
    * Defaults to true. Set false only when the caller deliberately owns token persistence

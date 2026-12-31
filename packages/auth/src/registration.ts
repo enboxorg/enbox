@@ -1,7 +1,7 @@
 /** DWN tenant registration shared by explicit requests and identity creation. */
 
-import type { ServerInfo } from '@enbox/dwn-clients';
 import type { EnboxUserAgent, SecretStore } from '@enbox/agent';
+import type { ProviderAuthInfo, ServerInfo } from '@enbox/dwn-clients';
 
 import type {
   DwnTenantRegistrationOptions,
@@ -11,9 +11,9 @@ import type {
   RegistrationTokenData,
 } from './types.js';
 
-import { DwnRegistrar } from '@enbox/dwn-clients';
 import { normalizeDwnEndpointUrls } from '@enbox/dids';
 import { Convert, isHttpUrl } from '@enbox/common';
+import { DwnRegistrar, parseDwnRegistrationCapabilities } from '@enbox/dwn-clients';
 
 import { DwnTenantRegistrationError } from './errors.js';
 import { FifoMutex } from './fifo-mutex.js';
@@ -53,9 +53,14 @@ type RegistrationCredential = {
   dirty: boolean;
 };
 
+type PairFlight = RegistrationFlight<PairRegistrationResult> & {
+  termsOfServiceHash: string | undefined;
+  settled: Promise<void>;
+};
+
 type RegistrationState = {
   controller: AbortController;
-  pairFlights: Map<string, RegistrationFlight<PairRegistrationResult>>;
+  pairFlights: Map<string, PairFlight[]>;
   tokenFlights: Map<string, RegistrationFlight<void>>;
   tokenMutex: FifoMutex;
   callbackTail: Promise<void>;
@@ -184,20 +189,108 @@ async function assertOwner(ctx: RegistrationContext, did: string): Promise<void>
   }
 }
 
+function isFlightActive(flight: RegistrationFlight<unknown>): boolean {
+  try {
+    flight.assertActive();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function activeFlight<T>(
   flights: Map<string, RegistrationFlight<T>>,
   key: string,
 ): RegistrationFlight<T> | undefined {
   const flight = flights.get(key);
   if (flight !== undefined) {
-    try {
-      flight.assertActive();
+    if (isFlightActive(flight)) {
       return flight;
-    } catch {
-      flights.delete(key);
     }
+    flights.delete(key);
   }
   return undefined;
+}
+
+function awaitPreviousFlights(
+  blockers: readonly Promise<void>[],
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve): void => {
+    const finish = (): void => {
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    signal.addEventListener('abort', finish, { once: true });
+    void Promise.all(blockers).then(finish, finish);
+  });
+}
+
+function startPairFlight(
+  flights: Map<string, PairFlight[]>,
+  key: string,
+  termsOfServiceHash: string | undefined,
+  ctx: RegistrationContext,
+  promise: Promise<PairRegistrationResult>,
+): { operation: Promise<PairRegistrationResult>; ownsFlight: boolean } {
+  const settled = promise.then((): void => undefined, (): void => undefined);
+  const flight: PairFlight = {
+    termsOfServiceHash,
+    promise,
+    settled,
+    assertActive: (): void => assertActive(ctx),
+  };
+  let queue = flights.get(key);
+  if (queue === undefined) {
+    queue = [];
+    flights.set(key, queue);
+  }
+  queue.push(flight);
+  const release = (): void => {
+    if (flights.get(key) !== queue) {
+      return;
+    }
+    const index = queue.indexOf(flight);
+    if (index !== -1) {
+      queue.splice(index, 1);
+    }
+    if (queue.length === 0) {
+      flights.delete(key);
+    }
+  };
+  void promise.then(release, release);
+  return { operation: promise, ownsFlight: true };
+}
+
+/**
+ * Coalesce concurrent flights for a `(did, endpoint)` pair only when their
+ * terms-of-service acceptance decisions match; serialize differing decisions
+ * behind all unsettled entries in the pair's queue.
+ */
+function enqueuePairFlight(
+  flights: Map<string, PairFlight[]>,
+  key: string,
+  termsOfServiceHash: string | undefined,
+  ctx: RegistrationContext,
+  operation: () => Promise<PairRegistrationResult>,
+): { operation: Promise<PairRegistrationResult>; ownsFlight: boolean } {
+  const queue = flights.get(key);
+  if (queue === undefined || queue.length === 0) {
+    return startPairFlight(flights, key, termsOfServiceHash, ctx, operation());
+  }
+  const last = queue.at(-1)!;
+  if (last.termsOfServiceHash === termsOfServiceHash && isFlightActive(last)) {
+    return { operation: last.promise, ownsFlight: false };
+  }
+  const blockers = queue.map((entry): Promise<void> => entry.settled);
+  const run = awaitPreviousFlights(blockers, ctx.operationSignal).then((): Promise<PairRegistrationResult> => {
+    assertActive(ctx);
+    return operation();
+  });
+  return startPairFlight(flights, key, termsOfServiceHash, ctx, run);
 }
 
 function singleFlight<T>(
@@ -405,7 +498,7 @@ async function obtainToken(
   ctx: RegistrationContext,
   registration: RegistrationOptions,
   endpoint: string,
-  serverInfo: ServerInfo,
+  provider: ProviderAuthInfo,
 ): Promise<RegistrationTokenData> {
   const state = stateFor(ctx.userAgent);
   await singleFlight(state.tokenFlights, endpoint, ctx, async (): Promise<void> => {
@@ -433,7 +526,6 @@ async function obtainToken(
       if (registration.onProviderAuthRequired === undefined) {
         throw new Error(`DWN '${endpoint}' requires provider authorization; supply onProviderAuthRequired.`);
       }
-      const provider = serverInfo.providerAuth!;
       const csrfState = crypto.randomUUID();
       const authorizeUrl = new URL(provider.authorizeUrl);
       authorizeUrl.searchParams.set('redirect_uri', endpoint);
@@ -460,47 +552,123 @@ async function obtainToken(
   return saveToken(ctx, registration, endpoint);
 }
 
+function normalizeTermsOfServiceHashes(
+  hashes: Record<string, string> | undefined,
+): Map<string, string> {
+  const normalized = new Map<string, string>();
+  if (hashes === undefined) {
+    return normalized;
+  }
+  for (const [rawEndpoint, hash] of Object.entries(hashes)) {
+    const endpoints = normalizeDwnEndpointUrls([rawEndpoint]);
+    if (endpoints === undefined || typeof hash !== 'string' || hash.trim().length === 0) {
+      throw new TypeError('DWN termsOfServiceHashes must map valid HTTP(S) endpoints to non-empty hash strings.');
+    }
+    const canonicalEndpoint = endpoints[0];
+    const existing = normalized.get(canonicalEndpoint);
+    if (existing !== undefined && existing !== hash) {
+      throw new TypeError(`Conflicting termsOfServiceHash values for '${canonicalEndpoint}'.`);
+    }
+    normalized.set(canonicalEndpoint, hash);
+  }
+  return normalized;
+}
+
+function submitBuiltInRegistration(
+  ctx: RegistrationContext,
+  endpoint: string,
+  did: string,
+  serverInfo: ServerInfo,
+  requiresTermsOfService: boolean,
+  token: RegistrationTokenData | undefined,
+  acceptedTermsOfServiceHash: string | undefined,
+): Promise<void> {
+  const termsOfServiceHash = requiresTermsOfService ? acceptedTermsOfServiceHash : undefined;
+  return runRequest(ctx, (): Promise<void> => {
+    if (token !== undefined) {
+      return termsOfServiceHash === undefined
+        ? DwnRegistrar.registerTenantWithToken(endpoint, did, token.registrationToken)
+        : DwnRegistrar.registerTenantWithToken(endpoint, did, token.registrationToken, termsOfServiceHash);
+    }
+    return DwnRegistrar.registerTenant(endpoint, did, {
+      signal                : ctx.operationSignal,
+      serverInfo,
+      requireTermsOfService : requiresTermsOfService,
+      ...(termsOfServiceHash === undefined ? {} : { termsOfServiceHash }),
+    });
+  }, did);
+}
+
+async function tryCustomRegistrationHandler(
+  ctx: RegistrationContext,
+  registration: RegistrationOptions,
+  did: string,
+  endpoint: string,
+  serverInfo: ServerInfo,
+): Promise<boolean> {
+  const customHandlers = registration.customRegistrationHandlers;
+  if (customHandlers === undefined) {
+    return false;
+  }
+  const matchedRequirement = serverInfo.registrationRequirements.find(
+    (req): boolean => Object.hasOwn(customHandlers, req) && typeof customHandlers[req] === 'function',
+  );
+  if (matchedRequirement === undefined) {
+    return false;
+  }
+  const customHandler = customHandlers[matchedRequirement];
+  await runRequest(ctx, (): Promise<void> => customHandler({
+    did,
+    endpoint,
+    requirement : matchedRequirement,
+    serverInfo,
+    signal      : ctx.operationSignal,
+  }), did);
+  return true;
+}
+
 async function registerPair(
   ctx: RegistrationContext,
   registration: RegistrationOptions,
   did: string,
   endpoint: string,
   serverInfo: ServerInfo,
+  acceptedTermsOfServiceHash?: string,
 ): Promise<PairRegistrationResult> {
   let token: RegistrationTokenData | undefined;
   try {
-    const requirements = serverInfo.registrationRequirements;
-    if (requirements.length === 0) {
+    const capabilities = parseDwnRegistrationCapabilities(serverInfo);
+    if (capabilities.hasNoAdvertisedRequirements) {
       return { succeeded: true };
     }
-    const customHandlers = registration.customRegistrationHandlers;
-    if (customHandlers !== undefined) {
-      const matchedRequirement = requirements.find(
-        (req): boolean => Object.hasOwn(customHandlers, req) && typeof customHandlers[req] === 'function',
-      );
-      if (matchedRequirement !== undefined) {
-        const customHandler = customHandlers[matchedRequirement];
-        await runRequest(ctx, (): Promise<void> => customHandler({
-          did,
-          endpoint,
-          requirement : matchedRequirement,
-          serverInfo,
-          signal      : ctx.operationSignal,
-        }), did);
-        return { succeeded: true, usedProviderAuth: false };
-      }
+    if (await tryCustomRegistrationHandler(ctx, registration, did, endpoint, serverInfo)) {
+      return { succeeded: true, usedProviderAuth: false };
     }
-    const hasProviderAuth = requirements.includes('provider-auth-v0') && serverInfo.providerAuth !== undefined;
-    const hasProofOfWork = requirements.includes('proof-of-work-sha256-v0');
+    const hasProviderAuth = capabilities.methods.includes('provider-auth');
+    const hasProofOfWork = capabilities.methods.includes('proof-of-work');
     const seed = stateFor(ctx.userAgent).credentials.get(endpoint)?.token;
     const useProviderAuth = hasProviderAuth && (registration.onProviderAuthRequired !== undefined || seed !== undefined || !hasProofOfWork);
-    token = useProviderAuth ? await obtainToken(ctx, registration, endpoint, serverInfo) : undefined;
-    if (token === undefined && !hasProofOfWork) {
-      throw new Error(`DWN '${endpoint}' advertises no supported tenant registration method.`);
+    if (useProviderAuth && capabilities.requiresTermsOfService && acceptedTermsOfServiceHash === undefined) {
+      throw new Error(
+        `DWN '${endpoint}' requires terms-of-service acceptance for provider-auth registration; supply termsOfServiceHashes['${endpoint}'].`,
+      );
     }
-    await runRequest(ctx, (): Promise<void> => token !== undefined
-      ? DwnRegistrar.registerTenantWithToken(endpoint, did, token.registrationToken)
-      : DwnRegistrar.registerTenant(endpoint, did, { signal: ctx.operationSignal }), did);
+    token = useProviderAuth ? await obtainToken(ctx, registration, endpoint, capabilities.providerAuth!) : undefined;
+    if (token === undefined && !hasProofOfWork) {
+      throw new Error(
+        capabilities.unsupportedReason
+          ?? `DWN '${endpoint}' advertises no supported tenant registration method.`,
+      );
+    }
+    await submitBuiltInRegistration(
+      ctx,
+      endpoint,
+      did,
+      serverInfo,
+      capabilities.requiresTermsOfService,
+      token,
+      acceptedTermsOfServiceHash,
+    );
     return { succeeded: true, usedProviderAuth: token !== undefined };
   } catch (error: unknown) {
     assertActive(ctx);
@@ -513,15 +681,47 @@ function prepareRegistration(
   ctx: RegistrationContext,
   options: DwnTenantRegistrationOptions,
   registration: RegistrationOptions,
-): { dids: string[]; endpoints: string[]; prepared: Promise<void> } {
+): { dids: string[]; endpoints: string[]; termsOfServiceHashes: Map<string, string>; prepared: Promise<void> } {
   const dids = [...new Set(options.dids)];
   const endpoints = normalizeDwnEndpointUrls([...options.dwnEndpoints]);
   if (dids.length === 0 || dids.some((did): boolean => typeof did !== 'string' || !did.startsWith('did:')) || endpoints === undefined) {
     throw new TypeError('DWN tenant registration requires owner DIDs and non-empty HTTP(S) endpoints without queries or fragments.');
   }
+  const termsOfServiceHashes = normalizeTermsOfServiceHashes(registration.termsOfServiceHashes);
+  for (const [endpoint, hash] of normalizeTermsOfServiceHashes(options.termsOfServiceHashes)) {
+    termsOfServiceHashes.set(endpoint, hash);
+  }
   const prepared = runMutation(ctx, () => Promise.all(dids.map((did) => assertOwner(ctx, did))))
     .then((): Promise<void> => prepareTokens(ctx, registration));
-  return { dids, endpoints, prepared };
+  return { dids, endpoints, termsOfServiceHashes, prepared };
+}
+
+async function awaitReservedPair(
+  ctx: RegistrationContext,
+  reserved: ReservedRegistrationPair,
+  reservePair: (did: string, endpoint: string) => ReservedRegistrationPair,
+): Promise<PairRegistrationResult> {
+  let request = reserved;
+  while (true) {
+    try {
+      const pair = await request.operation; // NOSONAR S9382: pair work is concurrent; collect outcomes in request order.
+      assertActive(ctx);
+      if (!request.ownsFlight && pair.unpreparedOwner) {
+        // The originating batch never passed ownership checks. This caller's
+        // complete batch did, so reserve using its own validated preparation.
+        request = reservePair(request.did, request.endpoint);
+        continue;
+      }
+      return pair;
+    } catch (error: unknown) {
+      assertActive(ctx);
+      if (request.ownsFlight) {
+        throw error;
+      }
+      // The joined flight's caller was invalidated while this caller remains active.
+      request = reservePair(request.did, request.endpoint);
+    }
+  }
 }
 
 /** Pair work is already concurrent; collect in request order to fence each caller's credential commits. */
@@ -535,16 +735,7 @@ async function collectRegistrationResults(
 
   for (const reserved of pairs) {
     const { did, endpoint } = reserved;
-    let request = reserved;
-    let pair = await request.operation; // NOSONAR S9382: pair work is concurrent; collect credential outcomes in request order.
-    assertActive(ctx);
-    if (!request.ownsFlight && pair.unpreparedOwner) {
-      // The originating batch never passed ownership checks. This caller's
-      // complete batch did, so reserve using its own validated preparation.
-      request = reservePair(did, endpoint);
-      pair = await request.operation; // NOSONAR S9382: finish the authorized retry before committing its credentials.
-      assertActive(ctx);
-    }
+    const pair = await awaitReservedPair(ctx, reserved, reservePair); // NOSONAR S9382: collect pair outcomes in request order.
     if (pair.usedProviderAuth) {
       // A tenant response may outlive a later credential rotation.
       await saveToken(ctx, registration, endpoint); // NOSONAR S9382: ordered caller-owned credential commit.
@@ -574,33 +765,39 @@ export async function registerDwnTenants(
   const state = stateFor(ctx.userAgent);
   ctx = { ...ctx, operationSignal: AbortSignal.any([ctx.operationSignal, state.controller.signal]) };
   assertActive(ctx);
-  const { dids, endpoints, prepared } = prepareRegistration(ctx, options, registration);
+  const { dids, endpoints, termsOfServiceHashes, prepared } = prepareRegistration(ctx, options, registration);
   const discovery = new Map<string, Promise<ServerInfo>>();
 
   // Reserve every pair synchronously, before ownership/token preparation or
-  // endpoint discovery can yield. All overlapping callers share that outcome.
+  // endpoint discovery can yield. Overlapping callers coalesce only when their
+  // terms-of-service acceptance decisions match; differing decisions serialize.
   const reservePair = (did: string, endpoint: string): ReservedRegistrationPair => {
-    let ownsFlight = false;
-    const operation = singleFlight(state.pairFlights, JSON.stringify([did, endpoint]), ctx, async (): Promise<PairRegistrationResult> => {
-      ownsFlight = true;
-      let ownerPrepared = false;
-      try {
-        await prepared;
-        ownerPrepared = true;
-        assertActive(ctx);
-        let info = discovery.get(endpoint);
-        if (info === undefined) {
-          info = ctx.userAgent.rpc.getServerInfo(endpoint);
-          discovery.set(endpoint, info);
+    const acceptedTermsHash = termsOfServiceHashes.get(endpoint);
+    const { operation, ownsFlight } = enqueuePairFlight(
+      state.pairFlights,
+      JSON.stringify([did, endpoint]),
+      acceptedTermsHash,
+      ctx,
+      async (): Promise<PairRegistrationResult> => {
+        let ownerPrepared = false;
+        try {
+          await prepared;
+          ownerPrepared = true;
+          assertActive(ctx);
+          let info = discovery.get(endpoint);
+          if (info === undefined) {
+            info = ctx.userAgent.rpc.getServerInfo(endpoint);
+            discovery.set(endpoint, info);
+          }
+          const serverInfo = await info;
+          assertActive(ctx);
+          return registerPair(ctx, registration, did, endpoint, serverInfo, acceptedTermsHash);
+        } catch (error: unknown) {
+          assertActive(ctx);
+          return { succeeded: false, error, unpreparedOwner: !ownerPrepared && error instanceof RegistrationOwnerError };
         }
-        const serverInfo = await info;
-        assertActive(ctx);
-        return registerPair(ctx, registration, did, endpoint, serverInfo);
-      } catch (error: unknown) {
-        assertActive(ctx);
-        return { succeeded: false, error, unpreparedOwner: !ownerPrepared && error instanceof RegistrationOwnerError };
-      }
-    });
+      },
+    );
     return { did, endpoint, operation, ownsFlight };
   };
   const pairs = endpoints.flatMap((endpoint) => dids.map((did) => reservePair(did, endpoint)));

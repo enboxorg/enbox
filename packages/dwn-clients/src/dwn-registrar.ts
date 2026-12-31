@@ -1,19 +1,63 @@
+import type { ServerInfo } from './server-info-types.js';
 import type { ProofOfWorkChallengeModel, RegistrationData, RegistrationRequest, TokenExchangeResponse } from './registration-types.js';
 
 import { concatenateUrl, Convert, sleep } from '@enbox/common';
+
+import { parseDwnRegistrationCapabilities } from './registration-capabilities.js';
+
+/** Options for {@link DwnRegistrar.registerTenant}. */
+export type RegisterTenantOptions = {
+  /** Stop pending HTTP requests and proof-of-work computation when aborted. */
+  signal?: AbortSignal;
+  /**
+   * Optional `/info` document for the target DWN. Used to determine whether
+   * `'terms-of-service'` is required when `requireTermsOfService` is not set.
+   */
+  serverInfo?: ServerInfo;
+  /**
+   * Explicit SHA-256 hex hash of the terms-of-service text already accepted by
+   * the user. When provided, binds registration to this hash without fetching
+   * `/registration/terms-of-service`.
+   */
+  termsOfServiceHash?: string;
+  /**
+   * Whether the server requires terms-of-service acceptance.
+   * When `false`, skips fetching `/registration/terms-of-service` and omits
+   * `termsOfServiceHash` from `RegistrationData`.
+   * When omitted, derived from `serverInfo` if provided, otherwise defaults to
+   * `true` for backwards compatibility.
+   */
+  requireTermsOfService?: boolean;
+};
 
 /**
  * A client for registering tenants with a DWN.
  */
 export class DwnRegistrar {
   /**
-   * Registers a new tenant with the given DWN.
-   * NOTE: Assumes the user has already accepted the terms of service.
+   * Registers a new tenant with the given DWN using proof-of-work.
+   * NOTE: Assumes the user has already accepted any required terms of service.
    * NOTE: Currently the DWN Server from `dwn-server` does not require user signature.
    * Cancellation stops pending HTTP requests and prevents later registration stages.
    */
-  public static async registerTenant(dwnEndpoint: string, did: string, { signal }: { signal?: AbortSignal } = {}): Promise<void> {
+  public static async registerTenant(
+    dwnEndpoint: string,
+    did: string,
+    options: RegisterTenantOptions = {},
+  ): Promise<void> {
+    const { signal, serverInfo, termsOfServiceHash, requireTermsOfService } = options;
     signal?.throwIfAborted();
+
+    if (termsOfServiceHash?.trim().length === 0) {
+      throw new TypeError('termsOfServiceHash must be a non-empty string when provided.');
+    }
+
+    const capabilities = serverInfo === undefined
+      ? undefined
+      : parseDwnRegistrationCapabilities(serverInfo);
+    const shouldRequireTermsOfService = requireTermsOfService
+      ?? capabilities?.requiresTermsOfService
+      ?? true;
 
     const requestSignal = (): AbortSignal => {
       signal?.throwIfAborted();
@@ -25,39 +69,39 @@ export class DwnRegistrar {
     const termsOfUseEndpoint = concatenateUrl(registrationEndpoint, 'terms-of-service');
     const proofOfWorkEndpoint = concatenateUrl(registrationEndpoint, 'proof-of-work');
 
-    // fetch the terms-of-service
-    const termsOfServiceGetResponse = await fetch(termsOfUseEndpoint, {
-      method : 'GET',
-      signal : requestSignal(),
-    });
-    signal?.throwIfAborted();
-
-    if (termsOfServiceGetResponse.status !== 200) {
-      const statusCode = termsOfServiceGetResponse.status;
-      const statusText = termsOfServiceGetResponse.statusText;
-      const errorText = await termsOfServiceGetResponse.text();
+    let termsOfServiceFetched: string | undefined;
+    if (shouldRequireTermsOfService && termsOfServiceHash === undefined) {
+      const termsOfServiceGetResponse = await DwnRegistrar.fetchOk(
+        termsOfUseEndpoint,
+        { method: 'GET', signal: requestSignal() },
+        'Failed fetching terms-of-service',
+        signal,
+      );
+      termsOfServiceFetched = await termsOfServiceGetResponse.text();
       signal?.throwIfAborted();
-      throw new Error(`Failed fetching terms-of-service: ${statusCode} ${statusText}: ${errorText}`);
     }
-    const termsOfServiceFetched = await termsOfServiceGetResponse.text();
-    signal?.throwIfAborted();
 
     // fetch the proof-of-work challenge
-    const proofOfWorkChallengeGetResponse = await fetch(proofOfWorkEndpoint, {
-      method : 'GET',
-      signal : requestSignal(),
-    });
-    signal?.throwIfAborted();
+    const proofOfWorkChallengeGetResponse = await DwnRegistrar.fetchOk(
+      proofOfWorkEndpoint,
+      { method: 'GET', signal: requestSignal() },
+      'Failed fetching proof-of-work challenge',
+      signal,
+    );
     const { challengeNonce, maximumAllowedHashValue }: ProofOfWorkChallengeModel =
       await proofOfWorkChallengeGetResponse.json();
     signal?.throwIfAborted();
 
-    // create registration data based on the hash of the terms-of-service and the DID
-    const registrationData: RegistrationData = {
-      did,
-      termsOfServiceHash: await DwnRegistrar.hashAsHexString(termsOfServiceFetched),
-    };
-    signal?.throwIfAborted();
+    // create registration data based on the DID and optional terms-of-service hash
+    let resolvedTermsOfServiceHash: string | undefined;
+    if (shouldRequireTermsOfService) {
+      resolvedTermsOfServiceHash = termsOfServiceHash ?? await DwnRegistrar.hashAsHexString(termsOfServiceFetched!);
+      signal?.throwIfAborted();
+    }
+
+    const registrationData: RegistrationData = resolvedTermsOfServiceHash === undefined
+      ? { did }
+      : { did, termsOfServiceHash: resolvedTermsOfServiceHash };
 
     // compute the proof-of-work response nonce based on the proof-of-work challenge and the registration data.
     const responseNonce = await DwnRegistrar.findQualifiedResponseNonce({
@@ -77,21 +121,35 @@ export class DwnRegistrar {
       },
     };
 
-    const registrationResponse = await fetch(registrationEndpoint, {
-      method  : 'POST',
-      headers : { 'Content-Type': 'application/json' },
-      body    : JSON.stringify(registrationRequest),
-      signal  : requestSignal(),
-    });
+    await DwnRegistrar.fetchOk(
+      registrationEndpoint,
+      {
+        method  : 'POST',
+        headers : { 'Content-Type': 'application/json' },
+        body    : JSON.stringify(registrationRequest),
+        signal  : requestSignal(),
+      },
+      'Registration failed',
+      signal,
+    );
+  }
+
+  private static async fetchOk(
+    url: string,
+    init: RequestInit,
+    errorPrefix: string,
+    signal?: AbortSignal,
+  ): Promise<Response> {
+    const response = await fetch(url, init);
     signal?.throwIfAborted();
 
-    if (registrationResponse.status !== 200) {
-      const statusCode = registrationResponse.status;
-      const statusText = registrationResponse.statusText;
-      const errorText = await registrationResponse.text();
+    if (response.status !== 200) {
+      const errorText = await response.text();
       signal?.throwIfAborted();
-      throw new Error(`Registration failed: ${statusCode} ${statusText}: ${errorText}`);
+      throw new Error(`${errorPrefix}: ${response.status} ${response.statusText}: ${errorText}`);
     }
+
+    return response;
   }
 
   /**

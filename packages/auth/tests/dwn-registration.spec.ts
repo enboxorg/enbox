@@ -1046,7 +1046,9 @@ describe('AuthManager.registerDwnTenants', (): void => {
 
 
   test('lock cancels native PoW registration before a registration POST', async (): Promise<void> => {
-    const agent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => info() });
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (): Promise<ServerInfo> => info(['proof-of-work-sha256-v0', 'terms-of-service']),
+    });
     const entered = deferred<void>();
     const release = deferred<void>();
     const fetch = sinon.stub(globalThis, 'fetch').callsFake(async (url): Promise<Response> => {
@@ -1073,7 +1075,9 @@ describe('AuthManager.registerDwnTenants', (): void => {
   });
 
   test('clearStorage cancels another manager\'s native PoW registration on the same agent', async (): Promise<void> => {
-    const agent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => info() });
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (): Promise<ServerInfo> => info(['proof-of-work-sha256-v0', 'terms-of-service']),
+    });
     const entered = deferred<void>();
     const release = deferred<void>();
     const fetch = sinon.stub(globalThis, 'fetch').callsFake(async (url): Promise<Response> => {
@@ -1276,6 +1280,548 @@ describe('AuthManager.registerDwnTenants', (): void => {
 
     expect(observedSignal?.aborted).toBe(true);
     expect((await pending as Error).message).toMatch(/aborted|locked/i);
+  });
+
+  test('passes serverInfo and requireTermsOfService=false to DwnRegistrar for PoW-only servers', async (): Promise<void> => {
+    const powOnlyInfo = info(['proof-of-work-sha256-v0']);
+    const agent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => powOnlyInfo });
+    const fetchStub = sinon.stub(globalThis, 'fetch');
+    fetchStub.onFirstCall().resolves(Response.json({
+      challengeNonce          : 'pow-only',
+      maximumAllowedHashValue : 'f'.repeat(64),
+    }));
+    fetchStub.onSecondCall().resolves(new Response('OK', { status: 200 }));
+
+    const manager = await managerFor(agent);
+    const result = await manager.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] });
+
+    expect(result).toEqual({ registered: [{ did: ownerDid, endpoint }], failed: [] });
+    expect(fetchStub.callCount).toBe(2);
+    expect(fetchStub.firstCall.args[0]).toBe(`${endpoint}/registration/proof-of-work`);
+    const postBody = JSON.parse(fetchStub.secondCall.args[1]!.body as string);
+    expect(postBody.registrationData).toEqual({ did: ownerDid });
+  });
+
+  test('forwards configured termsOfServiceHashes to PoW and provider-auth registration only when required', async (): Promise<void> => {
+    const powTosInfo = info(['proof-of-work-sha256-v0', 'terms-of-service']);
+    const providerTosInfo = info(['provider-auth-v0', 'terms-of-service']);
+    const providerOnlyInfo = info(['provider-auth-v0']);
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (url): Promise<ServerInfo> => {
+        if (url === endpoint) { return powTosInfo; }
+        if (url === secondEndpoint) { return providerTosInfo; }
+        return providerOnlyInfo;
+      },
+    });
+    const thirdEndpoint = 'https://third.example.com';
+    await setTokens(agent, {
+      [secondEndpoint] : token,
+      [thirdEndpoint]  : token,
+    });
+    const powRegister = sinon.stub(DwnRegistrar, 'registerTenant').resolves();
+    const tokenRegister = sinon.stub(DwnRegistrar, 'registerTenantWithToken').resolves();
+
+    const manager = await managerFor(agent, {
+      termsOfServiceHashes: {
+        [`${endpoint}/`] : 'manager-pow-hash',
+        [secondEndpoint] : 'provider-tos-hash',
+        [thirdEndpoint]  : 'unused-hash',
+      },
+    });
+    await manager.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint, secondEndpoint, thirdEndpoint],
+      termsOfServiceHashes : { 'https://DWN.example.com/': 'call-override-pow-hash' },
+    });
+
+    expect(powRegister.callCount).toBe(1);
+    expect(powRegister.firstCall.args[0]).toBe(endpoint);
+    expect(powRegister.firstCall.args[1]).toBe(ownerDid);
+    expect(powRegister.firstCall.args[2]).toMatchObject({
+      serverInfo            : powTosInfo,
+      requireTermsOfService : true,
+      termsOfServiceHash    : 'call-override-pow-hash',
+    });
+    expect(tokenRegister.args).toEqual([
+      [secondEndpoint, ownerDid, token.registrationToken, 'provider-tos-hash'],
+      [thirdEndpoint, ownerDid, token.registrationToken],
+    ]);
+  });
+
+  test.each([
+    { name: 'terms-of-service only', serverInfo: info(['terms-of-service']), expected: /terms-of-service/i },
+    { name: 'unknown requirement only', serverInfo: info(['custom-gate-v1']), expected: /custom-gate-v1/i },
+    { name: 'blind-token without custom handler', serverInfo: info(['blind-token-v1']), expected: /no supported tenant registration method/i },
+    {
+      name       : 'incomplete providerAuth metadata',
+      serverInfo : { ...info(['provider-auth-v0']), providerAuth: { authorizeUrl: 'not-a-url', tokenUrl: '' } },
+      expected   : /provider-auth-v0/i,
+    },
+    {
+      name       : 'malformed serverInfo payload',
+      serverInfo : { registrationRequirements: 'not-an-array' } as unknown as ServerInfo,
+      expected   : /registrationRequirements/i,
+    },
+  ])('reports pair failure for $name', async ({ serverInfo, expected }): Promise<void> => {
+    const agent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => serverInfo });
+    const powRegister = sinon.stub(DwnRegistrar, 'registerTenant').resolves();
+    const tokenRegister = sinon.stub(DwnRegistrar, 'registerTenantWithToken').resolves();
+    const manager = await managerFor(agent);
+
+    const error = await manager.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] })
+      .catch((failure: unknown) => failure);
+
+    expect(error).toBeInstanceOf(DwnTenantRegistrationError);
+    expect(((error as DwnTenantRegistrationError).result.failed[0].error as Error).message).toMatch(expected);
+    expect(powRegister.called || tokenRegister.called).toBe(false);
+  });
+
+  test('uses PoW when unknown requirements, blind-token-v1, or incomplete providerAuth coexist with PoW', async (): Promise<void> => {
+    const thirdEndpoint = 'https://third.example.com';
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (url): Promise<ServerInfo> => {
+        if (url === endpoint) {
+          return info(['proof-of-work-sha256-v0', 'unknown-gate-v1']);
+        }
+        if (url === secondEndpoint) {
+          return info(['blind-token-v1', 'proof-of-work-sha256-v0']);
+        }
+        return { ...info(['provider-auth-v0', 'proof-of-work-sha256-v0']), providerAuth: undefined };
+      },
+    });
+    const powRegister = sinon.stub(DwnRegistrar, 'registerTenant').resolves();
+    const manager = await managerFor(agent);
+
+    const result = await manager.registerDwnTenants({
+      dids         : [ownerDid],
+      dwnEndpoints : [endpoint, secondEndpoint, thirdEndpoint],
+    });
+
+    expect(result.failed).toEqual([]);
+    expect(powRegister.args.map((args) => args.slice(0, 2))).toEqual([
+      [endpoint, ownerDid],
+      [secondEndpoint, ownerDid],
+      [thirdEndpoint, ownerDid],
+    ]);
+  });
+
+  test('rejects invalid or conflicting termsOfServiceHashes before network requests', async (): Promise<void> => {
+    const agent = createMockAgent();
+    const network = sinon.spy(agent.rpc, 'getServerInfo');
+    const manager = await managerFor(agent);
+
+    await expect(manager.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: '   ' },
+    })).rejects.toThrow(TypeError);
+
+    await expect(manager.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: 'hash-a', 'https://DWN.example.com/': 'hash-b' },
+    })).rejects.toThrow(TypeError);
+
+    expect(network.called).toBe(false);
+  });
+
+  test('coalesces concurrent registrations that share an identical termsOfServiceHash', async (): Promise<void> => {
+    const hashA = 'a'.repeat(64);
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (): Promise<ServerInfo> => info(['proof-of-work-sha256-v0', 'terms-of-service']),
+    });
+    const receivedHashes: Array<string | undefined> = [];
+    const register = sinon.stub(DwnRegistrar, 'registerTenant').callsFake(async (_ep, _did, options): Promise<void> => {
+      receivedHashes.push(options?.termsOfServiceHash);
+      entered.resolve();
+      await release.promise;
+    });
+    const manager = await managerFor(agent);
+
+    const first = manager.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashA },
+    });
+    await entered.promise;
+    const second = manager.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { 'https://DWN.example.com/': hashA },
+    });
+    release.resolve();
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(firstResult.failed).toEqual([]);
+    expect(secondResult.failed).toEqual([]);
+    expect(register.callCount).toBe(1);
+    expect(receivedHashes).toEqual([hashA]);
+  });
+
+  test('serializes concurrent registrations with different termsOfServiceHash values without merging outcomes', async (): Promise<void> => {
+    const hashA = 'a'.repeat(64);
+    const hashB = 'b'.repeat(64);
+    const firstEntered = deferred<void>();
+    const releaseFirst = deferred<void>();
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (): Promise<ServerInfo> => info(['proof-of-work-sha256-v0', 'terms-of-service']),
+    });
+    const events: string[] = [];
+    const register = sinon.stub(DwnRegistrar, 'registerTenant').callsFake(async (_ep, _did, options): Promise<void> => {
+      const hash = options?.termsOfServiceHash;
+      events.push(`start:${hash}`);
+      if (hash === hashA) {
+        firstEntered.resolve();
+        await releaseFirst.promise;
+      } else {
+        events.push(`reject:${hash}`);
+        throw new Error('Outdated terms-of-service hash');
+      }
+      events.push(`end:${hash}`);
+    });
+    const manager = await managerFor(agent);
+
+    const first = manager.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashA },
+    });
+    await firstEntered.promise;
+
+    const second = manager.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashB },
+    }).catch((failure: unknown) => failure);
+
+    // Second submission must wait until the first finishes.
+    await new Promise<void>((resolve): void => { setTimeout(resolve, 0); });
+    expect(register.callCount).toBe(1);
+
+    releaseFirst.resolve();
+    const [firstResult, secondOutcome] = await Promise.all([first, second]);
+
+    expect(firstResult).toEqual({ registered: [{ did: ownerDid, endpoint }], failed: [] });
+    expect(secondOutcome).toBeInstanceOf(DwnTenantRegistrationError);
+    expect(((secondOutcome as DwnTenantRegistrationError).result.failed[0].error as Error).message)
+      .toContain('Outdated terms-of-service hash');
+    expect(register.callCount).toBe(2);
+    expect(events).toEqual([`start:${hashA}`, `end:${hashA}`, `start:${hashB}`, `reject:${hashB}`]);
+  });
+
+  for (const explicitFirst of [true, false]) {
+    test(`serializes an omitted termsOfServiceHash overlapping an explicit hash (${explicitFirst ? 'explicit' : 'omitted'} first)`, async (): Promise<void> => {
+      const hashA = 'a'.repeat(64);
+      const firstEntered = deferred<void>();
+      const releaseFirst = deferred<void>();
+      const agent = createMockAgent({
+        rpcGetServerInfo: async (): Promise<ServerInfo> => info(['proof-of-work-sha256-v0', 'terms-of-service']),
+      });
+      const submitted: Array<string | undefined> = [];
+      let inFlight = 0;
+      let maxConcurrent = 0;
+      const register = sinon.stub(DwnRegistrar, 'registerTenant').callsFake(async (_ep, _did, options): Promise<void> => {
+        inFlight++;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        submitted.push(options?.termsOfServiceHash);
+        if (submitted.length === 1) {
+          firstEntered.resolve();
+          await releaseFirst.promise;
+        }
+        inFlight--;
+      });
+      const manager = await managerFor(agent);
+
+      const first = manager.registerDwnTenants({
+        dids         : [ownerDid],
+        dwnEndpoints : [endpoint],
+        ...(explicitFirst ? { termsOfServiceHashes: { [endpoint]: hashA } } : {}),
+      });
+      await firstEntered.promise;
+
+      const second = manager.registerDwnTenants({
+        dids         : [ownerDid],
+        dwnEndpoints : [endpoint],
+        ...(explicitFirst ? {} : { termsOfServiceHashes: { [endpoint]: hashA } }),
+      });
+
+      await new Promise<void>((resolve): void => { setTimeout(resolve, 0); });
+      expect(register.callCount).toBe(1);
+
+      releaseFirst.resolve();
+      await Promise.all([first, second]);
+
+      expect(maxConcurrent).toBe(1);
+      expect(register.callCount).toBe(2);
+      expect(submitted).toEqual(explicitFirst ? [hashA, undefined] : [undefined, hashA]);
+    });
+  }
+
+  test('cancels a queued conflicting termsOfServiceHash registration immediately on session replacement', async (): Promise<void> => {
+    const hashA = 'a'.repeat(64);
+    const hashB = 'b'.repeat(64);
+    const firstEntered = deferred<void>();
+    const releaseFirst = deferred<void>();
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (): Promise<ServerInfo> => info(['proof-of-work-sha256-v0', 'terms-of-service']),
+    });
+    const submitted: Array<string | undefined> = [];
+    sinon.stub(DwnRegistrar, 'registerTenant').callsFake(async (_ep, _did, options): Promise<void> => {
+      submitted.push(options?.termsOfServiceHash);
+      if (options?.termsOfServiceHash === hashA) {
+        firstEntered.resolve();
+        await releaseFirst.promise;
+      }
+    });
+    const primary = await managerFor(agent);
+    const secondary = await managerFor(agent);
+
+    const first = primary.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashA },
+    });
+    await firstEntered.promise;
+
+    const second = secondary.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashB },
+    }).catch((failure: unknown) => failure);
+
+    await secondary.connectVault({ password: 'test-password', sync: 'off' });
+    expect((await second as Error).message).toContain('invalidated');
+
+    releaseFirst.resolve();
+    await first;
+    expect(submitted).toEqual([hashA]);
+    await secondary.disconnect();
+  });
+
+  test('fails with a clear error when provider-auth + terms-of-service has no termsOfServiceHash', async (): Promise<void> => {
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (): Promise<ServerInfo> => info(['provider-auth-v0', 'terms-of-service']),
+    });
+    const onProviderAuthRequired = sinon.stub();
+    const exchange = sinon.stub(DwnRegistrar, 'exchangeAuthCode');
+    const tokenRegister = sinon.stub(DwnRegistrar, 'registerTenantWithToken');
+
+    // Interactive OAuth path without ToS hash fails before opening provider UI.
+    const interactiveManager = await managerFor(agent, { onProviderAuthRequired });
+    const interactiveFailure = await interactiveManager.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] })
+      .catch((failure: unknown) => failure);
+
+    expect(interactiveFailure).toBeInstanceOf(DwnTenantRegistrationError);
+    expect(((interactiveFailure as DwnTenantRegistrationError).result.failed[0].error as Error).message)
+      .toMatch(/terms-of-service.*termsOfServiceHashes/i);
+
+    // Saved-token path without ToS hash also fails before calling registerTenantWithToken.
+    await setTokens(agent, { [endpoint]: token });
+    const savedTokenManager = await managerFor(agent);
+    const savedTokenFailure = await savedTokenManager.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] })
+      .catch((failure: unknown) => failure);
+
+    expect(savedTokenFailure).toBeInstanceOf(DwnTenantRegistrationError);
+    expect(((savedTokenFailure as DwnTenantRegistrationError).result.failed[0].error as Error).message)
+      .toMatch(/terms-of-service.*termsOfServiceHashes/i);
+
+    expect(onProviderAuthRequired.called).toBe(false);
+    expect(exchange.called).toBe(false);
+    expect(tokenRegister.called).toBe(false);
+  });
+
+  test('preserves serialization when a queued flight is invalidated synchronously before a new arrival', async (): Promise<void> => {
+    const hashA = 'a'.repeat(64);
+    const hashB = 'b'.repeat(64);
+    const hashD = 'd'.repeat(64);
+    const firstEntered = deferred<void>();
+    const releaseFirst = deferred<void>();
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (): Promise<ServerInfo> => info(['proof-of-work-sha256-v0', 'terms-of-service']),
+    });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const started: Array<string | undefined> = [];
+    sinon.stub(DwnRegistrar, 'registerTenant').callsFake(async (_ep, _did, options): Promise<void> => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      started.push(options?.termsOfServiceHash);
+      if (options?.termsOfServiceHash === hashA) {
+        firstEntered.resolve();
+        await releaseFirst.promise;
+      }
+      inFlight--;
+    });
+    const managerA = await managerFor(agent);
+    const managerB = await managerFor(agent);
+    const managerD = await managerFor(agent);
+
+    const runA = managerA.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashA },
+    });
+    await firstEntered.promise;
+
+    const runB = managerB.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashB },
+    }).catch((failure: unknown) => failure);
+
+    // Trigger managerB session replacement synchronously, then immediately enqueue managerD
+    // before managerB's microtask release handler runs.
+    const replacingB = managerB.connectVault({ password: 'test-password', sync: 'off' });
+    const runD = managerD.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashD },
+    });
+
+    await replacingB;
+    expect((await runB as Error).message).toContain('invalidated');
+    // A is still running, so D must not have started concurrently with A.
+    expect(started).toEqual([hashA]);
+    expect(maxInFlight).toBe(1);
+
+    releaseFirst.resolve();
+    const [resA, resD] = await Promise.all([runA, runD]);
+    expect(resA.failed).toEqual([]);
+    expect(resD.failed).toEqual([]);
+    expect(maxInFlight).toBe(1);
+    expect(started).toEqual([hashA, hashD]);
+    await managerB.disconnect();
+  });
+
+  test('preserves serialization after multi-hop queued invalidations while head flight is still running', async (): Promise<void> => {
+    const hashA = 'a'.repeat(64);
+    const hashB = 'b'.repeat(64);
+    const hashC = 'c'.repeat(64);
+    const hashD = 'd'.repeat(64);
+    const firstEntered = deferred<void>();
+    const releaseFirst = deferred<void>();
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (): Promise<ServerInfo> => info(['proof-of-work-sha256-v0', 'terms-of-service']),
+    });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const started: Array<string | undefined> = [];
+    sinon.stub(DwnRegistrar, 'registerTenant').callsFake(async (_ep, _did, options): Promise<void> => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      started.push(options?.termsOfServiceHash);
+      if (options?.termsOfServiceHash === hashA) {
+        firstEntered.resolve();
+        await releaseFirst.promise;
+      }
+      inFlight--;
+    });
+    const managerA = await managerFor(agent);
+    const managerB = await managerFor(agent);
+    const managerC = await managerFor(agent);
+    const managerD = await managerFor(agent);
+
+    const runA = managerA.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashA },
+    });
+    await firstEntered.promise;
+
+    const runB = managerB.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashB },
+    }).catch((failure: unknown) => failure);
+    const runC = managerC.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashC },
+    }).catch((failure: unknown) => failure);
+
+    // Invalidate B then C sequentially while A is still running.
+    await managerB.connectVault({ password: 'test-password', sync: 'off' });
+    expect((await runB as Error).message).toContain('invalidated');
+    await managerC.connectVault({ password: 'test-password', sync: 'off' });
+    expect((await runC as Error).message).toContain('invalidated');
+
+    const runD = managerD.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashD },
+    });
+    await new Promise<void>((resolve): void => { setTimeout(resolve, 0); });
+    expect(started).toEqual([hashA]);
+    expect(maxInFlight).toBe(1);
+
+    releaseFirst.resolve();
+    const [resA, resD] = await Promise.all([runA, runD]);
+    expect(resA.failed).toEqual([]);
+    expect(resD.failed).toEqual([]);
+    expect(maxInFlight).toBe(1);
+    expect(started).toEqual([hashA, hashD]);
+    await managerB.disconnect();
+    await managerC.disconnect();
+  });
+
+  test('retries an active caller cleanly when the queued flight it joined is invalidated on another manager', async (): Promise<void> => {
+    const hashA = 'a'.repeat(64);
+    const hashB = 'b'.repeat(64);
+    const firstEntered = deferred<void>();
+    const releaseFirst = deferred<void>();
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (): Promise<ServerInfo> => info(['proof-of-work-sha256-v0', 'terms-of-service']),
+    });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const started: Array<string | undefined> = [];
+    sinon.stub(DwnRegistrar, 'registerTenant').callsFake(async (_ep, _did, options): Promise<void> => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      started.push(options?.termsOfServiceHash);
+      if (options?.termsOfServiceHash === hashA) {
+        firstEntered.resolve();
+        await releaseFirst.promise;
+      }
+      inFlight--;
+    });
+    const managerA = await managerFor(agent);
+    const managerB = await managerFor(agent);
+    const managerC = await managerFor(agent);
+
+    const runA = managerA.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashA },
+    });
+    await firstEntered.promise;
+
+    const runB = managerB.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashB },
+    }).catch((failure: unknown) => failure);
+    const runC = managerC.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: hashB },
+    });
+
+    // Invalidate B's manager while A is still running; active C must still run hashB after A finishes.
+    await managerB.connectVault({ password: 'test-password', sync: 'off' });
+    expect((await runB as Error).message).toContain('invalidated');
+    expect(started).toEqual([hashA]);
+    expect(maxInFlight).toBe(1);
+
+    releaseFirst.resolve();
+    const [resA, resC] = await Promise.all([runA, runC]);
+    expect(resA).toEqual({ registered: [{ did: ownerDid, endpoint }], failed: [] });
+    expect(resC).toEqual({ registered: [{ did: ownerDid, endpoint }], failed: [] });
+    expect(maxInFlight).toBe(1);
+    expect(started).toEqual([hashA, hashB]);
+    await managerB.disconnect();
   });
 
 });

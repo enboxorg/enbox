@@ -1,3 +1,4 @@
+import type { ServerInfo } from '../src/server-info-types.js';
 import type { TokenExchangeResponse } from '../src/registration-types.js';
 
 import sinon from 'sinon';
@@ -356,6 +357,143 @@ describe('DwnRegistrar', () => {
       expect(fetchStub.firstCall.args[0]).toBe('https://dwn.example.com/registration/terms-of-service');
       expect(fetchStub.secondCall.args[0]).toBe('https://dwn.example.com/registration/proof-of-work');
       expect(fetchStub.thirdCall.args[0]).toBe('https://dwn.example.com/registration');
+    });
+
+    it('should skip terms-of-service fetch and omit termsOfServiceHash when requireTermsOfService is false', async () => {
+      const fetchStub = sinon.stub(globalThis, 'fetch');
+      fetchStub.onFirstCall().resolves(Response.json({
+        challengeNonce          : 'pow-only-challenge',
+        maximumAllowedHashValue : 'f'.repeat(64),
+      }));
+      fetchStub.onSecondCall().resolves(new Response('OK', { status: 200 }));
+
+      await DwnRegistrar.registerTenant('https://dwn.example.com', 'did:example:powonly', {
+        requireTermsOfService: false,
+      });
+
+      expect(fetchStub.callCount).toBe(2);
+      expect(fetchStub.firstCall.args[0]).toBe('https://dwn.example.com/registration/proof-of-work');
+      expect(fetchStub.secondCall.args[0]).toBe('https://dwn.example.com/registration');
+
+      const requestBody = JSON.parse(fetchStub.secondCall.args[1]!.body as string);
+      expect(requestBody.registrationData).toEqual({ did: 'did:example:powonly' });
+      expect('termsOfServiceHash' in requestBody.registrationData).toBe(false);
+    });
+
+    it('should skip terms-of-service fetch when serverInfo omits terms-of-service', async () => {
+      const fetchStub = sinon.stub(globalThis, 'fetch');
+      fetchStub.onFirstCall().resolves(Response.json({
+        challengeNonce          : 'server-info-challenge',
+        maximumAllowedHashValue : 'f'.repeat(64),
+      }));
+      fetchStub.onSecondCall().resolves(new Response('OK', { status: 200 }));
+
+      const powOnlyInfo: ServerInfo = {
+        maxFileSize              : 10_000_000,
+        registrationRequirements : ['proof-of-work-sha256-v0'],
+        sdkVersion               : '0.0.0',
+        server                   : '@enbox/dwn-server',
+        url                      : 'https://dwn.example.com',
+        version                  : '0.0.0',
+        webSocketSupport         : true,
+      };
+
+      await DwnRegistrar.registerTenant('https://dwn.example.com', 'did:example:alice', {
+        serverInfo: powOnlyInfo,
+      });
+
+      expect(fetchStub.callCount).toBe(2);
+      expect(fetchStub.firstCall.args[0]).toBe('https://dwn.example.com/registration/proof-of-work');
+
+      const requestBody = JSON.parse(fetchStub.secondCall.args[1]!.body as string);
+      expect(requestBody.registrationData).toEqual({ did: 'did:example:alice' });
+    });
+
+    it('should fetch terms-of-service when serverInfo includes terms-of-service', async () => {
+      const fetchStub = sinon.stub(globalThis, 'fetch');
+      fetchStub.onFirstCall().resolves(new Response('Server ToS', { status: 200 }));
+      fetchStub.onSecondCall().resolves(Response.json({
+        challengeNonce          : 'pow-tos-challenge',
+        maximumAllowedHashValue : 'f'.repeat(64),
+      }));
+      fetchStub.onThirdCall().resolves(new Response('OK', { status: 200 }));
+
+      const powWithTosInfo: ServerInfo = {
+        maxFileSize              : 10_000_000,
+        registrationRequirements : ['proof-of-work-sha256-v0', 'terms-of-service'],
+        sdkVersion               : '0.0.0',
+        server                   : '@enbox/dwn-server',
+        url                      : 'https://dwn.example.com',
+        version                  : '0.0.0',
+        webSocketSupport         : true,
+      };
+
+      await DwnRegistrar.registerTenant('https://dwn.example.com', 'did:example:alice', {
+        serverInfo: powWithTosInfo,
+      });
+
+      expect(fetchStub.callCount).toBe(3);
+      expect(fetchStub.firstCall.args[0]).toBe('https://dwn.example.com/registration/terms-of-service');
+
+      const requestBody = JSON.parse(fetchStub.thirdCall.args[1]!.body as string);
+      expect(requestBody.registrationData.termsOfServiceHash).toBe(
+        await DwnRegistrar.hashAsHexString('Server ToS'),
+      );
+    });
+
+    it('should bind an explicit termsOfServiceHash without fetching terms-of-service', async () => {
+      const fetchStub = sinon.stub(globalThis, 'fetch');
+      fetchStub.onFirstCall().resolves(Response.json({
+        challengeNonce          : 'explicit-tos-challenge',
+        maximumAllowedHashValue : 'f'.repeat(64),
+      }));
+      fetchStub.onSecondCall().resolves(new Response('OK', { status: 200 }));
+
+      const acceptedHash = await DwnRegistrar.hashAsHexString('Accepted terms v2');
+      await DwnRegistrar.registerTenant('https://dwn.example.com', 'did:example:alice', {
+        termsOfServiceHash: acceptedHash,
+      });
+
+      expect(fetchStub.callCount).toBe(2);
+      expect(fetchStub.firstCall.args[0]).toBe('https://dwn.example.com/registration/proof-of-work');
+
+      const requestBody = JSON.parse(fetchStub.secondCall.args[1]!.body as string);
+      expect(requestBody.registrationData).toEqual({
+        did                : 'did:example:alice',
+        termsOfServiceHash : acceptedHash,
+      });
+    });
+
+    it('should throw when proof-of-work challenge fetch returns non-200', async () => {
+      const fetchStub = sinon.stub(globalThis, 'fetch');
+      fetchStub.onFirstCall().resolves(new Response('Unavailable', {
+        status     : 503,
+        statusText : 'Service Unavailable',
+      }));
+
+      await expect(
+        DwnRegistrar.registerTenant('https://dwn.example.com', 'did:example:alice', {
+          requireTermsOfService: false,
+        }),
+      ).rejects.toThrow('Failed fetching proof-of-work challenge: 503 Service Unavailable: Unavailable');
+    });
+
+    it('should reject empty termsOfServiceHash or malformed serverInfo before fetching', async () => {
+      const fetchStub = sinon.stub(globalThis, 'fetch');
+
+      await expect(
+        DwnRegistrar.registerTenant('https://dwn.example.com', 'did:example:alice', {
+          termsOfServiceHash: '   ',
+        }),
+      ).rejects.toThrow(TypeError);
+
+      await expect(
+        DwnRegistrar.registerTenant('https://dwn.example.com', 'did:example:alice', {
+          serverInfo: { registrationRequirements: 'invalid' } as unknown as ServerInfo,
+        }),
+      ).rejects.toThrow(TypeError);
+
+      expect(fetchStub.called).toBe(false);
     });
   });
 
