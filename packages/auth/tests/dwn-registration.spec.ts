@@ -1046,7 +1046,9 @@ describe('AuthManager.registerDwnTenants', (): void => {
 
 
   test('lock cancels native PoW registration before a registration POST', async (): Promise<void> => {
-    const agent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => info() });
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (): Promise<ServerInfo> => info(['proof-of-work-sha256-v0', 'terms-of-service']),
+    });
     const entered = deferred<void>();
     const release = deferred<void>();
     const fetch = sinon.stub(globalThis, 'fetch').callsFake(async (url): Promise<Response> => {
@@ -1073,7 +1075,9 @@ describe('AuthManager.registerDwnTenants', (): void => {
   });
 
   test('clearStorage cancels another manager\'s native PoW registration on the same agent', async (): Promise<void> => {
-    const agent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => info() });
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (): Promise<ServerInfo> => info(['proof-of-work-sha256-v0', 'terms-of-service']),
+    });
     const entered = deferred<void>();
     const release = deferred<void>();
     const fetch = sinon.stub(globalThis, 'fetch').callsFake(async (url): Promise<Response> => {
@@ -1276,6 +1280,149 @@ describe('AuthManager.registerDwnTenants', (): void => {
 
     expect(observedSignal?.aborted).toBe(true);
     expect((await pending as Error).message).toMatch(/aborted|locked/i);
+  });
+
+  test('passes serverInfo and requireTermsOfService=false to DwnRegistrar for PoW-only servers', async (): Promise<void> => {
+    const powOnlyInfo = info(['proof-of-work-sha256-v0']);
+    const agent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => powOnlyInfo });
+    const fetchStub = sinon.stub(globalThis, 'fetch');
+    fetchStub.onFirstCall().resolves(Response.json({
+      challengeNonce          : 'pow-only',
+      maximumAllowedHashValue : 'f'.repeat(64),
+    }));
+    fetchStub.onSecondCall().resolves(new Response('OK', { status: 200 }));
+
+    const manager = await managerFor(agent);
+    const result = await manager.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] });
+
+    expect(result).toEqual({ registered: [{ did: ownerDid, endpoint }], failed: [] });
+    expect(fetchStub.callCount).toBe(2);
+    expect(fetchStub.firstCall.args[0]).toBe(`${endpoint}/registration/proof-of-work`);
+    const postBody = JSON.parse(fetchStub.secondCall.args[1]!.body as string);
+    expect(postBody.registrationData).toEqual({ did: ownerDid });
+  });
+
+  test('forwards configured termsOfServiceHashes to PoW and provider-auth registration only when required', async (): Promise<void> => {
+    const powTosInfo = info(['proof-of-work-sha256-v0', 'terms-of-service']);
+    const providerTosInfo = info(['provider-auth-v0', 'terms-of-service']);
+    const providerOnlyInfo = info(['provider-auth-v0']);
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (url): Promise<ServerInfo> => {
+        if (url === endpoint) { return powTosInfo; }
+        if (url === secondEndpoint) { return providerTosInfo; }
+        return providerOnlyInfo;
+      },
+    });
+    const thirdEndpoint = 'https://third.example.com';
+    await setTokens(agent, {
+      [secondEndpoint] : token,
+      [thirdEndpoint]  : token,
+    });
+    const powRegister = sinon.stub(DwnRegistrar, 'registerTenant').resolves();
+    const tokenRegister = sinon.stub(DwnRegistrar, 'registerTenantWithToken').resolves();
+
+    const manager = await managerFor(agent, {
+      termsOfServiceHashes: {
+        [`${endpoint}/`] : 'manager-pow-hash',
+        [secondEndpoint] : 'provider-tos-hash',
+        [thirdEndpoint]  : 'unused-hash',
+      },
+    });
+    await manager.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint, secondEndpoint, thirdEndpoint],
+      termsOfServiceHashes : { 'https://DWN.example.com/': 'call-override-pow-hash' },
+    });
+
+    expect(powRegister.callCount).toBe(1);
+    expect(powRegister.firstCall.args[0]).toBe(endpoint);
+    expect(powRegister.firstCall.args[1]).toBe(ownerDid);
+    expect(powRegister.firstCall.args[2]).toMatchObject({
+      serverInfo            : powTosInfo,
+      requireTermsOfService : true,
+      termsOfServiceHash    : 'call-override-pow-hash',
+    });
+    expect(tokenRegister.args).toEqual([
+      [secondEndpoint, ownerDid, token.registrationToken, 'provider-tos-hash'],
+      [thirdEndpoint, ownerDid, token.registrationToken],
+    ]);
+  });
+
+  test.each([
+    { name: 'terms-of-service only', serverInfo: info(['terms-of-service']), expected: /terms-of-service/i },
+    { name: 'unknown requirement only', serverInfo: info(['custom-gate-v1']), expected: /custom-gate-v1/i },
+    { name: 'blind-token without custom handler', serverInfo: info(['blind-token-v1']), expected: /no supported tenant registration method/i },
+    {
+      name       : 'incomplete providerAuth metadata',
+      serverInfo : { ...info(['provider-auth-v0']), providerAuth: { authorizeUrl: 'not-a-url', tokenUrl: '' } },
+      expected   : /provider-auth-v0/i,
+    },
+    {
+      name       : 'malformed serverInfo payload',
+      serverInfo : { registrationRequirements: 'not-an-array' } as unknown as ServerInfo,
+      expected   : /registrationRequirements/i,
+    },
+  ])('reports pair failure for $name', async ({ serverInfo, expected }): Promise<void> => {
+    const agent = createMockAgent({ rpcGetServerInfo: async (): Promise<ServerInfo> => serverInfo });
+    const powRegister = sinon.stub(DwnRegistrar, 'registerTenant').resolves();
+    const tokenRegister = sinon.stub(DwnRegistrar, 'registerTenantWithToken').resolves();
+    const manager = await managerFor(agent);
+
+    const error = await manager.registerDwnTenants({ dids: [ownerDid], dwnEndpoints: [endpoint] })
+      .catch((failure: unknown) => failure);
+
+    expect(error).toBeInstanceOf(DwnTenantRegistrationError);
+    expect(((error as DwnTenantRegistrationError).result.failed[0].error as Error).message).toMatch(expected);
+    expect(powRegister.called || tokenRegister.called).toBe(false);
+  });
+
+  test('uses PoW when unknown requirements, blind-token-v1, or incomplete providerAuth coexist with PoW', async (): Promise<void> => {
+    const thirdEndpoint = 'https://third.example.com';
+    const agent = createMockAgent({
+      rpcGetServerInfo: async (url): Promise<ServerInfo> => {
+        if (url === endpoint) {
+          return info(['proof-of-work-sha256-v0', 'unknown-gate-v1']);
+        }
+        if (url === secondEndpoint) {
+          return info(['blind-token-v1', 'proof-of-work-sha256-v0']);
+        }
+        return { ...info(['provider-auth-v0', 'proof-of-work-sha256-v0']), providerAuth: undefined };
+      },
+    });
+    const powRegister = sinon.stub(DwnRegistrar, 'registerTenant').resolves();
+    const manager = await managerFor(agent);
+
+    const result = await manager.registerDwnTenants({
+      dids         : [ownerDid],
+      dwnEndpoints : [endpoint, secondEndpoint, thirdEndpoint],
+    });
+
+    expect(result.failed).toEqual([]);
+    expect(powRegister.args.map((args) => args.slice(0, 2))).toEqual([
+      [endpoint, ownerDid],
+      [secondEndpoint, ownerDid],
+      [thirdEndpoint, ownerDid],
+    ]);
+  });
+
+  test('rejects invalid or conflicting termsOfServiceHashes before network requests', async (): Promise<void> => {
+    const agent = createMockAgent();
+    const network = sinon.spy(agent.rpc, 'getServerInfo');
+    const manager = await managerFor(agent);
+
+    await expect(manager.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: '   ' },
+    })).rejects.toThrow(TypeError);
+
+    await expect(manager.registerDwnTenants({
+      dids                 : [ownerDid],
+      dwnEndpoints         : [endpoint],
+      termsOfServiceHashes : { [endpoint]: 'hash-a', 'https://DWN.example.com/': 'hash-b' },
+    })).rejects.toThrow(TypeError);
+
+    expect(network.called).toBe(false);
   });
 
 });

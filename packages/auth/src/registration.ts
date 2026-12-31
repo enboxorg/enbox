@@ -1,7 +1,7 @@
 /** DWN tenant registration shared by explicit requests and identity creation. */
 
-import type { ServerInfo } from '@enbox/dwn-clients';
 import type { EnboxUserAgent, SecretStore } from '@enbox/agent';
+import type { ProviderAuthInfo, ServerInfo } from '@enbox/dwn-clients';
 
 import type {
   DwnTenantRegistrationOptions,
@@ -11,9 +11,9 @@ import type {
   RegistrationTokenData,
 } from './types.js';
 
-import { DwnRegistrar } from '@enbox/dwn-clients';
 import { normalizeDwnEndpointUrls } from '@enbox/dids';
 import { Convert, isHttpUrl } from '@enbox/common';
+import { DwnRegistrar, parseDwnRegistrationCapabilities } from '@enbox/dwn-clients';
 
 import { DwnTenantRegistrationError } from './errors.js';
 import { FifoMutex } from './fifo-mutex.js';
@@ -405,7 +405,7 @@ async function obtainToken(
   ctx: RegistrationContext,
   registration: RegistrationOptions,
   endpoint: string,
-  serverInfo: ServerInfo,
+  provider: ProviderAuthInfo,
 ): Promise<RegistrationTokenData> {
   const state = stateFor(ctx.userAgent);
   await singleFlight(state.tokenFlights, endpoint, ctx, async (): Promise<void> => {
@@ -433,7 +433,6 @@ async function obtainToken(
       if (registration.onProviderAuthRequired === undefined) {
         throw new Error(`DWN '${endpoint}' requires provider authorization; supply onProviderAuthRequired.`);
       }
-      const provider = serverInfo.providerAuth!;
       const csrfState = crypto.randomUUID();
       const authorizeUrl = new URL(provider.authorizeUrl);
       authorizeUrl.searchParams.set('redirect_uri', endpoint);
@@ -460,22 +459,70 @@ async function obtainToken(
   return saveToken(ctx, registration, endpoint);
 }
 
+function normalizeTermsOfServiceHashes(
+  hashes: Record<string, string> | undefined,
+): Map<string, string> {
+  const normalized = new Map<string, string>();
+  if (hashes === undefined) {
+    return normalized;
+  }
+  for (const [rawEndpoint, hash] of Object.entries(hashes)) {
+    const endpoints = normalizeDwnEndpointUrls([rawEndpoint]);
+    if (endpoints === undefined || typeof hash !== 'string' || hash.trim().length === 0) {
+      throw new TypeError('DWN termsOfServiceHashes must map valid HTTP(S) endpoints to non-empty hash strings.');
+    }
+    const canonicalEndpoint = endpoints[0];
+    const existing = normalized.get(canonicalEndpoint);
+    if (existing !== undefined && existing !== hash) {
+      throw new TypeError(`Conflicting termsOfServiceHash values for '${canonicalEndpoint}'.`);
+    }
+    normalized.set(canonicalEndpoint, hash);
+  }
+  return normalized;
+}
+
+function submitBuiltInRegistration(
+  ctx: RegistrationContext,
+  endpoint: string,
+  did: string,
+  serverInfo: ServerInfo,
+  requiresTermsOfService: boolean,
+  token: RegistrationTokenData | undefined,
+  acceptedTermsOfServiceHash: string | undefined,
+): Promise<void> {
+  const termsOfServiceHash = requiresTermsOfService ? acceptedTermsOfServiceHash : undefined;
+  return runRequest(ctx, (): Promise<void> => {
+    if (token !== undefined) {
+      return termsOfServiceHash === undefined
+        ? DwnRegistrar.registerTenantWithToken(endpoint, did, token.registrationToken)
+        : DwnRegistrar.registerTenantWithToken(endpoint, did, token.registrationToken, termsOfServiceHash);
+    }
+    return DwnRegistrar.registerTenant(endpoint, did, {
+      signal                : ctx.operationSignal,
+      serverInfo,
+      requireTermsOfService : requiresTermsOfService,
+      ...(termsOfServiceHash === undefined ? {} : { termsOfServiceHash }),
+    });
+  }, did);
+}
+
 async function registerPair(
   ctx: RegistrationContext,
   registration: RegistrationOptions,
   did: string,
   endpoint: string,
   serverInfo: ServerInfo,
+  acceptedTermsOfServiceHash?: string,
 ): Promise<PairRegistrationResult> {
   let token: RegistrationTokenData | undefined;
   try {
-    const requirements = serverInfo.registrationRequirements;
-    if (requirements.length === 0) {
+    const capabilities = parseDwnRegistrationCapabilities(serverInfo);
+    if (capabilities.hasNoAdvertisedRequirements) {
       return { succeeded: true };
     }
     const customHandlers = registration.customRegistrationHandlers;
     if (customHandlers !== undefined) {
-      const matchedRequirement = requirements.find(
+      const matchedRequirement = serverInfo.registrationRequirements.find(
         (req): boolean => Object.hasOwn(customHandlers, req) && typeof customHandlers[req] === 'function',
       );
       if (matchedRequirement !== undefined) {
@@ -490,17 +537,26 @@ async function registerPair(
         return { succeeded: true, usedProviderAuth: false };
       }
     }
-    const hasProviderAuth = requirements.includes('provider-auth-v0') && serverInfo.providerAuth !== undefined;
-    const hasProofOfWork = requirements.includes('proof-of-work-sha256-v0');
+    const hasProviderAuth = capabilities.methods.includes('provider-auth');
+    const hasProofOfWork = capabilities.methods.includes('proof-of-work');
     const seed = stateFor(ctx.userAgent).credentials.get(endpoint)?.token;
     const useProviderAuth = hasProviderAuth && (registration.onProviderAuthRequired !== undefined || seed !== undefined || !hasProofOfWork);
-    token = useProviderAuth ? await obtainToken(ctx, registration, endpoint, serverInfo) : undefined;
+    token = useProviderAuth ? await obtainToken(ctx, registration, endpoint, capabilities.providerAuth!) : undefined;
     if (token === undefined && !hasProofOfWork) {
-      throw new Error(`DWN '${endpoint}' advertises no supported tenant registration method.`);
+      throw new Error(
+        capabilities.unsupportedReason
+          ?? `DWN '${endpoint}' advertises no supported tenant registration method.`,
+      );
     }
-    await runRequest(ctx, (): Promise<void> => token !== undefined
-      ? DwnRegistrar.registerTenantWithToken(endpoint, did, token.registrationToken)
-      : DwnRegistrar.registerTenant(endpoint, did, { signal: ctx.operationSignal }), did);
+    await submitBuiltInRegistration(
+      ctx,
+      endpoint,
+      did,
+      serverInfo,
+      capabilities.requiresTermsOfService,
+      token,
+      acceptedTermsOfServiceHash,
+    );
     return { succeeded: true, usedProviderAuth: token !== undefined };
   } catch (error: unknown) {
     assertActive(ctx);
@@ -513,15 +569,19 @@ function prepareRegistration(
   ctx: RegistrationContext,
   options: DwnTenantRegistrationOptions,
   registration: RegistrationOptions,
-): { dids: string[]; endpoints: string[]; prepared: Promise<void> } {
+): { dids: string[]; endpoints: string[]; termsOfServiceHashes: Map<string, string>; prepared: Promise<void> } {
   const dids = [...new Set(options.dids)];
   const endpoints = normalizeDwnEndpointUrls([...options.dwnEndpoints]);
   if (dids.length === 0 || dids.some((did): boolean => typeof did !== 'string' || !did.startsWith('did:')) || endpoints === undefined) {
     throw new TypeError('DWN tenant registration requires owner DIDs and non-empty HTTP(S) endpoints without queries or fragments.');
   }
+  const termsOfServiceHashes = normalizeTermsOfServiceHashes(registration.termsOfServiceHashes);
+  for (const [endpoint, hash] of normalizeTermsOfServiceHashes(options.termsOfServiceHashes)) {
+    termsOfServiceHashes.set(endpoint, hash);
+  }
   const prepared = runMutation(ctx, () => Promise.all(dids.map((did) => assertOwner(ctx, did))))
     .then((): Promise<void> => prepareTokens(ctx, registration));
-  return { dids, endpoints, prepared };
+  return { dids, endpoints, termsOfServiceHashes, prepared };
 }
 
 /** Pair work is already concurrent; collect in request order to fence each caller's credential commits. */
@@ -574,7 +634,7 @@ export async function registerDwnTenants(
   const state = stateFor(ctx.userAgent);
   ctx = { ...ctx, operationSignal: AbortSignal.any([ctx.operationSignal, state.controller.signal]) };
   assertActive(ctx);
-  const { dids, endpoints, prepared } = prepareRegistration(ctx, options, registration);
+  const { dids, endpoints, termsOfServiceHashes, prepared } = prepareRegistration(ctx, options, registration);
   const discovery = new Map<string, Promise<ServerInfo>>();
 
   // Reserve every pair synchronously, before ownership/token preparation or
@@ -595,7 +655,7 @@ export async function registerDwnTenants(
         }
         const serverInfo = await info;
         assertActive(ctx);
-        return registerPair(ctx, registration, did, endpoint, serverInfo);
+        return registerPair(ctx, registration, did, endpoint, serverInfo, termsOfServiceHashes.get(endpoint));
       } catch (error: unknown) {
         assertActive(ctx);
         return { succeeded: false, error, unpreparedOwner: !ownerPrepared && error instanceof RegistrationOwnerError };

@@ -1,3 +1,4 @@
+export type { RegisterTenantOptions } from './dwn-registrar.js';
 export type {
   DwnReplicationApplyRequest,
   DwnRpc,
@@ -27,6 +28,11 @@ export type {
   JsonRpcVersion,
 } from './json-rpc.js';
 export type { JsonRpcRequestOptions, JsonRpcSocketOptions } from './json-rpc-socket.js';
+export type {
+  DwnRegistrationCapabilities,
+  DwnRegistrationMethod,
+  SelectRegistrationMethodOptions,
+} from './registration-capabilities.js';
 export type {
   ProofOfWorkChallengeModel,
   RegistrationData,
@@ -72,6 +78,10 @@ export {
 export { JsonRpcSocket } from './json-rpc-socket.js';
 export { RateLimitError } from './rate-limit-error.js';
 export { normalizeReadableStream } from './readable-stream.js';
+export {
+  parseDwnRegistrationCapabilities,
+  selectPreferredRegistrationMethod,
+} from './registration-capabilities.js';
 export { EnboxRpcClient } from './rpc-client.js';
 export { WebSocketDwnRpcClient } from './web-socket-clients.js';
 export { maxWsJsonRpcPayloadBytes } from './ws-payload-size.js';
