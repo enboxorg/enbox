@@ -1,9 +1,34 @@
-import { Check, Coffee, FileJson, Fingerprint, Mail, MoonStar, Wifi, WifiOff } from 'lucide-react';
+import { ArrowUp, Check, Coffee, FileJson, Fingerprint, Mail, MoonStar, Wifi, WifiOff } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import styles from './message-flow.module.css';
 
 type Owner = 'Alice' | 'Bob';
-type Phase = 'Resolve' | 'Send' | 'Sync' | 'Reply' | 'Receive';
+type Phase = 'Compose' | 'Resolve' | 'Locate' | 'Send' | 'Sync' | 'Reply' | 'Receive';
+
+function Compose() {
+  return (
+    <div className={styles.intro}>
+      <strong className={styles.heading}>Alice invites Bob for coffee</strong>
+      <div className={styles.chat}>
+        <div className={styles.contact}>
+          <Fingerprint size={32} />
+          <div>
+            <strong>Bob</strong>
+            <code>did:web:bob.example</code>
+          </div>
+        </div>
+        <div className={styles.bubble}>
+          <Coffee size={28} />
+          Coffee at 3?
+        </div>
+        <div className={styles.composer} aria-hidden="true">
+          <span>Coffee at 3?</span>
+          <ArrowUp size={32} />
+        </div>
+      </div>
+    </div>
+  );
+}
 
 // The ring follows the lookup as the resolver fetches the DID document.
 function ResolverGlobe() {
@@ -23,12 +48,12 @@ function ResolverGlobe() {
 }
 
 // The extracted URL stays mounted as it moves from the document to the destination.
-function Resolution({ recipient, resolving }: { recipient: Owner; resolving: boolean }) {
+function Resolution({ recipient, phase }: { recipient: Owner; phase: Phase }) {
   const sender = recipient === 'Bob' ? 'Alice' : 'Bob';
   const domain = `${recipient.toLowerCase()}.example`;
   return (
     <>
-      {resolving && (
+      {phase === 'Resolve' && (
         <div className={styles.resolution}>
           <strong className={styles.heading}>
             {sender} resolves {recipient}’s DID
@@ -77,9 +102,11 @@ function Resolution({ recipient, resolving }: { recipient: Owner; resolving: boo
           </div>
         </div>
       )}
+      {phase === 'Locate' && <strong className={styles.destinationName}>{recipient}’s DWN</strong>}
       <code className={styles.address}>
         <Check size={18} />
         https://dwn.{domain}
+        {phase === 'Locate' && <span className={styles.pin} />}
       </code>
     </>
   );
@@ -193,10 +220,10 @@ function NodeStack({ owner, phase, replying }: { owner: Owner; phase: Phase; rep
   const target = isAlice === replying;
   const arriving = target && (phase === 'Send' || phase === 'Reply');
   // Bob keeps the invite while the reply travels through Alice’s DWN.
-  const stored = isAlice ? phase === 'Reply' || phase === 'Receive' : replying || phase !== 'Resolve';
+  const stored = arriving || (isAlice ? phase === 'Receive' : replying || phase === 'Sync');
 
   return (
-    <g data-owner={owner} className={target ? styles.target : undefined}>
+    <g data-owner={owner}>
       <defs>
         <linearGradient id={`rack-${owner}`}>
           <stop stopColor="var(--rack-side)" />
@@ -287,12 +314,12 @@ function Route({ path, active, reply = false }: { path: string; active: boolean;
 
 // Both DWNs stay in place. The active diagonal changes direction for the reply.
 const wide = {
-  viewBox: '0 0 880 444',
+  width: 880,
+  height: 444,
   alice: 'translate(113 295) scale(.95)',
   bob: 'translate(766 295) scale(.95)',
   laptop: 'translate(512 324) scale(1.02)',
-  aliceNode: 'translate(235 98) scale(.9)',
-  bobNode: 'translate(645 98) scale(.9)',
+  nodes: { Alice: 235, Bob: 645, y: 98, scale: 0.9 },
   labels: [
     [113, 427],
     [766, 427],
@@ -308,12 +335,12 @@ const wide = {
 };
 
 const narrow = {
-  viewBox: '0 0 380 374',
+  width: 380,
+  height: 374,
   alice: 'translate(59 259) scale(.72)',
   bob: 'translate(321 259) scale(.72)',
   laptop: 'translate(190 285) scale(.59)',
-  aliceNode: 'translate(94 79) scale(.72)',
-  bobNode: 'translate(286 79) scale(.72)',
+  nodes: { Alice: 94, Bob: 286, y: 79, scale: 0.72 },
   labels: [
     [59, 362],
     [321, 362],
@@ -341,12 +368,20 @@ export function MessageScene({ phase, replying }: { phase: Phase; replying: bool
   }, []);
 
   const layout = compact ? narrow : wide;
+  const { width, height, nodes } = layout;
+  const recipient = replying ? 'Alice' : 'Bob';
   return (
-    <div className={styles.stage} data-reply={replying} data-resolving={phase === 'Resolve'}>
-      <Resolution recipient={replying ? 'Alice' : 'Bob'} resolving={phase === 'Resolve'} />
+    <div className={styles.stage} data-reply={replying} data-phase={phase}>
+      {phase === 'Compose' ? <Compose /> : <Resolution recipient={recipient} phase={phase} />}
       <svg
         aria-hidden="true"
-        viewBox={layout.viewBox}
+        viewBox={`0 0 ${width} ${height}`}
+        style={
+          {
+            '--node-x': `${(100 * nodes[recipient]) / width}%`,
+            '--node-y': `${(100 * nodes.y) / height}%`,
+          } as React.CSSProperties
+        }
         className={styles.canvas}
         textAnchor="middle"
         fill="var(--enbox-text-primary)"
@@ -377,12 +412,15 @@ export function MessageScene({ phase, replying }: { phase: Phase; replying: bool
         <g transform={layout.laptop} className={styles.later}>
           <Laptop online={replying} syncing={phase === 'Sync'} />
         </g>
-        <g transform={layout.aliceNode}>
-          <NodeStack owner="Alice" phase={phase} replying={replying} />
-        </g>
-        <g transform={layout.bobNode}>
-          <NodeStack owner="Bob" phase={phase} replying={replying} />
-        </g>
+        {(['Alice', 'Bob'] as const).map((owner) => (
+          <g
+            key={owner}
+            transform={`translate(${nodes[owner]} ${nodes.y}) scale(${nodes.scale})`}
+            className={owner === recipient ? styles.target : undefined}
+          >
+            <NodeStack owner={owner} phase={phase} replying={replying} />
+          </g>
+        ))}
         <g fontWeight="600" fontSize={compact ? 15 : 17}>
           {labels.map((label, i) => (
             <text key={label} x={layout.labels[i][0]} y={layout.labels[i][1]}>

@@ -46,8 +46,11 @@
 
 /* The address starts inside the document and lands above the recipient's DWN. */
 .stage {
+  display: grid;
+  align-items: center;
   container-type: inline-size;
   isolation: isolate;
+  overflow: clip;
   position: relative;
   padding-top: 60px;
   min-height: 390px;
@@ -55,12 +58,122 @@
   --field-y: calc(50% + 121px);
 }
 
+.intro,
 .resolution {
   position: absolute;
   inset: 0;
   text-align: center;
-  color: var(--lookup);
   animation: dismiss var(--step-time) both;
+}
+
+.chat {
+  position: absolute;
+  top: calc(50% + 32px);
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(90%, 412px);
+  padding: 18px;
+  border: 1px solid var(--enbox-border-strong);
+  border-radius: 22px;
+  background: var(--screen);
+  box-shadow: 0 16px 48px #0002;
+}
+
+.contact {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--enbox-border-default);
+}
+
+.contact svg,
+.contact code {
+  color: var(--lookup);
+}
+
+.contact code {
+  display: block;
+  font: 13px var(--enbox-font-mono);
+  animation: highlight 0.55s 1.8s both;
+}
+
+.bubble {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  width: fit-content;
+  margin: 22px 0 22px auto;
+  background: linear-gradient(140deg, #5085fb, #285ed4);
+  border-radius: 14px 14px 3px 14px;
+  color: white;
+  padding: 12px 18px;
+  font-weight: 600;
+  transform-origin: bottom right;
+  animation: pop 0.35s 1.25s both;
+}
+
+.composer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border: 1px solid var(--enbox-border-strong);
+  border-radius: 24px;
+  padding: 5px 5px 5px 16px;
+  background: var(--enbox-surface-2);
+}
+
+.composer span {
+  white-space: nowrap;
+  font: 15px var(--enbox-font-mono);
+  border-right: 2px solid var(--blue);
+  overflow: hidden;
+  animation: typeInvite 1.3s steps(12) both;
+}
+
+.composer svg {
+  margin-left: auto;
+  background: #427af0;
+  color: white;
+  border-radius: 50%;
+  padding: 6px;
+  animation: press 0.35s 1.08s both;
+}
+
+@keyframes typeInvite {
+  0%,
+  10% {
+    width: 0;
+  }
+  80%,
+  99% {
+    width: 12.3ch;
+    opacity: 1;
+  }
+  100% {
+    width: 12.3ch;
+    opacity: 0;
+  }
+}
+
+@keyframes press {
+  45% {
+    transform: scale(0.75);
+  }
+  80% {
+    box-shadow: 0 0 0 8px #427af033;
+  }
+}
+
+@keyframes highlight {
+  50% {
+    text-shadow: 0 0 10px currentColor;
+  }
+}
+
+.resolution {
+  color: var(--lookup);
 }
 
 .heading {
@@ -349,6 +462,7 @@
 
 .address {
   /* Center above the recipient, keeping enough space for the URL on narrow screens. */
+  --focus-top: calc(50% - clamp(106px, 15cqw, 130px));
   --inset: max(26.7%, 9em + 18px);
   --destination: calc(100% - var(--inset));
   --zoom: 1.08;
@@ -386,71 +500,170 @@
   }
 }
 
-:where([data-resolving='true']) .address {
+:where([data-phase='Resolve']) .address {
   top: var(--field-y);
   left: var(--document-x);
   transform: translate(-50%, -50%) scale(var(--zoom));
   animation: extract var(--step-time) both;
 }
 
-:where([data-resolving='true']) .canvas {
+/* Lift the selected endpoint out of the document, then keep the address
+   and its DWN together as the rest of the delivery map comes into view. */
+:where([data-phase='Compose'], [data-phase='Resolve']) .canvas {
+  opacity: 0;
+}
+
+:where([data-phase='Locate']) .address {
+  top: var(--focus-top);
+  left: 50%;
+  transform: translate(-50%, -50%) scale(var(--zoom));
+  animation: dock var(--step-time) both;
+}
+
+.pin {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  width: 2px;
+  height: 28px;
+  background: linear-gradient(currentColor, transparent);
+  transform-origin: top;
+  animation: pin var(--step-time) both;
+}
+
+@keyframes pin {
+  from {
+    transform: scaleY(0);
+  }
+  15%,
+  43% {
+    transform: scaleY(1);
+  }
+  60%,
+  100% {
+    transform: scaleY(0);
+  }
+}
+
+.destinationName {
+  position: absolute;
+  inset: calc(50% + clamp(106px, 15cqw, 136px)) 0 auto;
+  font-size: 20px;
+  text-align: center;
+  animation: label var(--step-time) both;
+}
+
+:where([data-phase='Locate']) .canvas {
+  transform-origin: var(--node-x) var(--node-y);
+  transform: var(--close-up);
+  animation: pullBack var(--step-time) both;
+}
+
+:where([data-phase='Locate']) .canvas > :where(g:not(.target)) {
   opacity: 0;
   animation: mapIn var(--step-time) both;
 }
 
-:where([data-resolving='true']) .target {
-  animation: locate 0.6s 3.2s both;
+:where([data-phase='Locate']) .target {
+  animation: locate var(--step-time) both;
 }
 
 @keyframes extract {
   0%,
-  42% {
+  47% {
     opacity: 0;
     transform: translate(-50%, -50%) scale(0.8);
   }
-  51%,
-  75% {
+  60%,
+  81% {
     opacity: 1;
     left: var(--document-x);
     top: var(--field-y);
     transform: translate(-50%, -50%) scale(var(--zoom));
   }
-  96%,
-  100% {
+  to {
     opacity: 1;
-    left: var(--destination);
-    top: 30px;
-    transform: translate(-50%, -50%);
+    top: var(--focus-top);
+    left: 50%;
+    transform: translate(-50%, -50%) scale(var(--zoom));
   }
 }
 
 @keyframes dismiss {
   0%,
-  74% {
+  80% {
     opacity: 1;
     transform: scale(1);
   }
-  82%,
   100% {
     opacity: 0;
     transform: scale(0.94);
   }
 }
 
-@keyframes mapIn {
+@keyframes dock {
   0%,
-  84% {
+  43% {
+    top: var(--focus-top);
+    left: 50%;
+    transform: translate(-50%, -50%) scale(var(--zoom));
+  }
+  90%,
+  100% {
+    top: 30px;
+    left: var(--destination);
+    transform: translate(-50%, -50%);
+  }
+}
+
+@keyframes pullBack {
+  0%,
+  43% {
+    transform: var(--close-up);
+  }
+  90%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+}
+
+@keyframes label {
+  0%,
+  55% {
     opacity: 0;
   }
-  94%,
+  12%,
+  43% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes mapIn {
+  0%,
+  60% {
+    opacity: 0;
+  }
+  95%,
   100% {
     opacity: 1;
   }
 }
 
 @keyframes locate {
-  50% {
+  from {
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
     filter: drop-shadow(0 0 12px var(--rack-edge));
+  }
+  60%,
+  100% {
+    opacity: 1;
+    filter: none;
   }
 }
 
@@ -468,7 +681,9 @@
   }
 }
 
+/* Center the selected stack, compensating for the address space above the map. */
 .canvas {
+  --close-up: translate(calc(50% - var(--node-x)), calc(50% - var(--node-y) - 26px)) scale(1.55);
   width: 100%;
   display: block;
   margin: auto;
@@ -616,7 +831,8 @@
   animation: none;
 }
 
-.scene[data-manual='true'] :is(.waking, .tap, .pulse, .sleeping, .request span, .result span) {
+.scene[data-manual='true']
+  :is(.waking, .tap, .pulse, .sleeping, .request span, .result span, .composer span) {
   display: none;
 }
 

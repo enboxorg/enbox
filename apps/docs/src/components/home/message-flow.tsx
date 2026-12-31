@@ -6,10 +6,13 @@ import { MessageScene } from './message-scene';
 import styles from './message-flow.module.css';
 
 const STEPS = [
-  { name: 'Resolve', to: 'Bob', text: 'Alice gets the DWN URL from Bob’s DID document.', duration: 3.8 },
+  { name: 'Compose', to: 'Bob', text: 'Alice taps Send. How does her app find Bob?', duration: 2.6 },
+  { name: 'Resolve', to: 'Bob', text: 'Alice gets the DWN URL from Bob’s DID document.', duration: 3.2 },
+  { name: 'Locate', to: 'Bob', text: 'The URL points to Bob’s DWN.', duration: 1.6 },
   { name: 'Send', to: 'Bob', text: 'Alice sends the invite to Bob’s DWN.', duration: 1.6 },
   { name: 'Sync', to: 'Bob', text: 'Bob’s phone syncs first. His laptop catches up.', duration: 2.8 },
-  { name: 'Resolve', to: 'Alice', text: 'Bob looks up Alice’s DWN URL for his reply.', duration: 3.8 },
+  { name: 'Resolve', to: 'Alice', text: 'Bob looks up Alice’s DWN URL for his reply.', duration: 3.2 },
+  { name: 'Locate', to: 'Alice', text: 'This URL points to Alice’s DWN.', duration: 1.6 },
   { name: 'Reply', to: 'Alice', text: 'Bob replies “See you!” through Alice’s DWN.', duration: 1.6 },
   { name: 'Receive', to: 'Alice', text: 'Alice’s phone syncs the reply from her DWN.', duration: 2 },
 ] as const;
