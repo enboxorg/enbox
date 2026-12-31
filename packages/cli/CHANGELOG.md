@@ -1,5 +1,11 @@
 # @enbox/cli
 
+## 0.1.60
+
+### Patch Changes
+
+- [#2013](https://github.com/enboxorg/enbox/pull/2013) [`0005ce2`](https://github.com/enboxorg/enbox/commit/0005ce20ee20436b4e33e34d7b8bff798fe484d5) Thanks [@LiranCohen](https://github.com/LiranCohen)! - feat: update `DEFAULT_CLI_WALLET_URL` to `https://wallet.enbox.id`
+
 ## 0.1.59
 
 ### Patch Changes

@@ -120,7 +120,7 @@
     },
     "packages/browser": {
       "name": "@enbox/browser",
-      "version": "0.3.101",
+      "version": "0.3.102",
       "dependencies": {
         "@enbox/agent": "workspace:*",
         "@enbox/api": "workspace:*",
@@ -144,7 +144,7 @@
     },
     "packages/cli": {
       "name": "@enbox/cli",
-      "version": "0.1.59",
+      "version": "0.1.60",
       "dependencies": {
         "@enbox/api": "workspace:*",
         "@enbox/auth": "workspace:*",

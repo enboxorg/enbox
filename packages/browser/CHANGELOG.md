@@ -1,5 +1,11 @@
 # @enbox/browser
 
+## 0.3.102
+
+### Patch Changes
+
+- [#2013](https://github.com/enboxorg/enbox/pull/2013) [`0005ce2`](https://github.com/enboxorg/enbox/commit/0005ce20ee20436b4e33e34d7b8bff798fe484d5) Thanks [@LiranCohen](https://github.com/LiranCohen)! - feat: switch default browser wallet catalog to `https://wallet.enbox.id` and include `DEV_WALLET` (`https://dev-wallet.enbox.id`) on explicit-port local dev origins
+
 ## 0.3.101
 
 ### Patch Changes
