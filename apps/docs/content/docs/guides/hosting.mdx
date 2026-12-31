@@ -1,7 +1,131 @@
 ---
-title: Hosting & Dev DWN
-description: Use the free public development DWN for prototyping, or self-host your own @enbox/dwn-server node.
+title: Hosting & Environments
+description: Compare development, production, self-hosted HTTPS, and local HTTP setups, or self-host your own @enbox/dwn-server node.
 ---
+
+## Environments: Dev vs Production vs Self-Hosted
+
+Enbox separates hosted development, production, self-hosted HTTPS, and local HTTP
+setups so passkeys, browser storage, and DWN data stay cleanly isolated:
+
+| Environment | Wallet URL | Default DWN endpoint(s) | Connect relay | Registration gate | Durability |
+| --- | --- | --- | --- | --- | --- |
+| **Development** | `https://dev-wallet.enbox.id` | `https://dev.dwn.enbox.id` | `https://dev.dwn.enbox.id/connect` | `provider-auth-v0` (free, no invite) | Ephemeral (may be wiped) |
+| **Production** | `https://wallet.enbox.id` | `https://cf-east.dwn.enbox.id`, `https://cf-west.dwn.enbox.id` | `https://cf-east.dwn.enbox.id/connect` | `blind-token-v1` (storage credits / invite) | Persistent |
+| **Self-Hosted (HTTPS)** | `https://wallet.enbox.id`, `https://dev-wallet.enbox.id`, or custom wallet | `https://dwn.yourdomain.com` | Wallet's configured relay | Server-defined (unadvertised, PoW, ToS, OAuth, blind token) | Operator-managed |
+| **Local HTTP (`localhost:3000`)** | Local `web-wallet` on a fixed port (`http://localhost:5174`) | `http://localhost:3000` | Local or dev relay | Server-defined | Local only |
+
+- **Origin & passkey isolation:** `dev-wallet.enbox.id` is a sibling hostname to
+  `wallet.enbox.id` (not a subdomain), so WebAuthn passkeys and browser storage
+  stay isolated between development and production under browser RP ID rules.
+- **SDK wallet defaults:** On explicit-port loopback origins (`http:` or `https:`
+  with `localhost`, `127.0.0.1`, or `[::1]` and a non-empty port such as `:5173`),
+  `@enbox/browser` offers **Enbox Dev** (`https://dev-wallet.enbox.id`) first,
+  followed by **Enbox** (`https://wallet.enbox.id`). Production websites and
+  portless/mobile webview origins (such as `capacitor://localhost` or portless
+  `http://localhost`) see only **Enbox** (`https://wallet.enbox.id`).
+
+### Development & production switching (`createApplication`)
+
+Pin `https://dev-wallet.enbox.id` in browser mode during Vite development
+(`import.meta.env.DEV === true`), and omit `walletUrl` in production builds so
+`@enbox/browser` selects its default wallet catalog from the runtime origin:
+
+```ts title="src/app/application.ts"
+import { createApplication, type BrowserApplicationOptions } from '@enbox/browser';
+import { TasksStore } from '../features/tasks/store.js';
+
+export const applicationOptions = {
+  stores: { tasks: TasksStore },
+  wallet: {
+    appName: 'Tasks',
+    ...(import.meta.env.DEV
+      ? {
+          walletUrl       : 'https://dev-wallet.enbox.id',
+          preferredMethod : 'browser' as const,
+        }
+      : {}),
+  },
+  connection: { monitor: { autoRefresh: {} } },
+} satisfies BrowserApplicationOptions;
+
+export const app = createApplication(applicationOptions);
+```
+
+`import.meta.env.DEV` is a **Vite build-time flag**, whereas the default wallet
+picker is chosen at **runtime** from `window.location`. In production builds
+(`import.meta.env.DEV === false`), omitting `walletUrl` lets `@enbox/browser`
+decide from the page origin: deployed production origins (and portless or
+Capacitor origins) see only **Enbox** (`https://wallet.enbox.id`), while an
+explicit-port loopback preview such as `http://localhost:4173` still lists
+**Enbox Dev** (`https://dev-wallet.enbox.id`) first alongside **Enbox**. To pin
+or catalog a custom wallet instead, see
+[Build & inject your own wallet](/docs/guides/custom-wallet).
+
+### Self-hosted HTTPS DWN (`https://dwn.yourdomain.com`)
+
+Users can connect any compatible wallet (`https://wallet.enbox.id`,
+`https://dev-wallet.enbox.id`, or a custom wallet) to a self-hosted HTTPS DWN by
+opening **Network options** in the wallet and entering `https://dwn.yourdomain.com`.
+The wallet inspects `GET https://dwn.yourdomain.com/info` to detect whether the
+server requires proof-of-work, Terms of Service acceptance, Provider Auth, or
+storage credits.
+
+Your dapp does not need DWN-specific configuration — it discovers the user's
+endpoints from their DID document:
+
+```ts title="src/app/application.ts"
+import { createApplication } from '@enbox/browser';
+import { TasksStore } from '../features/tasks/store.js';
+
+export const app = createApplication({
+  stores     : { tasks: TasksStore },
+  wallet     : { appName: 'Tasks' },
+  connection : { monitor: { autoRefresh: {} } },
+});
+```
+
+<Callout type="warn" title="Remove local Pkarr relay overrides for public DIDs">
+  If you start from `packages/dwn-server/docker-compose.yaml`, omit its local
+  Pkarr relay `DID_DHT_GATEWAY_URI` and `DID_DHT_ALLOW_PRIVATE_GATEWAY`
+  overrides before serving public HTTPS traffic so `did:dht` documents publish
+  and resolve on the public network. See [Before exposing publicly](#before-exposing-publicly).
+</Callout>
+
+### Local HTTP DWN (`http://localhost:3000`)
+
+Because HTTPS pages cannot talk to plain `http://localhost` endpoints cleanly in
+all browsers, pair a local HTTP DWN server with a local `web-wallet` instance
+running on a fixed non-colliding port (`:5174`, while your Vite dapp runs on
+`:5173`):
+
+```bash
+# Terminal 1: local DWN server on http://localhost:3000
+bun run --filter @enbox/dwn-server server
+
+# Terminal 2: clone and run web-wallet on a fixed non-colliding port
+git clone https://github.com/enboxorg/web-wallet.git
+cd web-wallet
+bun install
+VITE_DWN_ENDPOINTS=http://localhost:3000 bun dev -- --port 5174
+```
+
+Then point your dapp at `http://localhost:5174`:
+
+```ts title="src/app/application.ts"
+import { createApplication } from '@enbox/browser';
+import { TasksStore } from '../features/tasks/store.js';
+
+export const app = createApplication({
+  stores: { tasks: TasksStore },
+  wallet: {
+    appName         : 'My App',
+    walletUrl       : 'http://localhost:5174',
+    preferredMethod : 'browser',
+  },
+  connection: { monitor: { autoRefresh: {} } },
+});
+```
 
 ## Free development DWN
 

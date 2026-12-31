@@ -24,23 +24,24 @@ import {
   recordCodecs,
 } from '@enbox/cli';
 
-const NotesDefinition = {
-  module  : 'https://example.com/modules/notes',
-  published : true,
-  types     : {
-    note: {
-      schema      : 'https://example.com/schemas/note',
-      dataFormats : ['application/json'],
+const NotesModule = defineModule({
+  definition: {
+    module    : 'https://example.com/modules/notes',
+    published : true,
+    types     : {
+      note: {
+        schema      : 'https://example.com/schemas/note',
+        dataFormats : ['application/json'],
+      },
+    },
+    structure: {
+      note: {},
     },
   },
-  structure: {
-    note: {},
+  codecs: {
+    note: recordCodecs.json<{ body: string }>(),
   },
-} as const;
-
-const NotesModule = defineModule({ definition: NotesDefinition, codecs: {
-  note: recordCodecs.json<{ body: string }>(),
-} });
+});
 
 const application = defineApplicationManifest({
   modules: [{ module: NotesModule, permissions: ['write'] }],
@@ -82,6 +83,37 @@ Sessions request a one-hour TTL by default; wallets may clamp it.
 
 Set `openBrowser: true` for same-machine flows that should open the wallet
 approval link in the local default browser instead of printing a QR code.
+
+## Development vs production wallets
+
+By default, `CliConnectHandler` targets `https://wallet.enbox.id` (the
+production wallet). When prototyping against the free, no-invite development DWN
+(`https://dev.dwn.enbox.id`), select `https://dev-wallet.enbox.id` in either of
+two ways:
+
+1. **In code via `CliConnectHandlerOptions.walletUrl`:** omit `connectServerUrl`
+   so the handler automatically discovers `https://dev.dwn.enbox.id/connect`
+   from `https://dev-wallet.enbox.id/.well-known/enbox-connect`:
+
+```ts
+import { CliConnectHandler, createConnectionStore } from '@enbox/cli';
+
+const store = createConnectionStore({
+  application,
+  connectHandler: CliConnectHandler({
+    appName     : 'Notes CLI',
+    walletUrl   : 'https://dev-wallet.enbox.id',
+    openBrowser : true,
+  }),
+});
+```
+
+2. **Interactively at runtime:** leave `walletUrl` unset and enter
+   `https://dev-wallet.enbox.id` when prompted (`Wallet [https://wallet.enbox.id]:`).
+
+You can pass any custom or self-hosted wallet origin the same way. See
+[Environments: Dev vs Production vs Self-Hosted](/docs/guides/hosting#environments-dev-vs-production-vs-self-hosted)
+and [Build & inject your own wallet](/docs/guides/custom-wallet).
 
 ## Key exports
 

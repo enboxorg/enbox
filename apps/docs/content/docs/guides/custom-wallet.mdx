@@ -1,0 +1,632 @@
+---
+title: Build & inject your own wallet
+description: Point an Enbox dapp at a custom wallet or wallet catalog, or build a compatible web wallet using @enbox/browser, @enbox/connect, @enbox/agent, and @enbox/dwn-clients.
+---
+
+Enbox decouples applications from wallets. A dapp can target the default Enbox
+wallets, pin a single organization wallet, or present a custom catalog — and any
+team can build a compatible web wallet against the open
+[Enbox Connect specification](https://web5-connect-spec.pages.dev).
+
+---
+
+## Part 1 — Injecting a custom wallet into your dapp
+
+`createApplication()` accepts all `BrowserConnectHandlerOptions` under `wallet`.
+
+### Pin a single wallet
+
+Pass `walletUrl` to skip the wallet selector and connect directly to one wallet
+origin. Set `preferredMethod: 'browser'` if you want the modal to open directly
+on the same-browser popup path rather than the cross-device QR path:
+
+```ts title="src/app/application.ts"
+import { createApplication } from '@enbox/browser';
+import { NotesStore } from '../features/notes/store.js';
+
+export const app = createApplication({
+  stores: { notes: NotesStore },
+  wallet: {
+    appName         : 'Notes',
+    walletUrl       : 'https://wallet.example.com',
+    preferredMethod : 'browser',
+  },
+  connection: { monitor: { autoRefresh: {} } },
+});
+```
+
+### Provide a custom wallet catalog
+
+Pass `wallets` (`WalletOption[]`) to populate the wallet picker with your own
+entries:
+
+```ts title="src/app/application.ts"
+import { createApplication, type WalletOption } from '@enbox/browser';
+import { NotesStore } from '../features/notes/store.js';
+
+const wallets: WalletOption[] = [
+  {
+    name        : 'Acme Wallet',
+    url         : 'https://wallet.example.com',
+    icon        : 'https://wallet.example.com/icon.svg',
+    description : 'Managed Acme identity and data wallet',
+  },
+  {
+    name        : 'Enbox',
+    url         : 'https://wallet.enbox.id',
+    description : 'Hosted Enbox production wallet',
+  },
+];
+
+export const app = createApplication({
+  stores: { notes: NotesStore },
+  wallet: {
+    appName: 'Notes',
+    wallets,
+  },
+  connection: { monitor: { autoRefresh: {} } },
+});
+```
+
+### Switch wallets between development and production
+
+Use `import.meta.env.DEV` to pin `https://dev-wallet.enbox.id` (backed by the
+free, no-invite `https://dev.dwn.enbox.id` node) during local development while
+shipping production defaults:
+
+```ts title="src/app/application.ts"
+import { createApplication, type BrowserApplicationOptions } from '@enbox/browser';
+import { NotesStore } from '../features/notes/store.js';
+
+export const applicationOptions = {
+  stores: { notes: NotesStore },
+  wallet: {
+    appName: 'Notes',
+    ...(import.meta.env.DEV
+      ? {
+          walletUrl       : 'https://dev-wallet.enbox.id',
+          preferredMethod : 'browser' as const,
+        }
+      : {}),
+  },
+  connection: { monitor: { autoRefresh: {} } },
+} satisfies BrowserApplicationOptions;
+
+export const app = createApplication(applicationOptions);
+```
+
+See [Environments: Dev vs Production vs Self-Hosted](/docs/guides/hosting#environments-dev-vs-production-vs-self-hosted)
+for local HTTP wallet pairing (`http://localhost:5174` + `http://localhost:3000`).
+
+### Lower-level `BrowserConnectHandler` options
+
+If you instantiate `AuthManager` or `createConnectionStore` directly instead of
+using `createApplication()`, pass `BrowserConnectHandler(options)`:
+
+```ts
+import { AuthManager, BrowserConnectHandler } from '@enbox/browser';
+
+const auth = await AuthManager.create({
+  connectHandler: BrowserConnectHandler({
+    appName          : 'Notes',
+    walletUrl        : 'https://wallet.example.com',
+    preferredMethod  : 'browser',
+    connectServerUrl : 'https://dwn.example.com/connect',
+    relayWalletPath  : '/connect/app',
+    redirectUri      : 'https://notes.example.com/auth/callback',
+  }),
+});
+```
+
+| Option | Description |
+| --- | --- |
+| `walletUrl` | Pin a single wallet origin and skip the selector list. |
+| `wallets` | Custom `WalletOption[]` catalog (`{ name, url, icon?, description? }`) shown in the picker. |
+| `preferredMethod` | Initial connect mode: `'phone'` (QR/relay), `'browser'` (popup), or `'redirect'` (same-tab mobile redirect). |
+| `connectServerUrl` | Override the relay base URL for QR/redirect flows. When omitted, discovered from `{walletOrigin}/.well-known/enbox-connect`. |
+| `relayWalletPath` | Path appended to the wallet origin for QR/deep-link handoffs (default `'/connect/app'`). |
+| `redirectUri` | Exact HTTPS (or localhost) return URL with no query string or fragment to enable same-tab mobile redirect connect. |
+
+---
+
+## Part 2 — Building a compatible web wallet
+
+A compatible Enbox web wallet exposes three surfaces — a discovery document, a
+popup connect route, and a relay/redirect connect route — and handles DWN tenant
+registration gates advertised on `GET /info`. For a full production reference,
+see `src/features/connect/connect-kernel.ts` in [`enboxorg/web-wallet`](https://github.com/enboxorg/web-wallet).
+
+### 1. Discovery (`/.well-known/enbox-connect`)
+
+Serve a JSON document at `https://wallet.example.com/.well-known/enbox-connect`
+so `@enbox/browser` and `@enbox/cli` automatically discover your wallet's
+connect relay without hardcoding `connectServerUrl`:
+
+```json title="public/.well-known/enbox-connect"
+{
+  "connectServerUrl": "https://dwn.example.com/connect"
+}
+```
+
+Respond with `Content-Type: application/json` and `Access-Control-Allow-Origin: *`
+so cross-origin browser dapps can fetch the document directly.
+
+### 2. Popup connect route (`/dweb-connect`)
+
+Browser dapps using the same-browser popup flow open
+`https://wallet.example.com/dweb-connect` with `window.open()` and exchange
+encrypted messages over `postMessage`.
+
+Key guarantees to preserve:
+
+- **Opener origin pinning:** `WalletPostMessageTransport.create()` resolves and
+  pins the dapp's origin from `options.dappOrigin`, `document.referrer`, or a
+  browser-verified `event.origin` `hello` ping — never `'*'`. Enforce your own
+  HTTPS (or localhost dev) policy against `transport.dappOrigin`.
+- **Profile check before side effects:** Call `assertExpectedProviderDid(request, selectedDid)`
+  *before* running `executeConnectApproval()` so a refresh or re-auth request
+  cannot create grants under the wrong wallet identity.
+- **Consent UI & encrypted scopes:** Display `transport.dappOrigin`, each
+  requested module (`request.permissionRequests`), and its scopes. When a module
+  marks record types `encryptionRequired: true`, warn the user that revoking the
+  grant stops future DWN access, but cannot recall data already read or prevent
+  decryption of encrypted copies the app obtains later.
+- **Authentication-only vs delegation & refresh:** Route
+  `request.requestType === 'authenticate'` through `executeConnectAuthentication()`
+  and `ConnectProvider.sealAuthenticationResponse()` so no delegate DID or DWN
+  grants are minted. For delegation and refresh requests, pass `request` intact
+  to `executeConnectApproval()` — when `request.delegateDid` is present on a
+  refresh, the ceremony reuses that delegate DID and
+  `ConnectProvider.sealApprovedResponse()` omits `delegatePortableDid`.
+- **Closed-transport handling on `sendResponseAwaitingAck()`:**
+  `transport.sendResponseAwaitingAck(jwe)` always closes the popup transport in
+  its `finally` block. A `true` return confirms the dapp received and opened the
+  response (safe to auto-close). A `false` return means delivery was not
+  confirmed within the timeout — **do not retry on the closed transport and do
+  not re-run `executeConnectApproval()`** (which would mint duplicate delegates
+  and grants). Instead, show manual dismissal instructions so the user can
+  return to the app and close the popup.
+
+```ts title="src/routes/dweb-connect.ts"
+import {
+  executeConnectApproval,
+  executeConnectAuthentication,
+  type EnboxPlatformAgent,
+} from '@enbox/agent';
+import {
+  ConnectProvider,
+  WalletPostMessageTransport,
+  type ConnectRequest,
+} from '@enbox/browser';
+import { assertExpectedProviderDid } from '@enbox/connect';
+
+function isTrustedDappOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+    if (url.origin !== origin) return false;
+    return (
+      url.protocol === 'https:' ||
+      (url.protocol === 'http:' &&
+        (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function handlePopupConnect(params: {
+  agent: EnboxPlatformAgent;
+  promptUserConsent: (
+    request: ConnectRequest,
+    dappOrigin: string,
+  ) => Promise<{ approved: boolean; selectedDid?: string }>;
+  showManualCloseNotice: () => void;
+}): Promise<void> {
+  const transport = await WalletPostMessageTransport.create();
+
+  try {
+    if (!isTrustedDappOrigin(transport.dappOrigin)) {
+      throw new Error(`Untrusted requesting origin: ${transport.dappOrigin}`);
+    }
+
+    const request = await transport.awaitRequest();
+    const consent = await params.promptUserConsent(request, transport.dappOrigin);
+
+    if (!consent.approved || consent.selectedDid === undefined) {
+      transport.deny();
+      return;
+    }
+
+    const providerDid = consent.selectedDid;
+
+    // Enforce expectedProviderDid before any approval side effects.
+    assertExpectedProviderDid(request, providerDid);
+
+    let sealedJwe: string;
+    if (request.requestType === 'authenticate') {
+      const authApproval = await executeConnectAuthentication({
+        agent                   : params.agent,
+        providerDid,
+        request,
+        verifiedRequesterOrigin : transport.dappOrigin,
+      });
+      sealedJwe = await ConnectProvider.sealAuthenticationResponse({
+        request,
+        providerDid,
+        approval : authApproval,
+        signer   : authApproval.responseSigner,
+      });
+    } else {
+      const approval = await executeConnectApproval({
+        agent                   : params.agent,
+        providerDid,
+        request,
+        transport               : 'postMessage',
+        verifiedRequesterOrigin : transport.dappOrigin,
+      });
+      sealedJwe = await ConnectProvider.sealApprovedResponse({
+        request,
+        providerDid,
+        approval,
+        signer: approval.responseSigner,
+      });
+    }
+
+    // sendResponseAwaitingAck() always closes the transport in its finally block.
+    // On false, do not retry on the closed transport or re-run approval.
+    const acked = await transport.sendResponseAwaitingAck(sealedJwe);
+    if (acked) {
+      window.close();
+    } else {
+      params.showManualCloseNotice();
+    }
+  } catch (error) {
+    transport.close();
+    throw error;
+  }
+}
+```
+
+### 3. Cross-device QR relay (`/connect/app`) & mobile redirect
+
+Cross-device desktop/CLI flows (`reply.mode === 'direct_post'`) and same-device
+mobile redirect flows (`reply.mode === 'redirect'`) both land on your wallet's
+`/connect/app` route with `#request_uri=...&encryption_key=...` in the URL
+fragment (never in query parameters, keeping the symmetric key out of server
+logs). See the [Enbox Connect specification](https://web5-connect-spec.pages.dev)
+for the wire contract.
+
+#### Cross-device QR relay (`direct_post`, delegation-only)
+
+The snippet below handles **delegation-only** (`connect` / `refresh`) relay
+requests. Requests that include owner authentication
+(`request.requestType === 'authenticate'` or `request.authentication !== undefined`)
+require an independently verified HTTPS requester origin matching
+`request.authentication.audience` (established by your relay fetch policy, never
+from the request payload itself), and authentication-only requests must use
+`executeConnectAuthentication()` + `ConnectProvider.sealAuthenticationResponse()`
+(see `getRelayAuthenticationOrigin` and `approveAndSeal` in `enboxorg/web-wallet`'s
+`src/features/connect/connect-kernel.ts`).
+
+1. Parse the fragment with `parseWalletConnectUri(window.location.href)` and
+   fetch the single-use sealed request with `fetchRelayRequest({ requestUri })`.
+2. Open the request with `ConnectProvider.openRequest({ jwe, decryption: { mode: 'dir', requestKey: encryptionKey } })`,
+   and reject authentication-bearing requests unless you have established a verified HTTPS requester origin.
+3. Create the pre-approval Short Authentication String (SAS) handshake with
+   `createConnectVerificationHandshake({ request, requestJwe })` and publish
+   `handshake.walletEpk` via `postRelayHandshake(...)`.
+4. Render `handshake.grid` (shuffled 3×3 symbols) and check
+   `handshake.verifySelection(selectedIds)` **before** running
+   `executeConnectApproval()` (note: `verifySelection` is single-use).
+5. Run `assertExpectedProviderDid(request, providerDid)`, approve via
+   `executeConnectApproval({ agent, providerDid, request, transport: 'relay' })`,
+   bind `handshakeKey: handshake.walletEpk` in `ConnectProvider.sealApprovedResponse(...)`,
+   and post the ciphertext via `postRelayResponse(...)`. On decline, post
+   `CONNECT_DENIED_TOKEN`.
+6. Optionally await `pollRelayComplete({ callbackUrl, state: request.state })`
+   so your UI can confirm receipt before showing a close action.
+
+```ts title="src/routes/connect-relay.ts"
+import { executeConnectApproval, type EnboxPlatformAgent } from '@enbox/agent';
+import {
+  assertExpectedProviderDid,
+  CONNECT_DENIED_TOKEN,
+  ConnectProvider,
+  createConnectVerificationHandshake,
+  fetchRelayRequest,
+  parseWalletConnectUri,
+  pollRelayComplete,
+  postRelayHandshake,
+  postRelayResponse,
+  type ConnectRequest,
+  type ConnectVerificationSymbol,
+} from '@enbox/connect';
+
+export async function handleRelayConnect(params: {
+  agent: EnboxPlatformAgent;
+  pageUrl: string;
+  promptSasAndConsent: (
+    request: ConnectRequest,
+    grid: readonly ConnectVerificationSymbol[],
+  ) => Promise<{ approved: boolean; selectedIds?: number[]; selectedDid?: string }>;
+}): Promise<boolean> {
+  const parsed = parseWalletConnectUri(params.pageUrl);
+  if (parsed === undefined) {
+    throw new Error('Missing or invalid connect URI fragment.');
+  }
+
+  const requestJwe = await fetchRelayRequest({ requestUri: parsed.requestUri });
+  const request = await ConnectProvider.openRequest({
+    jwe        : requestJwe,
+    decryption : { mode: 'dir', requestKey: parsed.encryptionKey },
+  });
+
+  if (request.reply.mode !== 'direct_post') {
+    throw new Error(`Expected direct_post relay request, received ${request.reply.mode}.`);
+  }
+  if (request.requestType === 'authenticate' || request.authentication !== undefined) {
+    throw new Error(
+      'Owner authentication over relay requires a verified HTTPS requester origin and executeConnectAuthentication().',
+    );
+  }
+
+  const { callbackUrl } = request.reply;
+  const handshake = await createConnectVerificationHandshake({ request, requestJwe });
+  await postRelayHandshake({
+    callbackUrl,
+    state     : request.state,
+    walletEpk : handshake.walletEpk,
+  });
+
+  const decision = await params.promptSasAndConsent(request, handshake.grid);
+  if (
+    !decision.approved ||
+    decision.selectedDid === undefined ||
+    decision.selectedIds === undefined ||
+    !handshake.verifySelection(decision.selectedIds)
+  ) {
+    await postRelayResponse({
+      callbackUrl,
+      state   : request.state,
+      idToken : CONNECT_DENIED_TOKEN,
+    });
+    return false;
+  }
+
+  assertExpectedProviderDid(request, decision.selectedDid);
+
+  const approval = await executeConnectApproval({
+    agent       : params.agent,
+    providerDid : decision.selectedDid,
+    request,
+    transport   : 'relay',
+  });
+
+  const sealedJwe = await ConnectProvider.sealApprovedResponse({
+    request,
+    providerDid  : decision.selectedDid,
+    approval,
+    signer       : approval.responseSigner,
+    handshakeKey : handshake.walletEpk,
+  });
+
+  // Only postRelayResponse is safe to retry on network failure; never retry executeConnectApproval.
+  await postRelayResponse({
+    callbackUrl,
+    state   : request.state,
+    idToken : sealedJwe,
+  });
+
+  return await pollRelayComplete({ callbackUrl, state: request.state });
+}
+```
+
+#### Same-device mobile redirect (`redirect`, delegation-only)
+
+When `request.reply.mode === 'redirect'`, validate `request.reply.redirectUri`,
+optionally verify it against the app origin's `/.well-known/enbox-app` manifest,
+seal the response with a fresh 256-bit `responseSecret`, post the ciphertext to
+`request.reply.callbackUrl`, and return to the app via `window.location.replace`.
+As with QR relay flows, the example below scopes to **delegation-only** requests;
+if your wallet supports owner authentication over redirects, verify that the
+requesting HTTPS origin matches both `redirectUri` and
+`request.authentication.audience` and route `requestType === 'authenticate'`
+through `executeConnectAuthentication()` + `ConnectProvider.sealAuthenticationResponse()`:
+
+```ts title="src/routes/connect-redirect.ts"
+import { executeConnectApproval, type EnboxPlatformAgent } from '@enbox/agent';
+import {
+  assertExpectedProviderDid,
+  assertValidRedirectUri,
+  buildRedirectReturnUri,
+  ConnectProvider,
+  fetchConnectAppManifest,
+  generateRedirectResponseSecret,
+  isRedirectUriVerifiedInManifest,
+  postRelayResponse,
+  type ConnectRequest,
+} from '@enbox/connect';
+
+export async function approveRedirectConnect(params: {
+  agent: EnboxPlatformAgent;
+  request: ConnectRequest;
+  providerDid: string;
+}): Promise<string> {
+  const { agent, request, providerDid } = params;
+  if (request.reply.mode !== 'redirect') {
+    throw new Error('Expected redirect connect request.');
+  }
+  if (request.requestType === 'authenticate' || request.authentication !== undefined) {
+    throw new Error(
+      'Owner authentication over redirect requires an authenticated HTTPS origin and executeConnectAuthentication().',
+    );
+  }
+  if (request.delegateDid !== undefined && request.requestType !== 'refresh') {
+    throw new Error('Redirect connect requests cannot pre-supply a delegateDid.');
+  }
+
+  const { callbackUrl, redirectUri } = request.reply;
+  assertValidRedirectUri(redirectUri);
+  assertExpectedProviderDid(request, providerDid);
+
+  const origin = new URL(redirectUri).origin;
+  const manifest = await fetchConnectAppManifest(origin);
+  const verifiedOrigin = isRedirectUriVerifiedInManifest(redirectUri, manifest) ? origin : undefined;
+
+  const responseSecret = generateRedirectResponseSecret();
+  const approval = await executeConnectApproval({
+    agent,
+    providerDid,
+    request,
+    transport               : verifiedOrigin !== undefined ? 'postMessage' : 'relay',
+    verifiedRequesterOrigin : verifiedOrigin,
+  });
+
+  const sealedJwe = await ConnectProvider.sealApprovedResponse({
+    request,
+    providerDid,
+    approval,
+    signer: approval.responseSigner,
+    responseSecret,
+  });
+
+  await postRelayResponse({
+    callbackUrl,
+    state   : request.state,
+    idToken : sealedJwe,
+  });
+
+  // Navigate with window.location.replace(returnUrl) so /connect/app is not left in Back history.
+  return buildRedirectReturnUri({
+    redirectUri,
+    state: request.state,
+    responseSecret,
+  });
+}
+```
+
+On user decline, build the denial return URL with
+`buildRedirectReturnUri({ redirectUri, state: request.state, error: 'denied' })`
+and navigate back with `window.location.replace(...)`.
+
+### 4. DWN registration gate handling (`GET /info`)
+
+Before registering a user's DID on any DWN endpoint, fetch `GET <endpoint>/info`
+and parse its advertised `registrationRequirements` with
+`parseDwnRegistrationCapabilities()` and `selectPreferredRegistrationMethod()`
+from `@enbox/dwn-clients`:
+
+- **Payload validation:** `parseDwnRegistrationCapabilities(rawInfo)` accepts
+  `unknown` and throws `TypeError` on malformed `/info` payloads (non-object,
+  missing/non-array `registrationRequirements`, or blank entries).
+- **No advertised requirements (`hasNoAdvertisedRequirements`):** Do not assume
+  open tenancy — a pre-registered-only server also returns `[]`.
+- **Method precedence:** `selectPreferredRegistrationMethod(capabilities)`
+  selects in order `'provider-auth'` → `'proof-of-work'` → `'blind-token'`,
+  preferring non-credit methods over `'blind-token'` unless you pass
+  `{ preferBlindToken: true }`. It returns `undefined` when
+  `!capabilities.isSupported` or `capabilities.methods.length === 0`.
+- **Terms of service (`requiresTermsOfService`):** Fetch
+  `GET <endpoint>/registration/terms-of-service`, show the exact text for user
+  acceptance, hash that exact accepted string with `DwnRegistrar.hashAsHexString()`,
+  and pass the resulting `termsOfServiceHash` into `DwnRegistrar.registerTenant()`
+  or `DwnRegistrar.registerTenantWithToken()`. If `'blind-token'` is selected
+  alongside `requiresTermsOfService`, treat it as unsupported unless your
+  blind-token redemption flow binds the accepted ToS hash.
+- **PoW-only servers:** Pass `requireTermsOfService: capabilities.requiresTermsOfService`
+  (or `serverInfo`) in `DwnRegistrar.registerTenant()` options so PoW-only
+  servers skip fetching `/registration/terms-of-service`.
+- **Unknown or unsupported gates:** Surface `unknownRequirements` as a warning
+  when a supported method is still present, and block registration cleanly when
+  `!capabilities.isSupported` (displaying `capabilities.unsupportedReason`, for
+  example incomplete `providerAuth` URLs, ToS-only, or unknown-only gates).
+
+```ts title="src/lib/dwn-registration.ts"
+import {
+  DwnRegistrar,
+  parseDwnRegistrationCapabilities,
+  selectPreferredRegistrationMethod,
+} from '@enbox/dwn-clients';
+
+export async function registerDidOnEndpoint(params: {
+  endpoint: string;
+  did: string;
+  getAcceptedTermsHash: (termsText: string) => Promise<string>;
+  getProviderAuthToken: (authorizeUrl: string, tokenUrl: string) => Promise<string>;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const baseUrl = `${params.endpoint.replace(/\/+$/, '')}/`;
+  const infoRes = await fetch(new URL('info', baseUrl), { signal: params.signal });
+  if (!infoRes.ok) {
+    throw new Error(`Failed to fetch DWN /info (${infoRes.status}).`);
+  }
+
+  const rawInfo: unknown = await infoRes.json();
+  const capabilities = parseDwnRegistrationCapabilities(rawInfo);
+
+  if (!capabilities.isSupported) {
+    throw new Error(capabilities.unsupportedReason ?? 'Unsupported DWN registration requirements.');
+  }
+  if (capabilities.hasNoAdvertisedRequirements) {
+    return;
+  }
+
+  let termsOfServiceHash: string | undefined;
+  if (capabilities.requiresTermsOfService) {
+    const tosRes = await fetch(new URL('registration/terms-of-service', baseUrl), {
+      signal: params.signal,
+    });
+    if (!tosRes.ok) {
+      throw new Error(`Failed to fetch Terms of Service (${tosRes.status}).`);
+    }
+    termsOfServiceHash = await params.getAcceptedTermsHash(await tosRes.text());
+  }
+
+  const method = selectPreferredRegistrationMethod(capabilities);
+  if (method === 'proof-of-work') {
+    await DwnRegistrar.registerTenant(params.endpoint, params.did, {
+      signal                : params.signal,
+      requireTermsOfService : capabilities.requiresTermsOfService,
+      termsOfServiceHash,
+    });
+    return;
+  }
+
+  if (method === 'provider-auth' && capabilities.providerAuth !== undefined) {
+    const token = await params.getProviderAuthToken(
+      capabilities.providerAuth.authorizeUrl,
+      capabilities.providerAuth.tokenUrl,
+    );
+    await DwnRegistrar.registerTenantWithToken(
+      params.endpoint,
+      params.did,
+      token,
+      termsOfServiceHash,
+    );
+    return;
+  }
+
+  throw new Error(`Handle '${method ?? 'unknown'}' registration in your wallet funding flow.`);
+}
+```
+
+### 5. Security & hosting checklist
+
+- **HTTPS and sibling-domain isolation:** Serve production wallets over HTTPS.
+  If you operate a separate development wallet, host it on a sibling hostname
+  (for example `dev-wallet.example.com` alongside `wallet.example.com`, not a
+  child subdomain) so WebAuthn passkeys and browser storage remain isolated.
+- **Opener origin pinning:** Always rely on `WalletPostMessageTransport.create()`
+  for popup messaging — never use `'*'` as `targetOrigin`, and reject non-HTTPS
+  opener origins outside local loopback development.
+- **Preserve `window.opener` on `/dweb-connect`:** Do not send
+  `Cross-Origin-Opener-Policy: same-origin` on `/dweb-connect` (or on dapp pages
+  opening the popup), because it severs `window.opener` and breaks popup
+  messaging. Dapps should send `Referrer-Policy: strict-origin` so the wallet
+  can pin the opener origin immediately (falling back to the browser-verified
+  `hello` ping when `no-referrer` is set).
+- **Content Security Policy:** Set `frame-ancestors 'none'` to prevent
+  clickjacking on consent screens, and allow your configured DWN endpoints and
+  connect relays (`https:` and `wss:`) in `connect-src`.
+- **Discovery CORS:** Serve `/.well-known/enbox-connect` with
+  `Access-Control-Allow-Origin: *` and `Content-Type: application/json`.
