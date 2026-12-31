@@ -1,0 +1,163 @@
+---
+title: Core Concepts
+description: Understand wallets, profiles, DIDs, DWNs, modules, grants, and live synchronization through a single Tasks app example.
+---
+
+Enbox replaces per-app user databases with user-owned personal data stores.
+This page explains how the pieces fit together by tracing one concrete action
+from the [5-Minute Quickstart](/docs/quickstart): a user creates a project
+**Launch** and adds a task **Ship docs**.
+
+## The big picture
+
+```text
++-------------------------------------------------------------------+
+| User's Wallet (e.g. dev-wallet.enbox.id or self-hosted wallet)    |
+|  - Profiles (Personal, Work) -> DIDs (did:dht, did:jwk, did:web)  |
+|  - Root keys in encrypted vault -> issues scoped delegate grants  |
++---------------------------------+---------------------------------+
+                                  |
+                  1. Scoped grant for TaskBoardModule
+                                  v
++-------------------------------------------------------------------+
+| Tasks App (Browser Page + Service Worker)                         |
+|  React UI (TaskBoard) -> TaskBoardStore -> Local DWN (IndexedDB)  |
+|                                            (E2EE per module type) |
++---------------------------------+---------------------------------+
+                                  |
+                 2. Live WebSocket + HTTP sync (ciphertext)
+                                  v
++-------------------------------------------------------------------+
+| User's Remote DWN (dev.dwn.enbox.id or self-hosted dwn-server)    |
+|  - Discovered from the user's DID document                        |
+|  - Replicates to other authorized devices and compatible apps     |
++-------------------------------------------------------------------+
+```
+
+## 1. Wallets
+
+A **wallet** is the user's key manager and consent interface — for example
+`https://dev-wallet.enbox.id` for development, a self-hosted `web-wallet`, or a
+[custom wallet](/docs/guides/custom-wallet).
+
+- The wallet stores the user's root cryptographic keys inside an encrypted
+  vault.
+- Apps never receive the wallet's root keys. Instead, an app asks the wallet
+  for permission over the Enbox Connect handshake (popup, QR relay, or mobile
+  redirect).
+
+## 2. Profiles and DIDs
+
+Inside a wallet, a person can create one or more **profiles** (such as
+*Personal* or *Work*). Each profile is identified by a **Decentralized
+Identifier (DID)** — typically `did:dht`, `did:jwk`, or `did:web`.
+
+A DID resolves to a **DID document** containing:
+
+1. **Public keys** used to verify signatures and derive encryption keys.
+2. **`DecentralizedWebNode` service endpoints** — the HTTPS URL(s) of the
+   user's remote DWN(s).
+
+Because apps discover storage endpoints by resolving the user's DID, users can
+move to a new DWN host later by updating their DID document without changing
+application code.
+
+## 3. DWNs (Local + Remote)
+
+A **Decentralized Web Node (DWN)** is a message-driven personal data store.
+In a browser dapp, two DWNs work together:
+
+- **Local DWN (on device):** Runs inside the browser backed by IndexedDB. Every
+  read and write hits the local DWN first, so the Tasks app stays fast and
+  usable offline.
+- **Remote DWN (network):** A hosted or self-hosted HTTP + WebSocket server
+  (such as `https://dev.dwn.enbox.id` or your own [`@enbox/dwn-server`](/docs/packages/dwn-server)).
+  It keeps encrypted copies available across devices and relays messages from
+  collaborators.
+
+## 4. Modules
+
+A **module** (`defineModule()`) is the portable data contract shared between
+apps and DWNs. In the Tasks starter (`src/features/tasks/module.ts`),
+`TaskBoardModule` defines:
+
+- A stable **module URI** (`https://example.com/.../demo/v2`) that namespaces
+  records and permissions.
+- **Record types** (`project` and `task`) with data formats
+  (`application/json`) and runtime codecs (`recordCodecs.json<Task>()`).
+- **Nesting (`structure`):** `{ project: { task: {} } }` links every `task`
+  record under a parent `project` context (`contextId`).
+- **Encryption policy:** Both `project` and `task` set
+  `encryptionRequired: true`, instructing the SDK to encrypt payloads
+  client-side with per-path keys (AES-256-CTR with X25519 key wrapping) before
+  storing or syncing. The remote DWN stores only ciphertext.
+- **Multi-party rules (optional):** Modules can declare `$role` and `$actions`
+  rules so multiple DIDs collaborate in a shared context (see
+  [Shared contexts](/docs/packages/api#shared-contexts)).
+
+Any second app that speaks the same module URI can read and write the user's
+projects and tasks (once granted access) without a custom API integration
+between the two apps.
+
+## 5. Scoped Grants
+
+When the user clicks **Connect wallet** in the Tasks app, `@enbox/browser`
+derives the exact permission request from `TaskBoardStore`'s registered modules:
+
+1. The wallet shows the requesting origin, `TaskBoardModule`, and the scopes
+   requested (read/write access to `project` and `project/task`).
+2. On approval, the wallet mints a **delegate DID** (`did:jwk`) for this app
+   session, configures `TaskBoardModule` on the user's DWN, writes scoped
+   **permission grants** bound to that delegate DID, and delivers derived
+   decryption keys (`grantKey` records) for encrypted scopes.
+3. The app receives only the delegate credentials and grants — never access to
+   unrelated modules (such as health records or private notes) in the same DWN.
+
+Revoking a grant stops an app's future access through your DWN. It cannot take
+back data the app already read, and for encrypted scopes the app may still be
+able to decrypt encrypted copies it obtains later.
+
+## 6. Synchronization (Tracing one task end to end)
+
+Here is what happens when the user adds **Ship docs** under **Launch**:
+
+1. **Write locally first:** `board.createTask({ within, title: 'Ship docs' })`
+   validates the JSON payload with the codec, encrypts it under the module's
+   derived key, signs a `RecordsWrite` message with the app's delegate key, and
+   writes it to the local IndexedDB DWN.
+2. **Instant UI update:** `useStore(board.activeTasks)` observes the local
+   collection and renders **Ship docs** immediately (`status: 'ready'`), even
+   if the browser is offline.
+3. **Live WebSocket sync:** With `sync` left at its default, the sync engine
+   pushes the signed, encrypted record to the remote DWN(s) listed in the
+   user's DID document and subscribes over WebSockets for remote changes.
+4. **Reload and multi-device convergence:** Reloading the browser restores the
+   delegated session and renders **Launch** and **Ship docs** straight from
+   IndexedDB before remote reconciliation finishes. Opening the app on a second
+   device pulls the same encrypted records from the remote DWN and decrypts
+   them locally.
+
+## Next steps
+
+<Cards>
+  <Card
+    title="5-Minute Quickstart"
+    description="Run the Tasks app locally and inspect the files."
+    href="/docs/quickstart"
+  />
+  <Card
+    title="React (@enbox/react)"
+    description="Bind Enbox stores, wallet state, and profiles to React components."
+    href="/docs/packages/react"
+  />
+  <Card
+    title="Authentication"
+    description="Lower-level session lifecycle, vaults, and connect flows."
+    href="/docs/guides/auth"
+  />
+  <Card
+    title="Hosting & Environments"
+    description="Dev DWN, self-hosting @enbox/dwn-server, and managed preview."
+    href="/docs/guides/hosting"
+  />
+</Cards>

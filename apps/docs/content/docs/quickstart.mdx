@@ -1,0 +1,203 @@
+---
+title: 5-Minute Quickstart
+description: Scaffold and run a working Enbox browser app with wallet auth, encrypted storage, and live DWN sync in five minutes.
+---
+
+This quickstart walks through the official `@enbox/create-dapp` starter — a
+working React + Vite **Tasks** app with wallet sign-in, end-to-end encrypted
+records, a local IndexedDB replica, live WebSocket sync, and a bundled service
+worker. No manual `vite-plugin-pwa` or Workbox setup is required.
+
+<Callout type="info" title="Adding Enbox to an existing Vite app?">
+  Skip this page and follow [Manual browser setup](/docs/guides/browser-dapp)
+  to wire `@enbox/browser` and a service worker into an existing project.
+</Callout>
+
+## 1. Scaffold and install
+
+Always include `@latest` so Bun or npm fetches the current generator template
+rather than a cached older version:
+
+```bash
+bun create @enbox/dapp@latest my-tasks
+# or: npm create @enbox/dapp@latest my-tasks
+cd my-tasks
+```
+
+The generator creates a ready-to-run project and installs `@enbox/browser`,
+`@enbox/react`, React, and Vite.
+
+## 2. Start the dev server
+
+```bash
+bun run dev
+# or: npm run dev
+```
+
+Open the local URL printed by Vite (by default `http://127.0.0.1:5173`).
+
+## 3. Connect a free development wallet
+
+1. Click **Connect wallet** on the landing screen.
+2. In development, the starter opens the connect modal in browser mode pointed
+   at the free development wallet (`https://dev-wallet.enbox.id`, backed by
+   `https://dev.dwn.enbox.id`, with **no invite code required**). Click **Open
+   wallet window** if prompted.
+3. Create a development wallet and approve the requested `TaskBoardModule`
+   permissions.
+
+<Callout type="warn" title="Development wallet data is ephemeral">
+  `https://dev-wallet.enbox.id` shows a **DEV** badge and stores remote records
+  on `https://dev.dwn.enbox.id`, which may be wiped at any time without notice.
+  Do not store sensitive or irreplaceable data on it. See
+  [Hosting & Environments](/docs/guides/hosting) when you are ready for
+  persistent storage.
+</Callout>
+
+## 4. Create a project and task, then reload
+
+Once approved, the starter displays your `ProfileCard` and **Your projects**:
+
+1. Enter a **Project name** and click **Create project**.
+2. Enter a **New task** and click **Add task**.
+3. Check the task off or click its title to open **Task details** (where you
+   can edit the title or delete it).
+4. **Reload the page.** Your session restores automatically, and your project
+   and tasks render immediately from the local IndexedDB replica while staying
+   in sync over WebSockets with your remote DWN.
+
+## 5. Three-file tour of what makes it work
+
+Every browser app built on Enbox separates its schema, live store, and page
+runtime across three files:
+
+### `src/features/tasks/module.ts` — Schema and encryption
+
+Declares `TaskBoardModule` with `defineModule()`. Both `project` and nested
+`project/task` records set `encryptionRequired: true`, so payloads are encrypted
+client-side before leaving the device, and validated at runtime with
+`recordCodecs.json(...)`:
+
+```ts title="src/features/tasks/module.ts"
+import { defineModule, recordCodecs } from '@enbox/browser';
+
+export type Project = { name: string };
+export type Task = { title: string; completed: boolean };
+
+export const TaskBoardModule = defineModule({
+  definition: {
+    module    : 'https://example.com/my-tasks/demo/v2',
+    published : false,
+    types     : {
+      project : { dataFormats: ['application/json'], encryptionRequired: true },
+      task    : { dataFormats: ['application/json'], encryptionRequired: true },
+    },
+    structure: { project: { task: {} } },
+  } as const,
+  codecs: {
+    project : recordCodecs.json<Project>(),
+    task    : recordCodecs.json<Task>(),
+  },
+});
+```
+
+Replace the example module URI with an HTTPS URI you own before publishing —
+keep it stable after launch because it identifies the app's records and grants.
+
+### `src/features/tasks/store.ts` — Live collections and commands
+
+Declares `TaskBoardStore` with `defineStore()`. Collections stay updated via
+local IndexedDB + live WebSocket sync with no polling timers:
+
+```ts title="src/features/tasks/store.ts"
+import { DateSort, defineStore } from '@enbox/browser';
+import { TaskBoardModule } from './module.js';
+
+export const TaskBoardStore = defineStore({
+  modules: { board: TaskBoardModule },
+  create({ modules, observe }) {
+    const projects = modules.board.collection('project', {
+      dateSort: DateSort.CreatedDescending,
+    });
+    const tasks = modules.board.collection('project/task');
+    const activeTasks = observe({
+      source: (parent: string) => tasks.within(parent),
+    });
+
+    return {
+      projects,
+      tasks,
+      activeTasks,
+      createProject: (name: string) => projects.create.run({ name: name.trim() }),
+      createTask: ({ within, title }: { within: string; title: string }) =>
+        tasks.within(within).create.run({ title: title.trim(), completed: false }),
+    };
+  },
+});
+```
+
+### `src/app/application.ts` — Single page runtime
+
+Creates one page-lifetime `createApplication()` owner shared by React
+components (`<EnboxProvider application={getApplication()}>` in `src/main.tsx`
+after `await prepareBrowser(...)`):
+
+```ts title="src/app/application.ts"
+import { createApplication, type BrowserApplicationOptions } from '@enbox/browser';
+import { TaskBoardStore } from '../features/tasks/store.js';
+
+export const applicationOptions = {
+  stores: { tasks: TaskBoardStore },
+  wallet: {
+    appName: 'My Tasks',
+    ...(import.meta.env.DEV ? { preferredMethod: 'browser' as const } : {}),
+  },
+} satisfies BrowserApplicationOptions;
+
+let application: ReturnType<typeof createApplication> | undefined;
+
+export function getApplication() {
+  return (application ??= createApplication(applicationOptions));
+}
+```
+
+In the UI, `src/app/App.tsx` reads session state and triggers sign-in via
+`useEnboxConnection()`, `src/components/ProfileCard.tsx` reads public profile
+fields via `useProfile()`, and `src/features/tasks/components/TaskBoard.tsx`
+subscribes to live projects and tasks via `useFeature(TaskBoardStore)` and
+`useStore(...)`.
+
+## Next steps
+
+<Cards>
+  <Card
+    title="Core Concepts"
+    description="Follow one task from UI to local IndexedDB to encrypted WebSocket sync."
+    href="/docs/concepts"
+  />
+  <Card
+    title="React (@enbox/react)"
+    description="EnboxProvider, useEnboxConnection, useFeature, useStore, and useProfile."
+    href="/docs/packages/react"
+  />
+  <Card
+    title="Manual browser setup"
+    description="Wire @enbox/browser and the DWeb service worker into an existing Vite app."
+    href="/docs/guides/browser-dapp"
+  />
+  <Card
+    title="Hosting & Environments"
+    description="Dev DWN, self-hosted @enbox/dwn-server, local HTTP, and managed preview."
+    href="/docs/guides/hosting"
+  />
+  <Card
+    title="Build & inject your own wallet"
+    description="Pin a custom wallet or build a compatible Enbox Connect wallet."
+    href="/docs/guides/custom-wallet"
+  />
+  <Card
+    title="Troubleshooting"
+    description="Invite codes, popups, service workers, sync, passkeys, and registration."
+    href="/docs/guides/troubleshooting"
+  />
+</Cards>
