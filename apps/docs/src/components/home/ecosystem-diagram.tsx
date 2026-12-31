@@ -849,7 +849,7 @@ function CompareDiagram() {
         fontFamily="var(--enbox-font-sans)"
         fontSize="12"
       >
-        Revoke future access or change DWN hosts without losing data.
+        Revoke future DWN access or change hosts without losing data.
       </text>
     </svg>
   );
@@ -894,7 +894,7 @@ export function EcosystemDiagram() {
                 aria-controls="diagram-panel"
                 onClick={() => setMode(id)}
                 onKeyDown={(event) => handleKeyDown(event, index)}
-                className={`inline-flex items-center min-h-[34px] px-2.5 sm:px-3 py-1 rounded text-xs font-mono transition-colors cursor-pointer ${
+                className={`inline-flex items-center min-h-[40px] px-2.5 sm:px-3 py-1 rounded text-xs font-mono transition-colors cursor-pointer ${
                   isSelected
                     ? 'bg-[var(--enbox-ink-strong)] text-[var(--enbox-ink-inverse)] font-medium'
                     : 'text-[var(--enbox-text-tertiary)] hover:text-[var(--enbox-text-primary)]'

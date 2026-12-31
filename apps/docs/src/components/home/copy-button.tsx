@@ -30,7 +30,7 @@ export function CopyButton({
       onClick={handleCopy}
       aria-label={copied ? 'Copied to clipboard' : `Copy ${text}`}
       className={`enbox-copy-btn inline-flex items-center justify-center gap-1.5 rounded-md font-mono text-xs transition-colors cursor-pointer shrink-0 ${
-        label ? 'px-3 h-9 sm:h-8' : 'w-9 h-9 sm:w-8 sm:h-8'
+        label ? 'px-3 h-9' : 'w-9 h-9'
       } ${className}`}
     >
       {copied ? (

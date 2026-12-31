@@ -47,7 +47,7 @@ export function InstallTabs() {
               aria-controls="install-command-panel"
               onClick={() => setActiveId(target.id)}
               onKeyDown={(event) => handleKeyDown(event, index)}
-              className={`inline-flex items-center min-h-[38px] sm:min-h-[32px] font-mono text-xs border-b transition-colors cursor-pointer ${
+              className={`inline-flex items-center min-h-[40px] font-mono text-xs border-b transition-colors cursor-pointer ${
                 isSelected
                   ? 'border-[var(--enbox-ink-strong)] text-[var(--enbox-ink-strong)] font-medium'
                   : 'border-transparent text-[var(--enbox-text-tertiary)] hover:text-[var(--enbox-text-primary)]'
