@@ -54,10 +54,13 @@ void prepareBrowser(workerPath, {
 });
 ```
 
-The `import workerPath from './sw.ts?worker&url'` import matches Vite and the
-`@enbox/create-dapp` starter in both development and production. If you are
-using a manual `vite-plugin-pwa` / Workbox setup instead, use the base-aware
-dev/production worker URL switch in
+The `import workerPath from './sw.ts?worker&url'` import requires the
+`@enbox/create-dapp` starter's `vite.config.ts` — specifically the
+`Service-Worker-Allowed: /` dev server header and a Rollup output rule that
+emits the built worker as `/sw.js` at the site root (with a default Vite
+config, browsers reject scope `'/'` against `/src/` in dev and `/assets/` in
+production). For a plain Vite app without that config, follow the manual
+`VitePWA` setup in
 [Manual browser setup — Install the DWeb service worker](/docs/guides/browser-dapp#install-the-dweb-service-worker).
 
 ### `EnboxProviderProps`

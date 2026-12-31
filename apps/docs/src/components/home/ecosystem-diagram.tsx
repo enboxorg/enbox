@@ -485,7 +485,7 @@ function FlowDiagram() {
         fontFamily="var(--enbox-font-mono)"
         fontSize="11"
       >
-        Works offline, syncs live
+        Local-first replica, live sync
       </text>
       <line x1="612" y1="286" x2="612" y2="304" stroke="var(--enbox-border-default)" strokeWidth="1" />
       <text

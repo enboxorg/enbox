@@ -66,9 +66,11 @@ wiped at any time during protocol or server upgrades.
 
 - **Preserve local data first:** If you can still see your records locally,
   preserve any data you need before resetting anything — immediately after a
-  remote wipe, the local replica may hold your only remaining copy. In the
-  wallet, **Backup & Recovery** provides profile export, and a recovery phrase
-  alone cannot be assumed to restore records that never synced.
+  remote wipe, the local replica may hold your only remaining copy. Wallet
+  profile export (**Backup & Recovery**) saves your keys and identity metadata,
+  not your app records (and a recovery phrase alone cannot restore records that
+  never synced); copy anything you need out of the app itself before clearing
+  browser data.
 - **Verify wallet, profile, and node:** Check that you opened the same wallet,
   profile, and app, then check the node's availability
   (`curl https://dev.dwn.enbox.id/info`).
@@ -91,18 +93,20 @@ wiped at any time during protocol or server upgrades.
   and that `src/sw.ts` guards Workbox precaching with `if (import.meta.env.PROD)`
   so Vite dev mode serves fresh modules (see
   [Manual browser setup](/docs/guides/browser-dapp#install-the-dweb-service-worker)).
-- **`prepareBrowser()` fails with a `text/html` MIME error or times out:**
+- **`prepareBrowser()` fails with a `text/html` MIME error, scope error, or times out:**
   Inspect the exact URL passed to `prepareBrowser()`. Calling
   `prepareBrowser('/sw.js')` under `vite dev` hits Vite's HTML fallback unless
-  a dev worker serves that path. In Vite / `@enbox/create-dapp` projects, use
-  `import workerPath from './sw.ts?worker&url'`; in manual `vite-plugin-pwa` /
-  Workbox projects, use the base-aware dev/production switch
+  a dev worker serves that path. In `@enbox/create-dapp` starter projects,
+  `import workerPath from './sw.ts?worker&url'` requires the starter's
+  `vite.config.ts` (`Service-Worker-Allowed: /` on the dev server and emitting
+  the built worker as `/sw.js` at the site root — a plain Vite config fails
+  with a service-worker scope error in both dev and production). For plain Vite
+  apps using manual `vite-plugin-pwa` / Workbox setup, use the base-aware
+  dev/production switch
   (see [Manual browser setup](/docs/guides/browser-dapp#install-the-dweb-service-worker)).
   In production, verify the built worker URL is served as JavaScript (not
   caught by SPA HTML fallback), returns
-  `Cache-Control: no-cache, no-store, must-revalidate`, and has a valid scope
-  (in dev, set `Service-Worker-Allowed: /` if the worker is served from a
-  nested path).
+  `Cache-Control: no-cache, no-store, must-revalidate`, and has a valid scope.
 
 ## Sync, offline, and WebSocket issues
 
@@ -124,11 +128,13 @@ wiped at any time during protocol or server upgrades.
 
 - **Secure context and valid RP domain required:** WebAuthn passkeys work on
   `https://` origins and on `http://localhost` without HTTPS, but **not** on
-  `http://127.0.0.1` or plain HTTP LAN IP addresses (such as
+  `http://127.0.0.1` or plain-HTTP LAN IP addresses (such as
   `http://192.168.1.x:5173`) — Chromium rejects raw IP hostnames with
-  `SecurityError: This is an invalid domain`. Use `http://localhost` locally,
-  or use HTTPS (such as an HTTPS tunnel) or PIN unlock on `127.0.0.1` and LAN
-  IPs.
+  `SecurityError: This is an invalid domain`. Locally, use `http://localhost`
+  for passkeys or PIN unlock on `http://127.0.0.1`. On non-local plain-HTTP
+  LAN addresses (`http://192.168.x.x`), browsers disable Web Locks, Web Crypto,
+  and service workers entirely so neither passkeys nor PIN unlock can
+  initialize the wallet — use an HTTPS tunnel for other devices on your LAN.
 - **Sibling domain isolation:** `dev-wallet.enbox.id` and `wallet.enbox.id` are
   separate hostnames under browser RP ID rules, so passkeys registered on one
   cannot unlock the other.
