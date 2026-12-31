@@ -117,8 +117,10 @@ export class PopupWindowClosedError extends Error {
 /** Options for constructing a {@link PopupClientTransport}. */
 export type PopupClientTransportOptions = {
   /**
-   * Base URL of the wallet app (e.g. `https://dev-wallet.enbox.id` by default,
-   * or a self-hosted, custom, or invite-only managed wallet).
+   * Required base URL of the wallet app (e.g. `https://dev-wallet.enbox.id`,
+   * which is `BrowserConnectHandler`'s default, or a self-hosted, custom, or
+   * invite-only managed wallet). Callers of this low-level API must supply
+   * `walletUrl` explicitly.
    */
   walletUrl: string;
 
@@ -405,8 +407,10 @@ export class PopupClientTransport implements ConnectTransport {
 /** Options for a one-shot {@link connectViaPopup} flow. */
 export type PopupConnectOptions = {
   /**
-   * Base URL of the wallet app (e.g. `https://dev-wallet.enbox.id` by default,
-   * or a self-hosted, custom, or invite-only managed wallet).
+   * Required base URL of the wallet app (e.g. `https://dev-wallet.enbox.id`,
+   * which is `BrowserConnectHandler`'s default, or a self-hosted, custom, or
+   * invite-only managed wallet). Callers of this low-level API must supply
+   * `walletUrl` explicitly.
    */
   walletUrl: string;
 
