@@ -37,8 +37,8 @@
 ## What Enbox Provides
 
 Enbox is a Bun/TypeScript monorepo for building apps on
-[Decentralized Web Nodes](https://identity.foundation/decentralized-web-node/spec/)
-(DWNs) and DIDs:
+[Decentralized Web Nodes](https://dwn-spec.pages.dev)
+(DWNs, building on DIF DWN) and DIDs:
 
 - **`@enbox/browser`:** Browser SDK with typed modules, live stores, wallet connect, and DWeb service-worker helpers.
 - **`@enbox/api` & `@enbox/cli`:** Platform-neutral SDK and CLI helpers for Node, Bun, and headless tools.
@@ -185,7 +185,7 @@ Do not open public issues for vulnerabilities. Email [security@enboxorg.com](mai
 
 - [Website & Documentation](https://enbox.id) · [Docs](https://enbox.id/docs)
 - [Module composition](./docs/MODULE-COMPOSITION.md)
-- [DWN Specification](https://identity.foundation/decentralized-web-node/spec/)
+- [Enbox DWN Specification](https://dwn-spec.pages.dev) (building on DIF DWN)
 - [DID Core Specification](https://www.w3.org/TR/did-core/)
 
 <sub>This monorepo consolidates packages from the [decentralized-identity](https://github.com/decentralized-identity) organization, including [dwn-sdk-js](https://github.com/decentralized-identity/dwn-sdk-js), [dwn-server](https://github.com/decentralized-identity/dwn-server), [dwn-sql-store](https://github.com/decentralized-identity/dwn-sql-store), and the web5-js monorepo.</sub>

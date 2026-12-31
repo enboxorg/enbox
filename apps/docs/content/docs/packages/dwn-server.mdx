@@ -7,9 +7,13 @@ description: Self-hostable Decentralized Web Node server with PostgreSQL, MySQL,
 
 ## Quick start
 
-### Docker (recommended)
+### Local development (Docker Compose)
 
-Build and run the local development stack (PostgreSQL, local `did:dht` gateway, and NATS) from the repository:
+<Callout type="warn" title="Local development defaults">
+  `packages/dwn-server/docker-compose.yaml` is configured for local development only. It ships with `DWN_BASE_URL=http://localhost:3000`, `DWN_ADMIN_TOKEN=dev-admin-token` (its `${DWN_ADMIN_TOKEN:-dev-admin-token}` expression falls back to `dev-admin-token` whenever the variable is unset or blank), `POSTGRES_PASSWORD=dwn_password`, and a local Pkarr relay (`DID_DHT_GATEWAY_URI`). Do not expose this stack publicly without overriding those settings — see [Before exposing publicly](/docs/guides/hosting#before-exposing-publicly).
+</Callout>
+
+Build and run the local development stack (PostgreSQL, local Pkarr relay `did:dht` gateway, and NATS) from the repository:
 
 ```bash
 git clone https://github.com/enboxorg/enbox.git
@@ -17,7 +21,9 @@ cd enbox/packages/dwn-server
 docker compose up -d --build
 ```
 
-Or build the standalone container image directly from `packages/dwn-server/Dockerfile`:
+### Standalone container image (production base)
+
+For production deployments, build the standalone container image directly from `packages/dwn-server/Dockerfile` and supply your own database, TLS termination, and secrets:
 
 ```bash
 git clone https://github.com/enboxorg/enbox.git
@@ -233,17 +239,15 @@ DWN_STORAGE_DATA=level:///mnt/blobs
 
 ### Health checks
 
-Use the `/health` endpoint for container orchestration liveness probes:
+Use the `/health` endpoint for container orchestration liveness probes. The slim Bun image (`oven/bun:1.4.5-slim`) does not ship `curl`, so run the probe with `bun`:
 
 ```yaml
 # docker-compose.yml
 services:
   dwn:
-    build:
-      context: ../..
-      dockerfile: packages/dwn-server/Dockerfile
+    image: enbox-dwn-server
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      test: ["CMD", "bun", "-e", "const r = await fetch('http://localhost:3000/health'); if (!r.ok) process.exit(1)"]
       interval: 30s
       timeout: 5s
       retries: 3

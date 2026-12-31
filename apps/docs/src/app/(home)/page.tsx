@@ -91,7 +91,9 @@ await app.initialize();
 
 // 3. Connect from a button click handler, then write locally and read live synced records
 async function onConnectClick() {
-  await app.connection.connect();
+  const snapshot = await app.connection.connect();
+  if (snapshot.phase !== 'connected') return;
+
   const { notes } = app.store(NotesStore);
   await notes.create.run({ title: 'First note', body: 'Stored in my DWN.' });
   const { records } = await notes.ready();
@@ -118,7 +120,7 @@ const CORE_IDEAS = [
   },
   {
     title: 'Portable identity and scoped grants',
-    body: 'Users hold cryptographic keys (did:dht, did:jwk, did:web) in a wallet instead of making an account on every site. Apps request access only to the record types they need, and users can revoke a grant at any time to stop future reads and writes (previously decrypted data requires key rotation).',
+    body: "Users hold cryptographic keys (did:dht, did:jwk, did:web) in a wallet instead of making an account on every site. Apps request access only to the record types they need. Revoking a grant stops an app's future access through your DWN. It can't take back data the app already read, and for encrypted scopes the app may still be able to decrypt encrypted copies it obtains later.",
   },
   {
     title: 'Shared data modules',
@@ -432,7 +434,14 @@ export default async function HomePage() {
                     </span>
                     <CopyButton text={SELF_HOST_COMMAND} />
                   </div>
-                  <pre className="m-0 p-3.5 font-mono text-[12.5px] leading-[1.65] text-[var(--enbox-text-primary)] overflow-x-auto">
+                  {/* biome-ignore lint/a11y/useSemanticElements: <pre> keeps preformatted semantics while exposing a labelled scrollable region */}
+                  <pre // NOSONAR: S6819 — <pre> keeps preformatted semantics while exposing a labelled scrollable region
+                    // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable code block needs keyboard focus (WCAG 2.1.1)
+                    tabIndex={0} // NOSONAR: S6845 — scrollable code block needs keyboard focus (WCAG 2.1.1)
+                    role="region"
+                    aria-label="Docker Compose commands"
+                    className="m-0 p-3.5 font-mono text-[12.5px] leading-[1.65] text-[var(--enbox-text-primary)] overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--enbox-ink-strong)] focus-visible:-outline-offset-2"
+                  >
                     <code>{SELF_HOST_COMMAND}</code>
                   </pre>
                 </div>

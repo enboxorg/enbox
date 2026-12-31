@@ -38,10 +38,13 @@ subscribes to the same headless stores. The Enbox pieces need no Node-global or
 standard-library shims in a Vite browser build.
 
 <Callout type="info" title="Connecting with the free dev DWN">
-  When creating a new identity in the web wallet during local development, if the
-  wallet prompts for a storage invite code, open **Network options** in the wallet
-  and replace both default DWN endpoints with `https://dev.dwn.enbox.id`. No
-  invite code is required on the dev DWN.
+  No invite code is needed on the development DWN. With the current web wallet:
+
+  1. Before connecting, open `https://enbox-wallet.pages.dev` in the same browser as your app.
+  2. Click **Network options**.
+  3. Change one endpoint to `https://dev.dwn.enbox.id` and remove the second endpoint (the invite-code box disappears).
+  4. Click **Create my wallet** and complete setup.
+  5. Return to your app, click **Connect wallet**, then **No phone? Use this browser**, and approve.
 </Callout>
 
 ## Define the application boundary

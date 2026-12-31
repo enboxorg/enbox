@@ -46,7 +46,7 @@ export function CodePanel({ tabs }: Readonly<{ tabs: readonly CodeTab[] }>) {
                 aria-controls="code-tab-panel"
                 onClick={() => setActiveId(tab.id)}
                 onKeyDown={(event) => handleKeyDown(event, index)}
-                className={`inline-flex items-center min-h-[34px] px-3 py-1 rounded font-mono text-xs transition-colors cursor-pointer ${
+                className={`inline-flex items-center min-h-[40px] px-3 py-1 rounded font-mono text-xs transition-colors cursor-pointer ${
                   isSelected
                     ? 'bg-[var(--enbox-ink-strong)] text-[var(--enbox-ink-inverse)] font-medium'
                     : 'text-[var(--enbox-text-tertiary)] hover:text-[var(--enbox-text-primary)]'
