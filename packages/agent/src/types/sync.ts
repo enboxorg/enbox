@@ -734,11 +734,7 @@ export type SyncHealthSummary = {
    * the engine self-heals — entries are auto-cleared on later success.
    */
   failedMessageCount: number;
-  /**
-   * Number of current links that are unhealthy: links with a recovery failure,
-   * `repairing`/`paused` status, or unestablished links (`connectivity: 'unknown'`
-   * with no recorded `lastActivityAt`).
-   */
+  /** Number of current links with a recovery failure or `repairing`/`paused` status. */
   degradedLinkCount: number;
   /**
    * Number of messages currently deferred because a remote rejected the push

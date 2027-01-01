@@ -299,33 +299,9 @@ describe('sync status projection', () => {
     }]);
   });
 
-  it('aligns aggregate health and remote state for an unestablished unknown-connectivity link', () => {
+  it('keeps healthy initializing links healthy in both aggregate health and remote status', () => {
     const projection = createProjection({
       links: [link({ connectivity: 'unknown', isPullCurrent: false, status: 'initializing' })],
-    });
-
-    expect(projection.getHealth()).toMatchObject({
-      degradedLinkCount : 1,
-      syncHealthy       : false,
-    });
-    expect(projection.getRemoteStatus()).toEqual([{
-      connectivity             : 'unknown',
-      failedMessageCount       : 0,
-      quotaBlockedMessageCount : 0,
-      remoteEndpoint           : REMOTE_A,
-      state                    : 'degraded',
-      tenantDid                : ALICE,
-    }]);
-  });
-
-  it('keeps both aggregate health and remote state healthy when prior one-shot sync activity succeeded', () => {
-    const projection = createProjection({
-      links: [link({
-        connectivity   : 'unknown',
-        isPullCurrent  : false,
-        lastActivityAt : timestamp(5),
-        status         : 'initializing',
-      })],
     });
 
     expect(projection.getHealth()).toMatchObject({
@@ -335,7 +311,6 @@ describe('sync status projection', () => {
     expect(projection.getRemoteStatus()).toEqual([{
       connectivity             : 'unknown',
       failedMessageCount       : 0,
-      lastActivityAt           : timestamp(5),
       quotaBlockedMessageCount : 0,
       remoteEndpoint           : REMOTE_A,
       state                    : 'healthy',
@@ -343,7 +318,11 @@ describe('sync status projection', () => {
     }]);
   });
 
-  it('aligns aggregate health and remote state across multi-link remotes with mixed link states', () => {
+  it('aligns aggregate health and remote state across multi-link remotes when one link records a 401 failure', () => {
+    const recovery = {
+      error    : 'SyncEngineLevel: MessagesSubscribe failed for did:example:alice -> https://a.example.com: 401 Not a registered tenant.',
+      failedAt : timestamp(5),
+    };
     const projection = createProjection({
       links: [
         link({
@@ -353,9 +332,10 @@ describe('sync status projection', () => {
           status         : 'live',
         }),
         link({
-          projectionId  : 'unestablished',
+          projectionId  : 'failed-init',
           connectivity  : 'unknown',
           isPullCurrent : false,
+          recovery,
           status        : 'initializing',
         }),
       ],
@@ -369,6 +349,7 @@ describe('sync status projection', () => {
       connectivity             : 'online',
       failedMessageCount       : 0,
       lastActivityAt           : timestamp(4),
+      lastError                : recovery.error,
       quotaBlockedMessageCount : 0,
       remoteEndpoint           : REMOTE_A,
       state                    : 'degraded',
