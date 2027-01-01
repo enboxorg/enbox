@@ -52,3 +52,10 @@ packages/module-codegen/tests/
 *.log
 *.tgz
 .changeset/
+
+# Local secrets and runtime data: gitignored, so they must be excluded here too
+**/.env*
+packages/dwn-server/data/
+packages/dwn-server/data-test/
+packages/dwn-server/dwn.db*
+packages/dwn-server/RESOLVERCACHE/
