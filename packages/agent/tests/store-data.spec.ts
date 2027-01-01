@@ -20,11 +20,11 @@ class DwnTestStore extends DwnDataStore<PortableDid> {
   protected name = 'DwnTestStore';
 
   protected _recordModuleDefinition: ModuleDefinition = {
-    module    : 'http://example.org/modules/web5/test-data',
+    module    : 'http://example.org/modules/test-data',
     published : false,
     types     : {
       foo: {
-        schema      : 'https://example.org/schemas/web5/foo',
+        schema      : 'https://example.org/schemas/foo',
         dataFormats : ['application/json']
       }
     },
@@ -365,9 +365,9 @@ describe('AgentDataStore', () => {
             messageType   : DwnInterface.RecordsWrite,
             messageParams : {
               dataFormat : 'application/json',
-              module     : 'http://example.org/modules/web5/test-data',
+              module     : 'http://example.org/modules/test-data',
               modulePath : 'foo',
-              schema     : 'https://example.org/schemas/web5/foo',
+              schema     : 'https://example.org/schemas/foo',
             },
             dataStream: new Blob([didBytes], { type: 'application/json' })
           });

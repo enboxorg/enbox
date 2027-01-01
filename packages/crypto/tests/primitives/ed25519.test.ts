@@ -3,8 +3,8 @@ import type { Jwk, JwkParamsOkpPrivate } from '../../src/jose/jwk.js';
 import { Convert } from '@enbox/common';
 import { beforeAll, describe, expect, it } from 'bun:test';
 
-import CryptoEd25519SignTestVector from '../fixtures/web5-spec-vectors/crypto_ed25519/sign.json' with { type: 'json' };
-import CryptoEd25519VerifyTestVector from '../fixtures/web5-spec-vectors/crypto_ed25519/verify.json' with { type: 'json' };
+import CryptoEd25519SignTestVector from '../fixtures/spec-vectors/crypto_ed25519/sign.json' with { type: 'json' };
+import CryptoEd25519VerifyTestVector from '../fixtures/spec-vectors/crypto_ed25519/verify.json' with { type: 'json' };
 import { Ed25519 } from '../../src/primitives/ed25519.js';
 import ed25519BytesToPrivateKey from '../fixtures/test-vectors/ed25519/bytes-to-private-key.json' with { type: 'json' };
 import ed25519BytesToPublicKey from '../fixtures/test-vectors/ed25519/bytes-to-public-key.json' with { type: 'json' };
@@ -309,7 +309,7 @@ describe('Ed25519', () => {
       expect(signature).toBeInstanceOf(Uint8Array);
     });
 
-    describe('Web5TestVectorsCryptoEd25519', () => {
+    describe('SpecTestVectorsCryptoEd25519', () => {
       it('sign', async () => {
         for (const vector of CryptoEd25519SignTestVector.vectors) {
           let errorOccurred = false;
@@ -359,7 +359,7 @@ describe('Ed25519', () => {
       expect(isValid).toBe(true);
     });
 
-    describe('Web5TestVectorsCryptoEd25519', () => {
+    describe('SpecTestVectorsCryptoEd25519', () => {
       it('verify', async () => {
         for (const vector of CryptoEd25519VerifyTestVector.vectors) {
           let errorOccurred = false;

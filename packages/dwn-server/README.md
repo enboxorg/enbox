@@ -4,7 +4,7 @@
 
 [![Coverage](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/LiranCohen/02d15f39a46173a612a8862ec6d7cfcf/raw/dwn-server.json)](https://github.com/enboxorg/enbox/actions/workflows/ci.yml)
 
-A multi-tenant Decentralized Web Node (DWN) exposed via JSON-RPC over HTTP and WebSocket, powered by `Bun.serve()`. It wraps the `@enbox/dwn-sdk-js` engine with:
+A multi-tenant Decentralized Web Node (DWN) exposed via JSON-RPC over HTTP and WebSocket, powered by `Bun.serve()`. See the [Enbox documentation](https://enbox.id/docs) for guides and self-hosting instructions. It wraps the `@enbox/dwn-sdk-js` engine with:
 
 - **Pluggable storage** — LevelDB, SQLite, MySQL, or PostgreSQL (or a custom plugin).
 - **Streaming JSON-RPC** over HTTP and WebSocket, with subscriptions and flow control.

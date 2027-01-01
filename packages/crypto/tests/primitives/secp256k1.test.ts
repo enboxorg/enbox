@@ -3,8 +3,8 @@ import type { Jwk, JwkParamsEcPrivate } from '../../src/jose/jwk.js';
 import { Convert } from '@enbox/common';
 import { beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 
-import CryptoEs256kSignTestVector from '../fixtures/web5-spec-vectors/crypto_es256k/sign.json' with { type: 'json' };
-import CryptoEs256kVerifyTestVector from '../fixtures/web5-spec-vectors/crypto_es256k/verify.json' with { type: 'json' };
+import CryptoEs256kSignTestVector from '../fixtures/spec-vectors/crypto_es256k/sign.json' with { type: 'json' };
+import CryptoEs256kVerifyTestVector from '../fixtures/spec-vectors/crypto_es256k/verify.json' with { type: 'json' };
 import { Secp256k1 } from '../../src/primitives/secp256k1.js';
 import secp256k1BytesToPrivateKey from '../fixtures/test-vectors/secp256k1/bytes-to-private-key.json' with { type: 'json' };
 import secp256k1BytesToPublicKey from '../fixtures/test-vectors/secp256k1/bytes-to-public-key.json' with { type: 'json' };
@@ -564,7 +564,7 @@ describe('Secp256k1', () => {
       expect(signature).toBeInstanceOf(Uint8Array);
     });
 
-    describe('Web5TestVectorsCryptoEs256k', () => {
+    describe('SpecTestVectorsCryptoEs256k', () => {
       it('sign', async () => {
         for (const vector of CryptoEs256kSignTestVector.vectors) {
           let errorOccurred = false;
@@ -622,7 +622,7 @@ describe('Secp256k1', () => {
       expect(isValid).toBe(true);
     });
 
-    describe('Web5TestVectorsCryptoEs256k', () => {
+    describe('SpecTestVectorsCryptoEs256k', () => {
       it('verify', async () => {
         for (const vector of CryptoEs256kVerifyTestVector.vectors) {
           let errorOccurred = false;

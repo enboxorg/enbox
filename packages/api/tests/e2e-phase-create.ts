@@ -77,10 +77,10 @@ async function main(): Promise<void> {
   log(`Identity created: ${did}`);
 
   // Construct the Enbox instance.
-  const web5 = new Enbox({ agent, connectedDid: did });
+  const enbox = new Enbox({ agent, connectedDid: did });
 
   // Install Profile module and write persona
-  const profile = web5.using(ProfileModule);
+  const profile = enbox.using(ProfileModule);
   await profile.configure();
   log('Profile module installed');
 

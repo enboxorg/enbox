@@ -71,8 +71,7 @@
     "decentralized",
     "decentralized-applications",
     "decentralized-identity",
-    "decentralized-web",
-    "web5"
+    "decentralized-web"
   ],
   "publishConfig": {
     "access": "public"

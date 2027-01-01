@@ -37,8 +37,7 @@
     "decentralized",
     "decentralized-web",
     "dwn",
-    "wallet-connect",
-    "web5"
+    "wallet-connect"
   ],
   "publishConfig": {
     "access": "public"

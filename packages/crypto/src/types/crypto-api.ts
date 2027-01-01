@@ -54,7 +54,7 @@ import type {
  * - Must support key generation, hashing, signing, and verifying operations.
  * - May be extended to support other cryptographic operations.
  * - Implementations of the `DsaApi` interface can be passed as an argument to the public API
- *   methods of Web5 libraries that involve key material (e.g., DID creation, VC signing, arbitrary
+ *   methods of Enbox libraries that involve key material (e.g., DID creation, VC signing, arbitrary
  *   data signing/verification, etc.).
  */
 export interface DsaApi<

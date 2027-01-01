@@ -18,5 +18,5 @@
     "moduleResolution": "NodeNext",
     "skipLibCheck": true
   },
-  "exclude": ["eslint.config.cjs", "data", "bin", "web5-spec", "node_modules"]
+  "exclude": ["eslint.config.cjs", "data", "bin", "node_modules"]
 }

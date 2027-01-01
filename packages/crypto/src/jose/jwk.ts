@@ -7,7 +7,7 @@ import { Sha256 } from '../primitives/sha256.js';
  *
  * The prefix 'urn:jwk:' makes it explicit that a string represents a JWK, referenced by a
  * {@link https://datatracker.ietf.org/doc/html/rfc3986 | URI} (Uniform Resource Identifier),
- * which ensures consistent key referencing across all Web5 Key Management System (KMS)
+ * which ensures consistent key referencing across all Enbox Key Management System (KMS)
  * implementations.
  *
  * These key URIs take the form `urn:jwk:<JWK thumbprint>`, where the

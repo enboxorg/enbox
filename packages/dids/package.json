@@ -64,8 +64,7 @@
     "DID",
     "did:key",
     "did-utils",
-    "self-sovereign-identity",
-    "web5"
+    "self-sovereign-identity"
   ],
   "publishConfig": {
     "access": "public"

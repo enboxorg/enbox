@@ -4,7 +4,7 @@ import type { PortableDid } from '../../src/types/portable-did.js';
 import type { UnwrapPromise } from '@enbox/common';
 
 import { DidJwk } from '../../src/methods/did-jwk.js';
-import DidJwkResolveTestVector from '../fixtures/web5-spec-vectors/did_jwk/resolve.json' with { type: 'json' };
+import DidJwkResolveTestVector from '../fixtures/spec-vectors/did_jwk/resolve.json' with { type: 'json' };
 import { LocalKeyManager } from '@enbox/crypto';
 import { beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import { Convert, MemoryStore } from '@enbox/common';
@@ -378,7 +378,7 @@ describe('DidJwk', () => {
     });
   });
 
-  describe('Web5TestVectorsDidJwk', () => {
+  describe('SpecTestVectorsDidJwk', () => {
     it('resolve', async () => {
       type TestVector = {
         description: string;

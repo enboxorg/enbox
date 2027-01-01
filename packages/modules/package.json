@@ -38,8 +38,7 @@
   "keywords": [
     "decentralized",
     "dwn",
-    "modules",
-    "web5"
+    "modules"
   ],
   "publishConfig": {
     "access": "public"

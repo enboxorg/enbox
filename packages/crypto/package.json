@@ -59,8 +59,7 @@
   "keywords": [
     "cryptography",
     "ed25519",
-    "secp256k1",
-    "web5"
+    "secp256k1"
   ],
   "publishConfig": {
     "access": "public"
