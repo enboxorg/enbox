@@ -253,6 +253,7 @@
       "dependencies": {
         "@enbox/common": "workspace:*",
         "@enbox/dwn-sdk-js": "workspace:*",
+        "@noble/hashes": "2.5.1",
       },
       "devDependencies": {
         "@types/node": "26.6.12",

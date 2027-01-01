@@ -66,6 +66,30 @@ describe('config', () => {
       const validLevels = ['trace', 'debug', 'info', 'warn', 'error'];
       expect(validLevels).toContain(config.logLevel.toLowerCase());
     });
+
+    it('should coerce an empty DWN_REGISTRATION_PROOF_OF_WORK_INITIAL_MAX_HASH env var to undefined', async () => {
+      const previous = process.env.DWN_REGISTRATION_PROOF_OF_WORK_INITIAL_MAX_HASH;
+      try {
+        process.env.DWN_REGISTRATION_PROOF_OF_WORK_INITIAL_MAX_HASH = '';
+        const { config: emptyConfig } = await import(`../src/config.js?empty-pow-max-hash=${Date.now()}`);
+        expect(emptyConfig.registrationProofOfWorkInitialMaxHash).toBeUndefined();
+
+        process.env.DWN_REGISTRATION_PROOF_OF_WORK_INITIAL_MAX_HASH = '   ';
+        const { config: whitespaceConfig } = await import(`../src/config.js?ws-pow-max-hash=${Date.now()}`);
+        expect(whitespaceConfig.registrationProofOfWorkInitialMaxHash).toBeUndefined();
+
+        const customMaxHash = '0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF';
+        process.env.DWN_REGISTRATION_PROOF_OF_WORK_INITIAL_MAX_HASH = customMaxHash;
+        const { config: customConfig } = await import(`../src/config.js?custom-pow-max-hash=${Date.now()}`);
+        expect(customConfig.registrationProofOfWorkInitialMaxHash).toBe(customMaxHash);
+      } finally {
+        if (previous === undefined) {
+          delete process.env.DWN_REGISTRATION_PROOF_OF_WORK_INITIAL_MAX_HASH;
+        } else {
+          process.env.DWN_REGISTRATION_PROOF_OF_WORK_INITIAL_MAX_HASH = previous;
+        }
+      }
+    });
   });
 
   describe('readAdminTokenFromFile()', () => {

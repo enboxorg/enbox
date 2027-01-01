@@ -183,7 +183,7 @@ Registration is **open by default**. The tenant gate activates whenever a **SQL*
 | `DWN_REGISTRATION_STORE_URL`                      | SQL store for registered tenants; falls back to `DWN_STORAGE`. A SQL value activates the tenant gate (LevelDB not supported). | value of `DWN_STORAGE` |
 | `DWN_REGISTRATION_PROOF_OF_WORK_ENABLED`          | Require proof-of-work to register                                            | `false`                |
 | `DWN_REGISTRATION_PROOF_OF_WORK_SEED`             | Seed for challenge nonces (keeps difficulty consistent across a cluster)     | unset                  |
-| `DWN_REGISTRATION_PROOF_OF_WORK_INITIAL_MAX_HASH` | Initial difficulty (64-char hex; more leading zeros = harder)               | unset                  |
+| `DWN_REGISTRATION_PROOF_OF_WORK_INITIAL_MAX_HASH` | Initial difficulty (64-char hex; more leading zeros = harder; defaults to 20 leading zero bits, ~2–3 s average in desktop browsers) | `00000FFF…` (20 bits) |
 | `DWN_TERMS_OF_SERVICE_FILE_PATH`                  | Path to a terms-of-service file. Unset = no ToS requirement                 | unset                  |
 | `DWN_PROVIDER_AUTH_ENABLED`                       | Enable provider-auth (OAuth2) registration                                  | `false`                |
 | `DWN_PROVIDER_AUTH_JWT_SECRET`                    | HMAC secret for the built-in JWT verifier (symmetric)                       | unset                  |

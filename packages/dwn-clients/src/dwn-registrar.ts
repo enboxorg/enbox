@@ -1,9 +1,55 @@
 import type { ServerInfo } from './server-info-types.js';
 import type { ProofOfWorkChallengeModel, RegistrationData, RegistrationRequest, TokenExchangeResponse } from './registration-types.js';
 
+import { sha256 } from '@noble/hashes/sha2.js';
 import { concatenateUrl, Convert, sleep } from '@enbox/common';
 
 import { parseDwnRegistrationCapabilities } from './registration-capabilities.js';
+
+/** Check abort and elapsed wall time every 256 synchronous hashes (~0.4ms). */
+const POW_YIELD_CHECK_MASK = 0xff;
+
+/** Yield to the event loop roughly once per animation frame (~60fps) to avoid browser 4ms timer clamping overhead. */
+const POW_YIELD_INTERVAL_MS = 16;
+
+const MAX_UINT256 = BigInt(`0x${'f'.repeat(64)}`);
+const HEX_NONCE_PATTERN = /^[0-9A-F]{64}$/;
+
+/** Parses a hex difficulty ceiling into a 32-byte big-endian unsigned target for allocation-free comparison. */
+function parseTargetHashBytes(maximumAllowedHashValue: string): Uint8Array {
+  const value = BigInt(`0x${maximumAllowedHashValue}`);
+  const clamped = value > MAX_UINT256 ? MAX_UINT256 : value;
+  return Convert.hex(clamped.toString(16).padStart(64, '0')).toUint8Array();
+}
+
+/** Returns `true` when big-endian 32-byte `digest` is less than or equal to `target`. */
+function isHashAtMostTarget(digest: Uint8Array, target: Uint8Array): boolean {
+  for (let i = 0; i < 32; i++) {
+    const d = digest[i];
+    const t = target[i];
+    if (d !== t) {
+      return d < t;
+    }
+  }
+  return true;
+}
+
+/** Increments a 64-byte uppercase ASCII hex counter in-place with wraparound on 256-bit overflow. */
+function incrementHexNonceInPlace(buffer: Uint8Array, offset: number): void {
+  for (let i = offset + 63; i >= offset; i--) {
+    const code = buffer[i];
+    if (code === 57) { // '9' -> 'A'
+      buffer[i] = 65;
+      return;
+    }
+    if (code === 70) { // 'F' -> '0' with carry
+      buffer[i] = 48;
+      continue;
+    }
+    buffer[i] = code + 1;
+    return;
+  }
+}
 
 /** Options for {@link DwnRegistrar.registerTenant}. */
 export type RegisterTenantOptions = {
@@ -175,30 +221,49 @@ export class DwnRegistrar {
     input.signal?.throwIfAborted();
 
     const { maximumAllowedHashValue, challengeNonce, requestData, signal } = input;
-    const maximumAllowedHashValueAsBigInt = BigInt(`0x${maximumAllowedHashValue}`);
+    const targetBytes = parseTargetHashBytes(maximumAllowedHashValue);
 
+    const challengeBytes = Convert.string(challengeNonce).toUint8Array();
+    const requestDataBytes = Convert.string(requestData).toUint8Array();
+    const nonceOffset = challengeBytes.length;
+    const buffer = new Uint8Array(nonceOffset + 64 + requestDataBytes.length);
+    buffer.set(challengeBytes, 0);
+    buffer.set(requestDataBytes, nonceOffset + 64);
+
+    // Seed the 256-bit counter from 32 random bytes so successive solves do not
+    // collide within the server's 1-minute response-nonce replay window.
+    const initialNonce = (await this.generateNonce()).toUpperCase();
+    signal?.throwIfAborted();
+    if (!HEX_NONCE_PATTERN.test(initialNonce)) {
+      throw new Error(`Invalid proof-of-work nonce: expected 64 hex characters, got length ${initialNonce.length}.`);
+    }
+    for (let i = 0; i < 64; i++) {
+      buffer[nonceOffset + i] = initialNonce.codePointAt(i)!;
+    }
+
+    const digest = new Uint8Array(32);
     let iterations = 0;
-    let responseNonce;
-    let qualifiedSolutionNonceFound: boolean;
-    do {
-      signal?.throwIfAborted();
-      responseNonce = await this.generateNonce();
-      signal?.throwIfAborted();
-      const computedHash = await DwnRegistrar.hashAsHexString(challengeNonce + responseNonce + requestData);
-      signal?.throwIfAborted();
-      const computedHashAsBigInt = BigInt(`0x${computedHash}`);
-
-      qualifiedSolutionNonceFound = computedHashAsBigInt <= maximumAllowedHashValueAsBigInt;
-
-      iterations++;
-      // Let browser input and timer-driven cancellation interrupt difficult work.
-      if (!qualifiedSolutionNonceFound && iterations % 1_024 === 0) {
-        await sleep(0, signal);
-        signal?.throwIfAborted();
+    let sliceStart = performance.now();
+    for (;;) {
+      sha256.create().update(buffer).digestInto(digest);
+      if (isHashAtMostTarget(digest, targetBytes)) {
+        return Convert.uint8Array(buffer.subarray(nonceOffset, nonceOffset + 64)).toString();
       }
-    } while (!qualifiedSolutionNonceFound);
 
-    return responseNonce;
+      incrementHexNonceInPlace(buffer, nonceOffset);
+      iterations++;
+      // Yield by elapsed wall time (~16ms) rather than a fixed small iteration count
+      // so browsers' 4ms timer clamping does not dominate solve time, while keeping
+      // UI input and AbortSignal cancellation responsive.
+      if ((iterations & POW_YIELD_CHECK_MASK) === 0) {
+        signal?.throwIfAborted();
+        if (performance.now() - sliceStart >= POW_YIELD_INTERVAL_MS) {
+          await sleep(0, signal);
+          signal?.throwIfAborted();
+          sliceStart = performance.now();
+        }
+      }
+    }
   }
 
   /**
