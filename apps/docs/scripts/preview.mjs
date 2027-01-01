@@ -32,6 +32,55 @@ function resolveStaticPath(pathname) {
   return undefined;
 }
 
+function serveStaticFile(filePath, request) {
+  const file = Bun.file(filePath);
+  const rangeHeader = request.headers.get('range');
+  if (!rangeHeader) {
+    return new Response(file, {
+      headers: { 'Accept-Ranges': 'bytes' },
+    });
+  }
+
+  const size = file.size;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+  if (!match || (match[1] === '' && match[2] === '')) {
+    return new Response(null, {
+      status: 416,
+      headers: { 'Content-Range': `bytes */${size}` },
+    });
+  }
+
+  const startStr = match[1];
+  const endStr = match[2];
+  let start;
+  let end;
+  if (startStr === '') {
+    const suffix = Number(endStr);
+    start = Math.max(size - suffix, 0);
+    end = size - 1;
+  } else {
+    start = Number(startStr);
+    end = endStr === '' ? size - 1 : Math.min(Number(endStr), size - 1);
+  }
+
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= size) {
+    return new Response(null, {
+      status: 416,
+      headers: { 'Content-Range': `bytes */${size}` },
+    });
+  }
+
+  return new Response(file.slice(start, end + 1), {
+    status: 206,
+    headers: {
+      'Accept-Ranges': 'bytes',
+      'Content-Range': `bytes ${start}-${end}/${size}`,
+      'Content-Length': String(end - start + 1),
+      ...(file.type ? { 'Content-Type': file.type } : {}),
+    },
+  });
+}
+
 const server = Bun.serve({
   hostname : '127.0.0.1',
   port,
@@ -39,7 +88,7 @@ const server = Bun.serve({
     const url = new URL(request.url);
     const filePath = resolveStaticPath(url.pathname);
     if (filePath) {
-      return new Response(Bun.file(filePath));
+      return serveStaticFile(filePath, request);
     }
 
     const notFoundPath = resolve(outDir, '404.html');
