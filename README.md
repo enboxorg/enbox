@@ -14,7 +14,8 @@
 <p align="center">
   <a href="https://enbox.id">Website</a> &middot;
   <a href="https://enbox.id/docs">Docs</a> &middot;
-  <a href="https://enbox.id/docs/guides/browser-dapp">Browser Dapp Guide</a> &middot;
+  <a href="https://demo-dapp.enbox.id">Live Demo</a> &middot;
+  <a href="https://enbox.id/AGENTS.md">AGENTS.md</a> &middot;
   <a href="https://www.npmjs.com/package/@enbox/browser">npm</a>
 </p>
 
@@ -37,7 +38,7 @@
 ## What Enbox Provides
 
 Enbox is a Bun/TypeScript monorepo for building apps on
-[Decentralized Web Nodes](https://dwn-spec.pages.dev)
+[Decentralized Web Nodes](https://dwn-spec.enbox.id)
 (DWNs, building on DIF DWN) and DIDs:
 
 - **`@enbox/browser`:** Browser SDK with typed modules, live stores, wallet connect, and DWeb service-worker helpers.
@@ -175,7 +176,7 @@ See [AGENTS.md](./AGENTS.md) for contributor workflow and style rules, and [docs
 
 ## Security
 
-Do not open public issues for vulnerabilities. Email [security@enboxorg.com](mailto:security@enboxorg.com) with details.
+Do not open public issues for security vulnerabilities. Report vulnerabilities privately via [GitHub Security Advisories](https://github.com/enboxorg/enbox/security/advisories/new) or see [SECURITY.md](./SECURITY.md) for details.
 
 ## License
 
@@ -183,9 +184,12 @@ Do not open public issues for vulnerabilities. Email [security@enboxorg.com](mai
 
 ## Resources
 
-- [Website & Documentation](https://enbox.id) · [Docs](https://enbox.id/docs)
+- [Website & Documentation](https://enbox.id) · [Docs](https://enbox.id/docs) · [Live Demo](https://demo-dapp.enbox.id) · [AGENTS.md](https://enbox.id/AGENTS.md)
 - [Module composition](./docs/MODULE-COMPOSITION.md)
-- [Enbox DWN Specification](https://dwn-spec.pages.dev) (building on DIF DWN)
+- [Enbox DWN Specification](https://dwn-spec.enbox.id) (building on DIF DWN)
+- [DWN Transport Specification](https://dwn-transport-spec.enbox.id)
+- [DWN Sync Specification](https://dwn-sync-spec.enbox.id)
+- [Enbox Connect Specification](https://connect-spec.enbox.id)
 - [DID Core Specification](https://www.w3.org/TR/did-core/)
 
-<sub>This monorepo consolidates packages from the [decentralized-identity](https://github.com/decentralized-identity) organization, including [dwn-sdk-js](https://github.com/decentralized-identity/dwn-sdk-js), [dwn-server](https://github.com/decentralized-identity/dwn-server), [dwn-sql-store](https://github.com/decentralized-identity/dwn-sql-store), and the web5-js monorepo.</sub>
+<sub>This monorepo consolidates packages from the [decentralized-identity](https://github.com/decentralized-identity) organization, including [dwn-sdk-js](https://github.com/decentralized-identity/dwn-sdk-js), [dwn-server](https://github.com/decentralized-identity/dwn-server), [dwn-sql-store](https://github.com/decentralized-identity/dwn-sql-store), and upstream DIF TypeScript SDK packages.</sub>

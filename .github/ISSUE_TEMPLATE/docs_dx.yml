@@ -1,0 +1,24 @@
+name: Documentation / DX issue
+description: Report inaccurate, outdated, or confusing documentation or onboarding friction
+labels:
+  - documentation
+body:
+  - type: input
+    id: location
+    attributes:
+      label: Page URL or file path
+      placeholder: https://enbox.id/docs/quickstart
+    validations:
+      required: true
+  - type: textarea
+    id: issue
+    attributes:
+      label: What is inaccurate, missing, or confusing?
+      description: Tell us what you tried to do and where the docs or developer experience got in your way.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested improvement (optional)
+      description: If you have wording, an example, or a clearer flow in mind, share it here.

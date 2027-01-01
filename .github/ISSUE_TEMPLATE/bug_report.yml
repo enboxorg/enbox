@@ -1,0 +1,63 @@
+name: Bug report
+description: Report a bug in an Enbox SDK package, DWN server, or CLI
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For security vulnerabilities, please use [GitHub Security Advisories](https://github.com/enboxorg/enbox/security/advisories/new) instead of a public issue.
+  - type: dropdown
+    id: package
+    attributes:
+      label: Affected package / area
+      options:
+        - "@enbox/browser"
+        - "@enbox/api"
+        - "@enbox/auth"
+        - "@enbox/agent"
+        - "@enbox/connect"
+        - "@enbox/cli"
+        - "@enbox/dwn-server"
+        - "@enbox/dwn-sdk-js"
+        - "@enbox/dwn-clients"
+        - "@enbox/dwn-sql-store"
+        - "@enbox/dids / @enbox/crypto"
+        - "@enbox/modules / @enbox/module-codegen"
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: A clear, concise description of what happened and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Minimal code, commands, or repository link needed to reproduce the issue.
+      placeholder: |
+        1. Run `...`
+        2. Call `...`
+        3. Observe error
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: |
+        - Package version(s):
+        - Runtime (Bun / Node / Browser + version):
+        - OS:
+        - DWN endpoint (dev.dwn.enbox.id / self-hosted):
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output or logs
+      render: text

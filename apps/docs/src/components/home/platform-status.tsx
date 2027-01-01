@@ -55,7 +55,7 @@ const IMPLEMENTED_CAPABILITIES: readonly CapabilityRow[] = [
   [
     'Specs',
     'Open wire specifications',
-    'Published specifications for DWN, transport, sync, and Web5 Connect.',
+    'Published specifications for DWN, transport, sync, and Enbox Connect.',
   ],
   [
     'Hosting',

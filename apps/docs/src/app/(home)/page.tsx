@@ -145,19 +145,24 @@ const CODE_REPOS = [
     description: 'React provider and hooks for wallet connections and live observed records.',
   },
   {
+    name: 'enboxorg/web-wallet',
+    href: 'https://github.com/enboxorg/web-wallet',
+    description: 'Open-source Enbox web wallet for DID profiles, passkeys, and delegated app grants.',
+  },
+  {
+    name: 'enboxorg/dapp-demo',
+    href: 'https://github.com/enboxorg/dapp-demo',
+    description: 'Live Tasks demo app deployed at demo-dapp.enbox.id.',
+  },
+  {
     name: 'enboxorg/enbox-rust-core',
     href: 'https://github.com/enboxorg/enbox-rust-core',
     description: 'Native Rust DWN engine, sync engine, and vault bindings.',
   },
   {
-    name: 'enboxorg/enbox-go',
-    href: 'https://github.com/enboxorg/enbox-go',
-    description: 'Go libraries for DWNs, DIDs, and cryptography.',
-  },
-  {
     name: 'github.com/enboxorg',
     href: 'https://github.com/enboxorg',
-    description: 'All public repositories, including CRDT sync, shared contexts, and test tooling.',
+    description: 'All public repositories, including CRDT sync, shared contexts, and wire specs.',
   },
 ] as const;
 
@@ -176,20 +181,26 @@ const DOCS_AND_SPECS = [
   },
   {
     name: 'Enbox DWN Specification',
-    href: 'https://dwn-spec.pages.dev',
+    href: 'https://dwn-spec.enbox.id',
     external: true,
     description:
       'Enbox DWN core specification (ModulesConfigure, record authorization, and encryption), building on DIF DWN.',
   },
   {
     name: 'DWN Transport Specification',
-    href: 'https://dwn-transport-spec.pages.dev',
+    href: 'https://dwn-transport-spec.enbox.id',
     external: true,
     description: 'HTTP, WebSocket, JSON-RPC wire format, and tenant registration.',
   },
   {
+    name: 'DWN Sync Specification',
+    href: 'https://dwn-sync-spec.enbox.id',
+    external: true,
+    description: 'Multi-remote replication, resumable cursors, and dependency repair.',
+  },
+  {
     name: 'Enbox Connect Specification',
-    href: 'https://web5-connect-spec.pages.dev',
+    href: 'https://connect-spec.enbox.id',
     external: true,
     description: 'Wallet-to-app connection handshake and delegated DID permission grants.',
   },
@@ -260,6 +271,15 @@ export default async function HomePage() {
                 Developer Docs
                 <ArrowRight className="w-4 h-4" aria-hidden="true" />
               </Link>
+              <a
+                href="https://demo-dapp.enbox.id"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="enbox-btn-secondary inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-medium no-underline"
+              >
+                Try live demo
+                <ArrowUpRight className="w-4 h-4" aria-hidden="true" />
+              </a>
               <a
                 href="https://github.com/enboxorg/enbox"
                 target="_blank"
@@ -567,7 +587,7 @@ export default async function HomePage() {
             <div className="enbox-surface-card rounded-xl overflow-hidden">
               <div className="px-5 py-3 border-b border-[var(--enbox-border-subtle)] bg-[var(--enbox-surface-2)]">
                 <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--enbox-text-tertiary)]">
-                  SDKs &amp; Server
+                  Core Repositories
                 </span>
               </div>
               <ul className="m-0 p-0 list-none divide-y divide-[var(--enbox-border-subtle)]">
@@ -674,6 +694,14 @@ export default async function HomePage() {
               >
                 Docs
               </Link>
+              <a
+                href="https://demo-dapp.enbox.id"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
+              >
+                Live Demo
+              </a>
               <Link
                 href="/docs/guides/hosting"
                 className="text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
@@ -689,7 +717,21 @@ export default async function HomePage() {
                 GitHub
               </a>
               <a
-                href="mailto:security@enboxorg.com"
+                href="/AGENTS.md"
+                className="font-mono text-xs text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
+              >
+                AGENTS.md
+              </a>
+              <a
+                href="/llms.txt"
+                className="font-mono text-xs text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
+              >
+                llms.txt
+              </a>
+              <a
+                href="https://github.com/enboxorg/enbox/blob/main/SECURITY.md"
+                target="_blank"
+                rel="noopener noreferrer"
                 className="text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
               >
                 Security

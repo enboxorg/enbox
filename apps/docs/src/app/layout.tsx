@@ -21,6 +21,25 @@ export const metadata: Metadata = {
   description:
     'An open-source ecosystem built on Decentralized Web Nodes and DIDs. Users keep a personal data store and grant apps scoped permission to read and write.',
   metadataBase: new URL('https://enbox.id'),
+  alternates: {
+    types: {
+      'text/plain': [
+        { url: '/llms.txt', title: 'Enbox documentation index for AI agents (llms.txt)' },
+      ],
+      'text/markdown': [
+        { url: '/AGENTS.md', title: 'Enbox AI agent handbook (AGENTS.md)' },
+      ],
+    },
+  },
+  openGraph: {
+    type: 'website',
+    siteName: 'Enbox',
+    images: ['/og/home/image.png'],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    images: ['/og/home/image.png'],
+  },
 };
 
 export default function Layout({ children }: LayoutProps<'/'>) {
