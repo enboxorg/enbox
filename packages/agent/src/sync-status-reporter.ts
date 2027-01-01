@@ -312,6 +312,7 @@ function rollUpRemoteState(row: RemoteStatusAccumulator): RemoteSyncState {
   if (row.connectivity === 'offline') { return 'offline'; }
   if (row.quotaBlockedMessageCount > 0) { return 'quota-blocked'; }
   if (row.degraded || row.failedMessageCount > 0) { return 'degraded'; }
+  if (row.connectivity === 'unknown' && row.lastActivityAt === undefined) { return 'degraded'; }
   return 'healthy';
 }
 

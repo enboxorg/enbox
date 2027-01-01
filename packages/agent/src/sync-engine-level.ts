@@ -3420,16 +3420,17 @@ export class SyncEngineLevel implements SyncEngine {
     if (this.isTenantNotRegisteredError(error)) {
       // Transient during identity creation: the remote DWN has not finished
       // registering the newly created tenant, so MessagesSubscribe 401s with
-      // 'Not a registered tenant'. It clears within seconds, so log at warn
-      // and rethrow to initializeLinkTargetWithRetry's backoff ladder instead
-      // of an alarming error and a wait for the periodic settle check. Durable
-      // reconciliation still runs via the settle check, so no data is lost
-      // while the live subscription is deferred.
+      // 'Not a registered tenant' or 'is not an active tenant'. It clears within
+      // seconds, so log at warn and rethrow to initializeLinkTargetWithRetry's
+      // backoff ladder instead of an alarming error and a wait for the periodic
+      // settle check. Persist the latest recovery diagnostic so status callers
+      // observe a degraded remote with the 401 detail until registration lands.
       console.warn(
         `SyncEngineLevel: Deferring live subscription for ${target.did} -> ${target.dwnUrl}; ` +
         `remote tenant not registered yet, retrying`,
       );
       if (link) {
+        await this.recordFailedLinkInit(link, error);
         this.retireFailedLinkAttempt(this.getReplicationLinkKey(target, link), controller);
       }
       throw error;
@@ -3437,6 +3438,7 @@ export class SyncEngineLevel implements SyncEngine {
 
     console.error(`SyncEngineLevel: Failed to open live subscription for ${target.did} -> ${target.dwnUrl}`, error);
     if (link) {
+      await this.recordFailedLinkInit(link, error);
       this.retireFailedLinkAttempt(this.getReplicationLinkKey(target, link), controller);
     }
     // Rethrow so initializeLinkTargetWithRetry can run the transient-401 backoff
@@ -3455,6 +3457,20 @@ export class SyncEngineLevel implements SyncEngine {
       status                 : LinkInitializationStatus.Active,
       durableLinkIdentityKey : this.getDurableLinkIdentityKey(link),
     };
+  }
+
+  private async recordFailedLinkInit(link: ReplicationLinkState, error: unknown): Promise<void> {
+    if (typeof this.replicationLinkStore.setRecovery !== 'function') {
+      return;
+    }
+    try {
+      await this.replicationLinkStore.setRecovery(link, {
+        error    : syncErrorMessage(error),
+        failedAt : new Date().toISOString(),
+      });
+    } catch {
+      // Best-effort diagnostic persistence; do not mask the original init failure.
+    }
   }
 
   private retireFailedLinkAttempt(linkKey: string, controller?: SyncLinkController): void {
@@ -3575,12 +3591,12 @@ export class SyncEngineLevel implements SyncEngine {
 
   /**
    * A newly created identity's remote DWN briefly rejects MessagesSubscribe with
-   * `401 Not a registered tenant` until tenant registration lands. Like DID
-   * propagation, it clears within seconds.
+   * `401 Not a registered tenant` (or `is not an active tenant`) until tenant
+   * registration lands. Like DID propagation, it clears within seconds.
    */
-  private isTenantNotRegisteredError(error: any): boolean {
-    const message = error.message ?? '';
-    return message.includes('Not a registered tenant');
+  private isTenantNotRegisteredError(error: unknown): boolean {
+    const message = syncErrorMessage(error);
+    return message.includes('Not a registered tenant') || message.includes('is not an active tenant');
   }
 
   /**
@@ -4675,7 +4691,15 @@ export class SyncEngineLevel implements SyncEngine {
     shouldContinue?: () => boolean,
   ): Promise<SyncReconcileResult> {
     const recovery = isRetryableSyncRecovery(link.recovery) ? { ...link.recovery } : undefined;
-    const result = await this.reconcileDurableTarget(target, link, options, shouldContinue);
+    let result: SyncReconcileResult;
+    try {
+      result = await this.reconcileDurableTarget(target, link, options, shouldContinue);
+    } catch (error: unknown) {
+      if (this.isTenantNotRegisteredError(error) && !this._runtime.disposed && link.status !== 'paused') {
+        await this.recordFailedLinkInit(link, error);
+      }
+      throw error;
+    }
     const coveredAllLinkDirections = options?.direction === undefined ||
       (target.authorization.kind === 'role' && options.direction === 'pull');
     const hasRetryablePushFailures = result.pushFailures?.some(

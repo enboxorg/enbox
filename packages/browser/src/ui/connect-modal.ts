@@ -2109,7 +2109,7 @@ const MODAL_STYLES = `
 
     .wallet-row {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
       gap: 8px;
     }
     .row-tile, .wallet-tile {
@@ -2135,7 +2135,16 @@ const MODAL_STYLES = `
     }
     .row-tile.selected .row-tile-name { font-weight: 600; }
     .row-tile .wallet-icon, .wallet-tile .wallet-icon { width: 28px; height: 28px; }
-    .row-tile-name, .wallet-tile-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .row-tile-name, .wallet-tile-name {
+      max-width: 100%;
+      line-height: 1.25;
+      text-align: center;
+      overflow: hidden;
+      overflow-wrap: break-word;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+    }
 
     .more-tile { color: var(--ec-muted); }
     .more-tile:hover { color: var(--ec-text); }

@@ -298,6 +298,68 @@ describe('sync status projection', () => {
       nextRetryAt : timestamp(9),
     }]);
   });
+
+  it('reports an unestablished unknown-connectivity remote as degraded instead of healthy', () => {
+    const projection = createProjection({
+      links: [link({ connectivity: 'unknown', isPullCurrent: false, status: 'initializing' })],
+    });
+
+    expect(projection.getRemoteStatus()).toEqual([{
+      connectivity             : 'unknown',
+      failedMessageCount       : 0,
+      quotaBlockedMessageCount : 0,
+      remoteEndpoint           : REMOTE_A,
+      state                    : 'degraded',
+      tenantDid                : ALICE,
+    }]);
+  });
+
+  it('keeps a controller-less remote healthy when prior one-shot sync activity succeeded', () => {
+    const projection = createProjection({
+      links: [link({
+        connectivity   : 'unknown',
+        isPullCurrent  : false,
+        lastActivityAt : timestamp(5),
+        status         : 'initializing',
+      })],
+    });
+
+    expect(projection.getRemoteStatus()).toEqual([{
+      connectivity             : 'unknown',
+      failedMessageCount       : 0,
+      lastActivityAt           : timestamp(5),
+      quotaBlockedMessageCount : 0,
+      remoteEndpoint           : REMOTE_A,
+      state                    : 'healthy',
+      tenantDid                : ALICE,
+    }]);
+  });
+
+  it('surfaces unregistered 401 recovery failures as degraded with error detail', () => {
+    const recovery = {
+      error    : 'SyncEngineLevel: MessagesSubscribe failed for did:example:alice -> https://a.example.com: 401 DID did:example:alice is not an active tenant.',
+      failedAt : timestamp(6),
+    };
+    const projection = createProjection({
+      links: [link({
+        connectivity  : 'unknown',
+        isPullCurrent : false,
+        recovery,
+        status        : 'initializing',
+      })],
+    });
+
+    expect(projection.getHealth()).toMatchObject({ degradedLinkCount: 1, syncHealthy: false });
+    expect(projection.getRemoteStatus()).toEqual([{
+      connectivity             : 'unknown',
+      failedMessageCount       : 0,
+      lastError                : recovery.error,
+      quotaBlockedMessageCount : 0,
+      remoteEndpoint           : REMOTE_A,
+      state                    : 'degraded',
+      tenantDid                : ALICE,
+    }]);
+  });
 });
 
 function createProjection(overrides: Partial<SyncStatusProjectionState> = {}): SyncStatusProjection {
