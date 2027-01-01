@@ -17,7 +17,7 @@
 - [Enbox Crypto API](#enbox-crypto-api)
   - [Supported Algorithms \& Key Types](#supported-algorithms--key-types)
   - [Getting Started](#getting-started)
-    - [Node.js & Bun](#nodejs--bun)
+    - [Node.js / Bun](#nodejs--bun)
     - [Web Browsers](#web-browsers)
     - [React Native](#react-native)
   - [Contributing](#contributing)

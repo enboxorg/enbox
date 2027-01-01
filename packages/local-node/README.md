@@ -18,15 +18,15 @@ bun add @enbox/local-node
 The package exposes the `enbox-local-node` binary:
 
 ```bash
-bunx enbox-local-node --port 3000
+bunx enbox-local-node
 ```
 
 Supported flags:
 
-- `--port <number>` — TCP port to bind (default `3000`)
-- `--host <hostname>` — loopback host to bind (default `127.0.0.1`)
-- `--storage-url <url>` — storage URL override for local persistence
-- `--allow-origin <origin>` — pre-approve a browser origin for local-node pairing (repeatable)
+- `--port <port>` — bind a single TCP port instead of the shared candidate list (when omitted, binds the first available port in `55500`–`55509`, falling back to `3000`)
+- `--host <hostname>` — loopback bind hostname (defaults to `127.0.0.1`)
+- `--storage-url <url>` — DWN Level/SQL storage URL (defaults to `@enbox/dwn-server` config)
+- `--allow-origin <origin>` — auto-approve a browser origin for dev/CI (repeatable)
 - `--no-ws` — disable WebSocket support
 
 ## Programmatic Exports
