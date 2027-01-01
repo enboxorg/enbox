@@ -34,6 +34,11 @@ export function baseOptions(): BaseLayoutProps {
         text: 'Hosting',
         url: '/docs/guides/hosting',
       },
+      {
+        text: 'Video',
+        url: '/video',
+        active: 'url',
+      },
     ],
   };
 }
