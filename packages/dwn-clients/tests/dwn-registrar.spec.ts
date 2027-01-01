@@ -124,6 +124,63 @@ describe('DwnRegistrar', () => {
 
       expect(computedBigInt <= maximumBigInt).toBe(true);
     });
+
+    it('should start from a fresh random counter across calls to avoid replay collisions', async () => {
+      const maximumAllowedHashValue = 'f'.repeat(64);
+
+      const first = await DwnRegistrar.findQualifiedResponseNonce({
+        maximumAllowedHashValue,
+        challengeNonce : 'same-challenge',
+        requestData    : 'same-data',
+      });
+      const second = await DwnRegistrar.findQualifiedResponseNonce({
+        maximumAllowedHashValue,
+        challengeNonce : 'same-challenge',
+        requestData    : 'same-data',
+      });
+
+      expect(first).toMatch(/^[0-9A-F]{64}$/);
+      expect(second).toMatch(/^[0-9A-F]{64}$/);
+      expect(first).not.toBe(second);
+    });
+
+    it('should increment the 64-char hex counter cleanly across 9->A and F->0 carries and solve 12-bit difficulty', async () => {
+      // Seed at ...9FF so early increments exercise both 'F'->'0' carry and '9'->'A' transitions,
+      // and also test wraparound at 'F'.repeat(64).
+      const max12Bit = '000' + 'F'.repeat(61);
+      sinon.stub(DwnRegistrar, 'generateNonce')
+        .onFirstCall().resolves('0'.repeat(61) + '9FF')
+        .onSecondCall().resolves('F'.repeat(64));
+
+      for (const label of ['carry', 'wraparound']) {
+        const challengeNonce = `challenge-${label}`;
+        const requestData = `{"did":"did:example:${label}"}`;
+        const nonce = await DwnRegistrar.findQualifiedResponseNonce({
+          maximumAllowedHashValue: max12Bit,
+          challengeNonce,
+          requestData,
+        });
+
+        expect(nonce).toMatch(/^[0-9A-F]{64}$/);
+        const computedHash = await DwnRegistrar.hashAsHexString(challengeNonce + nonce + requestData);
+        expect(BigInt(`0x${computedHash}`) <= BigInt(`0x${max12Bit}`)).toBe(true);
+      }
+    });
+
+    it('should reject invalid difficulty targets or malformed initial nonces', async () => {
+      await expect(DwnRegistrar.findQualifiedResponseNonce({
+        maximumAllowedHashValue : 'not-hex',
+        challengeNonce          : 'challenge',
+        requestData             : 'data',
+      })).rejects.toThrow(SyntaxError);
+
+      sinon.stub(DwnRegistrar, 'generateNonce').resolves('not-hex');
+      await expect(DwnRegistrar.findQualifiedResponseNonce({
+        maximumAllowedHashValue : 'f'.repeat(64),
+        challengeNonce          : 'challenge',
+        requestData             : 'data',
+      })).rejects.toThrow('Invalid proof-of-work nonce');
+    });
   });
 
   describe('registerTenant', () => {
@@ -200,38 +257,51 @@ describe('DwnRegistrar', () => {
       });
     }
 
-    for (const stage of ['terms', 'proof'] as const) {
-      it(`should stop after cancellation during the ${stage} hash`, async () => {
-        const controller = new AbortController();
-        const reason = new Error('Registration cancelled during hashing');
-        let entered!: () => void;
-        let release!: () => void;
-        const hashing = new Promise<void>((resolve): void => { entered = resolve; });
-        const released = new Promise<void>((resolve): void => { release = resolve; });
-        const hash = DwnRegistrar.hashAsHexString;
-        let hashes = 0;
-        sinon.stub(DwnRegistrar, 'hashAsHexString').callsFake(async (input): Promise<string> => {
-          if (++hashes === (stage === 'terms' ? 1 : 2)) {
-            entered();
-            await released;
-          }
-          return hash(input);
-        });
-        const nonce = sinon.spy(DwnRegistrar, 'generateNonce');
-        const fetchStub = sinon.stub(globalThis, 'fetch');
-        fetchStub.onFirstCall().resolves(new Response('Terms'));
-        fetchStub.onSecondCall().resolves(Response.json({ challengeNonce: 'challenge', maximumAllowedHashValue: 'f'.repeat(64) }));
-        const registration = DwnRegistrar.registerTenant('https://dwn.example.com', 'did:example:alice', { signal: controller.signal });
-        await hashing;
-
-        controller.abort(reason);
-        release();
-
-        await expect(registration).rejects.toBe(reason);
-        expect(fetchStub.callCount).toBe(2);
-        expect(nonce.callCount).toBe(stage === 'terms' ? 0 : 1);
+    it('should stop after cancellation during the terms hash', async () => {
+      const controller = new AbortController();
+      const reason = new Error('Registration cancelled during terms hashing');
+      let entered!: () => void;
+      let release!: () => void;
+      const hashing = new Promise<void>((resolve): void => { entered = resolve; });
+      const released = new Promise<void>((resolve): void => { release = resolve; });
+      const hash = DwnRegistrar.hashAsHexString;
+      sinon.stub(DwnRegistrar, 'hashAsHexString').callsFake(async (input): Promise<string> => {
+        entered();
+        await released;
+        return hash(input);
       });
-    }
+      const nonce = sinon.spy(DwnRegistrar, 'generateNonce');
+      const fetchStub = sinon.stub(globalThis, 'fetch');
+      fetchStub.onFirstCall().resolves(new Response('Terms'));
+      fetchStub.onSecondCall().resolves(Response.json({ challengeNonce: 'challenge', maximumAllowedHashValue: 'f'.repeat(64) }));
+      const registration = DwnRegistrar.registerTenant('https://dwn.example.com', 'did:example:alice', { signal: controller.signal });
+      await hashing;
+
+      controller.abort(reason);
+      release();
+
+      await expect(registration).rejects.toBe(reason);
+      expect(fetchStub.callCount).toBe(2);
+      expect(nonce.callCount).toBe(0);
+    });
+
+    it('should stop after cancellation during proof-of-work solving before dispatching registration POST', async () => {
+      const controller = new AbortController();
+      const reason = new Error('Registration cancelled during proof-of-work');
+      const fetchStub = sinon.stub(globalThis, 'fetch');
+      fetchStub.onFirstCall().resolves(new Response('Terms'));
+      fetchStub.onSecondCall().resolves(Response.json({ challengeNonce: 'challenge', maximumAllowedHashValue: '0' }));
+      const timer = setTimeout((): void => { controller.abort(reason); }, 10);
+
+      try {
+        await expect(
+          DwnRegistrar.registerTenant('https://dwn.example.com', 'did:example:alice', { signal: controller.signal }),
+        ).rejects.toBe(reason);
+        expect(fetchStub.callCount).toBe(2);
+      } finally {
+        clearTimeout(timer);
+      }
+    });
 
     it('should make three fetch calls with correct URLs', async () => {
       const fetchStub = sinon.stub(globalThis, 'fetch');

@@ -170,13 +170,22 @@ describe('ProofOfWorkManager', () => {
     expect(proofOfWorkManager.currentMaximumAllowedHashValue).toBe(initialMaximumAllowedHashValueAsBigInt);
   });
 
-  it('should use default difficulty if not given', async () => {
-    const desiredSolveCountPerMinute = 10;
-    const proofOfWorkManager = await ProofOfWorkManager.create({
-      autoStart: false,
-      desiredSolveCountPerMinute,
-    });
+  it('should use 20-bit default difficulty when initialMaximumAllowedHashValue is omitted or empty', async () => {
+    expect(ProofOfWorkManager.defaultMaximumAllowedHashValue).toBe(
+      '00000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF',
+    );
+    expect(ProofOfWorkManager.defaultMaximumAllowedHashValue).toHaveLength(64);
 
-    expect(proofOfWorkManager.currentMaximumAllowedHashValue).toBe(BigInt('0x' + ProofOfWorkManager.defaultMaximumAllowedHashValue));
+    for (const initialMaximumAllowedHashValue of [undefined, '', '   ']) {
+      const proofOfWorkManager = await ProofOfWorkManager.create({
+        autoStart                  : false,
+        desiredSolveCountPerMinute : 10,
+        initialMaximumAllowedHashValue,
+      });
+
+      expect(proofOfWorkManager.currentMaximumAllowedHashValue).toBe(
+        BigInt('0x' + ProofOfWorkManager.defaultMaximumAllowedHashValue),
+      );
+    }
   });
 });

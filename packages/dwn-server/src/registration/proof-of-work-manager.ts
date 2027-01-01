@@ -8,8 +8,8 @@ import { DwnServerError, DwnServerErrorCode } from '../dwn-error.js';
  * Can have multiple instances each having their own desired solve rate and difficulty.
  */
 export class ProofOfWorkManager {
-  // Takes from seconds to ~1 minute to solve on an M1 MacBook.
-  public static readonly defaultMaximumAllowedHashValue = '000000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF';
+  // 20 leading zero bits (~1.05M hashes on average; ~2–3s in desktop Chromium with the synchronous solver).
+  public static readonly defaultMaximumAllowedHashValue = '00000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF';
 
   // Challenge nonces that can be used for proof-of-work.
   private challengeNonces: {
@@ -92,7 +92,8 @@ export class ProofOfWorkManager {
   }): Promise<ProofOfWorkManager> {
     const { desiredSolveCountPerMinute } = input;
 
-    const initialMaximumAllowedHashValue = input.initialMaximumAllowedHashValue ?? ProofOfWorkManager.defaultMaximumAllowedHashValue;
+    const initialMaximumAllowedHashValue =
+      input.initialMaximumAllowedHashValue?.trim() || ProofOfWorkManager.defaultMaximumAllowedHashValue;
     const difficultyIncreaseMultiplier = input.difficultyIncreaseMultiplier ?? 1; // 1x default
     const challengeRefreshFrequencyInSeconds = input.challengeRefreshFrequencyInSeconds ?? 10 * 60; // 10 minutes default
     const difficultyReevaluationFrequencyInSeconds = input.difficultyReevaluationFrequencyInSeconds ?? 10; // 10 seconds default
