@@ -2176,13 +2176,12 @@ export class TypedEnbox<
       return local;
     }
 
+    let remote: ModulesQueryResponse;
     try {
-      const remote = await this._dwn.modules.query({
+      remote = await this._dwn.modules.query({
         from   : this._dwn.connectedDid,
         filter : { module: uri },
       });
-      requireDwnSuccess(`TypedEnbox dependency query '${uri}'`, remote);
-      return remote;
     } catch (error: unknown) {
       if (source !== 'remote-with-offline-fallback' || !isRemoteNetworkUnavailableError(error)) {
         throw error;
@@ -2194,6 +2193,8 @@ export class TypedEnbox<
       }
       return local;
     }
+    requireDwnSuccess(`TypedEnbox dependency query '${uri}'`, remote);
+    return remote;
   }
 
   /** A composing binding must not apply its local codecs to a different installed representation. */

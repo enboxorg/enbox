@@ -30,12 +30,14 @@ const EXPLICIT_NON_NETWORK_PREFIXES = [
   'failed to parse json rpc response',
   'missing data stream in json rpc response',
   'rate limit exceeded',
+  'http (',
 ];
 
 const FETCH_NETWORK_EXACT_MESSAGES = new Set([
   'failed to fetch',
   'load failed',
   'fetch failed',
+  'signal timed out',
 ]);
 
 const FETCH_NETWORK_PREFIXES = [
@@ -53,23 +55,13 @@ const FETCH_NETWORK_SUBSTRINGS = [
   'socket unavailable',
 ];
 
-/** Returns true when a serialized JSON-RPC error prefix names a non-transport error code. */
+/** Returns true when a serialized JSON-RPC error prefix `(<code>) - ` names a non-transport error code. */
 function isNonTransportJsonRpcPrefix(trimmed: string): boolean {
-  if (!trimmed.startsWith('(-') || trimmed.startsWith(TRANSPORT_RPC_PREFIX)) {
-    return false;
-  }
-  const closeIdx = trimmed.indexOf(') - ');
-  if (closeIdx <= 2) {
-    return false;
-  }
-  const codeDigits = trimmed.slice(2, closeIdx);
-  for (let i = 0; i < codeDigits.length; i++) {
-    const ch = codeDigits.codePointAt(i)!;
-    if (ch < 48 || ch > 57) {
-      return false;
-    }
-  }
-  return true;
+  return (
+    trimmed.startsWith('(') &&
+    !trimmed.startsWith(TRANSPORT_RPC_PREFIX) &&
+    trimmed.includes(') - ', 1)
+  );
 }
 
 /** Strict positive allowlist for serialized network/transport unavailability messages. */
@@ -175,8 +167,8 @@ export function isRemoteNetworkUnavailableError(error: unknown): boolean {
   if (error instanceof SocketUnavailableError) {
     return true;
   }
-  if (error instanceof DOMException && error.name === 'TimeoutError') {
-    return true;
+  if (error instanceof DOMException) {
+    return error.name === 'TimeoutError';
   }
   if (hasNetworkErrorCode(error)) {
     return true;
