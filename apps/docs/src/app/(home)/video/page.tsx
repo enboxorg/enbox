@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronDown, Download } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ArrowUpRight, Download } from 'lucide-react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { CopyButton } from '@/components/home/copy-button';
@@ -45,29 +45,6 @@ export const metadata: Metadata = {
     images: [VIDEO_POSTER],
   },
 };
-
-const TRANSCRIPT_BEATS = [
-  {
-    timestamp: '0:02',
-    text: 'Most apps keep your data in their own databases. Enbox gives you a personal data store that different apps can use. You decide what each app can do.',
-  },
-  {
-    timestamp: '0:18',
-    text: "Let one app update your profile picture, and another compatible app can show it. The apps don't need a custom connection to each other. They use the same record.",
-  },
-  {
-    timestamp: '0:29',
-    text: "Invite someone into a shared space. Their role determines what they can see or change. With end-to-end encryption, even the server storing an encrypted record can't read what's inside.",
-  },
-  {
-    timestamp: '0:43',
-    text: 'Even offline, your changes save on your device. When you reconnect, they sync.',
-  },
-  {
-    timestamp: '0:58',
-    text: 'Enbox. Take control of your data.',
-  },
-] as const;
 
 export default function VideoPage() {
   return (
@@ -129,7 +106,7 @@ export default function VideoPage() {
 
               <div className="border-t border-[var(--enbox-border-subtle)] bg-[var(--enbox-surface-2)] px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
                 <span className="font-mono text-xs text-[var(--enbox-text-tertiary)]">
-                  1080p · 1:02 · English captions
+                  1080p · 1:02 · Closed captions (EN)
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
                   <CopyButton text={VIDEO_PAGE_URL} label="Copy link" />
@@ -144,34 +121,6 @@ export default function VideoPage() {
                 </div>
               </div>
             </div>
-
-            {/* Accessible Transcript */}
-            <details className="enbox-surface-card rounded-xl mt-6 group">
-              <summary className="flex items-center justify-between gap-4 px-5 py-3.5 cursor-pointer list-none select-none text-sm font-medium text-[var(--enbox-ink-strong)] [&::-webkit-details-marker]:hidden">
-                <span className="inline-flex items-center gap-2.5">
-                  <span>Transcript</span>
-                  <span className="font-mono text-[11px] font-normal text-[var(--enbox-text-tertiary)]">
-                    1:02 narration
-                  </span>
-                </span>
-                <ChevronDown
-                  className="w-4 h-4 text-[var(--enbox-text-tertiary)] transition-transform duration-150 group-open:rotate-180"
-                  aria-hidden="true"
-                />
-              </summary>
-              <div className="border-t border-[var(--enbox-border-subtle)] px-5 py-4 space-y-3.5">
-                {TRANSCRIPT_BEATS.map((beat) => (
-                  <div key={beat.timestamp} className="grid grid-cols-[44px_1fr] gap-3 items-baseline">
-                    <span className="font-mono text-xs text-[var(--enbox-text-tertiary)] tabular-nums">
-                      {beat.timestamp}
-                    </span>
-                    <p className="text-[14.5px] leading-[1.65] text-[var(--enbox-text-secondary)] m-0">
-                      {beat.text}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </details>
           </div>
         </section>
 

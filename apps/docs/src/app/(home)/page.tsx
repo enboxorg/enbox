@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowRight, ArrowUpRight, Play } from 'lucide-react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import type { ComponentPropsWithoutRef } from 'react';
+import { EnboxMark } from '@/components/enbox-mark';
 import { CodePanel, type CodeTab } from '@/components/home/code-panel';
 import { CopyButton } from '@/components/home/copy-button';
 import { EcosystemDiagram } from '@/components/home/ecosystem-diagram';
@@ -241,15 +242,29 @@ export default async function HomePage() {
     <div className="flex-1 bg-[var(--enbox-bg)] text-[var(--enbox-text-primary)]">
       <div className="mx-auto w-full max-w-[980px] lg:border-x lg:border-[var(--enbox-border-subtle)]">
         {/* ---- Hero ---- */}
-        <section className="relative overflow-hidden px-5 sm:px-10 pt-14 pb-14 sm:pt-20 sm:pb-16">
+        <section className="relative overflow-hidden px-5 sm:px-10 pt-12 pb-14 sm:pt-16 sm:pb-16">
           <div aria-hidden="true" className="enbox-hero-grid pointer-events-none absolute inset-0" />
 
           <div className="relative">
-            <p className="inline-block font-mono text-[11px] px-2.5 py-0.5 rounded-full border border-[var(--enbox-border-default)] bg-[var(--enbox-surface-1)] text-[var(--enbox-text-secondary)] mb-6">
-              Research preview · Apache-2.0
-            </p>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-3 mb-7">
+              <div className="inline-flex items-center gap-3.5 sm:gap-4">
+                <EnboxMark
+                  size={76}
+                  decorative
+                  className="shrink-0 w-[56px] h-[56px] sm:w-[76px] sm:h-[76px]"
+                />
+                <span className="text-[clamp(2.85rem,7vw,4.5rem)] leading-none tracking-[-0.04em] text-[var(--enbox-ink-strong)]">
+                  <span className="font-normal">en</span>
+                  <span className="font-bold">b</span>
+                  <span className="font-normal">ox</span>
+                </span>
+              </div>
+              <span className="inline-block font-mono text-[11px] px-2.5 py-0.5 rounded-full border border-[var(--enbox-border-default)] bg-[var(--enbox-surface-1)] text-[var(--enbox-text-secondary)] sm:mt-1.5">
+                Research preview · Apache-2.0
+              </span>
+            </div>
 
-            <h1 className="text-[clamp(2.1rem,5.2vw,3.6rem)] font-bold tracking-[-0.032em] leading-[1.12] text-[var(--enbox-ink-strong)] mb-5 max-w-[680px]">
+            <h1 className="text-[clamp(1.95rem,4.5vw,3.15rem)] font-bold tracking-[-0.032em] leading-[1.12] text-[var(--enbox-ink-strong)] mb-5 max-w-[680px]">
               <span className="block">Personal data storage</span>
               <span className="block whitespace-nowrap">
                 {'for '}
