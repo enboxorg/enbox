@@ -230,8 +230,18 @@ function isCurrentQuotaBlock(
   return state.supersededAt === undefined && (currentLinkKeys === undefined || currentLinkKeys.has(state.linkKey));
 }
 
+/**
+ * Whether a link is unhealthy for both aggregate health (`degradedLinkCount` /
+ * `syncHealthy`) and per-remote status (`RemoteSyncStatus.state`). Includes
+ * links with a durable recovery failure, `repairing`/`paused` status, and
+ * never-established links (`connectivity: 'unknown'` with no recorded
+ * `lastActivityAt`).
+ */
 function isUnhealthyLink(link: ReplicationLinkState): boolean {
-  return link.recovery !== undefined || link.status === 'repairing' || link.status === 'paused';
+  return link.recovery !== undefined
+    || link.status === 'repairing'
+    || link.status === 'paused'
+    || (link.connectivity === 'unknown' && link.lastActivityAt === undefined);
 }
 
 function matchesTenant(candidateDid: string, tenantDid: string | undefined): boolean {
@@ -312,7 +322,6 @@ function rollUpRemoteState(row: RemoteStatusAccumulator): RemoteSyncState {
   if (row.connectivity === 'offline') { return 'offline'; }
   if (row.quotaBlockedMessageCount > 0) { return 'quota-blocked'; }
   if (row.degraded || row.failedMessageCount > 0) { return 'degraded'; }
-  if (row.connectivity === 'unknown' && row.lastActivityAt === undefined) { return 'degraded'; }
   return 'healthy';
 }
 
