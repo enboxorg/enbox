@@ -6,7 +6,7 @@ import type { GenericMessage, MessagesQueryReply, MessagesQueryReplyEntry, Messa
 import { CryptoUtils } from '@enbox/crypto';
 import { Level } from 'level';
 import { BroadcastChannelWakePublisher, DwnError, DwnInterfaceName, DwnMethodName, Encoder, enforcedModuleDefinitionsEqual, Message, Records, resolveModuleRoleScope } from '@enbox/dwn-sdk-js';
-import { MAX_TIMER_DELAY_MS, parseDurationInMilliseconds, runSerializedByKey, runWithCrossContextLock, sleep } from '@enbox/common';
+import { isExplicitlyOffline, MAX_TIMER_DELAY_MS, parseDurationInMilliseconds, runSerializedByKey, runWithCrossContextLock, sleep } from '@enbox/common';
 import { RateLimitError, SubscriptionHandlerTerminalError } from '@enbox/dwn-clients';
 
 import type { EnboxPlatformAgent } from './types/agent.js';
@@ -2658,6 +2658,61 @@ export class SyncEngineLevel implements SyncEngine {
       // Schedule the periodic durable feed settle check.
       const settleCheck = async (): Promise<void> => this.runSettleCheck(runtime);
       runtime.armInterval(SyncEngineLevel.SETTLE_CHECK_TIMER, this.supervisedTick(settleCheck), intervalMilliseconds);
+      this.registerOnlineWake(runtime);
+    }
+  }
+
+  /**
+   * Register a runtime-owned browser `'online'` listener so targets left
+   * orphaned after an offline boot (zero active controllers / zero pooled
+   * WebSockets) re-initialize immediately instead of waiting for the periodic
+   * settle check. Active links stay owned by `WebSocketDwnRpcClient`'s wake
+   * handler and are skipped by {@link reinitializeOrphanedLinkTargets}.
+   */
+  private registerOnlineWake(runtime: SyncRuntime): void {
+    if (runtime.disposed || typeof globalThis.addEventListener !== 'function') {
+      return;
+    }
+
+    let wakeRunning = false;
+    const onOnline = (): void => {
+      if (wakeRunning || runtime.disposed || isExplicitlyOffline()) {
+        return;
+      }
+      wakeRunning = true;
+      void this._lifecycle.runBackgroundTask((): Promise<void> => this.runOnlineWake(runtime))
+        .finally((): void => { wakeRunning = false; });
+    };
+
+    runtime.addCleanup((): void => {
+      if (typeof globalThis.removeEventListener === 'function') {
+        globalThis.removeEventListener('online', onOnline);
+      }
+    });
+    globalThis.addEventListener('online', onOnline);
+  }
+
+  /**
+   * Re-initialize orphaned live links immediately when the browser reports
+   * connectivity has returned. If another sync operation or identity mutation
+   * holds the exclusive lock at the instant `'online'` fires, wait for it to
+   * finish so the wake signal is not silently dropped.
+   */
+  private async runOnlineWake(runtime: SyncRuntime): Promise<void> {
+    if (runtime.disposed || isExplicitlyOffline()) {
+      return;
+    }
+    if (this._lifecycle.isSyncInProgress) {
+      await this._lifecycle.waitForSyncCompletion();
+    }
+    if (runtime.disposed || isExplicitlyOffline()) {
+      return;
+    }
+    if (!await this.reinitializeOrphanedLinkTargets(runtime)) {
+      return;
+    }
+    if (!runtime.disposed && this.shouldRefreshFollowedSourcesAfterSettle()) {
+      this.scheduleFollowedSourceRefresh();
     }
   }
 
@@ -2766,8 +2821,13 @@ export class SyncEngineLevel implements SyncEngine {
       if (runtime.disposed) {
         return false;
       }
-      const orphanedTargets = syncTargets.filter(target => !this.hasPendingLinkInitRetryForTarget(target));
-      await Promise.allSettled(orphanedTargets.map(t => this.initializeLinkTarget(t)));
+      const orphanedTargets = syncTargets.filter((target): boolean => {
+        const linkKey = buildLinkKey(target.did, target.dwnUrl, target.projectionId, target.authorizationEpoch);
+        return !this.getLinkController(linkKey)?.isActive && !this.hasPendingLinkInitRetryForTarget(target);
+      });
+      if (orphanedTargets.length > 0) {
+        await Promise.allSettled(orphanedTargets.map(t => this.initializeLinkTarget(t)));
+      }
     } catch (error) {
       if (this.deferDidResolutionFailure(error)) {
         return false;

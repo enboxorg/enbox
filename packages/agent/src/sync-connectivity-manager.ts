@@ -27,11 +27,14 @@ export function resolveSyncConnectivityState(
 /**
  * Folds transport-reported per-link connectivity with one-shot sync outcomes.
  *
- * Browser wake recovery belongs to the WebSocket transport, which owns socket
- * health checks, reconnect backoff, and cursorless wake-subscription recovery.
- * A verified reconnect requests durable passes from persisted checkpoints.
- * Keeping this class state-only prevents the browser signal from launching a
- * second, independent data-plane reconciliation wave.
+ * Browser wake recovery for active links belongs to the WebSocket transport,
+ * which owns socket health checks, reconnect backoff, and cursorless
+ * wake-subscription recovery; a verified reconnect requests durable passes
+ * from persisted checkpoints. Orphaned live-sync targets (with no active link
+ * controller after an offline boot) are re-initialized directly by
+ * `SyncEngineLevel` on the browser `'online'` event. Keeping this class
+ * state-only prevents the browser signal from launching a second,
+ * independent data-plane reconciliation wave for active links.
  */
 export class SyncConnectivityManager {
   private _state: SyncConnectivityState = 'unknown';
