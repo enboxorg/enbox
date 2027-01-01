@@ -10,6 +10,7 @@ import { DwnInterfaceName, DwnMethodName } from '@enbox/dwn-sdk-js';
 
 import { PopupWindowClosedError } from '../src/dweb-connect-client.js';
 import { runConnectModal } from '../src/ui/connect-modal.js';
+import { DEFAULT_WALLETS, DEV_WALLET } from '../src/browser-connect-handler.js';
 
 const WALLETS: WalletOption[] = [
   { name: 'Enbox', url: 'https://wallet-one.example.com' },
@@ -1530,5 +1531,63 @@ describe('runConnectModal', () => {
     shadowRoot().querySelector<HTMLButtonElement>('.close-btn')?.click();
     expect(popupSignal?.aborted).toBe(true);
     await expect(popupModal).rejects.toThrow(/cancelled/i);
+  });
+
+  it('shows the selected wallet description in the footer and hides it for wallets without one', async () => {
+    const relay = createFakeRelay();
+    const promise = runConnectModal({
+      wallets            : DEFAULT_WALLETS,
+      permissionRequests : PERMISSIONS,
+      deps               : deps({ runRelay: relay.runRelay }),
+    });
+    promise.catch((): undefined => undefined);
+    await flush();
+
+    // Default picker renders DEV_WALLET's description visibly in the footer.
+    expect(shadowRoot().querySelector('.wallet-description')?.textContent).toBe(DEV_WALLET.description);
+
+    // Selecting a custom wallet via More clears the dev-wallet description.
+    shadowRoot().querySelector<HTMLButtonElement>('.more-tile')?.click();
+    const input = shadowRoot().querySelector<HTMLInputElement>('.url-input');
+    if (input == null) { throw new Error('expected the custom URL input'); }
+    input.value = 'https://custom-wallet.example';
+    shadowRoot().querySelector<HTMLButtonElement>('.url-go')?.click();
+    await flush();
+    await flush();
+    expect(shadowRoot().querySelector('.wallet-description')).toBeNull();
+
+    // Switching back to Enbox Dev restores the description.
+    rowTiles().find((tile) => tile.querySelector('.row-tile-name')?.textContent === DEV_WALLET.name)?.click();
+    await flush();
+    expect(shadowRoot().querySelector('.wallet-description')?.textContent).toBe(DEV_WALLET.description);
+    shadowRoot().querySelector<HTMLButtonElement>('.close-btn')?.click();
+    await expect(promise).rejects.toThrow(/cancelled/i);
+
+    // Pinning walletUrl to DEV_WALLET still shows its description above the method link.
+    const pinnedDev = runConnectModal({
+      wallets            : DEFAULT_WALLETS,
+      walletUrl          : DEV_WALLET.url,
+      permissionRequests : PERMISSIONS,
+      deps               : deps({ runRelay: relay.runRelay }),
+    });
+    pinnedDev.catch((): undefined => undefined);
+    await flush();
+    expect(shadowRoot().querySelector('.wallet-row')).toBeNull();
+    expect(shadowRoot().querySelector('.wallet-description')?.textContent).toBe(DEV_WALLET.description);
+    shadowRoot().querySelector<HTMLButtonElement>('.close-btn')?.click();
+    await expect(pinnedDev).rejects.toThrow(/cancelled/i);
+
+    // A pinned custom wallet or whitespace-only description renders no blurb.
+    const pinnedCustom = runConnectModal({
+      wallets            : [{ name: 'Blank', url: 'https://blank.example', description: '   ' }],
+      walletUrl          : 'https://blank.example',
+      permissionRequests : PERMISSIONS,
+      deps               : deps({ runRelay: relay.runRelay }),
+    });
+    pinnedCustom.catch((): undefined => undefined);
+    await flush();
+    expect(shadowRoot().querySelector('.wallet-description')).toBeNull();
+    shadowRoot().querySelector<HTMLButtonElement>('.close-btn')?.click();
+    await expect(pinnedCustom).rejects.toThrow(/cancelled/i);
   });
 });

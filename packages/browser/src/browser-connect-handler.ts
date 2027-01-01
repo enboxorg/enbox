@@ -24,10 +24,10 @@ import type { ConnectMethod, ConnectModalTheme } from './ui/connect-modal.js';
 
 /** A wallet entry shown in the wallet selector modal. */
 export interface WalletOption {
-  /** Display name (e.g. "Enbox"). */
+  /** Display name (e.g. "Enbox Dev"). */
   name: string;
 
-  /** Base URL of the wallet app (e.g. "https://wallet.enbox.id"). */
+  /** Base URL of the wallet app (e.g. "https://dev-wallet.enbox.id"). */
   url: string;
 
   /** Optional icon URL. If omitted, the wallet's favicon is used. */
@@ -37,57 +37,35 @@ export interface WalletOption {
   description?: string;
 }
 
-/** Development wallet backed by the free dev DWN (no invite needed). */
+/** Development wallet backed by the free dev DWN (no invite needed; data may be deleted at any time). */
 export const DEV_WALLET: WalletOption = {
   name        : 'Enbox Dev',
   url         : 'https://dev-wallet.enbox.id',
-  description : 'Development wallet backed by the free dev DWN (no invite needed)',
+  description : 'Uses the free dev DWN (no invite needed) — data may be deleted at any time.',
 };
 
-/** Default production wallets shown in the selector when no overrides are provided. */
-export const DEFAULT_WALLETS: WalletOption[] = [
-  {
-    name        : 'Enbox',
-    url         : 'https://wallet.enbox.id',
-    description : 'Manage your digital identity and data',
-  },
-];
-
-const LOCAL_DEV_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
-
 /**
- * Returns `true` when `location` is an explicit-port HTTP(S) loopback origin
- * (e.g. `http://localhost:5173`, `http://127.0.0.1:3000`, `http://[::1]:5173`).
+ * Default wallets shown in the selector when neither `wallets` nor `walletUrl` is provided.
  *
- * Non-HTTP(S) webview origins such as `capacitor://localhost` and portless
- * `http://localhost` return `false` so native apps stay production-only.
+ * Defaults to {@link DEV_WALLET} (`https://dev-wallet.enbox.id`) on every origin so apps work
+ * out of the box without an invite code. Pass `walletUrl` or `wallets` to target a self-hosted,
+ * custom, or invite-only managed wallet (such as `https://wallet.enbox.id`).
  */
-export function isLocalDevOrigin(
-  location?: { readonly protocol: string; readonly hostname: string; readonly port: string },
-): boolean {
-  const target = location ?? (typeof window !== 'undefined' ? window.location : undefined);
-  if (target === undefined) {
-    return false;
-  }
-
-  return (target.protocol === 'http:' || target.protocol === 'https:')
-    && LOCAL_DEV_HOSTNAMES.has(target.hostname)
-    && target.port !== '';
-}
+export const DEFAULT_WALLETS: WalletOption[] = [DEV_WALLET];
 
 /** Options for creating a BrowserConnectHandler. */
 export interface BrowserConnectHandlerOptions {
   /**
    * Known wallets shown in the wallet selector modal.
-   * When both `wallets` and `walletUrl` are omitted, defaults to
-   * `[DEV_WALLET, ...DEFAULT_WALLETS]` on explicit-port loopback origins
-   * ({@link isLocalDevOrigin}) and {@link DEFAULT_WALLETS} everywhere else.
+   * Defaults to {@link DEFAULT_WALLETS} (`https://dev-wallet.enbox.id`) on every origin;
+   * pass a custom catalog for self-hosted, custom, or invite-only managed wallets.
    */
   wallets?: WalletOption[];
 
   /**
-   * Explicit wallet URL. If provided, the wallet selector is skipped
-   * and this URL is used directly.
+   * Explicit wallet URL. If provided, the wallet selector is skipped and this URL
+   * is used directly (e.g. for a self-hosted, custom, or invite-only managed wallet
+   * such as `https://wallet.enbox.id`).
    */
   walletUrl?: string;
 
@@ -203,7 +181,7 @@ export function BrowserConnectHandler(
   options: BrowserConnectHandlerOptions = {},
 ): ConnectHandler {
   const {
-    wallets,
+    wallets = DEFAULT_WALLETS,
     walletUrl,
     timeout,
     appName,
@@ -250,14 +228,9 @@ export function BrowserConnectHandler(
         }
       }
 
-      const resolvedWallets = wallets ?? (
-        walletUrl === undefined && isLocalDevOrigin()
-          ? [DEV_WALLET, ...DEFAULT_WALLETS]
-          : DEFAULT_WALLETS
-      );
       const appIconBase = window.location.origin === 'null' ? window.location.href : window.location.origin;
       return runConnectModal({
-        wallets             : resolvedWallets,
+        wallets,
         walletUrl,
         preferredMethod,
         rememberChoice,

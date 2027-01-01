@@ -33,9 +33,9 @@ describe('@enbox/cli exports', () => {
     expect(typeof mod.CliConnectHandler).toBe('function');
   });
 
-  it('exports the production default CLI wallet URL', async () => {
+  it('exports the default CLI wallet URL', async () => {
     const mod = await getCliExports();
-    expect(mod.DEFAULT_CLI_WALLET_URL).toBe('https://wallet.enbox.id');
+    expect(mod.DEFAULT_CLI_WALLET_URL).toBe('https://dev-wallet.enbox.id');
   });
 
   it('re-exports WALLET_WELL_KNOWN_PATH from @enbox/connect', async () => {

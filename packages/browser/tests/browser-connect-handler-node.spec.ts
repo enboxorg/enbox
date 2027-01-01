@@ -4,7 +4,6 @@ import type {
   BrowserConnectHandler as BrowserConnectHandlerFactory,
   DEFAULT_WALLETS as DefaultWalletsType,
   DEV_WALLET as DevWalletType,
-  isLocalDevOrigin as IsLocalDevOriginType,
 } from '../src/browser-connect-handler.js';
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test';
@@ -15,13 +14,12 @@ mock.module('../src/ui/connect-modal.js', () => ({ recordConnectChoice, runConne
 let BrowserConnectHandler: typeof BrowserConnectHandlerFactory;
 let DEFAULT_WALLETS: typeof DefaultWalletsType;
 let DEV_WALLET: typeof DevWalletType;
-let isLocalDevOrigin: typeof IsLocalDevOriginType;
 
 describe('BrowserConnectHandler request-time location', () => {
   let originalWindow: PropertyDescriptor | undefined;
 
   beforeAll(async (): Promise<void> => {
-    ({ BrowserConnectHandler, DEFAULT_WALLETS, DEV_WALLET, isLocalDevOrigin } = await import('../src/browser-connect-handler.js'));
+    ({ BrowserConnectHandler, DEFAULT_WALLETS, DEV_WALLET } = await import('../src/browser-connect-handler.js'));
   });
 
   beforeEach((): void => {
@@ -58,20 +56,14 @@ describe('BrowserConnectHandler request-time location', () => {
     expect(runConnectModal.mock.calls[0][0].wallets).toEqual(DEFAULT_WALLETS);
   });
 
-  it('should return false from isLocalDevOrigin when window is unavailable', (): void => {
-    Reflect.deleteProperty(globalThis, 'window');
-
-    expect(isLocalDevOrigin()).toBe(false);
-  });
-
   it.each([
-    { url: 'http://localhost:5173', includeDev: true },
-    { url: 'http://127.0.0.1:3000', includeDev: true },
-    { url: 'http://[::1]:5173', includeDev: true },
-    { url: 'https://app.example.com', includeDev: false },
-    { url: 'capacitor://localhost', includeDev: false },
-    { url: 'http://localhost', includeDev: false },
-  ])('should resolve default wallets for $url at request time', async ({ url, includeDev }): Promise<void> => {
+    'http://localhost:5173',
+    'http://127.0.0.1:3000',
+    'http://[::1]:5173',
+    'https://app.example.com',
+    'capacitor://localhost',
+    'http://localhost',
+  ])('should default to DEV_WALLET on %s', async (url): Promise<void> => {
     Object.defineProperty(globalThis, 'window', {
       configurable : true,
       value        : { location: new URL(url) },
@@ -80,8 +72,24 @@ describe('BrowserConnectHandler request-time location', () => {
     await BrowserConnectHandler().requestAccess({ permissionRequests: [] });
 
     expect(runConnectModal).toHaveBeenCalledTimes(1);
-    expect(runConnectModal.mock.calls[0][0].wallets).toEqual(
-      includeDev ? [DEV_WALLET, ...DEFAULT_WALLETS] : DEFAULT_WALLETS,
-    );
+    expect(runConnectModal.mock.calls[0][0].wallets).toEqual([DEV_WALLET]);
+    expect(runConnectModal.mock.calls[0][0].wallets).toEqual(DEFAULT_WALLETS);
+    expect(runConnectModal.mock.calls[0][0].walletUrl).toBeUndefined();
+  });
+
+  it('should preserve explicit walletUrl and wallets overrides on deployed origins', async (): Promise<void> => {
+    Object.defineProperty(globalThis, 'window', {
+      configurable : true,
+      value        : { location: new URL('https://app.example.com') },
+    });
+
+    await BrowserConnectHandler({ walletUrl: 'https://wallet.example' }).requestAccess({ permissionRequests: [] });
+    expect(runConnectModal.mock.calls[0][0].walletUrl).toBe('https://wallet.example');
+    expect(runConnectModal.mock.calls[0][0].wallets).toEqual(DEFAULT_WALLETS);
+
+    runConnectModal.mockClear();
+    const customWallets = [{ name: 'Custom', url: 'https://custom.example' }];
+    await BrowserConnectHandler({ wallets: customWallets }).requestAccess({ permissionRequests: [] });
+    expect(runConnectModal.mock.calls[0][0].wallets).toEqual(customWallets);
   });
 });
