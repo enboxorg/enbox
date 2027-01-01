@@ -9,6 +9,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
 
   return [
     { url: SITE_URL },
+    { url: `${SITE_URL}/video` },
     ...pages.map((page) => ({
       url: `${SITE_URL}${page.url}`,
     })),
