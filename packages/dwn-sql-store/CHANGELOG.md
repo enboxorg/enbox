@@ -1,5 +1,12 @@
 # @enbox/dwn-sql-store
 
+## 0.1.4
+
+### Patch Changes
+
+- Updated dependencies [[`033fe1b`](https://github.com/enboxorg/enbox/commit/033fe1b525d8b226d6cbf3ab194811e13e44b5e7)]:
+  - @enbox/dwn-sdk-js@0.5.4
+
 ## 0.1.3
 
 ### Patch Changes

@@ -1,5 +1,13 @@
 # @enbox/module-codegen
 
+## 0.1.21
+
+### Patch Changes
+
+- Updated dependencies [[`033fe1b`](https://github.com/enboxorg/enbox/commit/033fe1b525d8b226d6cbf3ab194811e13e44b5e7)]:
+  - @enbox/common@0.1.12
+  - @enbox/dwn-sdk-js@0.5.4
+
 ## 0.1.20
 
 ### Patch Changes
