@@ -1,6 +1,6 @@
 import type { UnwrapPromise } from '@enbox/common';
 
-import DidWebResolveTestVector from '../fixtures/web5-spec-vectors/did_web/resolve.json' with { type: 'json' };
+import DidWebResolveTestVector from '../fixtures/spec-vectors/did_web/resolve.json' with { type: 'json' };
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 
 import { DidErrorCode } from '../../src/did-error.js';
@@ -319,7 +319,7 @@ describe('DidWeb', () => {
     });
   });
 
-  describe('Web5TestVectorsDidWeb', () => {
+  describe('SpecTestVectorsDidWeb', () => {
     let fetchStub: ReturnType<typeof spyOn>;
 
     beforeEach(() => {

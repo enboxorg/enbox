@@ -11,7 +11,7 @@ import type { Migration } from 'kysely/migration';
  * - `adminAuditLog`: append-only admin event log
  * - `adminWebhooks`: webhook registrations
  * - `adminPasskeys`: WebAuthn admin passkeys
- * - `cacheEntries`: TTL-based key/value cache (Web5 Connect state, etc.)
+ * - `cacheEntries`: TTL-based key/value cache (Enbox Connect state, etc.)
  */
 export const migration001InitialServerSchema: DwnMigrationFactory = (dialect): Migration => ({
 

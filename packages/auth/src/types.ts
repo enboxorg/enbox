@@ -716,7 +716,7 @@ export interface WalletConnectOptions {
   /** URL of the connect relay server. */
   connectServerUrl: string;
 
-  /** Wallet URI scheme. Defaults to `'web5://connect'`. */
+  /** Wallet URI scheme. Defaults to `'enbox://connect'`. */
   walletUri?: string;
 
   /**

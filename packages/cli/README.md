@@ -3,7 +3,8 @@
 > **Research Preview** — Enbox is under active development. APIs may change without notice.
 
 `@enbox/cli` provides Node/Bun-specific helpers for terminal applications that
-need Enbox sessions.
+need Enbox sessions. See the [Enbox documentation](https://enbox.id/docs) for
+guides and API reference.
 
 ## Install
 

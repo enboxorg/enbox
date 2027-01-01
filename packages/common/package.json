@@ -65,8 +65,7 @@
     "decentralized-identity",
     "decentralized-web",
     "vcs",
-    "verifiable credentials",
-    "web5"
+    "verifiable credentials"
   ],
   "publishConfig": {
     "access": "public"

@@ -37,7 +37,7 @@ function oracleMatrix(text: string, version: number, maskPattern: number): boole
  * version 10 up); version 9-M tops out at 180.
  */
 function walletUriPayload(totalLength: number): string {
-  const base = 'https://prism-wallet.pages.dev/connect/app#request_uri=https://r.example/par/x&encryption_key=';
+  const base = 'https://wallet.example/connect/app#request_uri=https://r.example/par/x&encryption_key=';
   return base + 'A'.repeat(Math.max(0, totalLength - base.length));
 }
 

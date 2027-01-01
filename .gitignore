@@ -163,15 +163,11 @@ tests/compiled/
 
 # Test fixtures that may be generated
 test-vectors/
-# Note: Keep web5-spec-vectors fixtures as they are critical test data
-# fixtures/web5-spec-vectors/
+# Note: Keep spec-vectors fixtures as they are critical test data
+# fixtures/spec-vectors/
 
 # Browser build artifacts
 *.tgz
-web5.js
-web5.min.js
-web5.polyfill.js
-web5.polyfill.min.js
 
 # Coverage reports
 .nyc_output/

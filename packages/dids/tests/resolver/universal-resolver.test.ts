@@ -7,7 +7,7 @@ import type { DidResolutionResult, DidResource } from '../../src/types/did-core.
 import { DidDht } from '../../src/methods/did-dht.js';
 import { DidErrorCode } from '../../src/did-error.js';
 import { DidJwk } from '../../src/methods/did-jwk.js';
-import DidJwkResolveTestVector from '../fixtures/web5-spec-vectors/did_jwk/resolve.json' with { type: 'json' };
+import DidJwkResolveTestVector from '../fixtures/spec-vectors/did_jwk/resolve.json' with { type: 'json' };
 import { DidResolverCacheMemory } from '../../src/resolver/resolver-cache-memory.js';
 import { isDidVerificationMethod } from '../../src/utils.js';
 import { UniversalResolver } from '../../src/resolver/universal-resolver.js';

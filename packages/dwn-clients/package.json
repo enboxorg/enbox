@@ -36,8 +36,7 @@
     "decentralized",
     "decentralized-web",
     "dwn",
-    "json-rpc",
-    "web5"
+    "json-rpc"
   ],
   "publishConfig": {
     "access": "public"

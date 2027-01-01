@@ -4,7 +4,7 @@
 
 [![Coverage](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/LiranCohen/02d15f39a46173a612a8862ec6d7cfcf/raw/dwn-sdk-js.json)](https://github.com/enboxorg/enbox/actions/workflows/ci.yml)
 
-A TypeScript implementation of the [Enbox DWN specification](https://dwn-spec.pages.dev) (building on DIF DWN) — module-driven personal datastores that users control.
+A TypeScript implementation of the [Enbox DWN specification](https://dwn-spec.enbox.id) (building on DIF DWN) — module-driven personal datastores that users control. See the [Enbox documentation](https://enbox.id/docs) for guides and API reference.
 
 ## Overview
 

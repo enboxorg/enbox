@@ -9,7 +9,7 @@ import { Ed25519 } from '@enbox/crypto';
 import officialTestVector1 from '../fixtures/test-vectors/did-dht/vector-1.json' with { type: 'json' };
 import officialTestVector2 from '../fixtures/test-vectors/did-dht/vector-2.json' with { type: 'json' };
 import officialTestVector3 from '../fixtures/test-vectors/did-dht/vector-3.json' with { type: 'json' };
-import resolveTestVectors from '../fixtures/web5-spec-vectors/did_dht/resolve.json' with { type: 'json' };
+import resolveTestVectors from '../fixtures/spec-vectors/did_dht/resolve.json' with { type: 'json' };
 import { TXT_SEGMENT_MAX_BYTES } from '../../src/methods/did-dht-dns.js';
 import { UniversalResolver } from '../../src/resolver/universal-resolver.js';
 import { validatePreviousDidProof } from '../../src/methods/did-dht-utils.js';
@@ -1776,7 +1776,7 @@ describe('DidDhtDocument', () => {
     });
   });
 
-  describe('Web5TestVectorsDidDht', () => {
+  describe('SpecTestVectorsDidDht', () => {
     it('resolve', async () => {
       // These vectors hit the real (CI / local) Pkarr relay configured via DID_DHT_GATEWAY_URI,
       // which is typically a private host (e.g. http://localhost:7527). Pass
