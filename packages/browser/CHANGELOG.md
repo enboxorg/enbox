@@ -1,5 +1,11 @@
 # @enbox/browser
 
+## 0.3.103
+
+### Patch Changes
+
+- [#2019](https://github.com/enboxorg/enbox/pull/2019) [`2d2c9f3`](https://github.com/enboxorg/enbox/commit/2d2c9f352c00aae7d8b457f29b848f8239e74766) Thanks [@LiranCohen](https://github.com/LiranCohen)! - feat: default `@enbox/browser` and `@enbox/cli` to `https://dev-wallet.enbox.id` across all origins
+
 ## 0.3.102
 
 ### Patch Changes
