@@ -16,8 +16,7 @@ discussions, or pull requests.**
 
 Report vulnerabilities privately using **GitHub Security Advisories**:
 
-- **Primary channel:** [Open a private security advisory on GitHub](https://github.com/enboxorg/enbox/security/advisories/new)
-- **Email fallback:** [security@enboxorg.com](mailto:security@enboxorg.com)
+- [Open a private security advisory on GitHub](https://github.com/enboxorg/enbox/security/advisories/new)
 
 ### What to include
 
@@ -32,14 +31,8 @@ To help us reproduce and assess the issue quickly, please include:
 
 This policy covers:
 
-- All packages in `enboxorg/enbox` (`@enbox/dwn-sdk-js`, `@enbox/dwn-server`,
-  `@enbox/agent`, `@enbox/auth`, `@enbox/api`, `@enbox/browser`,
-  `@enbox/connect`, `@enbox/crypto`, `@enbox/dids`, `@enbox/dwn-clients`,
-  `@enbox/dwn-sql-store`, `@enbox/cli`, `@enbox/modules`)
-- Companion public Enbox apps and bindings (`enboxorg/enbox-react`,
-  `enboxorg/web-wallet`, `enboxorg/dapp-demo`)
-- Hosted Enbox infrastructure (`enbox.id`, `dev.dwn.enbox.id`,
-  `dev-wallet.enbox.id`, `demo-dapp.enbox.id`)
+- All public repositories under [`github.com/enboxorg`](https://github.com/enboxorg) (including `enbox`, `enbox-react`, `web-wallet`, `dapp-demo`, `enbox-rust-core`, `enbox-crdt`, `enbox-contexts`, and wire specifications)
+- Hosted Enbox infrastructure (`enbox.id`, `dev.dwn.enbox.id`, `dev-wallet.enbox.id`, `demo-dapp.enbox.id`)
 
 ### Response Process
 
