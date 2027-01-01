@@ -1,5 +1,18 @@
 # @enbox/api
 
+## 0.6.107
+
+### Patch Changes
+
+- [#2024](https://github.com/enboxorg/enbox/pull/2024) [`36fda3b`](https://github.com/enboxorg/enbox/commit/36fda3be0861ae1055c936f56b40da1432a7fbcf) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Allow delegated sessions to fall back to already-installed, verified local module configurations when the owner's remote DWN is unreachable due to network/offline unavailability, fixing offline reloads of connected apps without masking auth, revocation, or remote response verification errors.
+- Updated dependencies [[`c10606b`](https://github.com/enboxorg/enbox/commit/c10606b06bc46cc756a6bdb6ab80bff1304143b0), [`033fe1b`](https://github.com/enboxorg/enbox/commit/033fe1b525d8b226d6cbf3ab194811e13e44b5e7)]:
+  - @enbox/dwn-clients@0.4.49
+  - @enbox/agent@0.8.63
+  - @enbox/auth@0.6.111
+  - @enbox/common@0.1.12
+  - @enbox/dids@0.1.19
+  - @enbox/dwn-sdk-js@0.5.4
+
 ## 0.6.106
 
 ### Patch Changes

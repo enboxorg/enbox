@@ -1,5 +1,14 @@
 # @enbox/modules
 
+## 0.2.135
+
+### Patch Changes
+
+- [#2025](https://github.com/enboxorg/enbox/pull/2025) [`033fe1b`](https://github.com/enboxorg/enbox/commit/033fe1b525d8b226d6cbf3ab194811e13e44b5e7) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Scrub legacy `web5` and `.pages.dev` references across packages, update internal vault store module and schema URIs to remove the legacy `/web5/` path segment, and link package READMEs to canonical `enbox.id` documentation and specifications.
+- Updated dependencies [[`36fda3b`](https://github.com/enboxorg/enbox/commit/36fda3be0861ae1055c936f56b40da1432a7fbcf), [`033fe1b`](https://github.com/enboxorg/enbox/commit/033fe1b525d8b226d6cbf3ab194811e13e44b5e7)]:
+  - @enbox/api@0.6.107
+  - @enbox/dwn-sdk-js@0.5.4
+
 ## 0.2.134
 
 ### Patch Changes

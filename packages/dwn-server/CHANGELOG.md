@@ -1,5 +1,18 @@
 # @enbox/dwn-server
 
+## 0.1.57
+
+### Patch Changes
+
+- [#2025](https://github.com/enboxorg/enbox/pull/2025) [`033fe1b`](https://github.com/enboxorg/enbox/commit/033fe1b525d8b226d6cbf3ab194811e13e44b5e7) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Scrub legacy `web5` and `.pages.dev` references across packages, update internal vault store module and schema URIs to remove the legacy `/web5/` path segment, and link package READMEs to canonical `enbox.id` documentation and specifications.
+- Updated dependencies [[`c10606b`](https://github.com/enboxorg/enbox/commit/c10606b06bc46cc756a6bdb6ab80bff1304143b0), [`033fe1b`](https://github.com/enboxorg/enbox/commit/033fe1b525d8b226d6cbf3ab194811e13e44b5e7)]:
+  - @enbox/dwn-clients@0.4.49
+  - @enbox/common@0.1.12
+  - @enbox/crypto@0.1.16
+  - @enbox/dids@0.1.19
+  - @enbox/dwn-sdk-js@0.5.4
+  - @enbox/dwn-sql-store@0.1.4
+
 ## 0.1.56
 
 ### Patch Changes
