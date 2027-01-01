@@ -17,7 +17,7 @@
 - [Enbox Crypto API](#enbox-crypto-api)
   - [Supported Algorithms \& Key Types](#supported-algorithms--key-types)
   - [Getting Started](#getting-started)
-    - [Node.js](#nodejs)
+    - [Node.js & Bun](#nodejs--bun)
     - [Web Browsers](#web-browsers)
     - [React Native](#react-native)
   - [Contributing](#contributing)
@@ -174,7 +174,7 @@ const kms = new LocalKeyManager();
 
 An ephemeral, in-memory key store is used by default but any persistent store that implements the
 [`KeyValueStore`](https://github.com/enboxorg/enbox/blob/main/packages/common/src/types.ts)
-interface can also be passed. See the [Persistent Key Store](#persistent-key-store) customization
+interface can also be passed. See the [Persistent Local KMS Key Store](#persistent-local-kms-key-store) customization
 for an example.
 
 Generate a random private key:
@@ -540,11 +540,11 @@ import { XChaCha20Poly1305, CryptoUtils } from "@enbox/crypto";
 // Key Generation
 const privateKey = await XChaCha20Poly1305.generateKey();
 
-// Encryption
+// Encryption — returned bytes are the ciphertext with the authentication tag appended
 const data = new TextEncoder().encode("Message");
 const nonce = CryptoUtils.randomBytes(24);
 const additionalData = new TextEncoder().encode("Associated data");
-const { ciphertext, tag } = await XChaCha20Poly1305.encrypt({
+const ciphertext = await XChaCha20Poly1305.encrypt({
   data,
   nonce,
   additionalData,
@@ -555,7 +555,6 @@ const { ciphertext, tag } = await XChaCha20Poly1305.encrypt({
 const decryptedData = await XChaCha20Poly1305.decrypt({
   data: ciphertext,
   nonce,
-  tag,
   additionalData,
   key: privateKey,
 });

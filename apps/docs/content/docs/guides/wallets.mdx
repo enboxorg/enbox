@@ -1,0 +1,72 @@
+---
+title: Wallets
+description: What an Enbox wallet is, how dev-wallet.enbox.id differs from wallet.enbox.id and self-hosted wallets, and how passkeys, PIN unlock, and zero-invite dev mode work.
+---
+
+In Enbox, a **wallet** is your personal key manager and consent screen. Instead
+of creating a separate account and password on every site, you hold your
+Decentralized Identifiers (DIDs) in a wallet and grant each app scoped,
+revocable permission to read and write only the data modules it needs.
+
+## What an Enbox wallet does
+
+- **Holds your root keys:** Your profiles and cryptographic keys live inside an
+  encrypted vault managed by the wallet — apps never see your root keys or
+  recovery phrase.
+- **Approves scoped grants:** When you click **Connect wallet** in an app, the
+  wallet shows the requesting origin, requested data modules, and permissions.
+  On approval, it mints a per-app delegate DID and scoped grants.
+- **Configures your storage node (DWN):** Each profile's DID document points at
+  one or more Decentralized Web Node (DWN) URLs. You can switch storage hosts
+  in **Network options** without changing app code.
+
+## Which wallet should I use?
+
+| Wallet | Default DWN | Invite required? | Best for |
+| --- | --- | --- | --- |
+| **Enbox Dev** (`https://dev-wallet.enbox.id`) | `https://dev.dwn.enbox.id` | **No** (free `provider-auth-v0`) | Local development, tutorials, and trying demos. Displays a **DEV** badge; remote data is **ephemeral** and may be wiped without notice. |
+| **Self-hosted / custom wallet** | Your own [`@enbox/dwn-server`](/docs/packages/dwn-server) | Operator-defined | Production apps and persistent user-controlled storage today. Users can also pick **More** in the connect modal to enter any compatible wallet URL. |
+| **Enbox Cloud** (`https://wallet.enbox.id`) | `cf-east.dwn.enbox.id`, `cf-west.dwn.enbox.id` | **Yes** (invite-only preview; invite portal coming soon) | Managed persistent preview once you have an invite code. |
+
+Both `@enbox/browser` and `@enbox/cli` default to **Enbox Dev**
+(`https://dev-wallet.enbox.id`) everywhere so first-time developers never hit an
+invite-code wall.
+
+## Unlocking: passkeys and PIN
+
+When creating a wallet for the first time, you protect your encrypted vault with
+a **passkey** (WebAuthn) or a **PIN**:
+
+- **Passkeys** work on `https://` origins (including `dev-wallet.enbox.id` and
+  `wallet.enbox.id`) and on `http://localhost`. Because `dev-wallet.enbox.id`
+  and `wallet.enbox.id` are sibling hostnames, browser RP ID rules keep their
+  passkeys and storage completely isolated.
+- **PIN unlock** works everywhere the wallet runs (including `http://127.0.0.1`
+  during local wallet development, where browsers disallow WebAuthn passkeys).
+- **Backup & recovery:** Your recovery phrase and **Backup & Recovery** profile
+  export back up your identity keys and metadata — not unsynced app records.
+
+## Next steps
+
+<Cards>
+  <Card
+    title="5-Minute Quickstart"
+    description="Connect Enbox Dev to a working Tasks app in five minutes."
+    href="/docs/quickstart"
+  />
+  <Card
+    title="Build & inject your own wallet"
+    description="Pin a custom wallet, present a wallet catalog, or build a compatible wallet."
+    href="/docs/guides/custom-wallet"
+  />
+  <Card
+    title="Hosting & Environments"
+    description="Compare Dev, Self-Hosted HTTPS, Enbox Cloud, and local HTTP setups."
+    href="/docs/guides/hosting"
+  />
+  <Card
+    title="Troubleshooting"
+    description="Invite codes, popups, passkeys, and DWN registration errors."
+    href="/docs/guides/troubleshooting"
+  />
+</Cards>

@@ -43,7 +43,7 @@ Sync is centered on DWN records and module scopes:
 For the browser page/service-worker boundary, live application model, and local
 replica lifecycle, see [Browser dapps](browser-dapps.md). The copyable scaffold
 and deployment requirements live in the public
-[`Build a browser dapp`](../../apps/docs/content/docs/guides/browser-dapp.mdx)
+[`Manual browser setup`](../../apps/docs/content/docs/guides/browser-dapp.mdx)
 guide.
 
 For local test infrastructure, see [Testing](../TESTING.md). For public server

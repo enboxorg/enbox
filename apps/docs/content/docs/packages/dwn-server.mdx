@@ -123,7 +123,7 @@ By default, any DID can use the server (open registration). You can require regi
 | `DWN_REGISTRATION_STORE_URL` | `DWN_STORAGE` | Storage URL for registration data |
 | `DWN_REGISTRATION_PROOF_OF_WORK_ENABLED` | `false` | Enable Proof-of-Work registration |
 | `DWN_REGISTRATION_PROOF_OF_WORK_SEED` | *(none)* | Seed for PoW challenge generation |
-| `DWN_REGISTRATION_PROOF_OF_WORK_INITIAL_MAX_HASH` | *(none)* | Initial difficulty ceiling |
+| `DWN_REGISTRATION_PROOF_OF_WORK_INITIAL_MAX_HASH` | `00000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF` (20 bits) | Initial difficulty ceiling (64-char hex; averages ~2–3 s in desktop browsers and scales dynamically under load) |
 | `DWN_TERMS_OF_SERVICE_FILE_PATH` | *(none)* | Path to a ToS file tenants must accept |
 
 #### Provider Auth (OAuth)

@@ -13,32 +13,54 @@ This package is the core DWN engine used by the rest of the Enbox stack. It hand
 ## Installation
 
 ```bash
-bun add @enbox/dwn-sdk-js
+bun add @enbox/dwn-sdk-js @enbox/dids
 ```
 
 ## Usage
 
 ```ts
-import { Dwn, DataStream, Jws, RecordsWrite } from '@enbox/dwn-sdk-js';
+import type { ModuleDefinition, PrivateKeyJwk } from '@enbox/dwn-sdk-js';
+
+import { DidJwk } from '@enbox/dids';
 import { DataStoreLevel, MessageStoreLevel, ResumableTaskStoreLevel } from '@enbox/dwn-sdk-js/stores/level';
+import { DataStream, Dwn, ModulesConfigure, PrivateKeySigner, RecordsWrite } from '@enbox/dwn-sdk-js';
 
-const messageStore = new MessageStoreLevel();
-const dataStore = new DataStoreLevel();
-const resumableTaskStore = new ResumableTaskStoreLevel();
-const dwn = await Dwn.create({ messageStore, dataStore, resumableTaskStore });
-
-// Create and process a RecordsWrite message
-const data = new TextEncoder().encode('Hello, World!');
-const recordsWrite = await RecordsWrite.create({
-  data,
-  dataFormat  : 'application/json',
-  published   : true,
-  schema      : 'example/post',
-  signer      : Jws.createSigner(persona),
+const dwn = await Dwn.create({
+  dataStore          : new DataStoreLevel(),
+  messageStore       : new MessageStoreLevel(),
+  resumableTaskStore : new ResumableTaskStoreLevel({}),
 });
 
-const dataStream = DataStream.fromBytes(data);
-const result = await dwn.processMessage(persona.did, recordsWrite.message, { dataStream });
+// Create a tenant DID and a signer for its key
+const tenant = await DidJwk.create();
+const { privateKeys } = await tenant.export();
+const signer = new PrivateKeySigner({
+  privateJwk : privateKeys![0] as PrivateKeyJwk,
+  keyId      : tenant.document.verificationMethod![0].id,
+  algorithm  : 'EdDSA',
+});
+
+// Every record belongs to a module, so install one first
+const definition: ModuleDefinition = {
+  module    : 'https://example.com/modules/blog',
+  published : true,
+  types     : { post: { dataFormats: ['application/json'] } },
+  structure : { post: {} },
+};
+const modulesConfigure = await ModulesConfigure.create({ definition, signer });
+await dwn.processMessage(tenant.uri, modulesConfigure.message);
+
+// Create and process a RecordsWrite message
+const data = new TextEncoder().encode(JSON.stringify({ title: 'Hello, World!' }));
+const recordsWrite = await RecordsWrite.create({
+  data,
+  dataFormat : 'application/json',
+  module     : definition.module,
+  modulePath : 'post',
+  published  : true,
+  signer,
+});
+const result = await dwn.processMessage(tenant.uri, recordsWrite.message, { dataStream: DataStream.fromBytes(data) });
 console.log(result.status); // { code: 202, detail: 'Accepted' }
 
 await dwn.close();

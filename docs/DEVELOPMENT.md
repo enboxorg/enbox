@@ -87,7 +87,7 @@ Enbox clients do this automatically via `DwnRegistrar` from `@enbox/dwn-clients`
 import { DwnRegistrar } from '@enbox/dwn-clients';
 import { DidJwk } from '@enbox/dids';
 
-const did = (await DidJwk.create()).did;
+const did = (await DidJwk.create()).uri;
 await DwnRegistrar.registerTenant('http://localhost:3000', did);
 ```
 

@@ -172,7 +172,9 @@ curl http://localhost:3000/info
   `packages/dwn-server/docker-compose.yaml` is configured for localhost development. It ships with `DWN_BASE_URL=http://localhost:3000`, `DWN_ADMIN_TOKEN=dev-admin-token`, `POSTGRES_PASSWORD=dwn_password`, a placeholder Terms of Service file, debug logging, and a local Pkarr relay. Do not expose it publicly without changing those settings.
 </Callout>
 
-### Running from source (Bun)
+### Running from source (Bun >= 1.4.5)
+
+Requires **Bun 1.4.5 or later**:
 
 ```bash
 git clone https://github.com/enboxorg/enbox.git
@@ -197,11 +199,22 @@ LevelDB (`level://data`) is the default when `DWN_STORAGE` is unset. For SQL bac
   When `DWN_STORAGE` (or `DWN_REGISTRATION_STORE_URL`) points to SQLite, PostgreSQL, or MySQL, you must also set `DWN_TTL_CACHE_URL` to the **same SQL URL** so the server migration tables share one database. Setting a SQL `DWN_STORAGE` also activates the tenant registration gate. To run an open SQL node, set the per-store variables (`DWN_STORAGE_MESSAGES`, `DWN_STORAGE_DATA`, `DWN_STORAGE_RESUMABLE_TASKS`) instead of `DWN_STORAGE`.
 </Callout>
 
-Example startup with file-backed SQLite:
+Example startup with file-backed SQLite (open node using per-store variables so
+every tenant is accepted without a registration gate):
+
+```bash
+DWN_STORAGE_MESSAGES=sqlite://data/dwn.db \
+DWN_STORAGE_DATA=sqlite://data/dwn.db \
+DWN_STORAGE_RESUMABLE_TASKS=sqlite://data/dwn.db \
+bun run --filter @enbox/dwn-server server
+```
+
+Or enable proof-of-work tenant registration with a shared SQL `DWN_STORAGE`:
 
 ```bash
 DWN_STORAGE=sqlite://data/dwn.db \
 DWN_TTL_CACHE_URL=sqlite://data/dwn.db \
+DWN_REGISTRATION_PROOF_OF_WORK_ENABLED=true \
 bun run --filter @enbox/dwn-server server
 ```
 

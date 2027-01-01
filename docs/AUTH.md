@@ -21,7 +21,22 @@ should let a connection store compose auth and the API facade:
 import { createConnectionStore, defineApplicationManifest } from '@enbox/api';
 
 const application = defineApplicationManifest({ modules: [AppModule] } as const);
-const store = createConnectionStore({ application, password: userPassword });
+const store = createConnectionStore({
+  application,
+  password     : userPassword,
+  dwnEndpoints : ['https://dev.dwn.enbox.id'],
+  registration : {
+    // Open-auth dev DWN returns `{ code, state }` JSON; interactive login nodes need a UI.
+    // See https://enbox.id/docs/guides/auth#sync-a-headless-app-to-a-remote-dwn
+    onProviderAuthRequired: async ({ authorizeUrl }) => {
+      const response = await fetch(authorizeUrl);
+      if (!response.ok) {
+        throw new Error(`DWN registration failed (${response.status}).`);
+      }
+      return response.json() as Promise<{ code: string; state: string }>;
+    },
+  },
+});
 let snapshot = await store.initialize();
 if (snapshot.phase === 'disconnected') {
   snapshot = await store.connectVault({ createIdentity: true });
@@ -53,7 +68,21 @@ before ending the session:
 import { Enbox } from '@enbox/api';
 import { AuthManager } from '@enbox/auth';
 
-const auth = await AuthManager.create({ password: userPassword });
+const auth = await AuthManager.create({
+  password            : userPassword,
+  dwnEndpoints        : ['https://dev.dwn.enbox.id'],
+  identitySyncModules : [AppModule.definition.module],
+  registration        : {
+    // Open-auth dev DWN returns `{ code, state }` JSON; interactive login nodes need a UI.
+    onProviderAuthRequired: async ({ authorizeUrl }) => {
+      const response = await fetch(authorizeUrl);
+      if (!response.ok) {
+        throw new Error(`DWN registration failed (${response.status}).`);
+      }
+      return response.json() as Promise<{ code: string; state: string }>;
+    },
+  },
+});
 const session = await auth.restoreSession()
   ?? await auth.connectVault({ createIdentity: true });
 const directEnbox = Enbox.fromSession(session);

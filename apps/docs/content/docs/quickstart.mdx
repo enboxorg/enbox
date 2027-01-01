@@ -19,8 +19,9 @@ DWN.
 
 ## 1. Scaffold and install
 
-Always include `@latest` so Bun or npm fetches the current generator template
-rather than a cached older version:
+**Prerequisites:** Node.js **22.12 or later** (and Bun **1.4.5 or later** if
+using Bun). Always include `@latest` so Bun or npm fetches the current
+generator template rather than a cached older version:
 
 ```bash
 bun create @enbox/dapp@latest my-tasks
@@ -51,10 +52,12 @@ Open the local URL printed by Vite (by default `http://127.0.0.1:5173`).
 1. Click **Connect wallet** on the landing screen.
 2. In development, the starter opens the connect modal in browser mode pointed
    at the free development wallet (`https://dev-wallet.enbox.id`, backed by
-   `https://dev.dwn.enbox.id`, with **no invite code required**). Click **Open
-   wallet window** if prompted.
-3. Create a development wallet and approve the requested `TaskBoardModule`
-   permissions.
+   `https://dev.dwn.enbox.id`, with **no invite code required**; see
+   [Wallets](/docs/guides/wallets)). Click **Open wallet window** on desktop
+   (or **Open wallet** on mobile) if prompted.
+3. Create a development wallet (setting a PIN or passkey) and approve the
+   requested permissions — the wallet displays the starter's `TaskBoardModule`
+   as **Demo**.
 
 <Callout type="warn" title="Development wallet data is ephemeral">
   `https://dev-wallet.enbox.id` shows a **DEV** badge and stores remote records
@@ -75,12 +78,12 @@ Once approved, the starter displays your `ProfileCard` and **Your projects**:
 4. **Reload the page.** Your session restores automatically and shows your
    project list; click your project to view its saved tasks. Once connected,
    reads and writes hit local IndexedDB first — and in a production build on
-   `@enbox/browser@0.3.104+` (`@enbox/api@0.6.107+`) once `/sw.js` has cached
-   the app shell and the delegated module graph is installed locally, reloading
-   offline restores your session straight from IndexedDB (fast-failing retries
-   when `navigator.onLine === false`) and syncs queued writes immediately when
-   the browser comes back `'online'` (initial wallet connection and first
-   remote sync still require connectivity).
+   `@enbox/browser` 0.3.104 or later (`@enbox/api` 0.6.107 or later) once
+   `/sw.js` has cached the app shell and the delegated module graph is
+   installed locally, reloading offline restores your session straight from
+   IndexedDB (fast-failing retries when `navigator.onLine === false`) and syncs
+   queued writes immediately when the browser comes back `'online'` (initial
+   wallet connection and first remote sync still require connectivity).
 
 ## 5. Three-file tour of what makes it work
 
