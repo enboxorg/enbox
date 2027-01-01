@@ -270,4 +270,121 @@ describe('SyncEngineLevel browser online wake recovery', () => {
     await engine.startSync({ interval: '1h' });
     await engine.stopSync();
   });
+
+  it('latches an online event fired during pending discovery and drains it once startup settles', async () => {
+    const engine = createEngine();
+    const internal = engine as any;
+    const target = makeTarget('did:example:discovery-race');
+
+    let rejectDiscovery!: (err: Error) => void;
+    const firstDiscovery = new Promise<SyncTarget[]>((_resolve, reject) => { rejectDiscovery = reject; });
+    const targetsStub = sinon.stub(internal, 'getSyncTargets');
+    targetsStub.onFirstCall().returns(firstDiscovery);
+    targetsStub.onSecondCall().resolves([target]);
+    const initStub = sinon.stub(internal, 'initializeLinkTarget').resolves({ status: 'failed' });
+
+    const restoreOffline = setNavigatorOnLine(false);
+    restores.push(restoreOffline);
+
+    const starting = engine.startSync({ interval: '1h' });
+    await waitFor(() => targetsStub.callCount === 1, 'initial discovery started');
+
+    // Connectivity returns while discovery is still in flight; the wake must be
+    // latched without starting a competing initialization before startup finishes.
+    restoreOffline();
+    restores.pop();
+    globalThis.dispatchEvent(new Event('online'));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(targetsStub.callCount).toBe(1);
+    expect(initStub.callCount).toBe(0);
+
+    // First discovery fails; once startup settles, the latched wake drains immediately.
+    rejectDiscovery(new Error('offline discovery failed'));
+    await starting;
+
+    await waitFor(() => initStub.callCount === 1, 'latched online wake runs after discovery failure');
+    expect(targetsStub.callCount).toBe(2);
+    expect(initStub.firstCall.calledWithExactly(target)).toBe(true);
+  });
+
+  it('latches an online event fired during a pending initial offline link attempt that then fails', async () => {
+    const engine = createEngine();
+    const internal = engine as any;
+    const target = makeTarget('did:example:link-race');
+
+    let finishFirstLink!: (result: { status: string }) => void;
+    const firstLink = new Promise<{ status: string }>((resolve) => { finishFirstLink = resolve; });
+
+    sinon.stub(internal, 'getSyncTargets').resolves([target]);
+    const initStub = sinon.stub(internal, 'initializeLinkTarget');
+    initStub.onFirstCall().returns(firstLink);
+    initStub.onSecondCall().resolves({ status: 'failed' });
+
+    const restoreOffline = setNavigatorOnLine(false);
+    restores.push(restoreOffline);
+
+    const starting = engine.startSync({ interval: '1h' });
+    await waitFor(() => initStub.callCount === 1, 'initial offline link attempt started');
+
+    // Browser reconnects while the initial offline link attempt is still pending.
+    restoreOffline();
+    restores.pop();
+    globalThis.dispatchEvent(new Event('online'));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(initStub.callCount).toBe(1);
+
+    // Initial link fails leaving zero active controllers; latched wake drains immediately.
+    finishFirstLink({ status: 'failed' });
+    await starting;
+
+    await waitFor(() => initStub.callCount === 2, 'latched online wake retries orphaned target');
+    expect(initStub.secondCall.calledWithExactly(target)).toBe(true);
+  });
+
+  it('does not drain a latched startup wake if connectivity drops offline again or runtime is disposed', async () => {
+    const engine = createEngine();
+    const internal = engine as any;
+    const target = makeTarget('did:example:drop-latched');
+
+    let finishFirstLink!: (result: { status: string }) => void;
+    const firstLink = new Promise<{ status: string }>((resolve) => { finishFirstLink = resolve; });
+
+    sinon.stub(internal, 'getSyncTargets').resolves([target]);
+    const initStub = sinon.stub(internal, 'initializeLinkTarget');
+    initStub.onFirstCall().returns(firstLink);
+    initStub.onSecondCall().resolves({ status: 'failed' });
+
+    const starting = engine.startSync({ interval: '1h' });
+    await waitFor(() => initStub.callCount === 1, 'initial link started');
+
+    // Fire online while starting, then go offline again before startup settles.
+    globalThis.dispatchEvent(new Event('online'));
+    const restoreOffline = setNavigatorOnLine(false);
+    restores.push(restoreOffline);
+
+    finishFirstLink({ status: 'failed' });
+    await starting;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(initStub.callCount).toBe(1);
+
+    restoreOffline();
+    restores.pop();
+
+    // Now test runtime disposal while startup is in flight with a latched online wake.
+    let finishSecondStart!: (result: { status: string }) => void;
+    const secondStart = new Promise<{ status: string }>((resolve) => { finishSecondStart = resolve; });
+    initStub.resetHistory();
+    initStub.onFirstCall().returns(secondStart);
+    initStub.onSecondCall().resolves({ status: 'failed' });
+
+    const restarting = engine.startSync({ interval: '1h' });
+    await waitFor(() => initStub.callCount === 1, 'restarted link started');
+    globalThis.dispatchEvent(new Event('online'));
+    internal._runtime.dispose();
+
+    finishSecondStart({ status: 'failed' });
+    await restarting;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(initStub.callCount).toBe(1);
+  });
 });

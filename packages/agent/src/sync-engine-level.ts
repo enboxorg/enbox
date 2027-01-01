@@ -2627,6 +2627,11 @@ export class SyncEngineLevel implements SyncEngine {
    */
   private async startLiveSync(intervalMilliseconds: number): Promise<void> {
     const runtime = this._runtime;
+    // Register the browser 'online' wake listener BEFORE async startup begins
+    // so an 'online' event arriving while discovery or initial link creation is
+    // still pending is latched and drained once startup settles instead of
+    // being lost until the periodic settle interval.
+    const onlineWake = this.registerOnlineWake(runtime);
 
     // Startup work is best-effort and the settle check is its recovery
     // mechanism: each settle pass probes feed convergence, reconciles only
@@ -2658,7 +2663,7 @@ export class SyncEngineLevel implements SyncEngine {
       // Schedule the periodic durable feed settle check.
       const settleCheck = async (): Promise<void> => this.runSettleCheck(runtime);
       runtime.armInterval(SyncEngineLevel.SETTLE_CHECK_TIMER, this.supervisedTick(settleCheck), intervalMilliseconds);
-      this.registerOnlineWake(runtime);
+      onlineWake.onStartupComplete();
     }
   }
 
@@ -2666,16 +2671,22 @@ export class SyncEngineLevel implements SyncEngine {
    * Register a runtime-owned browser `'online'` listener so targets left
    * orphaned after an offline boot (zero active controllers / zero pooled
    * WebSockets) re-initialize immediately instead of waiting for the periodic
-   * settle check. Active links stay owned by `WebSocketDwnRpcClient`'s wake
-   * handler and are skipped by {@link reinitializeOrphanedLinkTargets}.
+   * settle check. Registered before startup begins so an `'online'` event
+   * fired during pending discovery or link creation is latched and drained
+   * once startup completes without starting a competing initialization. Active
+   * links stay owned by `WebSocketDwnRpcClient`'s wake handler and are skipped
+   * by {@link reinitializeOrphanedLinkTargets}.
    */
-  private registerOnlineWake(runtime: SyncRuntime): void {
+  private registerOnlineWake(runtime: SyncRuntime): { onStartupComplete: () => void } {
     if (runtime.disposed || typeof globalThis.addEventListener !== 'function') {
-      return;
+      return { onStartupComplete: (): void => {} };
     }
 
+    let starting = true;
+    let pendingOnlineWake = false;
     let wakeRunning = false;
-    const onOnline = (): void => {
+
+    const triggerWake = (): void => {
       if (wakeRunning || runtime.disposed || isExplicitlyOffline()) {
         return;
       }
@@ -2684,12 +2695,34 @@ export class SyncEngineLevel implements SyncEngine {
         .finally((): void => { wakeRunning = false; });
     };
 
+    const onOnline = (): void => {
+      if (runtime.disposed || isExplicitlyOffline()) {
+        return;
+      }
+      if (starting) {
+        pendingOnlineWake = true;
+        return;
+      }
+      triggerWake();
+    };
+
     runtime.addCleanup((): void => {
+      pendingOnlineWake = false;
       if (typeof globalThis.removeEventListener === 'function') {
         globalThis.removeEventListener('online', onOnline);
       }
     });
     globalThis.addEventListener('online', onOnline);
+
+    return {
+      onStartupComplete: (): void => {
+        starting = false;
+        if (pendingOnlineWake) {
+          pendingOnlineWake = false;
+          triggerWake();
+        }
+      },
+    };
   }
 
   /**

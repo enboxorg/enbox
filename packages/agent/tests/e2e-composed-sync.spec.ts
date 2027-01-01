@@ -648,6 +648,10 @@ describe('E2E: composed encrypted module sync', () => {
   }, 90_000);
 
   it('reconciles offline writes immediately on online wake after booting live sync offline with zero sockets', async () => {
+    // Self-contained sync registration so this test passes both standalone and as part of the full file.
+    await owner.agent.sync.setIdentityOptions({ did: alice.did.uri, options: { modules: 'all' } });
+    await replica.agent.sync.setIdentityOptions({ did: alice.did.uri, options: { modules: 'all' } });
+
     const liveDocument = await write(owner, documents.module, 'workspace/document', 'Offline boot parent', workspace.message.contextId);
     await owner.agent.sync.sync('push');
     await replica.agent.sync.sync('pull');
