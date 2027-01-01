@@ -49,12 +49,12 @@ const wallets: WalletOption[] = [
     name        : 'Acme Wallet',
     url         : 'https://wallet.example.com',
     icon        : 'https://wallet.example.com/icon.svg',
-    description : 'Managed Acme identity and data wallet',
+    description : 'Self-hosted Acme identity and data wallet',
   },
   {
-    name        : 'Enbox',
-    url         : 'https://wallet.enbox.id',
-    description : 'Hosted Enbox production wallet',
+    name        : 'Enbox Dev',
+    url         : 'https://dev-wallet.enbox.id',
+    description : 'Free development wallet (ephemeral dev DWN, no invite needed)',
   },
 ];
 
@@ -70,9 +70,12 @@ export const app = createApplication({
 
 ### Switch wallets between development and production
 
-Use `import.meta.env.DEV` to pin `https://dev-wallet.enbox.id` (backed by the
-free, no-invite `https://dev.dwn.enbox.id` node) during local development while
-shipping production defaults:
+`@enbox/browser` defaults to `https://dev-wallet.enbox.id` everywhere so
+development and preview deployments never hit an invite-code wall. Use
+`import.meta.env.DEV` to open the browser popup path in local dev and target
+your own custom or self-hosted wallet in production (managed Enbox Cloud at
+`https://wallet.enbox.id` is invite-only during preview; an invite portal is
+coming soon):
 
 ```ts title="src/app/application.ts"
 import { createApplication, type BrowserApplicationOptions } from '@enbox/browser';
@@ -83,11 +86,8 @@ export const applicationOptions = {
   wallet: {
     appName: 'Notes',
     ...(import.meta.env.DEV
-      ? {
-          walletUrl       : 'https://dev-wallet.enbox.id',
-          preferredMethod : 'browser' as const,
-        }
-      : {}),
+      ? { preferredMethod: 'browser' as const }
+      : { walletUrl: 'https://wallet.example.com' }),
   },
   connection: { monitor: { autoRefresh: {} } },
 } satisfies BrowserApplicationOptions;

@@ -30,7 +30,7 @@ const IMPLEMENTED_CAPABILITIES: readonly CapabilityRow[] = [
   [
     'Auth',
     'Wallet connect & scoped grants',
-    'Apps request delegated, revocable per-module grants from a wallet with automatic renewal.',
+    'Apps request delegated, revocable per-module grants from a wallet with opt-in refresh.',
   ],
   [
     'Security',

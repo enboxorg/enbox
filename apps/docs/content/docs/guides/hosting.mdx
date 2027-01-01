@@ -5,31 +5,36 @@ description: Compare development, production, self-hosted HTTPS, and local HTTP 
 
 ## Environments: Dev vs Production vs Self-Hosted
 
-Enbox separates hosted development, production, self-hosted HTTPS, and local HTTP
-setups so passkeys, browser storage, and DWN data stay cleanly isolated:
+Enbox separates hosted development, self-hosted HTTPS, managed Enbox Cloud
+preview, and local HTTP setups so passkeys, browser storage, and DWN data stay
+cleanly isolated:
 
 | Environment | Wallet URL | Default DWN endpoint(s) | Connect relay | Registration gate | Durability |
 | --- | --- | --- | --- | --- | --- |
-| **Development** | `https://dev-wallet.enbox.id` | `https://dev.dwn.enbox.id` | `https://dev.dwn.enbox.id/connect` | `provider-auth-v0` (free, no invite) | Ephemeral (may be wiped) |
-| **Production** | `https://wallet.enbox.id` | `https://cf-east.dwn.enbox.id`, `https://cf-west.dwn.enbox.id` | `https://cf-east.dwn.enbox.id/connect` | `blind-token-v1` (storage credits / invite) | Persistent |
-| **Self-Hosted (HTTPS)** | `https://wallet.enbox.id`, `https://dev-wallet.enbox.id`, or custom wallet | `https://dwn.yourdomain.com` | Wallet's configured relay | Server-defined (unadvertised, PoW, ToS, OAuth, blind token) | Operator-managed |
+| **Development (SDK default)** | `https://dev-wallet.enbox.id` | `https://dev.dwn.enbox.id` | `https://dev.dwn.enbox.id/connect` | `provider-auth-v0` (free, no invite) | Ephemeral (may be wiped) |
+| **Self-Hosted (HTTPS — recommended for production today)** | Self-hosted / custom wallet (or `https://wallet.enbox.id` / `https://dev-wallet.enbox.id` via Network options) | `https://dwn.yourdomain.com` | Wallet's configured relay | Server-defined (unadvertised, PoW, ToS, OAuth, blind token) | Operator-managed |
+| **Enbox Cloud (Managed preview — invite-only)** | `https://wallet.enbox.id` | `https://cf-east.dwn.enbox.id`, `https://cf-west.dwn.enbox.id` | `https://cf-east.dwn.enbox.id/connect` | `blind-token-v1` (invite-only; invite portal coming soon) | Persistent |
 | **Local HTTP (`localhost:3000`)** | Local `web-wallet` on a fixed port (`http://localhost:5174`) | `http://localhost:3000` | Local or dev relay | Server-defined | Local only |
 
+- **Universal SDK default:** `@enbox/browser` and `@enbox/cli` default to
+  `https://dev-wallet.enbox.id` everywhere — both on localhost and on deployed
+  origins — so new users are never blocked by an invite-code wall during preview.
+- **Managed Enbox Cloud (`https://wallet.enbox.id`):** Invite-only during
+  preview while an **invite portal is coming soon**. For production apps that
+  need persistent storage today, self-host
+  [`@enbox/dwn-server`](/docs/packages/dwn-server) and/or
+  [inject your own wallet](/docs/guides/custom-wallet) via `walletUrl` or
+  `wallets`.
 - **Origin & passkey isolation:** `dev-wallet.enbox.id` is a sibling hostname to
   `wallet.enbox.id` (not a subdomain), so WebAuthn passkeys and browser storage
-  stay isolated between development and production under browser RP ID rules.
-- **SDK wallet defaults:** On explicit-port loopback origins (`http:` or `https:`
-  with `localhost`, `127.0.0.1`, or `[::1]` and a non-empty port such as `:5173`),
-  `@enbox/browser` offers **Enbox Dev** (`https://dev-wallet.enbox.id`) first,
-  followed by **Enbox** (`https://wallet.enbox.id`). Production websites and
-  portless/mobile webview origins (such as `capacitor://localhost` or portless
-  `http://localhost`) see only **Enbox** (`https://wallet.enbox.id`).
+  stay isolated between wallets under browser RP ID rules.
 
-### Development & production switching (`createApplication`)
+### Development & custom wallet configuration (`createApplication`)
 
-Pin `https://dev-wallet.enbox.id` in browser mode during Vite development
-(`import.meta.env.DEV === true`), and omit `walletUrl` in production builds so
-`@enbox/browser` selects its default wallet catalog from the runtime origin:
+Keep `preferredMethod: 'browser'` during Vite development so clicking **Connect
+wallet** opens the browser popup path directly, and leave `walletUrl` unset to
+use the default `https://dev-wallet.enbox.id` everywhere — or pass `walletUrl` /
+`wallets` when targeting your own custom or self-hosted wallet:
 
 ```ts title="src/app/application.ts"
 import { createApplication, type BrowserApplicationOptions } from '@enbox/browser';
@@ -40,11 +45,8 @@ export const applicationOptions = {
   wallet: {
     appName: 'Tasks',
     ...(import.meta.env.DEV
-      ? {
-          walletUrl       : 'https://dev-wallet.enbox.id',
-          preferredMethod : 'browser' as const,
-        }
-      : {}),
+      ? { preferredMethod: 'browser' as const }
+      : { walletUrl: 'https://wallet.yourdomain.com' }),
   },
   connection: { monitor: { autoRefresh: {} } },
 } satisfies BrowserApplicationOptions;
@@ -52,21 +54,16 @@ export const applicationOptions = {
 export const app = createApplication(applicationOptions);
 ```
 
-`import.meta.env.DEV` is a **Vite build-time flag**, whereas the default wallet
-picker is chosen at **runtime** from `window.location`. In production builds
-(`import.meta.env.DEV === false`), omitting `walletUrl` lets `@enbox/browser`
-decide from the page origin: deployed production origins (and portless or
-Capacitor origins) see only **Enbox** (`https://wallet.enbox.id`), while an
-explicit-port loopback preview such as `http://localhost:4173` still lists
-**Enbox Dev** (`https://dev-wallet.enbox.id`) first alongside **Enbox**. To pin
-or catalog a custom wallet instead, see
-[Build & inject your own wallet](/docs/guides/custom-wallet).
+Omit `walletUrl` in both branches if you want deployed previews to continue
+using `https://dev-wallet.enbox.id`. To pin a custom wallet or present a wallet
+catalog, see [Build & inject your own wallet](/docs/guides/custom-wallet).
 
 ### Self-hosted HTTPS DWN (`https://dwn.yourdomain.com`)
 
-Users can connect any compatible wallet (`https://wallet.enbox.id`,
-`https://dev-wallet.enbox.id`, or a custom wallet) to a self-hosted HTTPS DWN by
-opening **Network options** in the wallet and entering `https://dwn.yourdomain.com`.
+Users can connect a self-hosted or custom wallet (or any compatible wallet such
+as `https://wallet.enbox.id` or `https://dev-wallet.enbox.id`) to a self-hosted
+HTTPS DWN by opening **Network options** in the wallet and entering
+`https://dwn.yourdomain.com`.
 The wallet inspects `GET https://dwn.yourdomain.com/info` to detect whether the
 server requires proof-of-work, Terms of Service acceptance, Provider Auth, or
 storage credits.

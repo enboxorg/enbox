@@ -3,6 +3,7 @@
   "pages": [
     "api",
     "browser",
+    "react",
     "cli",
     "dwn-server",
     "agent",

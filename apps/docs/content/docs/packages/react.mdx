@@ -1,0 +1,282 @@
+---
+title: "@enbox/react"
+description: React provider and hooks for Enbox wallet connections, live stores, and public profiles.
+---
+
+`@enbox/react` binds a page-owned `@enbox/browser` application runtime to React
+components with `useSyncExternalStore`, handling connection workflows, wallet
+repair states, live store subscriptions, and cached public profile reads.
+
+## Installation
+
+```bash
+bun add @enbox/browser @enbox/react
+```
+
+- **React peer support:** React 18 (`^18.3.1`) and React 19 (`^19.0.0`).
+- **Browser pairing:** `@enbox/react` pins an exact matching `@enbox/browser`
+  peer version; upgrade both packages together.
+- **Starter vs manual setup:** Projects created with
+  `bun create @enbox/dapp@latest` already wire `<EnboxProvider>`,
+  `useEnboxConnection()`, `useFeature()`, `useStore()`, and `useProfile()` (see
+  [5-Minute Quickstart](/docs/quickstart)). For an existing Vite project, see
+  [Manual browser setup](/docs/guides/browser-dapp).
+
+## `EnboxProvider` and `useApplication()`
+
+Create one `ApplicationRuntime` for the page lifetime (`createApplication()`
+from `@enbox/browser`), register and await the app's service worker with
+`prepareBrowser()`, then pass the runtime to `<EnboxProvider>`:
+
+```tsx title="src/main.tsx"
+import { prepareBrowser } from '@enbox/browser';
+import { EnboxProvider } from '@enbox/react';
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+
+import { App } from './app/App.js';
+import { getApplication } from './app/application.js';
+import workerPath from './sw.ts?worker&url';
+
+void prepareBrowser(workerPath, {
+  registrationOptions: { type: 'module', scope: import.meta.env.BASE_URL },
+}).then(() => {
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <EnboxProvider application={getApplication()}>
+        <App />
+      </EnboxProvider>
+    </StrictMode>,
+  );
+}).catch((cause: unknown) => {
+  const root = document.getElementById('root')!;
+  root.textContent = cause instanceof Error ? cause.message : 'Could not open the app.';
+});
+```
+
+The `import workerPath from './sw.ts?worker&url'` import requires the
+`@enbox/create-dapp` starter's `vite.config.ts` — specifically the
+`Service-Worker-Allowed: /` dev server header and a Rollup output rule that
+emits the built worker as `/sw.js` at the site root (with a default Vite
+config, browsers reject scope `'/'` against `/src/` in dev and `/assets/` in
+production). For a plain Vite app without that config, follow the manual
+`VitePWA` setup in
+[Manual browser setup — Install the DWeb service worker](/docs/guides/browser-dapp#install-the-dweb-service-worker).
+
+### `EnboxProviderProps`
+
+| Prop | Type | Default | Description |
+| --- | --- | --- | --- |
+| `application` | `ApplicationRuntime` | *(required)* | Page-owned runtime created by `createApplication()`. |
+| `initializeOnMount` | `boolean` | `true` | Automatically calls `application.initialize()` after mount to restore any saved session. |
+| `beforeConnect` | `BeforeConnect` | `undefined` | Optional async guard invoked before `connect()` / `connectVault()` opens the wallet flow. |
+| `beforeDisconnect` | `BeforeDisconnect` | `undefined` | Optional async guard invoked before `disconnect()` (skipped when `{ skipBeforeDisconnect: true }` is passed). |
+| `children` | `ReactNode` | `undefined` | Subtree that can call `@enbox/react` hooks. |
+
+`<EnboxProvider>` borrows the runtime — unmounting releases React subscriptions
+without disposing the application runtime. Call `useApplication()` inside the
+provider when you need direct access to `ApplicationRuntime` (such as
+`application.connection` or `application.manifest`).
+
+## `useEnboxConnection()`
+
+Exposes reactive connection state and guarded actions that reject actionable
+failures (while treating user wallet cancellation cleanly without setting
+`connectionError`):
+
+```tsx title="src/app/App.tsx"
+import { useEnboxConnection } from '@enbox/react';
+import { TaskBoard } from '../features/tasks/components/TaskBoard.js';
+
+export function App() {
+  const connection = useEnboxConnection();
+  const busy = connection.isConnecting || connection.isDisconnecting;
+
+  return (
+    <main>
+      {connection.walletRepair && (
+        <div role="status">
+          <p>Wallet access needs a refresh ({connection.walletRepair.reason}).</p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              void connection.connect().catch(() => {});
+            }}
+          >
+            {connection.isConnecting ? 'Reconnecting…' : 'Reconnect'}
+          </button>
+        </div>
+      )}
+
+      {connection.connectionError && (
+        <p role="alert">{connection.connectionError.message}</p>
+      )}
+
+      {connection.isConnected ? (
+        <>
+          <TaskBoard disabled={busy || connection.walletRepair !== undefined} />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              void connection.disconnect().catch(() => {});
+            }}
+          >
+            {connection.isDisconnecting ? 'Disconnecting…' : 'Disconnect'}
+          </button>
+        </>
+      ) : (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            void connection.connect().catch(() => {});
+          }}
+        >
+          {connection.isConnecting ? 'Connecting…' : 'Connect wallet'}
+        </button>
+      )}
+    </main>
+  );
+}
+```
+
+### Returned properties
+
+| Field / method | Type | Description |
+| --- | --- | --- |
+| `enbox` | `Enbox \| undefined` | Connected SDK facade (`undefined` while disconnected). |
+| `did` | `string \| undefined` | Connected profile DID URI. |
+| `identityName` | `string \| undefined` | Trimmed identity label from the active session. |
+| `isConnected` | `boolean` | `true` when connected (including while a retained session awaits wallet reapproval). |
+| `isConnecting` | `boolean` | `true` during initialization, connect, or reconnect. |
+| `isDisconnecting` | `boolean` | `true` while disconnecting. |
+| `walletRepair` | `WalletRepairState \| undefined` | Set to `{ reason: 'expired' \| 'revoked' \| 'permissions-changed', status: 'required' \| 'waiting' }` when grants need wallet reapproval. |
+| `connectionError` | `Error \| undefined` | Actionable error from initialization, connect, or disconnect (omits user-denied cancellations). |
+| `sync` | `ConnectionSnapshot['sync']` | Live sync connectivity and per-remote status. |
+| `remoteDwn` | `DwnEndpointResolution \| undefined` | Resolved remote DWN endpoints for the connected DID. |
+| `connect(options?)` | `(options?: ConnectOptions) => Promise<void>` | Starts wallet connect directly from a user click handler; accepts per-call `wallet` overrides or a `connectHandler`. |
+| `connectVault(options?)` | `(options?: VaultConnectOptions) => Promise<void>` | Connects through a local vault flow when used. |
+| `disconnect(options?)` | `(options?: DisconnectOptions) => Promise<void>` | Signs out and clears the active session. |
+| `refreshDwnEndpoints()` | `() => Promise<DwnEndpointResolution \| undefined>` | Re-resolves the connected DID's remote DWN endpoints. |
+| `retryRemote(endpoint)` | `(endpoint: string) => Promise<void>` | Retries synchronization against a degraded remote DWN URL. |
+
+## `useFeature()` and `useStore()`
+
+`useFeature(StoreDefinition)` resolves the session-owned feature instance
+(equivalent to `application.store(StoreDefinition)`) and updates automatically
+when the session or SDK facade changes. Calling `useFeature()` alone does not
+start queries or subscriptions.
+
+`useStore(source, options?)` subscribes to any observable collection, command,
+or derived view (`StoreSource<Snapshot>`) after commit:
+
+```tsx title="src/features/tasks/components/ProjectList.tsx"
+import { useFeature, useStore } from '@enbox/react';
+import { TaskBoardStore } from '../store.js';
+
+export function ProjectList({ selectedId }: { selectedId?: string }) {
+  const board = useFeature(TaskBoardStore);
+  const projects = useStore(board.projects);
+  const creation = useStore(board.projects.create);
+
+  // Selector overload: re-render only when the selected value changes.
+  const projectCount = useStore(board.projects, {
+    selector: (snapshot) => snapshot.records.length,
+  });
+
+  // Nullable source + selector: fallback matches the selector's return type.
+  const selectedTaskCount = useStore(
+    selectedId ? board.tasks.within(selectedId) : null,
+    {
+      selector : (snapshot) => snapshot.records.length,
+      fallback : 0,
+    },
+  );
+
+  return (
+    <section>
+      <p>{projectCount} projects</p>
+      {creation.error && <p role="alert">{creation.error.message}</p>}
+      <ul>
+        {projects.records.map(({ record, value }) => (
+          <li key={record.id}>{value.name}</li>
+        ))}
+      </ul>
+      {selectedId && <p>{selectedTaskCount} tasks in selection</p>}
+    </section>
+  );
+}
+```
+
+Key behaviors of `useStore()`:
+
+- **Selectors:** Pass `{ selector, isEqual? }` to select a slice of the
+  snapshot (`Object.is` comparison by default).
+- **Nullable sources:** When `store` can be `null` or `undefined`, pass
+  `{ fallback }`. Without a `selector`, `fallback` must match the store's
+  `Snapshot` type (for example `useStore(lookup, { fallback: list })`); with a
+  `selector`, `fallback` matches the selector's return type and is returned
+  directly without passing through `selector`. Omitting `fallback` for an
+  absent source throws `TypeError`.
+
+## `useProfile()` and `useProfiles()`
+
+Read published public profiles (display name, bio, location, website, avatar,
+and hero images) from any DID using either a connected `connection.enbox` or
+`Enbox.anonymous()`. Blob object URLs (`avatarUrl`, `heroUrl`) are leased and
+cleaned up automatically:
+
+```tsx title="src/components/AuthorBadge.tsx"
+import { useEnboxConnection, useProfile, useProfiles } from '@enbox/react';
+
+export function AuthorBadge({ did }: { did: string }) {
+  const { enbox } = useEnboxConnection();
+  const profile = useProfile(enbox, did, { images: 'eager' });
+
+  return (
+    <div>
+      {profile.avatarUrl && <img src={profile.avatarUrl} alt="" />}
+      <span>{profile.displayName ?? did}</span>
+      {profile.fields.profile.status === 'loading' && <span>Loading…</span>}
+    </div>
+  );
+}
+
+export function MemberList({ dids }: { dids: readonly string[] }) {
+  const { enbox } = useEnboxConnection();
+  const profiles = useProfiles(enbox, dids, { images: 'lazy' });
+
+  return (
+    <ul>
+      {dids.map((did) => {
+        const entry = profiles.get(did);
+        return (
+          <li key={did}>
+            {entry?.displayName ?? did}
+            {entry && !entry.avatarUrl && (
+              <button type="button" onClick={() => void entry.loadImages().catch(() => {})}>
+                Load avatar
+              </button>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | `boolean` | `true` | Set to `false` to disable reads and return an idle result. |
+| `images` | `'eager' \| 'lazy' \| 'off'` | `'eager'` | `'eager'` fetches avatar/hero immediately; `'lazy'` waits for `profile.loadImages()`; `'off'` disables image loading. |
+
+## Next steps
+
+<Cards>
+  <Card title="5-Minute Quickstart" href="/docs/quickstart" />
+  <Card title="Manual browser setup" href="/docs/guides/browser-dapp" />
+  <Card title="API Reference" href="/docs/api" />
+</Cards>

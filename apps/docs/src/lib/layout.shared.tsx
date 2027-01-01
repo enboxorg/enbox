@@ -27,8 +27,8 @@ export function baseOptions(): BaseLayoutProps {
         active: 'nested-url',
       },
       {
-        text: 'Browser Dapps',
-        url: '/docs/guides/browser-dapp',
+        text: 'Quickstart',
+        url: '/docs/quickstart',
       },
       {
         text: 'Hosting',

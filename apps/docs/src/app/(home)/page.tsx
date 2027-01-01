@@ -107,7 +107,7 @@ async function onConnectClick() {
 import { activatePolyfills } from '@enbox/browser';
 
 // Intercept Decentralized Resource Locators (DRLs) for <img>, <video>, and fetch().
-// Scaffold with \`bun create @enbox/dapp\` or see the Browser dapp guide to also
+// Scaffold with \`bun create @enbox/dapp@latest\` or see Manual browser setup to also
 // cache your production app shell for offline startup.
 activatePolyfills();`,
   },
@@ -169,10 +169,10 @@ const DOCS_AND_SPECS = [
     description: 'Browser dapp guide, authentication, self-hosting, and package reference.',
   },
   {
-    name: 'Browser dapp guide',
-    href: '/docs/guides/browser-dapp',
+    name: '5-Minute Quickstart',
+    href: '/docs/quickstart',
     external: false,
-    description: 'End-to-end setup for the service worker, live WebSocket stores, and offline shell.',
+    description: 'Scaffold a working Tasks app with wallet auth, encrypted records, and live sync.',
   },
   {
     name: 'Enbox DWN Specification',

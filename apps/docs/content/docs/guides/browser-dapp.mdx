@@ -1,51 +1,46 @@
 ---
-title: Build a browser dapp
-description: Scaffold a wallet-connected, offline-capable Enbox dapp with live records and the required DWeb service worker.
+title: Manual browser setup
+description: Wire @enbox/browser, the required DWeb service worker, and live stores into an existing Vite application.
 ---
 
-This guide is the default starting point for a browser dapp. It produces the
-same application and feature-store structure used by the official create-dapp
-starter: wallet-owned identity, a local IndexedDB replica, shared observable
-resources, and a service worker for the offline shell and DWeb resources. Every browser
+<Callout type="info" title="Starting a new project?">
+  Use the [5-Minute Quickstart](/docs/quickstart) instead. The official starter
+  (`bun create @enbox/dapp@latest`) already wires up everything on this page —
+  including the service worker and production app-shell caching — with no
+  `vite-plugin-pwa` or Workbox dependencies.
+</Callout>
+
+This guide walks through adding Enbox to an existing Vite browser project:
+wallet-owned identity, a local IndexedDB replica, shared observable resources,
+and a service worker for the offline shell and DWeb resources. Every browser
 dapp ships both entry points. The worker calls `activatePolyfills()`. The page
 awaits `prepareBrowser()`, mounts its application, then shows the connected
 feature as soon as wallet approval or session restoration succeeds.
 
-## Create the project
+## Install packages
 
-The fastest way to scaffold this setup (including the service worker and
-production app-shell caching with no Workbox dependencies) is the official starter:
-
-```bash
-bun create @enbox/dapp
-# or: npm create @enbox/dapp@latest
-```
-
-To wire an existing Vite + React project manually (the Enbox pieces themselves
-are framework-neutral):
+In an existing Vite + React project (the Enbox SDK pieces themselves are
+framework-neutral):
 
 ```bash
-bun create vite my-dapp --template react-ts
-cd my-dapp
-bun install
 bun add @enbox/browser @enbox/react
 bun add --dev vite-plugin-pwa workbox-precaching workbox-routing
 ```
 
 `@enbox/browser` supplies the platform-neutral API plus browser wallet and DWeb
-helpers. `@enbox/react` subscribes to the same headless stores. The Enbox pieces
-need no Node-global or standard-library shims in a Vite browser build.
+helpers. `@enbox/react` subscribes to the same headless stores (see
+[`@enbox/react`](/docs/packages/react)). The Enbox pieces need no Node-global or
+standard-library shims in a Vite browser build.
 
-<Callout type="info" title="Connecting with the free dev wallet">
-  `bun create @enbox/dapp` pins `https://dev-wallet.enbox.id` (`preferredMethod:
-  'browser'`) under `import.meta.env.DEV`, so clicking **Connect wallet** →
-  **Open wallet window** launches the free development wallet backed by
-  `https://dev.dwn.enbox.id` with no invite code required. Explicit-port
-  localhost origins (such as `http://localhost:5173`) also list **Enbox Dev**
-  first in the default wallet selector. See
-  [Environments: Dev vs Production vs Self-Hosted](/docs/guides/hosting#environments-dev-vs-production-vs-self-hosted)
-  for production, self-hosted, and local HTTP configurations, or
-  [Build & inject your own wallet](/docs/guides/custom-wallet) to use a custom wallet.
+<Callout type="info" title="Default development wallet (no invite required)">
+  `@enbox/browser` defaults to `https://dev-wallet.enbox.id` (backed by the free
+  `https://dev.dwn.enbox.id` node, no invite code required) everywhere so local
+  development and deployed previews work out of the box. See
+  [Hosting & Environments](/docs/guides/hosting#environments-dev-vs-production-vs-self-hosted)
+  for self-hosted and local HTTP setups,
+  [Build & inject your own wallet](/docs/guides/custom-wallet) to target a
+  custom wallet, or [Troubleshooting](/docs/guides/troubleshooting) if a wallet
+  prompts for an invite code.
 </Callout>
 
 ## Define the application boundary
@@ -425,8 +420,10 @@ Before calling the dapp complete, verify all of these in a real browser:
 - for a collaborative module, two distinct identities prove that an editor
   can mutate, a viewer cannot, role changes take effect, and revocation retires
   retained member handles;
-- existing records and the application shell render offline, an offline write
-  stays visible, and reconnect eventually makes the view current;
+- while an open connected tab is offline, existing records continue reading
+  and writing against local IndexedDB and reconnect eventually makes the view
+  current (reloading a tab currently requires a reachable remote DWN to restore
+  the session);
 - a real DRL renders. If public DRL caching is enabled, a previously cached public resource remains readable offline;
 - sign-out and facade replacement close the old views and subscriptions;
 - the deployed `/sw.js`, referrer, popup, CSP, SPA-fallback, and HTTPS settings
