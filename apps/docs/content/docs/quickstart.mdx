@@ -72,12 +72,15 @@ Once approved, the starter displays your `ProfileCard` and **Your projects**:
 2. Enter a **New task** and click **Add task**.
 3. Check the task off or click its title to open **Task details** (where you
    can edit the title or delete it).
-4. **Reload the page.** While online, your session restores automatically and
-   shows your project list; click your project to view its saved tasks. Once
-   connected, an open tab continues reading and writing locally in IndexedDB if
-   the network drops and syncs over WebSockets when connectivity returns
-   (reloading a tab currently requires a reachable remote DWN node to restore
-   the session).
+4. **Reload the page.** Your session restores automatically and shows your
+   project list; click your project to view its saved tasks. Once connected,
+   reads and writes hit local IndexedDB first — and in a production build on
+   `@enbox/browser@0.3.104+` (`@enbox/api@0.6.107+`) once `/sw.js` has cached
+   the app shell and the delegated module graph is installed locally, reloading
+   offline restores your session straight from IndexedDB (fast-failing retries
+   when `navigator.onLine === false`) and syncs queued writes immediately when
+   the browser comes back `'online'` (initial wallet connection and first
+   remote sync still require connectivity).
 
 ## 5. Three-file tour of what makes it work
 

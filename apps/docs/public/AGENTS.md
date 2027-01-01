@@ -64,10 +64,15 @@ Live reference demo: **<https://demo-dapp.enbox.id>** (source:
   access through the user's DWN. It cannot retract data the app already read,
   and for encrypted scopes an app may still decrypt ciphertext copies it
   obtains later.
-- **Offline behavior (current published `@enbox/api`):** Once a tab is
-  connected, reads and writes hit local IndexedDB first and sync over
-  WebSockets when connectivity returns; reloading a tab currently requires a
-  reachable remote DWN node to restore the session.
+- **Offline reload & sync (`@enbox/browser@0.3.104+` / `@enbox/api@0.6.107+`):**
+  Delegated browser apps read and write against local IndexedDB first and
+  reload cleanly offline once `/sw.js` has cached the production app shell and
+  the delegated module graph is installed locally — fast-failing retries when
+  `navigator.onLine === false` and reconciling queued offline writes
+  immediately on `'online'`. Scope boundaries: initial wallet connection and
+  first remote sync require connectivity, and non-delegated owner-vault
+  (`connectVault()`) apps using default `publish: true` still query remote
+  module definitions on `initialize()`.
 
 ## Packages & Source-Verified Exports
 

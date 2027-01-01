@@ -110,6 +110,16 @@ wiped at any time during protocol or server upgrades.
 
 ## Sync, offline, and WebSocket issues
 
+- **Reloading offline fails or shows a signed-out state:** Offline reload for
+  delegated browser apps requires `@enbox/browser@0.3.104+`
+  (`@enbox/api@0.6.107+`), a production build whose `/sw.js` has already cached
+  the app shell (`vite dev` does not precache the shell), and a previously
+  completed online connection so the delegated module graph is installed in
+  local IndexedDB. Under those conditions, `initialize()` fast-fails remote
+  retries when `navigator.onLine === false` and reconciles queued offline
+  writes immediately on `'online'`. Initial wallet connection, first remote
+  sync, and non-delegated owner-vault (`connectVault()`) apps using default
+  `publish: true` still require a reachable remote DWN.
 - **Live updates do not arrive:** Leave `connection.sync` unset in
   `createApplication()` (`sync` options live under `connection` in
   `createApplication()`, not on `defineStore()`) so WebSocket subscriptions and

@@ -420,10 +420,14 @@ Before calling the dapp complete, verify all of these in a real browser:
 - for a collaborative module, two distinct identities prove that an editor
   can mutate, a viewer cannot, role changes take effect, and revocation retires
   retained member handles;
-- while an open connected tab is offline, existing records continue reading
-  and writing against local IndexedDB and reconnect eventually makes the view
-  current (reloading a tab currently requires a reachable remote DWN to restore
-  the session);
+- existing records and the production application shell render across an
+  offline reload on `@enbox/browser@0.3.104+` (`@enbox/api@0.6.107+`) once
+  `/sw.js` has cached the shell and the delegated module graph is installed
+  locally, offline writes stay visible immediately, and coming back `'online'`
+  reconciles queued writes immediately without waiting for a periodic timer
+  (initial wallet connect, first remote sync, and non-delegated owner-vault
+  `connectVault()` apps using default `publish: true` still require a reachable
+  remote DWN);
 - a real DRL renders. If public DRL caching is enabled, a previously cached public resource remains readable offline;
 - sign-out and facade replacement close the old views and subscriptions;
 - the deployed `/sw.js`, referrer, popup, CSP, SPA-fallback, and HTTPS settings
