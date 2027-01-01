@@ -1,5 +1,5 @@
 import { highlight } from 'fumadocs-core/highlight';
-import { AlertTriangle, ArrowRight, ArrowUpRight } from 'lucide-react';
+import { AlertTriangle, ArrowRight, ArrowUpRight, Play } from 'lucide-react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import type { ComponentPropsWithoutRef } from 'react';
@@ -7,6 +7,7 @@ import { EnboxMark } from '@/components/enbox-mark';
 import { CodePanel, type CodeTab } from '@/components/home/code-panel';
 import { CopyButton } from '@/components/home/copy-button';
 import { EcosystemDiagram } from '@/components/home/ecosystem-diagram';
+import { HomeFooter } from '@/components/home/home-footer';
 import { InstallTabs } from '@/components/home/install-tabs';
 import { PlatformStatus } from '@/components/home/platform-status';
 import { RotatingAudience } from '@/components/home/rotating-audience';
@@ -246,15 +247,29 @@ export default async function HomePage() {
     <div className="flex-1 bg-[var(--enbox-bg)] text-[var(--enbox-text-primary)]">
       <div className="mx-auto w-full max-w-[980px] lg:border-x lg:border-[var(--enbox-border-subtle)]">
         {/* ---- Hero ---- */}
-        <section className="relative overflow-hidden px-5 sm:px-10 pt-14 pb-14 sm:pt-20 sm:pb-16">
+        <section className="relative overflow-hidden px-5 sm:px-10 pt-12 pb-14 sm:pt-16 sm:pb-16">
           <div aria-hidden="true" className="enbox-hero-grid pointer-events-none absolute inset-0" />
 
-          <div className="relative max-w-[680px]">
-            <p className="inline-block font-mono text-[11px] px-2.5 py-0.5 rounded-full border border-[var(--enbox-border-default)] bg-[var(--enbox-surface-1)] text-[var(--enbox-text-secondary)] mb-6">
-              Research preview · Apache-2.0
-            </p>
+          <div className="relative">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-3 mb-7">
+              <div className="inline-flex items-center gap-3.5 sm:gap-4">
+                <EnboxMark
+                  size={76}
+                  decorative
+                  className="shrink-0 w-[56px] h-[56px] sm:w-[76px] sm:h-[76px]"
+                />
+                <span className="text-[clamp(2.85rem,7vw,4.5rem)] leading-none tracking-[-0.04em] text-[var(--enbox-ink-strong)]">
+                  <span className="font-normal">en</span>
+                  <span className="font-bold">b</span>
+                  <span className="font-normal">ox</span>
+                </span>
+              </div>
+              <span className="inline-block font-mono text-[11px] px-2.5 py-0.5 rounded-full border border-[var(--enbox-border-default)] bg-[var(--enbox-surface-1)] text-[var(--enbox-text-secondary)] sm:mt-1.5">
+                Research preview · Apache-2.0
+              </span>
+            </div>
 
-            <h1 className="text-[clamp(2.1rem,5.2vw,3.6rem)] font-bold tracking-[-0.032em] leading-[1.12] text-[var(--enbox-ink-strong)] mb-5">
+            <h1 className="text-[clamp(1.95rem,4.5vw,3.15rem)] font-bold tracking-[-0.032em] leading-[1.12] text-[var(--enbox-ink-strong)] mb-5 max-w-[680px]">
               <span className="block">Personal data storage</span>
               <span className="block whitespace-nowrap">
                 {'for '}
@@ -275,6 +290,14 @@ export default async function HomePage() {
               >
                 Developer Docs
                 <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </Link>
+              <Link
+                href="/video"
+                className="enbox-btn-secondary inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-medium no-underline"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+                Watch video
+                <span className="font-mono text-[11px] text-[var(--enbox-text-tertiary)]">1:02</span>
               </Link>
               <a
                 href="https://demo-dapp.enbox.id"
@@ -332,17 +355,27 @@ export default async function HomePage() {
 
         {/* ---- How it works ---- */}
         <section id="how-it-works" className="scroll-mt-16 px-5 sm:px-10 py-14 sm:py-18">
-          <div className="mb-8 max-w-[62ch]">
-            <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--enbox-text-tertiary)] mb-2.5">
-              How it works
-            </p>
-            <h2 className="text-[clamp(1.5rem,3vw,2rem)] font-semibold tracking-[-0.025em] leading-[1.18] text-[var(--enbox-ink-strong)] mb-3">
-              Move the database out of the app.
-            </h2>
-            <p className="text-[15.5px] leading-[1.65] text-[var(--enbox-text-secondary)] m-0">
-              Instead of every site running its own backend and trapping user records behind a
-              login, Enbox separates identity, storage, and data schemas into open layers.
-            </p>
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
+            <div className="max-w-[62ch]">
+              <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--enbox-text-tertiary)] mb-2.5">
+                How it works
+              </p>
+              <h2 className="text-[clamp(1.5rem,3vw,2rem)] font-semibold tracking-[-0.025em] leading-[1.18] text-[var(--enbox-ink-strong)] mb-3">
+                Move the database out of the app.
+              </h2>
+              <p className="text-[15.5px] leading-[1.65] text-[var(--enbox-text-secondary)] m-0">
+                Instead of every site running its own backend and trapping user records behind a
+                login, Enbox separates identity, storage, and data schemas into open layers.
+              </p>
+            </div>
+            <Link
+              href="/video"
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--enbox-ink-strong)] hover:opacity-80 transition-opacity no-underline shrink-0"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+              Watch the 1-minute video
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </Link>
           </div>
 
           <div className="mb-8">
@@ -681,69 +714,7 @@ export default async function HomePage() {
           </div>
         </section>
 
-        {/* ---- Footer ---- */}
-        <footer className="border-t border-[var(--enbox-border-subtle)] px-5 sm:px-10 py-8">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-[13px] text-[var(--enbox-text-tertiary)]">
-            <div className="inline-flex items-center gap-2.5">
-              <EnboxMark size={18} />
-              <span className="font-medium text-[var(--enbox-text-primary)]">
-                en<span className="font-bold">b</span>ox
-              </span>
-              <span>·</span>
-              <span className="font-mono text-xs">Apache-2.0</span>
-            </div>
-            <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-5 gap-y-2">
-              <Link
-                href="/docs"
-                className="text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
-              >
-                Docs
-              </Link>
-              <a
-                href="https://demo-dapp.enbox.id"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
-              >
-                Live Demo
-              </a>
-              <Link
-                href="/docs/guides/hosting"
-                className="text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
-              >
-                Hosting
-              </Link>
-              <a
-                href="https://github.com/enboxorg/enbox"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
-              >
-                GitHub
-              </a>
-              <a
-                href="/AGENTS.md"
-                className="font-mono text-xs text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
-              >
-                AGENTS.md
-              </a>
-              <a
-                href="/llms.txt"
-                className="font-mono text-xs text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
-              >
-                llms.txt
-              </a>
-              <a
-                href="https://github.com/enboxorg/enbox/blob/main/SECURITY.md"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] transition-colors no-underline"
-              >
-                Security
-              </a>
-            </nav>
-          </div>
-        </footer>
+        <HomeFooter />
       </div>
     </div>
   );

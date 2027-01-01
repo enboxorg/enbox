@@ -1,7 +1,8 @@
 export function EnboxMark({
   size = 40,
   className,
-}: Readonly<{ size?: number; className?: string }>) {
+  decorative = false,
+}: Readonly<{ size?: number; className?: string; decorative?: boolean }>) {
   return (
     <svg
       width={size}
@@ -9,8 +10,9 @@ export function EnboxMark({
       viewBox="0 0 40 40"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
-      role="img"
-      aria-label="Enbox"
+      role={decorative ? undefined : 'img'}
+      aria-label={decorative ? undefined : 'Enbox'}
+      aria-hidden={decorative || undefined}
       className={className}
     >
       <rect
