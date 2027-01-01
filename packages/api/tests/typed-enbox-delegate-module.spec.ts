@@ -392,6 +392,198 @@ describe('TypedEnbox delegate module ensure', () => {
       await expect(missingDepTyped.configure()).rejects.toBe(offlineError);
       expect(missingDepTyped.isConfigured).toBe(false);
     });
+
+    it('restarts from the complete local graph when connectivity drops mid-preload and never masks 401/403', async () => {
+      const Provider = defineModule({
+        definition: {
+          module    : 'https://example.com/modules/partial-provider',
+          published : true,
+          types     : { note: { dataFormats: ['text/plain'] } },
+          structure : { note: {} },
+        },
+        codecs: { note: recordCodecs.text() },
+      });
+      const Consumer = defineModule({
+        definition: {
+          module    : 'https://example.com/modules/partial-consumer',
+          published : true,
+          uses      : { provider: Provider.definition.module },
+          types     : { comment: { dataFormats: ['text/plain'] } },
+          structure : { note: { $ref: 'provider:note', comment: {} } },
+        },
+        codecs       : { comment: recordCodecs.text() },
+        dependencies : { provider: Provider },
+      });
+
+      const localModules = new Map<string, Module>([
+        [Provider.definition.module, { definition: Provider.definition } as unknown as Module],
+        [Consumer.definition.module, { definition: Consumer.definition } as unknown as Module],
+      ]);
+      const networkError = new TypeError('Failed to fetch');
+
+      // 1. Remote Provider (prepareDependencies + verifyDependencyContracts) and Consumer root succeed,
+      //    then Consumer's preload query for Provider fails with TypeError('Failed to fetch').
+      let remoteProviderCalls = 0;
+      let importCalls = 0;
+      const dwn = {
+        connectedDid : 'did:dht:owner',
+        isDelegate   : true,
+        modules      : {
+          query: async (request: ModulesQueryRequest): Promise<unknown> => {
+            if (request.from !== undefined) {
+              if (request.filter.module === Provider.definition.module) {
+                remoteProviderCalls++;
+                if (remoteProviderCalls >= 3) {
+                  throw networkError;
+                }
+                return {
+                  status  : { code: 200, detail: 'OK' },
+                  modules : [{ definition: Provider.definition, toJSON: (): unknown => ({}) }],
+                };
+              }
+              return {
+                status  : { code: 200, detail: 'OK' },
+                modules : [{ definition: Consumer.definition, toJSON: (): unknown => ({}) }],
+              };
+            }
+            const found = localModules.get(request.filter.module);
+            return { status: { code: 200, detail: 'OK' }, modules: found === undefined ? [] : [found] };
+          },
+        },
+        importModuleConfiguration: async (): Promise<unknown> => {
+          importCalls++;
+          return { status: { code: 202, detail: 'Accepted' } };
+        },
+      } as unknown as DwnApi;
+
+      const typed = new TypedEnbox(dwn, Consumer);
+      const configured = await typed.configure();
+      expect(configured.status).toEqual({ code: 200, detail: 'OK' });
+      expect(typed.isConfigured).toBe(true);
+      expect(remoteProviderCalls).toBe(3);
+      expect(importCalls).toBe(1); // Only Provider was imported during ensureInstalled; Consumer fell back cleanly before import.
+
+      // 2. If local Consumer drifted, mid-preload fallback must re-validate local Consumer and reject.
+      remoteProviderCalls = 0;
+      localModules.set(Consumer.definition.module, {
+        definition: {
+          ...Consumer.definition,
+          types: { comment: { dataFormats: ['application/json'] } },
+        },
+      } as unknown as Module);
+      const driftedTyped = new TypedEnbox(dwn, Consumer);
+      await expect(driftedTyped.configure()).rejects.toThrow(WalletReapprovalRequiredError);
+      expect(driftedTyped.isConfigured).toBe(false);
+
+      // 3. A 403 on the dependency preload query must surface DwnResponseError, never fall back to local.
+      localModules.set(Consumer.definition.module, { definition: Consumer.definition } as unknown as Module);
+      let authProviderCalls = 0;
+      const forbiddenDwn = {
+        ...dwn,
+        modules: {
+          query: async (request: ModulesQueryRequest): Promise<unknown> => {
+            if (request.from !== undefined && request.filter.module === Provider.definition.module) {
+              authProviderCalls++;
+              if (authProviderCalls >= 3) {
+                return { status: { code: 403, detail: 'Forbidden' }, modules: [] };
+              }
+            }
+            return dwn.modules.query(request);
+          },
+        },
+      } as unknown as DwnApi;
+      const forbiddenTyped = new TypedEnbox(forbiddenDwn, Consumer);
+      await expect(forbiddenTyped.configure()).rejects.toMatchObject({
+        name   : DwnResponseError.name,
+        status : { code: 403, detail: 'Forbidden' },
+      });
+      expect(forbiddenTyped.isConfigured).toBe(false);
+    });
+
+    it('never mixes remote and local revisions when multi-dependency contract verification loses connectivity partway through', async () => {
+      const DepA = defineModule({
+        definition: {
+          module    : 'https://example.com/modules/dep-a',
+          published : true,
+          types     : { item: { dataFormats: ['text/plain'] } },
+          structure : { item: {} },
+        },
+        codecs: { item: recordCodecs.text() },
+      });
+      const DepB = defineModule({
+        definition: {
+          module    : 'https://example.com/modules/dep-b',
+          published : true,
+          types     : { tag: { dataFormats: ['text/plain'] } },
+          structure : { tag: {} },
+        },
+        codecs: { tag: recordCodecs.text() },
+      });
+      const App = defineModule({
+        definition: {
+          module    : 'https://example.com/modules/multi-dep-app',
+          published : true,
+          uses      : { a: DepA.definition.module, b: DepB.definition.module },
+          types     : { note: { dataFormats: ['text/plain'] } },
+          structure : {
+            item : { $ref: 'a:item', note: {} },
+            tag  : { $ref: 'b:tag', note: {} },
+          },
+        },
+        codecs       : { note: recordCodecs.text() },
+        dependencies : { a: DepA, b: DepB },
+      });
+
+      const networkError = new TypeError('Failed to fetch');
+      const localModules = new Map<string, Module>([
+        // Local DepA is incompatible while remote DepA matches — mixing remote DepA + local DepB would falsely pass!
+        [DepA.definition.module, {
+          definition: {
+            ...DepA.definition,
+            types: { item: { dataFormats: ['application/json'] } },
+          },
+        } as unknown as Module],
+        [DepB.definition.module, { definition: DepB.definition } as unknown as Module],
+        [App.definition.module, { definition: App.definition } as unknown as Module],
+      ]);
+
+      let depARemoteCalls = 0;
+      const dwn = {
+        connectedDid : 'did:dht:owner',
+        isDelegate   : true,
+        modules      : {
+          query: async (request: ModulesQueryRequest): Promise<unknown> => {
+            if (request.from !== undefined) {
+              if (request.filter.module === DepA.definition.module) {
+                depARemoteCalls++;
+                // First call is DepA.ensureInstalled() (falls back to local); second call is verifyDependencyContracts()
+                // where DepA succeeds remotely while DepB fails — proving partial remote + local graphs are never mixed.
+                if (depARemoteCalls >= 2) {
+                  return {
+                    status  : { code: 200, detail: 'OK' },
+                    modules : [{ definition: DepA.definition, toJSON: (): unknown => ({}) }],
+                  };
+                }
+              }
+              throw networkError;
+            }
+            const found = localModules.get(request.filter.module);
+            return { status: { code: 200, detail: 'OK' }, modules: found === undefined ? [] : [found] };
+          },
+        },
+        importModuleConfiguration: async (): Promise<unknown> => ({ status: { code: 202, detail: 'Accepted' } }),
+      } as unknown as DwnApi;
+
+      // Restarting contract verification from the complete local graph detects incompatible local DepA.
+      const mixedTyped = new TypedEnbox(dwn, App);
+      await expect(mixedTyped.configure()).rejects.toThrow('incompatible attachment');
+      expect(depARemoteCalls).toBe(2);
+      expect(mixedTyped.isConfigured).toBe(false);
+
+      // Explicit verifyInstalled() stays strictly remote and surfaces the raw network error.
+      const verifyTyped = new TypedEnbox(dwn, App);
+      await expect(verifyTyped.verifyInstalled()).rejects.toBe(networkError);
+    });
   });
 
 });

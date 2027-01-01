@@ -320,4 +320,76 @@ describe('delegated readiness with already imported owner configurations', () =>
       await fixture.close();
     }
   });
+
+  it('reloads a connected delegated app when connectivity drops during composed dependency preload', async () => {
+    const fixture = await connectWithImportedConfigurations();
+    let reloadedConnection: ConnectionStore | undefined;
+    try {
+      await fixture.dapp.agent.sync.sync('pull', { did: fixture.owner.uri });
+
+      const onlineNote = await fixture.enbox.using(Provider).records.create('note', {
+        data: { title: 'Saved before partial network drop' },
+      });
+      const onlineComment = await fixture.enbox.using(Consumer).records.create('note/comment', {
+        parentContextId : onlineNote.contextId,
+        data            : { text: 'Encrypted child before partial network drop' },
+      });
+      expect(onlineComment.encryption).toBeDefined();
+
+      await fixture.connection.dispose();
+
+      // Let ServiceConfig, Provider (prepareDependencies + verifyDependencyContracts), and Consumer root succeed,
+      // then fail the subsequent remote Provider dependency preload with TypeError('Failed to fetch').
+      let succeededModulesQueries = 0;
+      let failedPreloadQueries = 0;
+      const rpcStub = sinon.stub(fixture.dapp.agent.rpc, 'sendDwnRequest').callsFake(async function (request: any) {
+        const isModulesQuery = request.message?.descriptor?.interface === 'Modules' &&
+          request.message?.descriptor?.method === 'Query';
+        const queriedModule = request.message?.descriptor?.filter?.module;
+        if (isModulesQuery && queriedModule === Provider.definition.module && succeededModulesQueries >= 4) {
+          failedPreloadQueries++;
+          throw new TypeError('Failed to fetch');
+        }
+        const reply = await rpcStub.wrappedMethod.call(this, request);
+        if (isModulesQuery) {
+          succeededModulesQueries++;
+        }
+        return reply;
+      });
+
+      const reloadedAuth = await AuthManager.create({
+        agent    : fixture.dapp.agent as EnboxUserAgent,
+        password : 'readiness-test-password',
+        storage  : fixture.storage,
+        sync     : 'off',
+      });
+      reloadedConnection = createConnectionStore({
+        application : Application,
+        auth        : reloadedAuth,
+        monitor     : false,
+      });
+
+      const snapshot = await reloadedConnection.initialize();
+      expect(snapshot.phase).toBe('connected');
+      expect(snapshot.enbox).toBeDefined();
+      expect(succeededModulesQueries).toBeGreaterThanOrEqual(4);
+      expect(failedPreloadQueries).toBeGreaterThanOrEqual(1);
+
+      const restoredComment = await snapshot.enbox!.using(Consumer).records.read('note/comment', {
+        filter : { recordId: onlineComment.id },
+        within : onlineNote.contextId,
+      });
+      expect(await restoredComment!.value()).toEqual({ text: 'Encrypted child before partial network drop' });
+
+      const offlineComment = await snapshot.enbox!.using(Consumer).records.create('note/comment', {
+        parentContextId : onlineNote.contextId,
+        data            : { text: 'Created after partial preload fallback' },
+      });
+      expect(offlineComment.encryption).toBeDefined();
+      expect(await offlineComment.value()).toEqual({ text: 'Created after partial preload fallback' });
+    } finally {
+      await reloadedConnection?.dispose();
+      await fixture.close();
+    }
+  });
 });
