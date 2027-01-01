@@ -115,6 +115,21 @@ function hasIdentitySyncModules(modules: IdentitySyncModules | undefined): boole
   return Array.isArray(modules.roots) && modules.roots.length > 0;
 }
 
+function warnIfMissingIdentitySyncModules(options: AuthManagerOptions): void {
+  if (
+    options.sync !== 'off'
+    && options.connectHandler === undefined
+    && hasRemoteDwnEndpoints(options.dwnEndpoints)
+    && !hasIdentitySyncModules(options.identitySyncModules)
+  ) {
+    console.warn(
+      '[@enbox/auth] dwnEndpoints configured without identitySyncModules: local records will not sync to remote DWNs. ' +
+      'Pass identitySyncModules (for example [MyModule.definition.module] or \'all\') to AuthManager.create(), ' +
+      'or use createConnectionStore() from @enbox/api to configure sync scope automatically.'
+    );
+  }
+}
+
 function assertRestoreFromPhraseOptions(options: unknown): asserts options is RestoreFromPhraseOptions {
   if (typeof options !== 'object' || options === null || Array.isArray(options)) {
     throw new TypeError('AuthManager.restoreFromPhrase: options must be an object.');
@@ -298,18 +313,7 @@ export class AuthManager {
       manager._setState('uninitialized');
     }
 
-    if (
-      options.sync !== 'off'
-      && options.connectHandler === undefined
-      && hasRemoteDwnEndpoints(options.dwnEndpoints)
-      && !hasIdentitySyncModules(options.identitySyncModules)
-    ) {
-      console.warn(
-        '[@enbox/auth] dwnEndpoints configured without identitySyncModules: local records will not sync to remote DWNs. ' +
-        'Pass identitySyncModules (for example [MyModule.definition.module] or \'all\') to AuthManager.create(), ' +
-        'or use createConnectionStore() from @enbox/api to configure sync scope automatically.'
-      );
-    }
+    warnIfMissingIdentitySyncModules(options);
 
     return manager;
   }
