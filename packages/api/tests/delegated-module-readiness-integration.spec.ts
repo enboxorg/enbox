@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 
+import { DidResolutionErrorCause } from '@enbox/dids';
 import { PlatformAgentTestHarness } from '@enbox/agent/test';
 import { AuthManager, MemoryStorage } from '@enbox/auth';
 import { DwnInterface, EnboxUserAgent, executeConnectApproval } from '@enbox/agent';
@@ -51,12 +52,14 @@ const Application = defineApplicationManifest({ modules: [
 
 type DelegatedReadinessFixture = {
   approved: Map<string, ModulesConfigureMessage>;
+  auth: AuthManager;
   close(): Promise<void>;
   connection: ConnectionStore;
   dapp: PlatformAgentTestHarness;
   dappRequests: sinon.SinonSpy;
   enbox: Enbox;
   owner: BearerDid;
+  storage: MemoryStorage;
   walletRequests: sinon.SinonSpy;
 };
 
@@ -131,8 +134,9 @@ async function connectWithImportedConfigurations(): Promise<DelegatedReadinessFi
     if (!(dapp.agent instanceof EnboxUserAgent)) {
       throw new TypeError('The delegate fixture requires a real user agent.');
     }
+    const storage = new MemoryStorage();
     auth = await AuthManager.create({
-      agent: dapp.agent, connectHandler: handler, password: 'readiness-test-password', storage: new MemoryStorage(), sync: 'off',
+      agent: dapp.agent, connectHandler: handler, password: 'readiness-test-password', storage, sync: 'off',
     });
     connection = createConnectionStore({ application: Application, auth, monitor: false });
     const snapshot = await connection.connect();
@@ -142,7 +146,7 @@ async function connectWithImportedConfigurations(): Promise<DelegatedReadinessFi
     expect(snapshot.session.delegateDid).toBeDefined();
     expect(snapshot.session.delegateDid).not.toBe(owner.uri);
     expect(await dapp.agent.did.get({ didUri: owner.uri })).toBeUndefined();
-    return { approved, close, connection, dapp, dappRequests, enbox: snapshot.enbox, owner, walletRequests };
+    return { approved, auth, close, connection, dapp, dappRequests, enbox: snapshot.enbox, owner, storage, walletRequests };
   } catch (error) {
     await close();
     throw error;
@@ -214,6 +218,105 @@ describe('delegated readiness with already imported owner configurations', () =>
       expect(await Message.getCid(current.modules[0].toJSON())).toBe(await Message.getCid(conflicting.message));
       expect(fixture.walletRequests.getCalls().filter(call => call.args[0].messageType === DwnInterface.ModulesConfigure)).toEqual([]);
     } finally {
+      await fixture.close();
+    }
+  });
+
+  it('reloads a connected delegated app offline via ConnectionStore.initialize() and reads/writes encrypted local records', async () => {
+    const fixture = await connectWithImportedConfigurations();
+    let reloadedConnection: ConnectionStore | undefined;
+    let reloadedDidOfflineConnection: ConnectionStore | undefined;
+    try {
+      // Pull the wallet's grant decryption key deliveries into the local DWN while online
+      // (mirrors live sync in a real connected browser app before going offline).
+      await fixture.dapp.agent.sync.sync('pull', { did: fixture.owner.uri });
+
+      // Seed an encrypted local record while online.
+      const onlineNote = await fixture.enbox.using(Provider).records.create('note', {
+        data: { title: 'Saved before going offline' },
+      });
+      const onlineComment = await fixture.enbox.using(Consumer).records.create('note/comment', {
+        parentContextId : onlineNote.contextId,
+        data            : { text: 'Encrypted child before going offline' },
+      });
+      expect(onlineComment.encryption).toBeDefined();
+
+      // Simulate page reload while offline (cached DID, unreachable DWN RPC).
+      await fixture.connection.dispose();
+      const rpcStub = sinon.stub(fixture.dapp.agent.rpc, 'sendDwnRequest').rejects(new TypeError('Failed to fetch'));
+
+      const reloadedAuth = await AuthManager.create({
+        agent    : fixture.dapp.agent as EnboxUserAgent,
+        password : 'readiness-test-password',
+        storage  : fixture.storage,
+        sync     : 'off',
+      });
+      reloadedConnection = createConnectionStore({
+        application : Application,
+        auth        : reloadedAuth,
+        monitor     : false,
+      });
+
+      const snapshot = await reloadedConnection.initialize();
+      expect(snapshot.phase).toBe('connected');
+      expect(snapshot.enbox).toBeDefined();
+      expect(rpcStub.called).toBe(true);
+
+      // Verify encrypted local records remain readable and writable while offline.
+      const restoredComment = await snapshot.enbox!.using(Consumer).records.read('note/comment', {
+        filter : { recordId: onlineComment.id },
+        within : onlineNote.contextId,
+      });
+      expect(await restoredComment!.value()).toEqual({ text: 'Encrypted child before going offline' });
+
+      const offlineComment = await snapshot.enbox!.using(Consumer).records.create('note/comment', {
+        parentContextId : onlineNote.contextId,
+        data            : { text: 'Created while offline' },
+      });
+      expect(offlineComment.encryption).toBeDefined();
+      expect(await offlineComment.value()).toEqual({ text: 'Created while offline' });
+
+      // Simulate a second offline reload when remote DWN endpoint resolution fails with NetworkUnavailable.
+      await reloadedConnection.dispose();
+      reloadedConnection = undefined;
+      rpcStub.restore();
+      const endpointStub = sinon.stub(fixture.dapp.agent.dwn, 'getRemoteDwnEndpointUrls').rejects(
+        new Error('DHT gateway unreachable offline', {
+          cause: {
+            status          : 'resolution-failed',
+            didUri          : fixture.owner.uri,
+            message         : 'DHT gateway unreachable offline',
+            resolutionError : 'internalError',
+            cause           : { errorCause: DidResolutionErrorCause.NetworkUnavailable },
+          },
+        }),
+      );
+
+      const reloadedDidOfflineAuth = await AuthManager.create({
+        agent    : fixture.dapp.agent as EnboxUserAgent,
+        password : 'readiness-test-password',
+        storage  : fixture.storage,
+        sync     : 'off',
+      });
+      reloadedDidOfflineConnection = createConnectionStore({
+        application : Application,
+        auth        : reloadedDidOfflineAuth,
+        monitor     : false,
+      });
+
+      const didOfflineSnapshot = await reloadedDidOfflineConnection.initialize();
+      expect(didOfflineSnapshot.phase).toBe('connected');
+      expect(didOfflineSnapshot.enbox).toBeDefined();
+      expect(endpointStub.called).toBe(true);
+
+      const offlineRead = await didOfflineSnapshot.enbox!.using(Consumer).records.read('note/comment', {
+        filter : { recordId: offlineComment.id },
+        within : onlineNote.contextId,
+      });
+      expect(await offlineRead!.value()).toEqual({ text: 'Created while offline' });
+    } finally {
+      await reloadedDidOfflineConnection?.dispose();
+      await reloadedConnection?.dispose();
       await fixture.close();
     }
   });

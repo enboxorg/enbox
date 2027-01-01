@@ -48,7 +48,7 @@ import type {
   TypedModule,
   TypeNameAtPath,
 } from './module-types.js';
-import type { DwnApi, ModulesConfigureResponse } from './dwn-api.js';
+import type { DwnApi, ModulesConfigureResponse, ModulesQueryResponse } from './dwn-api.js';
 import type { MaterializedRecord, Record, RecordPatch } from './record.js';
 import type { ModuleDefinition, ModuleRuleSet, RecordsFilter, ResolvedModuleGraph, ResolvedModuleNode } from '@enbox/dwn-sdk-js';
 import type { RecordCodec, RecordCodecMap, RecordCodecValue } from './record-codec.js';
@@ -56,6 +56,7 @@ import type { RecordDeleteParams, RecordExecutionContext, RecordUpdateParams } f
 import type { RecordFilter, RecordQuery } from './record-query.js';
 
 import { createExpandableRecordView } from './record-view.js';
+import { isRemoteNetworkUnavailableError } from './remote-network-error.js';
 import { mergeRecordPatch } from './record-patch.js';
 import { RecordConflictError } from './record-conflict-error.js';
 import { recordRepresentationsEqual } from './module-definition-utils.js';
@@ -2131,26 +2132,28 @@ export class TypedEnbox<
         await api.ensureInstalled(); // NOSONAR: S9382 — complete shared prerequisite installs before advancing.
       }
     }
-    await this.verifyDependencyContracts();
+    await this.verifyDependencyContracts(true);
   }
 
-  private async verifyDependencyContracts(): Promise<void> {
+  private async verifyDependencyContracts(allowOfflineLocalFallback = false): Promise<void> {
     if (Object.keys(this._dependencies).length === 0) {
       return;
     }
-    const installedGraph = await this.resolveInstalledGraph(this._definition);
+    const source = !this._dwn.isDelegate
+      ? 'local'
+      : allowOfflineLocalFallback ? 'remote-with-offline-fallback' : 'remote';
+    const installedGraph = await this.resolveInstalledGraph(this._definition, source);
     // Only this binding's explicit imports are consumed contracts. Providers'
     // unrelated records and actions can evolve without changing those imports.
     validateImportedModuleContracts(this._resolvedGraph, installedGraph);
   }
 
-  private async resolveInstalledGraph(definition: ModuleDefinition): Promise<ResolvedModuleGraph> {
+  private async resolveInstalledGraph(
+    definition: ModuleDefinition,
+    source: 'local' | 'remote' | 'remote-with-offline-fallback' = this._dwn.isDelegate ? 'remote' : 'local',
+  ): Promise<ResolvedModuleGraph> {
     const definitions = await preloadModuleDefinitions(definition, async uri => {
-      const query = await this._dwn.modules.query({
-        ...(this._dwn.isDelegate ? { from: this._dwn.connectedDid } : {}),
-        filter: { module: uri },
-      });
-      requireDwnSuccess(`TypedEnbox dependency query '${uri}'`, query);
+      const query = await this.queryDependencyDefinition(uri, source);
       const installed = query.modules[0]?.definition;
       if (installed !== undefined) {
         assertInstalledDependencyKeys(installed);
@@ -2160,12 +2163,49 @@ export class TypedEnbox<
     return resolveModuleGraph(definition, uri => definitions.get(uri), { requireKeyAgreement: false });
   }
 
+  private async queryDependencyDefinition(
+    uri: string,
+    source: 'local' | 'remote' | 'remote-with-offline-fallback',
+  ): Promise<ModulesQueryResponse> {
+    if (source === 'local') {
+      const local = await this._dwn.modules.query({ filter: { module: uri } });
+      requireDwnSuccess(`TypedEnbox dependency query '${uri}'`, local);
+      return local;
+    }
+
+    try {
+      const remote = await this._dwn.modules.query({
+        from   : this._dwn.connectedDid,
+        filter : { module: uri },
+      });
+      requireDwnSuccess(`TypedEnbox dependency query '${uri}'`, remote);
+      return remote;
+    } catch (error: unknown) {
+      if (source !== 'remote-with-offline-fallback' || !isRemoteNetworkUnavailableError(error)) {
+        throw error;
+      }
+      const local = await this._dwn.modules.query({ filter: { module: uri } });
+      requireDwnSuccess(`TypedEnbox dependency query '${uri}'`, local);
+      if (local.modules.length === 0) {
+        throw error;
+      }
+      return local;
+    }
+  }
+
   /** A composing binding must not apply its local codecs to a different installed representation. */
-  private async assertComposedLocalRepresentations(installed: ModuleDefinition): Promise<void> {
+  private async assertComposedLocalRepresentations(
+    installed: ModuleDefinition,
+    source?: 'local' | 'remote' | 'remote-with-offline-fallback',
+  ): Promise<void> {
     if (Object.keys(this._dependencies).length === 0) {
       return;
     }
-    const graph = await this.resolveInstalledGraph(installed);
+    const graph = await this.resolveInstalledGraph(installed, source);
+    this.assertGraphRepresentationsMatch(installed.module, graph);
+  }
+
+  private assertGraphRepresentationsMatch(moduleUri: string, graph: ResolvedModuleGraph): void {
     for (const [path, expected] of this._resolvedGraph.nodesByDeclaredPath) {
       if (expected.kind !== 'record') {
         continue;
@@ -2173,7 +2213,7 @@ export class TypedEnbox<
       const actual = graph.nodesByDeclaredPath.get(path);
       if (actual?.kind !== 'record' || !recordRepresentationsEqual(expected, actual)) {
         throw new Error(
-          `TypedEnbox: installed module '${installed.module}' changed the consumed representation at '${path}'; ` +
+          `TypedEnbox: installed module '${moduleUri}' changed the consumed representation at '${path}'; ` +
           'update the application binding before using its record APIs.',
         );
       }
@@ -2184,14 +2224,26 @@ export class TypedEnbox<
    * For delegates: fetch the owner's signed ModulesConfigure message through
    * normal routing and import that same wallet-owned message locally.
    *
+   * When the remote query fails due to network/offline unavailability, falls
+   * back to an already-installed local wallet configuration only after strict
+   * definition, key-agreement, dependency-graph, and representation checks.
+   *
    * The wallet definition is validated before import, and the active local
    * definition is checked afterward before this instance is marked configured.
    */
   private async _autoConfigureDelegateModule(asDependency = false): Promise<ModulesConfigureResponse> {
-    const remote = await this._dwn.modules.query({
-      filter : { module: this._definition.module },
-      from   : this._dwn.connectedDid,
-    });
+    let remote: ModulesQueryResponse;
+    try {
+      remote = await this._dwn.modules.query({
+        filter : { module: this._definition.module },
+        from   : this._dwn.connectedDid,
+      });
+    } catch (error: unknown) {
+      if (!isRemoteNetworkUnavailableError(error)) {
+        throw error;
+      }
+      return this._configureDelegateFromLocalFallback(asDependency, error);
+    }
     requireDwnSuccess(
       `TypedEnbox delegate wallet module query for '${this._definition.module}'; reconnect to refresh delegated grants`,
       remote,
@@ -2258,6 +2310,49 @@ export class TypedEnbox<
     const result = await importModule(remoteModule);
     this._configured = true;
     return result;
+  }
+
+  /**
+   * Reuses an already-imported local wallet configuration when the owner's
+   * remote DWN is unreachable due to network unavailability. Preserves strict
+   * definition, key-agreement, dependency-graph, and representation checks.
+   */
+  private async _configureDelegateFromLocalFallback(
+    asDependency: boolean,
+    remoteError: unknown,
+  ): Promise<ModulesConfigureResponse> {
+    const local = await this._dwn.modules.query({
+      filter: { module: this._definition.module },
+    });
+    requireDwnSuccess(
+      `TypedEnbox delegate local module query for '${this._definition.module}'`,
+      local,
+    );
+
+    const localModule = local.modules[0];
+    if (localModule === undefined) {
+      throw remoteError;
+    }
+    if (localModule.definition.module !== this._definition.module) {
+      throw new Error(`TypedEnbox: local DWN returned a different module for '${this._definition.module}'.`);
+    }
+
+    if (!asDependency) {
+      const verification = this._assessInstalledDefinition(localModule.definition, true);
+      if (verification.error !== undefined) {
+        throw verification.error;
+      }
+    }
+
+    assertInstalledDependencyKeys(localModule.definition);
+    const localGraph = await this.resolveInstalledGraph(localModule.definition, 'local');
+    if (Object.keys(this._dependencies).length > 0) {
+      validateImportedModuleContracts(this._resolvedGraph, localGraph);
+      this.assertGraphRepresentationsMatch(localModule.definition.module, localGraph);
+    }
+
+    this._configured = true;
+    return { status: { code: 200, detail: 'OK' }, module: localModule };
   }
 
   /** Read and bind one typed record, optionally from a bound context's authority. */
