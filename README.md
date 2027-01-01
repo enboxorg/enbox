@@ -109,7 +109,7 @@ const app = createApplication({
 await app.initialize();
 ```
 
-See the [Browser Dapp Guide](https://enbox.id/docs/guides/browser-dapp) for the full Vite, Workbox, React (`@enbox/react`), and deployment setup. For Node/CLI apps, see [packages/api/README.md](./packages/api/README.md) and [enbox.id/docs](https://enbox.id/docs).
+See the [Browser Dapp Guide](https://enbox.id/docs/guides/browser-dapp) for the full Vite, service worker, React (`@enbox/react`), and deployment setup. For Node/CLI apps, see [packages/api/README.md](./packages/api/README.md) and [enbox.id/docs](https://enbox.id/docs).
 
 ## Runtime Model
 
@@ -159,8 +159,6 @@ The compose file ships with local development defaults (`localhost:3000`, `dev-a
 | [`@enbox/dwn-clients`](./packages/dwn-clients) | DWN HTTP/WebSocket clients and registration client |
 | [`@enbox/dwn-server`](./packages/dwn-server) | Multi-tenant DWN server |
 | [`@enbox/dwn-sql-store`](./packages/dwn-sql-store) | SQL-backed DWN storage |
-
-`@enbox/dwn-relay` lives in a separate repository: <https://github.com/enboxorg/dwn-relay>.
 
 ## Development
 

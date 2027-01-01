@@ -105,16 +105,23 @@ import { defineModule, recordCodecs } from '@enbox/browser';
 
 export type Project = { name: string };
 export type Task = { title: string; completed: boolean };
+export type ProjectSettings = { pinned: boolean };
 
 export const TaskBoardModule = defineModule({
   definition: {
     module    : 'https://example.com/my-tasks/v1',
     published : false,
     types     : {
-      project : { dataFormats: ['application/json'], encryptionRequired: true },
-      task    : { dataFormats: ['application/json'], encryptionRequired: true },
+      project  : { dataFormats: ['application/json'], encryptionRequired: true },
+      task     : { dataFormats: ['application/json'], encryptionRequired: true },
+      settings : { dataFormats: ['application/json'], encryptionRequired: true },
     },
-    structure: { project: { task: {} } },
+    structure: {
+      project: {
+        task     : {},
+        settings : { $recordLimit: { max: 1 } },
+      },
+    },
   } as const,
   codecs: {
     project: recordCodecs.json<Project>({
@@ -128,6 +135,11 @@ export const TaskBoardModule = defineModule({
         && 'title' in value && 'completed' in value
         && typeof value.title === 'string' && value.title.trim().length > 0
         && typeof value.completed === 'boolean',
+    }),
+    settings: recordCodecs.json<ProjectSettings>({
+      validator: (value: unknown) =>
+        value !== null && typeof value === 'object' && !Array.isArray(value)
+        && 'pinned' in value && typeof value.pinned === 'boolean',
     }),
   },
 });
@@ -146,20 +158,29 @@ import { TaskBoardModule } from './features/tasks/module.js';
 
 export const TaskBoardStore = defineStore({
   modules: { board: TaskBoardModule },
-  create({ modules, observe }) {
+  create({ modules, observe, command }) {
     const projects = modules.board.collection('project', {
       dateSort: DateSort.CreatedDescending,
     });
     const tasks = modules.board.collection('project/task');
     const activeTasks = observe({ source: (parent: string) => tasks.within(parent) });
+    // Singleton paths ($recordLimit: { max: 1 }) cannot use .collection(); use native().records.set():
+    const setPinned = command(({ within, pinned }: { within: string; pinned: boolean }) =>
+      modules.board.native().records.set('project/settings', { within, data: { pinned } }),
+    );
 
     return {
       projects,
       tasks,
       activeTasks,
+      setPinned,
       createProject: (name: string) => projects.create.run({ name: name.trim() }),
       createTask: ({ within, title }: { within: string; title: string }) =>
         tasks.within(within).create.run({ title: title.trim(), completed: false }),
+      renameTask: ({ within, id, title }: { within: string; id: string; title: string }) =>
+        tasks.within(within).patch.run({ id, patch: { title: title.trim() } }),
+      deleteTask: ({ within, id }: { within: string; id: string }) =>
+        tasks.within(within).delete.run(id),
     };
   },
 });
@@ -182,7 +203,22 @@ export function getApplication() {
 }
 ```
 
-### 3. React provider & hooks (`@enbox/react`)
+### 3. Service worker (`src/sw.ts`) & React provider/hooks (`@enbox/react`)
+
+Minimal service worker entry point (do not call `skipWaiting()` blindly or pass
+`serviceWorker: false` inside the worker):
+
+```ts
+/// <reference lib="webworker" />
+import { activatePolyfills } from '@enbox/browser';
+
+// For manual Workbox setups, guard `precacheAndRoute(self.__WB_MANIFEST)` with
+// `if (import.meta.env.PROD)` so Vite dev mode serves fresh modules.
+activatePolyfills();
+```
+
+Page entry point and React component handling connection errors and wallet
+repair:
 
 ```tsx
 import { prepareBrowser } from '@enbox/browser';
@@ -203,27 +239,40 @@ export function TasksApp() {
   const profile = useProfile(connection.enbox, connection.did);
   const board = useFeature(TaskBoardStore);
   const projects = useStore(board.projects);
-
-  if (!connection.isConnected) {
-    return (
-      <button
-        type="button"
-        disabled={connection.isConnecting}
-        onClick={() => void connection.connect().catch(() => {})}
-      >
-        {connection.isConnecting ? 'Connecting…' : 'Connect wallet'}
-      </button>
-    );
-  }
+  const busy = connection.isConnecting || connection.isDisconnecting;
 
   return (
     <main>
-      <p>{profile.displayName ?? connection.did}</p>
-      <ul>
-        {projects.records.map(({ record, value }) => (
-          <li key={record.id}>{value.name}</li>
-        ))}
-      </ul>
+      {connection.connectionError && (
+        <p role="alert">{connection.connectionError.message}</p>
+      )}
+      {connection.walletRepair && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void connection.connect().catch(() => {})}
+        >
+          Reconnect wallet ({connection.walletRepair.reason})
+        </button>
+      )}
+      {connection.isConnected ? (
+        <>
+          <p>{profile.displayName ?? connection.did}</p>
+          <ul>
+            {projects.records.map(({ record, value }) => (
+              <li key={record.id}>{value.name}</li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void connection.connect().catch(() => {})}
+        >
+          {connection.isConnecting ? 'Connecting…' : 'Connect wallet'}
+        </button>
+      )}
     </main>
   );
 }
@@ -356,17 +405,25 @@ secrets, `DWN_BASE_URL`, TLS, and remove local `DID_DHT_GATEWAY_URI` /
 `DID_DHT_ALLOW_PRIVATE_GATEWAY` overrides before serving public traffic:
 
 ```bash
+# Docker Compose (local dev stack — override secrets/URL/TLS before public exposure):
 git clone https://github.com/enboxorg/enbox.git
 cd enbox/packages/dwn-server
 DWN_ADMIN_TOKEN="$(openssl rand -hex 32)" \
 POSTGRES_PASSWORD="$(openssl rand -hex 24)" \
 docker compose up -d --build
 
-# Or standalone SQLite (always set DWN_TTL_CACHE_URL to the same SQL URL):
+# Or standalone SQLite from source (install & build workspace packages first;
+# setting SQL DWN_STORAGE activates the tenant gate, so enable a registration
+# method such as PoW and set DWN_TTL_CACHE_URL to the same SQL URL):
+git clone https://github.com/enboxorg/enbox.git
+cd enbox
+bun install
+bun run build
 DWN_BASE_URL=https://dwn.example.com \
 DWN_ADMIN_TOKEN="$(openssl rand -hex 32)" \
 DWN_STORAGE=sqlite://data/dwn.db \
 DWN_TTL_CACHE_URL=sqlite://data/dwn.db \
+DWN_REGISTRATION_PROOF_OF_WORK_ENABLED=true \
 bun run --filter @enbox/dwn-server server
 ```
 
