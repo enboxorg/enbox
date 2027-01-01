@@ -17,12 +17,28 @@ bun add @enbox/auth
 ```ts
 import { AuthManager } from '@enbox/auth';
 
-const auth = await AuthManager.create();
-const session = await auth.connectVault({
-  createIdentity : true,
-  password       : userPassword,
+const auth = await AuthManager.create({
+  password            : userPassword,
+  dwnEndpoints        : ['https://dev.dwn.enbox.id'],
+  identitySyncModules : [NotesModule.definition.module],
+  registration        : {
+    // Open-auth dev DWN returns `{ code, state }` JSON; interactive login nodes need a UI.
+    onProviderAuthRequired: async ({ authorizeUrl }) => {
+      const response = await fetch(authorizeUrl);
+      if (!response.ok) {
+        throw new Error(`DWN registration failed (${response.status}).`);
+      }
+      return response.json() as Promise<{ code: string; state: string }>;
+    },
+  },
 });
+const session = (await auth.restoreSession())
+  ?? (await auth.connectVault({ createIdentity: true }));
 ```
+
+See [Sync a headless app to a remote DWN](https://enbox.id/docs/guides/auth#sync-a-headless-app-to-a-remote-dwn)
+for why direct `AuthManager` callers pass both `identitySyncModules` and
+`registration`.
 
 For browser dapps, follow the [browser startup guide](https://enbox.id/docs/guides/browser-dapp)
 and await `prepareBrowser()` before creating or restoring a session. The

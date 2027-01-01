@@ -3,6 +3,7 @@
   "pages": [
     "browser-dapp",
     "auth",
+    "wallets",
     "custom-wallet",
     "browser-bundlers",
     "hosting",

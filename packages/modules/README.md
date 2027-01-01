@@ -26,7 +26,22 @@ import { ProfileModule } from '@enbox/modules';
 const application = defineApplicationManifest({
   modules: [ProfileModule],
 } as const);
-const store = createConnectionStore({ application, password: 'secret' });
+const store = createConnectionStore({
+  application,
+  password     : 'secret',
+  dwnEndpoints : ['https://dev.dwn.enbox.id'],
+  registration : {
+    // Open-auth dev DWN returns `{ code, state }` JSON; interactive login nodes need a UI.
+    // See https://enbox.id/docs/guides/auth#sync-a-headless-app-to-a-remote-dwn
+    onProviderAuthRequired: async ({ authorizeUrl }) => {
+      const response = await fetch(authorizeUrl);
+      if (!response.ok) {
+        throw new Error(`DWN registration failed (${response.status}).`);
+      }
+      return response.json() as Promise<{ code: string; state: string }>;
+    },
+  },
+});
 
 let snapshot = await store.initialize();
 if (snapshot.phase === 'disconnected') {

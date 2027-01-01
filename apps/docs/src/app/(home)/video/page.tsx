@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { CopyButton } from '@/components/home/copy-button';
 import { HomeFooter } from '@/components/home/home-footer';
+import { SITE_ALTERNATE_TYPES } from '@/lib/metadata';
 
 const VIDEO_PAGE_URL = 'https://enbox.id/video';
 const VIDEO_SRC = '/video/enbox-promo.mp4';
@@ -13,6 +14,10 @@ export const metadata: Metadata = {
   title: 'Overview Video',
   description:
     'Watch the one-minute Enbox overview film: personal data stores, scoped app permissions, shared spaces, end-to-end encryption, and offline sync.',
+  alternates: {
+    canonical: '/video',
+    types: SITE_ALTERNATE_TYPES,
+  },
   openGraph: {
     type: 'video.other',
     url: VIDEO_PAGE_URL,

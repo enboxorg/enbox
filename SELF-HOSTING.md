@@ -26,7 +26,7 @@ it in production you need three things:
 
 ## Prerequisites
 
-- A host that can run **Docker** or **Bun >= 1.0**.
+- A host that can run **Docker** or **Bun >= 1.4.5**.
 - A **domain name** and **TLS** — terminated directly, via a reverse proxy, or via
   a tunnel.
 - (Production) A managed **SQL database**. PostgreSQL is recommended.
@@ -58,23 +58,25 @@ this image to a registry your platform can pull from for remote deploys.
 
 ### Option B — Docker Compose
 
-The package ships a minimal compose file that builds the image and runs an open
-node with a persistent volume (default LevelDB storage). See
-[`docs/HOSTING.md`](./docs/HOSTING.md) and
-[`packages/dwn-server/docker-compose.yaml`](./packages/dwn-server/docker-compose.yaml).
+The package ships a local development compose stack with PostgreSQL, a local
+`did:dht` gateway (Pkarr relay), and NATS, with proof-of-work tenant
+registration enabled and a default development admin token (`dev-admin-token`).
+Override secrets, `DWN_BASE_URL`, TLS, and remove the local Pkarr relay
+overrides before exposing publicly. See [`docs/HOSTING.md`](./docs/HOSTING.md)
+and [`packages/dwn-server/docker-compose.yaml`](./packages/dwn-server/docker-compose.yaml).
 
 ```bash
 cd packages/dwn-server
-docker compose up -d
+docker compose up -d --build
 ```
 
-### Option C — From source (Bun)
+### Option C — From source (Bun >= 1.4.5)
 
 ```bash
 git clone https://github.com/enboxorg/enbox.git
 cd enbox
 bun install
-bun run --filter @enbox/dwn-server build
+bun run build
 bun run --filter @enbox/dwn-server server
 ```
 

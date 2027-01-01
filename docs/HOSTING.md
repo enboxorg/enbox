@@ -46,7 +46,8 @@ POSTGRES_PASSWORD=change-me-in-production
 | `DWN_NATS_PORT` | `4222` | Host port for NATS |
 | `MAX_RECORD_DATA_SIZE` | `100mb` | Maximum record data size accepted by the server |
 | `DWN_ADMIN_TOKEN` | `dev-admin-token` in the local compose (override in `.env`, or override the container `environment:` directly to disable) | Bearer token enabling the admin API/UI and protecting `/metrics` |
-| `DWN_REGISTRATION_PROOF_OF_WORK_ENABLED` | `true` in the local compose | Require proof-of-work for tenant registration |
+| `DWN_REGISTRATION_PROOF_OF_WORK_ENABLED` | `true` in the local compose | Require proof-of-work for tenant registration (defaults to 20 leading zero bits, `00000FFF...`, averaging ~2–3 s in desktop browsers and scaling dynamically under load) |
+| `DWN_REGISTRATION_PROOF_OF_WORK_INITIAL_MAX_HASH` | `00000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF` (20 bits) | Initial proof-of-work difficulty ceiling (64-char hex; ~2–3 s average in desktop browsers) |
 | `DWN_SERVER_LOG_LEVEL` | `DEBUG` | Log level (`trace`/`debug`/`info`/`warn`/`error`) |
 
 > The local stack mounts a placeholder terms-of-service file (`packages/dwn-server/terms-of-service.dev.txt`) so the registration flow works end-to-end. For a real deployment, supply your own ToS and review all registration settings — see [Registration requirements](../packages/dwn-server/README.md#registration-requirements).
@@ -64,7 +65,7 @@ deployments must include `pg` and `pg-cursor`, MySQL deployments must include
 3. **Set up SSL/TLS termination** via a reverse proxy (nginx, Caddy, etc.)
 4. **Configure backup strategies** for PostgreSQL data
 5. **Set resource limits** for containers
-6. **Enable registration** -- configure proof-of-work or terms-of-service tenant registration
+6. **Enable registration** -- configure proof-of-work, provider-auth, or pre-registered DIDs (terms-of-service is not a standalone registration gate; pair it with another registration method)
 
 ### Runtime security updates
 

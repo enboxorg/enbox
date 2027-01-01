@@ -1,6 +1,7 @@
 import { Inter, JetBrains_Mono } from 'next/font/google';
-import { Provider } from '@/components/provider';
 import type { Metadata } from 'next';
+import { Provider } from '@/components/provider';
+import { SITE_ALTERNATE_TYPES, SITE_URL } from '@/lib/metadata';
 import './global.css';
 
 const inter = Inter({
@@ -20,16 +21,9 @@ export const metadata: Metadata = {
   },
   description:
     'An open-source ecosystem built on Decentralized Web Nodes and DIDs. Users keep a personal data store and grant apps scoped permission to read and write.',
-  metadataBase: new URL('https://enbox.id'),
+  metadataBase: new URL(SITE_URL),
   alternates: {
-    types: {
-      'text/plain': [
-        { url: '/llms.txt', title: 'Enbox documentation index for AI agents (llms.txt)' },
-      ],
-      'text/markdown': [
-        { url: '/AGENTS.md', title: 'Enbox AI agent handbook (AGENTS.md)' },
-      ],
-    },
+    types: SITE_ALTERNATE_TYPES,
   },
   openGraph: {
     type: 'website',

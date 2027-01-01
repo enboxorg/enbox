@@ -39,7 +39,8 @@ DWN migrations need dialect-specific DDL (e.g., `dialect.hasTable()`, blob colum
 
 ```typescript
 import type { DwnMigrationFactory } from '../migration-provider.js';
-import type { Kysely, Migration } from 'kysely';
+import type { Kysely } from 'kysely';
+import type { Migration } from 'kysely/migration';
 
 export const migration002MyChange: DwnMigrationFactory = (dialect): Migration => ({
   async up(db: Kysely<any>): Promise<void> {

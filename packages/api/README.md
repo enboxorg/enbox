@@ -51,8 +51,19 @@ if (password === undefined) throw new Error('Set ENBOX_VAULT_PASSWORD.');
 const app = createApplication({
   stores: { notes: NotesStore },
   connection: manifest => createConnectionStore({
-    application: manifest,
+    application  : manifest,
     password,
+    dwnEndpoints : ['https://dev.dwn.enbox.id'],
+    registration : {
+      // Open-auth dev DWN returns `{ code, state }` JSON; interactive login nodes need a UI.
+      onProviderAuthRequired: async ({ authorizeUrl }) => {
+        const response = await fetch(authorizeUrl);
+        if (!response.ok) {
+          throw new Error(`DWN registration failed (${response.status}).`);
+        }
+        return response.json() as Promise<{ code: string; state: string }>;
+      },
+    },
   }),
 });
 try {
@@ -270,9 +281,19 @@ import { createConnectionStore } from '@enbox/api';
 import { manifest } from './manifest.js';
 
 const store = createConnectionStore({
-  application: manifest,
+  application  : manifest,
   password     : userPassword,
   dwnEndpoints : ['https://dev.dwn.enbox.id'],
+  registration : {
+    // Open-auth dev DWN returns `{ code, state }` JSON; interactive login nodes need a UI.
+    onProviderAuthRequired: async ({ authorizeUrl }) => {
+      const response = await fetch(authorizeUrl);
+      if (!response.ok) {
+        throw new Error(`DWN registration failed (${response.status}).`);
+      }
+      return response.json() as Promise<{ code: string; state: string }>;
+    },
+  },
 });
 
 let snapshot = await store.initialize();
@@ -353,13 +374,29 @@ through one framework-neutral external-store contract:
 import { createConnectionStore } from '@enbox/api';
 import { manifest } from './manifest.js';
 
-const store = createConnectionStore({ application: manifest, password: userPassword });
+const store = createConnectionStore({
+  application  : manifest,
+  password     : userPassword,
+  dwnEndpoints : ['https://dev.dwn.enbox.id'],
+  registration : {
+    onProviderAuthRequired: async ({ authorizeUrl }) => {
+      const response = await fetch(authorizeUrl);
+      if (!response.ok) {
+        throw new Error(`DWN registration failed (${response.status}).`);
+      }
+      return response.json() as Promise<{ code: string; state: string }>;
+    },
+  },
+});
 const unsubscribe = store.subscribe((snapshot) => {
   console.log(snapshot.phase, snapshot.sync?.state, snapshot.sync?.connectivity);
 });
 
 await store.initialize();
 ```
+
+See [Sync a headless app to a remote DWN](https://enbox.id/docs/guides/auth#sync-a-headless-app-to-a-remote-dwn)
+for configuring `registration` against open-auth vs interactive-login servers.
 
 Connection snapshots report replication as `syncing`, `caught-up`, or `error`.
 `syncing` covers any registered replica that is not current, including an
@@ -422,7 +459,20 @@ const NotesModule = defineModule({ definition: {
 } });
 
 const manifest = defineApplicationManifest({ modules: [NotesModule] });
-const store = createConnectionStore({ application: manifest, password: userPassword });
+const store = createConnectionStore({
+  application  : manifest,
+  password     : userPassword,
+  dwnEndpoints : ['https://dev.dwn.enbox.id'],
+  registration : {
+    onProviderAuthRequired: async ({ authorizeUrl }) => {
+      const response = await fetch(authorizeUrl);
+      if (!response.ok) {
+        throw new Error(`DWN registration failed (${response.status}).`);
+      }
+      return response.json() as Promise<{ code: string; state: string }>;
+    },
+  },
+});
 let snapshot = await store.initialize();
 if (snapshot.phase === 'disconnected') {
   snapshot = await store.connectVault({ createIdentity: true });

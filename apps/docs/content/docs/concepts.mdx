@@ -69,12 +69,12 @@ In a browser dapp, two DWNs work together:
 
 - **Local DWN (on device):** Runs inside the browser backed by IndexedDB. Reads
   and writes hit the local DWN first, so delegated browser apps on
-  `@enbox/browser@0.3.104+` (`@enbox/api@0.6.107+`) stay fast, work and reload
-  offline once `/sw.js` has cached the production app shell and the delegated
-  module graph is installed locally, and reconcile queued writes immediately on
-  `'online'` (initial wallet connection, first remote sync, and non-delegated
-  owner-vault `connectVault()` apps using default `publish: true` still require
-  connectivity).
+  `@enbox/browser` 0.3.104 or later (`@enbox/api` 0.6.107 or later) stay fast,
+  work and reload offline once `/sw.js` has cached the production app shell and
+  the delegated module graph is installed locally, and reconcile queued writes
+  immediately on `'online'` (initial wallet connection, first remote sync, and
+  non-delegated owner-vault `connectVault()` apps using default `publish: true`
+  still require connectivity).
 - **Remote DWN (network):** A hosted or self-hosted HTTP + WebSocket server
   (such as `https://dev.dwn.enbox.id` or your own [`@enbox/dwn-server`](/docs/packages/dwn-server)).
   It keeps encrypted copies available across devices and relays messages from
@@ -137,14 +137,15 @@ Here is what happens when the user adds **Ship docs** under **Launch**:
 3. **Live WebSocket sync:** With `sync` left at its default, the sync engine
    pushes the signed, encrypted record to the remote DWN(s) listed in the
    user's DID document and subscribes over WebSockets for remote changes.
-4. **Reload and multi-device convergence:** On `@enbox/browser@0.3.104+`
-   (`@enbox/api@0.6.107+`), reloading a delegated browser app restores the
-   session straight from local IndexedDB — even offline once `/sw.js` has
-   cached the production app shell and the delegated module graph is installed
-   locally — fast-failing remote retries when `navigator.onLine === false` and
-   reconciling queued offline writes immediately on `'online'`. Opening the app
-   on a second device (once online) pulls the same encrypted records from the
-   remote DWN and decrypts them locally.
+4. **Reload and multi-device convergence:** On `@enbox/browser` 0.3.104 or
+   later (`@enbox/api` 0.6.107 or later), reloading a delegated browser app
+   restores the session straight from local IndexedDB — even offline once
+   `/sw.js` has cached the production app shell and the delegated module graph
+   is installed locally — fast-failing remote retries when
+   `navigator.onLine === false` and reconciling queued offline writes
+   immediately on `'online'`. Opening the app on a second device (once online)
+   pulls the same encrypted records from the remote DWN and decrypts them
+   locally.
 
 ## Next steps
 

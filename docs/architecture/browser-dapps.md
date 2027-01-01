@@ -2,7 +2,7 @@
 
 This document defines the browser runtime boundary. Keep copyable setup,
 deployment, and verification instructions in the public
-[`Build a browser dapp`](../../apps/docs/content/docs/guides/browser-dapp.mdx)
+[`Manual browser setup`](../../apps/docs/content/docs/guides/browser-dapp.mdx)
 guide so developers have one implementation recipe.
 
 ## Package boundary
@@ -93,7 +93,7 @@ that caller when authority changes.
 
 The ecosystem wallet has provider responsibilities that require lower-level
 auth ownership; ordinary dapps should follow the runtime/connection boundary in
-[`Build a browser dapp`](../../apps/docs/content/docs/guides/browser-dapp.mdx).
+[`Manual browser setup`](../../apps/docs/content/docs/guides/browser-dapp.mdx).
 
 Keep the browser Level stack, which resolves to `browser-level` over IndexedDB.
 It persists the local replica and coordinates same-origin access across tabs

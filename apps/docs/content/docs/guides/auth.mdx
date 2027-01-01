@@ -35,7 +35,19 @@ import { createConnectionStore, defineApplicationManifest } from '@enbox/api';
 const application = defineApplicationManifest({ modules: [AppModule] } as const);
 const store = createConnectionStore({
   application,
-  password: userPassword,
+  password     : userPassword,
+  dwnEndpoints : ['https://dev.dwn.enbox.id'],
+  registration : {
+    // The development DWN answers the authorize request with `{ code, state }` JSON.
+    // Nodes with a real login flow need an app-owned UI.
+    onProviderAuthRequired: async ({ authorizeUrl }) => {
+      const response = await fetch(authorizeUrl);
+      if (!response.ok) {
+        throw new Error(`DWN registration failed (${response.status}).`);
+      }
+      return response.json() as Promise<{ code: string; state: string }>;
+    },
+  },
 });
 let snapshot = await store.initialize();
 if (snapshot.phase === 'disconnected') {
@@ -57,6 +69,48 @@ await store.dispose();
 
 Use `AuthManager` directly only when an integration needs to own the auth
 lifecycle itself. The remaining examples describe that advanced layer.
+
+## Sync a headless app to a remote DWN
+
+Headless Node and Bun apps using a local vault (`connectVault`) need two pieces
+for records to reach a remote DWN instead of staying local-only:
+
+1. **Tenant registration (`registration`):** The default development node
+   (`https://dev.dwn.enbox.id`) requires `provider-auth-v0`. Without a
+   `registration` handler, the DID is never registered and background sync
+   receives `401 ... is not an active tenant`. The `onProviderAuthRequired`
+   fetch callback below works for open-auth nodes like the development DWN;
+   servers with an interactive login flow require an app-owned UI.
+2. **Owner sync scope (`identitySyncModules`):** `createConnectionStore()`
+   derives `identitySyncModules` automatically from your `application`
+   manifest, so connection-store callers only need `registration`. Callers
+   that construct `AuthManager` directly must pass `identitySyncModules`
+   explicitly — otherwise nothing is pushed to the remote DWN:
+
+```ts
+import { Enbox } from '@enbox/api';
+import { AuthManager } from '@enbox/auth';
+
+const auth = await AuthManager.create({
+  password            : userPassword,
+  dwnEndpoints        : ['https://dev.dwn.enbox.id'],
+  identitySyncModules : [AppModule.definition.module],
+  registration        : {
+    // Open-auth dev DWN returns `{ code, state }` JSON; interactive login nodes need a UI.
+    onProviderAuthRequired: async ({ authorizeUrl }) => {
+      const response = await fetch(authorizeUrl);
+      if (!response.ok) {
+        throw new Error(`DWN registration failed (${response.status}).`);
+      }
+      return response.json() as Promise<{ code: string; state: string }>;
+    },
+  },
+});
+
+const session = (await auth.restoreSession())
+  ?? (await auth.connectVault({ createIdentity: true }));
+const enbox = Enbox.fromSession(session);
+```
 
 ## Connection flows
 

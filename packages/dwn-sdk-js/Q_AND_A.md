@@ -14,9 +14,9 @@
 
   Because of the above constraints, we had to introduce a different algorithm (a.k.a as `entryId` generation) to deterministically compute the `recordId`.
 
-  See question [why is `recordId` needed in the `RecordsWrite`](#why-is-record-id-needed) for more info.
+  See question [why is `recordId` required in a `RecordsWrite`](#why-is-recordid-required-in-a-recordswrite) for more info.
 
-- Why is `recordId` required in a `RecordsWrite`?
+### Why is `recordId` required in a `RecordsWrite`?
 
   (Last updated: 2024/02/06)
 

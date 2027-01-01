@@ -11,6 +11,7 @@ import { HomeFooter } from '@/components/home/home-footer';
 import { InstallTabs } from '@/components/home/install-tabs';
 import { PlatformStatus } from '@/components/home/platform-status';
 import { RotatingAudience } from '@/components/home/rotating-audience';
+import { SITE_ALTERNATE_TYPES } from '@/lib/metadata';
 
 export const metadata: Metadata = {
   title: {
@@ -18,6 +19,10 @@ export const metadata: Metadata = {
   },
   description:
     'An open-source ecosystem built on Decentralized Web Nodes and DIDs. Users keep a personal data store and grant apps scoped permission to read and write.',
+  alternates: {
+    canonical: '/',
+    types: SITE_ALTERNATE_TYPES,
+  },
   openGraph: {
     type: 'website',
     url: 'https://enbox.id',
