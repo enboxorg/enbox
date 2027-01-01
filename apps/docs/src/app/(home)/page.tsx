@@ -297,7 +297,7 @@ export default async function HomePage() {
               >
                 <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
                 Watch video
-                <span className="font-mono text-[11px] text-[var(--enbox-text-tertiary)]">1:02</span>
+                <span className="font-mono text-[11px] text-[var(--enbox-text-tertiary)]">3:11</span>
               </Link>
               <a
                 href="https://demo-dapp.enbox.id"
@@ -373,7 +373,7 @@ export default async function HomePage() {
               className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--enbox-ink-strong)] hover:opacity-80 transition-opacity no-underline shrink-0"
             >
               <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
-              Watch the 1-minute video
+              Watch the 3-minute explainer
               <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
             </Link>
           </div>

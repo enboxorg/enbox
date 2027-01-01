@@ -6,14 +6,14 @@ import { HomeFooter } from '@/components/home/home-footer';
 import { SITE_ALTERNATE_TYPES } from '@/lib/metadata';
 
 const VIDEO_PAGE_URL = 'https://enbox.id/video';
-const VIDEO_SRC = '/video/enbox-promo.mp4';
-const VIDEO_POSTER = '/video/enbox-promo-poster.jpg';
-const VIDEO_CAPTIONS = '/video/enbox-promo.vtt';
+const VIDEO_SRC = '/video/enbox-explainer.mp4';
+const VIDEO_POSTER = '/video/enbox-explainer-poster.jpg';
+const VIDEO_CAPTIONS = '/video/enbox-explainer.vtt';
 
 export const metadata: Metadata = {
   title: 'Overview Video',
   description:
-    'Watch the one-minute Enbox overview film: personal data stores, scoped app permissions, shared spaces, end-to-end encryption, and offline sync.',
+    'Watch the three-minute Enbox explainer: Decentralized Web Nodes, portable DIDs, scoped wallet grants, end-to-end encryption, offline-first sync, shared spaces, and open developer tools.',
   alternates: {
     canonical: '/video',
     types: SITE_ALTERNATE_TYPES,
@@ -22,15 +22,15 @@ export const metadata: Metadata = {
     type: 'video.other',
     url: VIDEO_PAGE_URL,
     siteName: 'Enbox',
-    title: 'Enbox — Take control of your data',
+    title: 'Enbox — Move the database out of the app',
     description:
-      'A one-minute introduction to Enbox: personal data stores, scoped app permissions, shared spaces, end-to-end encryption, and offline sync.',
+      'A three-minute walkthrough of Enbox: Decentralized Web Nodes, portable DIDs, scoped wallet grants, end-to-end encryption, offline-first sync, and shared spaces.',
     images: [
       {
         url: VIDEO_POSTER,
         width: 1920,
         height: 1080,
-        alt: 'Enbox overview film — Take control of your data',
+        alt: 'Enbox explainer video — Move the database out of the app',
       },
     ],
     videos: [
@@ -44,9 +44,9 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'Enbox — Take control of your data',
+    title: 'Enbox — Move the database out of the app',
     description:
-      'A one-minute introduction to Enbox: personal data stores, scoped app permissions, shared spaces, end-to-end encryption, and offline sync.',
+      'A three-minute walkthrough of Enbox: Decentralized Web Nodes, portable DIDs, scoped wallet grants, end-to-end encryption, offline-first sync, and shared spaces.',
     images: [VIDEO_POSTER],
   },
 };
@@ -68,18 +68,19 @@ export default function VideoPage() {
               Back to enbox.id
             </Link>
 
-            <div className="max-w-[660px] mb-8">
+            <div className="max-w-[780px] mb-8">
               <p className="inline-block font-mono text-[11px] px-2.5 py-0.5 rounded-full border border-[var(--enbox-border-default)] bg-[var(--enbox-surface-1)] text-[var(--enbox-text-secondary)] mb-4">
-                Overview film · 1:02
+                Explainer · 3:11
               </p>
 
-              <h1 className="text-[clamp(1.9rem,4.4vw,3rem)] font-bold tracking-[-0.03em] leading-[1.12] text-[var(--enbox-ink-strong)] mb-4">
-                Take control of your data.
+              <h1 className="text-[clamp(1.9rem,4.4vw,3rem)] font-bold tracking-[-0.03em] leading-[1.12] text-[var(--enbox-ink-strong)] mb-4 text-balance">
+                Move the database out of the app.
               </h1>
 
-              <p className="text-[15.5px] sm:text-[17px] leading-[1.6] text-[var(--enbox-text-secondary)] m-0">
-                A one-minute introduction to Enbox — personal data stores, scoped app permissions,
-                shared spaces, end-to-end encryption, and offline sync.
+              <p className="text-[15.5px] sm:text-[17px] leading-[1.6] text-[var(--enbox-text-secondary)] max-w-[62ch] m-0">
+                A three-minute walkthrough of Enbox — Decentralized Web Nodes, portable DIDs,
+                scoped wallet grants, end-to-end encryption, offline-first sync, shared spaces, and
+                open developer tools.
               </p>
             </div>
 
@@ -91,7 +92,7 @@ export default function VideoPage() {
                   playsInline
                   preload="metadata"
                   poster={VIDEO_POSTER}
-                  aria-label="Enbox overview film: Take control of your data"
+                  aria-label="Enbox explainer video: Move the database out of the app"
                   className="w-full h-full block object-contain bg-black"
                 >
                   <source src={VIDEO_SRC} type="video/mp4" />
@@ -102,7 +103,7 @@ export default function VideoPage() {
                     label="English"
                   />
                   Your browser does not support embedded video. You can{' '}
-                  <a href={VIDEO_SRC} download="enbox-promo.mp4" className="underline">
+                  <a href={VIDEO_SRC} download="enbox-explainer.mp4" className="underline">
                     download the MP4
                   </a>{' '}
                   instead.
@@ -111,13 +112,13 @@ export default function VideoPage() {
 
               <div className="border-t border-[var(--enbox-border-subtle)] bg-[var(--enbox-surface-2)] px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
                 <span className="font-mono text-xs text-[var(--enbox-text-tertiary)]">
-                  1080p · 1:02 · Closed captions (EN)
+                  1080p · 3:11 · Closed captions (EN)
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
                   <CopyButton text={VIDEO_PAGE_URL} label="Copy link" />
                   <a
                     href={VIDEO_SRC}
-                    download="enbox-promo.mp4"
+                    download="enbox-explainer.mp4"
                     className="enbox-copy-btn inline-flex items-center justify-center gap-1.5 rounded-md font-mono text-xs px-3 h-9 transition-colors no-underline shrink-0"
                   >
                     <Download className="w-3.5 h-3.5" aria-hidden="true" />

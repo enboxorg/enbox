@@ -43,7 +43,7 @@ export async function GET() {
     '',
     '## Live Demo & Infrastructure',
     '',
-    `- [Overview Video](${SITE_URL}/video): One-minute introduction film to Enbox personal data stores, scoped permissions, shared spaces, encryption, and offline sync.`,
+    `- [Overview Video](${SITE_URL}/video): Three-minute explainer covering Enbox Decentralized Web Nodes, portable DIDs, scoped wallet grants, end-to-end encryption, offline-first sync, shared spaces, and developer SDKs.`,
     '- [Live Tasks Demo](https://demo-dapp.enbox.id): Working Enbox browser dapp built on @enbox/browser and @enbox/react.',
     '- [Development Wallet](https://dev-wallet.enbox.id): Free no-invite development wallet backed by https://dev.dwn.enbox.id (ephemeral; data may be wiped).',
     '- [Managed Wallet (Preview)](https://wallet.enbox.id): Invite-only Enbox Cloud preview (invite portal coming soon).',
