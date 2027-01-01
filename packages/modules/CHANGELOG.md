@@ -1,5 +1,14 @@
 # @enbox/modules
 
+## 0.2.136
+
+### Patch Changes
+
+- [#2031](https://github.com/enboxorg/enbox/pull/2031) [`1f4b8c2`](https://github.com/enboxorg/enbox/commit/1f4b8c23b61477c9dfc2c62eb05fecb39aca34ba) Thanks [@LiranCohen](https://github.com/LiranCohen)! - docs: fix headless sync and SDK code examples in package READMEs and add missing READMEs for @enbox/connect, @enbox/local-node, and @enbox/dwn-server-admin-ui
+- Updated dependencies [[`1f4b8c2`](https://github.com/enboxorg/enbox/commit/1f4b8c23b61477c9dfc2c62eb05fecb39aca34ba)]:
+  - @enbox/api@0.6.108
+  - @enbox/dwn-sdk-js@0.5.5
+
 ## 0.2.135
 
 ### Patch Changes

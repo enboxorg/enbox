@@ -1,5 +1,11 @@
 # @enbox/crypto
 
+## 0.1.17
+
+### Patch Changes
+
+- [#2031](https://github.com/enboxorg/enbox/pull/2031) [`1f4b8c2`](https://github.com/enboxorg/enbox/commit/1f4b8c23b61477c9dfc2c62eb05fecb39aca34ba) Thanks [@LiranCohen](https://github.com/LiranCohen)! - docs: fix headless sync and SDK code examples in package READMEs and add missing READMEs for @enbox/connect, @enbox/local-node, and @enbox/dwn-server-admin-ui
+
 ## 0.1.16
 
 ### Patch Changes
