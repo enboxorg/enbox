@@ -95,12 +95,12 @@ you specifically need `@enbox/api/advanced`.
 
 ## Canonical TypeScript Snippets
 
-### 1. Typed module with encryption & runtime validation (`@enbox/browser`)
+### 1. Typed module with encryption & runtime validation (`src/features/tasks/module.ts`)
 
 Pass a `validator` to `recordCodecs.json<T>({ validator })` for runtime
 validation (bare `recordCodecs.json<T>()` only parses JSON):
 
-```ts
+```ts title="src/features/tasks/module.ts"
 import { defineModule, recordCodecs } from '@enbox/browser';
 
 export type Project = { name: string };
@@ -145,16 +145,16 @@ export const TaskBoardModule = defineModule({
 });
 ```
 
-### 2. Feature store & page-owned application runtime (`@enbox/browser`)
+### 2. Feature store & page-owned application runtime (`src/app/application.ts`)
 
-```ts
+```ts title="src/app/application.ts"
 import {
   createApplication,
   DateSort,
   defineStore,
   type BrowserApplicationOptions,
 } from '@enbox/browser';
-import { TaskBoardModule } from './features/tasks/module.js';
+import { TaskBoardModule } from '../features/tasks/module.js';
 
 export const TaskBoardStore = defineStore({
   modules: { board: TaskBoardModule },
@@ -203,12 +203,12 @@ export function getApplication() {
 }
 ```
 
-### 3. Service worker (`src/sw.ts`) & React provider/hooks (`@enbox/react`)
+### 3. Service worker (`src/sw.ts`) & React entry point (`src/main.tsx`)
 
 Minimal service worker entry point (do not call `skipWaiting()` blindly or pass
 `serviceWorker: false` inside the worker):
 
-```ts
+```ts title="src/sw.ts"
 /// <reference lib="webworker" />
 import { activatePolyfills } from '@enbox/browser';
 
@@ -220,7 +220,7 @@ activatePolyfills();
 Page entry point and React component handling connection errors and wallet
 repair:
 
-```tsx
+```tsx title="src/main.tsx"
 import { prepareBrowser } from '@enbox/browser';
 import {
   EnboxProvider,
@@ -280,8 +280,8 @@ export function TasksApp() {
 // Note: `?worker&url` requires the `@enbox/create-dapp` starter's `vite.config.ts`
 // (`Service-Worker-Allowed: /` in dev + `/sw.js` at site root in build).
 // Plain Vite apps should follow https://enbox.id/docs/guides/browser-dapp#install-the-dweb-service-worker.
-export function mountApp(): void {
-  void prepareBrowser(workerPath, {
+export function mountApp(): Promise<void> {
+  return prepareBrowser(workerPath, {
     registrationOptions: { type: 'module', scope: import.meta.env.BASE_URL },
   }).then(() => {
     createRoot(document.getElementById('root')!).render(
@@ -291,8 +291,13 @@ export function mountApp(): void {
         </EnboxProvider>
       </StrictMode>,
     );
+  }).catch((cause: unknown) => {
+    document.getElementById('root')!.textContent =
+      cause instanceof Error ? cause.message : 'Could not open the app.';
   });
 }
+
+void mountApp();
 ```
 
 ### 4. Custom wallet injection (`walletUrl` vs `wallets`)
