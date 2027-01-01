@@ -1,10 +1,14 @@
-import { Check, CircleDashed, CircleDot } from 'lucide-react';
+'use client';
+
+import { Check, ChevronDown, CircleDashed, CircleDot } from 'lucide-react';
+import { useState } from 'react';
 
 type StatusKind = 'implemented' | 'in-progress' | 'in-planning';
 
 type CapabilityRow = readonly [area: string, title: string, description: string];
 
 interface PlatformCapability {
+  readonly id: string;
   readonly area: string;
   readonly title: string;
   readonly description: string;
@@ -105,8 +109,22 @@ const IN_PLANNING_CAPABILITIES: readonly CapabilityRow[] = [
   ],
 ];
 
+function slugify(value: string): string {
+  return value
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, '-')
+    .replace(/^-/, '')
+    .replace(/-$/, '');
+}
+
 function toCapabilities(rows: readonly CapabilityRow[], status: StatusKind): PlatformCapability[] {
-  return rows.map(([area, title, description]) => ({ area, title, description, status }));
+  return rows.map(([area, title, description]) => ({
+    id: slugify(`${area}-${title}`),
+    area,
+    title,
+    description,
+    status,
+  }));
 }
 
 const PLATFORM_CAPABILITIES: readonly PlatformCapability[] = [
@@ -157,10 +175,31 @@ function StatusBadge({ status }: Readonly<{ status: StatusKind }>) {
 }
 
 export function PlatformStatus() {
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
+
   const total = PLATFORM_CAPABILITIES.length;
   const implementedCount = IMPLEMENTED_CAPABILITIES.length;
   const inProgressCount = IN_PROGRESS_CAPABILITIES.length;
   const inPlanningCount = IN_PLANNING_CAPABILITIES.length;
+  const allExpanded = expandedIds.size === total;
+
+  function toggleItem(id: string) {
+    setExpandedIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }
+
+  function toggleAll() {
+    setExpandedIds((current) =>
+      current.size === total ? new Set() : new Set(PLATFORM_CAPABILITIES.map((item) => item.id)),
+    );
+  }
 
   return (
     <div className="enbox-surface-card rounded-xl overflow-hidden">
@@ -168,9 +207,18 @@ export function PlatformStatus() {
         <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--enbox-text-tertiary)]">
           Platform capabilities
         </span>
-        <span className="font-mono text-[11px] text-[var(--enbox-text-secondary)]">
-          {`${implementedCount} implemented · ${inProgressCount} in progress · ${inPlanningCount} in planning`}
-        </span>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          <span className="font-mono text-[11px] text-[var(--enbox-text-secondary)]">
+            {`${implementedCount} implemented · ${inProgressCount} in progress · ${inPlanningCount} in planning`}
+          </span>
+          <button
+            type="button"
+            onClick={toggleAll}
+            className="font-mono text-[11px] text-[var(--enbox-text-secondary)] hover:text-[var(--enbox-ink-strong)] underline decoration-[var(--enbox-border-strong)] underline-offset-4 transition-colors cursor-pointer bg-transparent border-0 p-0"
+          >
+            {allExpanded ? 'Collapse all' : 'Expand all'}
+          </button>
+        </div>
       </div>
 
       <div aria-hidden="true" className="flex h-[2px] w-full bg-[var(--enbox-border-subtle)]">
@@ -188,55 +236,76 @@ export function PlatformStatus() {
         />
       </div>
 
-      <table className="w-full border-collapse text-left">
-        <thead>
-          <tr className="border-b border-[var(--enbox-border-subtle)] bg-[var(--enbox-surface-1)]">
-            <th
-              scope="col"
-              className="hidden sm:table-cell py-2 pl-5 pr-4 font-mono text-[11px] font-normal uppercase tracking-[0.06em] text-[var(--enbox-text-tertiary)] w-[136px]"
-            >
-              Area
-            </th>
-            <th
-              scope="col"
-              className="py-2 pl-5 sm:pl-0 pr-3 font-mono text-[11px] font-normal uppercase tracking-[0.06em] text-[var(--enbox-text-tertiary)]"
-            >
-              Capability
-            </th>
-            <th
-              scope="col"
-              className="py-2 pl-2 pr-5 text-right font-mono text-[11px] font-normal uppercase tracking-[0.06em] text-[var(--enbox-text-tertiary)] whitespace-nowrap"
-            >
-              Status
-            </th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-[var(--enbox-border-subtle)]">
-          {PLATFORM_CAPABILITIES.map((item) => (
-            <tr key={item.title} className="bg-[var(--enbox-surface-1)]">
-              <td className="hidden sm:table-cell align-top py-2.5 pl-5 pr-4">
-                <span className="inline-block pt-0.5 font-mono text-[11px] uppercase tracking-[0.06em] text-[var(--enbox-text-tertiary)]">
+      <div
+        aria-hidden="true"
+        className="hidden sm:grid sm:grid-cols-[120px_1fr_auto] items-center gap-4 border-b border-[var(--enbox-border-subtle)] bg-[var(--enbox-surface-1)] px-5 py-2"
+      >
+        <span className="font-mono text-[11px] uppercase tracking-[0.06em] text-[var(--enbox-text-tertiary)]">
+          Area
+        </span>
+        <span className="font-mono text-[11px] uppercase tracking-[0.06em] text-[var(--enbox-text-tertiary)]">
+          Capability
+        </span>
+        <span className="font-mono text-[11px] uppercase tracking-[0.06em] text-[var(--enbox-text-tertiary)] pr-7">
+          Status
+        </span>
+      </div>
+
+      <ul className="m-0 p-0 list-none divide-y divide-[var(--enbox-border-subtle)]">
+        {PLATFORM_CAPABILITIES.map((item) => {
+          const isExpanded = expandedIds.has(item.id);
+          const triggerId = `capability-trigger-${item.id}`;
+          const panelId = `capability-panel-${item.id}`;
+
+          return (
+            <li key={item.id} className="bg-[var(--enbox-surface-1)]">
+              <button
+                id={triggerId}
+                type="button"
+                aria-expanded={isExpanded}
+                aria-controls={panelId}
+                onClick={() => toggleItem(item.id)}
+                className="enbox-repo-row w-full text-left px-5 py-3.5 grid grid-cols-[1fr_auto] sm:grid-cols-[120px_1fr_auto] items-center gap-x-4 gap-y-1 cursor-pointer bg-transparent border-0 focus-visible:outline-2 focus-visible:outline-[var(--enbox-ink-strong)] focus-visible:-outline-offset-2"
+              >
+                <span className="hidden sm:inline-block font-mono text-[11px] uppercase tracking-[0.06em] text-[var(--enbox-text-tertiary)]">
                   {item.area}
                 </span>
-              </td>
-              <td className="align-top py-2.5 pl-5 sm:pl-0 pr-3">
-                <span className="sm:hidden block font-mono text-[10.5px] uppercase tracking-[0.06em] text-[var(--enbox-text-tertiary)] mb-0.5">
-                  {item.area}
+
+                <span className="min-w-0">
+                  <span className="sm:hidden block font-mono text-[10.5px] uppercase tracking-[0.06em] text-[var(--enbox-text-tertiary)] mb-0.5">
+                    {item.area}
+                  </span>
+                  <span className="block text-[15px] sm:text-[15.5px] font-semibold tracking-[-0.015em] text-[var(--enbox-ink-strong)] leading-[1.35]">
+                    {item.title}
+                  </span>
                 </span>
-                <div className="text-[14px] font-medium text-[var(--enbox-ink-strong)] leading-[1.35]">
-                  {item.title}
-                </div>
-                <p className="text-[13px] leading-[1.5] text-[var(--enbox-text-secondary)] m-0 mt-0.5">
-                  {item.description}
-                </p>
-              </td>
-              <td className="align-top py-2.5 pl-2 pr-5 text-right whitespace-nowrap">
-                <StatusBadge status={item.status} />
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+
+                <span className="inline-flex items-center justify-end gap-2.5 whitespace-nowrap">
+                  <StatusBadge status={item.status} />
+                  <ChevronDown
+                    className={`w-4 h-4 text-[var(--enbox-text-tertiary)] shrink-0 transition-transform duration-150 ${
+                      isExpanded ? 'rotate-180 text-[var(--enbox-ink-strong)]' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                </span>
+              </button>
+
+              {isExpanded ? (
+                <section
+                  id={panelId}
+                  aria-labelledby={triggerId}
+                  className="border-t border-[var(--enbox-border-subtle)] bg-[var(--enbox-callout-bg)] px-5 sm:pl-[156px] sm:pr-12 py-3.5"
+                >
+                  <p className="text-[14px] leading-[1.6] text-[var(--enbox-text-secondary)] m-0 max-w-[62ch]">
+                    {item.description}
+                  </p>
+                </section>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
