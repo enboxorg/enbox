@@ -1,5 +1,13 @@
 # @enbox/dwn-clients
 
+## 0.4.50
+
+### Patch Changes
+
+- [#2032](https://github.com/enboxorg/enbox/pull/2032) [`0b1b4dd`](https://github.com/enboxorg/enbox/commit/0b1b4dd13fdc6acacad6e78f8118f208b73aa112) Thanks [@LiranCohen](https://github.com/LiranCohen)! - Speed up proof-of-work solving in `DwnRegistrar.findQualifiedResponseNonce` using synchronous `@noble/hashes` SHA-256 with a reused buffer, random-seeded 64-hex-character counter, and time-based event-loop yielding; lower `@enbox/dwn-server`'s initial default PoW difficulty from 24 bits to 20 bits (`00000FFF…`) and expose `DWN_REGISTRATION_PROOF_OF_WORK_INITIAL_MAX_HASH` in `docker-compose.yaml` with empty-string coercion.
+- Updated dependencies [[`1f4b8c2`](https://github.com/enboxorg/enbox/commit/1f4b8c23b61477c9dfc2c62eb05fecb39aca34ba)]:
+  - @enbox/dwn-sdk-js@0.5.5
+
 ## 0.4.49
 
 ### Patch Changes

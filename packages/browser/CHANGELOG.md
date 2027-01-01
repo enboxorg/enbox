@@ -1,5 +1,22 @@
 # @enbox/browser
 
+## 0.3.105
+
+### Patch Changes
+
+- [#2034](https://github.com/enboxorg/enbox/pull/2034) [`6d7ec51`](https://github.com/enboxorg/enbox/commit/6d7ec51eeed425aff375651461dc7552d5974503) Thanks [@LiranCohen](https://github.com/LiranCohen)! - - `@enbox/browser`: Allow connect modal wallet tile names to wrap cleanly across up to two lines and size `.wallet-row` to its visible tiles so `"Enbox Dev"` does not truncate on 375px viewports.
+  - `@enbox/agent`: Persist durable link recovery errors on `401` unregistered-tenant and live-subscription open failures so sync health and remote status report `'degraded'` with the error detail instead of `'healthy'`.
+  - `@enbox/auth`: Emit a clear `console.warn` from `AuthManager.create()` when remote `dwnEndpoints` are configured for direct owner sync without `identitySyncModules`.
+- Updated dependencies [[`1f4b8c2`](https://github.com/enboxorg/enbox/commit/1f4b8c23b61477c9dfc2c62eb05fecb39aca34ba), [`6d7ec51`](https://github.com/enboxorg/enbox/commit/6d7ec51eeed425aff375651461dc7552d5974503)]:
+  - @enbox/api@0.6.108
+  - @enbox/auth@0.6.112
+  - @enbox/modules@0.2.136
+  - @enbox/crypto@0.1.17
+  - @enbox/dwn-sdk-js@0.5.5
+  - @enbox/connect@0.1.38
+  - @enbox/agent@0.8.64
+  - @enbox/dids@0.1.20
+
 ## 0.3.104
 
 ### Patch Changes
