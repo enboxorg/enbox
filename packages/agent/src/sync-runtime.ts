@@ -41,6 +41,7 @@ export interface SyncRuntimeHandle {
  */
 export class SyncRuntime implements SyncRuntimeHandle {
   private _disposed = false;
+  private readonly _cleanups: Array<() => void> = [];
   private readonly _live: boolean;
   private readonly _timers = new Map<string, ArmedTimer>();
 
@@ -146,13 +147,28 @@ export class SyncRuntime implements SyncRuntimeHandle {
     }
   }
 
-  /** Cancel every owned timer and refuse further arming. Idempotent. */
+  /**
+   * Register a runtime-owned cleanup callback invoked once on {@link dispose}.
+   * Returns `false` without registering if the runtime is already disposed.
+   */
+  public addCleanup(cleanup: () => void): boolean {
+    if (this._disposed) {
+      return false;
+    }
+    this._cleanups.push(cleanup);
+    return true;
+  }
+
+  /** Cancel every owned timer, run registered cleanups, and refuse further arming. Idempotent. */
   public dispose(): void {
     this._disposed = true;
     for (const armed of this._timers.values()) {
       SyncRuntime.clearNativeTimer(armed);
     }
     this._timers.clear();
+    for (const cleanup of this._cleanups.splice(0)) {
+      cleanup();
+    }
   }
 
   private armTimeoutAt(key: string, callback: () => void, dueAt: number): void {

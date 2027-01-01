@@ -9,7 +9,7 @@ import { DwnServerInfoCacheMemory } from './dwn-server-info-cache-memory.js';
 import { normalizeReadableStream } from './readable-stream.js';
 import { parseReplicationApplyResult } from './replication-apply-result.js';
 import { RateLimitError } from './rate-limit-error.js';
-import { concatenateUrl, isPlainObject, sleep } from '@enbox/common';
+import { concatenateUrl, isExplicitlyOffline, isPlainObject, sleep } from '@enbox/common';
 import { createHttpDwnRpcRequestBody, HTTP_DWN_RPC_MEDIA_TYPE } from './http-dwn-rpc-framing.js';
 import { createJsonRpcRequest, parseJson } from './json-rpc.js';
 import { isTerminalJsonRpcErrorCode, throwJsonRpcError } from './dwn-rpc-error.js';
@@ -125,8 +125,9 @@ async function shouldReturnResponse(response: Response, attempt: number, maxRetr
   }
 }
 
+/** Fail fast without backoff retries when a fetch error is non-retryable, retries are exhausted, or the browser is explicitly offline. */
 function shouldRethrowFetchError(error: unknown, attempt: number, maxRetriesForRequest: number): boolean {
-  return !isRetryable(error) || attempt === maxRetriesForRequest;
+  return !isRetryable(error) || attempt === maxRetriesForRequest || isExplicitlyOffline();
 }
 
 function getRetryDelayMs(attempt: number, baseDelayMs: number, maxDelayMs: number, lastResponse?: Response): number {

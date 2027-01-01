@@ -246,4 +246,19 @@ describe('SyncRuntime', () => {
 
     runtime.dispose();
   });
+
+  it('should invoke registered cleanups once on dispose and refuse cleanups after dispose', () => {
+    const runtime = new SyncRuntime(true);
+    const ran: string[] = [];
+
+    expect(runtime.addCleanup(() => { ran.push('first'); })).toBe(true);
+    expect(runtime.addCleanup(() => { ran.push('second'); })).toBe(true);
+
+    runtime.dispose();
+    runtime.dispose();
+    expect(ran).toEqual(['first', 'second']);
+
+    expect(runtime.addCleanup(() => { ran.push('late'); })).toBe(false);
+    expect(ran).toEqual(['first', 'second']);
+  });
 });

@@ -647,6 +647,82 @@ describe('E2E: composed encrypted module sync', () => {
     }
   }, 90_000);
 
+  it('reconciles offline writes immediately on online wake after booting live sync offline with zero sockets', async () => {
+    // Self-contained sync registration so this test passes both standalone and as part of the full file.
+    await owner.agent.sync.setIdentityOptions({ did: alice.did.uri, options: { modules: 'all' } });
+    await replica.agent.sync.setIdentityOptions({ did: alice.did.uri, options: { modules: 'all' } });
+
+    const liveDocument = await write(owner, documents.module, 'workspace/document', 'Offline boot parent', workspace.message.contextId);
+    await owner.agent.sync.sync('push');
+    await replica.agent.sync.sync('pull');
+
+    // Commit one remote record before replica boots offline so we verify both pull and push on wake.
+    const remoteWhileOffline = await write(
+      owner, comments.module, 'document/comment', 'Written remotely before offline boot', liveDocument.message.contextId,
+    );
+    await owner.agent.sync.sync('push');
+
+    await WebSocketDwnRpcClient.closeAllConnections();
+    const pool = WebSocketDwnRpcClient as unknown as {
+      connections: Map<string, { url: string }>;
+      reconnectingSockets: Set<unknown>;
+    };
+
+    const originalOnLine = Object.getOwnPropertyDescriptor(globalThis.navigator, 'onLine');
+    Object.defineProperty(globalThis.navigator, 'onLine', { configurable: true, value: false });
+    try {
+      // Boot live sync while explicitly offline with a 1-hour settle interval:
+      // initial subscription open fails and retires the link, leaving 0 sockets.
+      await replica.agent.sync.startSync({ interval: '1h' });
+      expect(replica.agent.sync.hasActiveSubscriptions).toBe(false);
+      expect(pool.connections.size).toBe(0);
+      expect(pool.reconnectingSockets.size).toBe(0);
+
+      // Write an encrypted record locally on replica while offline.
+      const localWhileOffline = await write(
+        replica, comments.module, 'document/comment', 'Written locally while offline after cold boot', liveDocument.message.contextId,
+      );
+
+      // Restore online connectivity and fire the real browser 'online' event.
+      if (originalOnLine === undefined) {
+        Reflect.deleteProperty(globalThis.navigator, 'onLine');
+      } else {
+        Object.defineProperty(globalThis.navigator, 'onLine', originalOnLine);
+      }
+      globalThis.dispatchEvent(new Event('online'));
+
+      // Both directions reconcile immediately (without waiting for the 1-hour settle timer).
+      await waitForLocalRecord(remoteWhileOffline.message.recordId);
+      await expectRecordPreserved(replica, remoteWhileOffline);
+
+      const deadline = Date.now() + 20_000;
+      let pushedToRemote = false;
+      while (Date.now() < deadline) {
+        const remoteQuery = await owner.agent.dwn.sendRequest({
+          author        : alice.did.uri,
+          target        : alice.did.uri,
+          messageType   : DwnInterface.RecordsQuery,
+          messageParams : { filter: { recordId: localWhileOffline.message.recordId } },
+        });
+        if (remoteQuery.reply.status.code === 200 && remoteQuery.reply.entries?.length === 1) {
+          pushedToRemote = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      expect(pushedToRemote).toBe(true);
+      expect(replica.agent.sync.hasActiveSubscriptions).toBe(true);
+      expect(await replica.agent.sync.getDeadLetters(alice.did.uri)).toEqual([]);
+    } finally {
+      if (originalOnLine === undefined) {
+        Reflect.deleteProperty(globalThis.navigator, 'onLine');
+      } else {
+        Object.defineProperty(globalThis.navigator, 'onLine', originalOnLine);
+      }
+      await replica.agent.sync.stopSync();
+    }
+  }, 90_000);
+
   /** Exercise the existing browser-offline gate without replacing transport or admission methods. */
   function parkWebSocketReconnect(): () => void {
     const original = Object.getOwnPropertyDescriptor(globalThis.navigator, 'onLine');

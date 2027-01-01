@@ -31,6 +31,7 @@ export default defineConfig({
       'tests/sync-next-quarantine-retry.spec.ts',
       'tests/sync-next-runner.spec.ts',
       'tests/sync-messages.spec.ts',
+      'tests/sync-online-wake.spec.ts',
       'tests/sync-push-checkpoint-seam.spec.ts',
       'tests/sync-role-replication-support.spec.ts',
       'tests/sync-target-planner.spec.ts',
