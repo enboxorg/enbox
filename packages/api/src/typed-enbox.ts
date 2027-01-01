@@ -340,6 +340,8 @@ type MaterializationSource = {
   within?: string;
 };
 
+type DependencyQuerySource = 'local' | 'remote' | 'remote-with-offline-fallback';
+
 type QueryRequest<
   D extends ModuleDefinition,
   Path extends ModulePaths<D> & string,
@@ -2139,9 +2141,10 @@ export class TypedEnbox<
     if (Object.keys(this._dependencies).length === 0) {
       return;
     }
-    const source = !this._dwn.isDelegate
-      ? 'local'
-      : allowOfflineLocalFallback ? 'remote-with-offline-fallback' : 'remote';
+    let source: DependencyQuerySource = 'local';
+    if (this._dwn.isDelegate) {
+      source = allowOfflineLocalFallback ? 'remote-with-offline-fallback' : 'remote';
+    }
     const installedGraph = await this.resolveInstalledGraph(this._definition, source);
     // Only this binding's explicit imports are consumed contracts. Providers'
     // unrelated records and actions can evolve without changing those imports.
@@ -2150,7 +2153,7 @@ export class TypedEnbox<
 
   private async resolveInstalledGraph(
     definition: ModuleDefinition,
-    source: 'local' | 'remote' | 'remote-with-offline-fallback' = this._dwn.isDelegate ? 'remote' : 'local',
+    source: DependencyQuerySource = this._dwn.isDelegate ? 'remote' : 'local',
   ): Promise<ResolvedModuleGraph> {
     const definitions = await preloadModuleDefinitions(definition, async uri => {
       const query = await this.queryDependencyDefinition(uri, source);
@@ -2165,7 +2168,7 @@ export class TypedEnbox<
 
   private async queryDependencyDefinition(
     uri: string,
-    source: 'local' | 'remote' | 'remote-with-offline-fallback',
+    source: DependencyQuerySource,
   ): Promise<ModulesQueryResponse> {
     if (source === 'local') {
       const local = await this._dwn.modules.query({ filter: { module: uri } });
@@ -2196,7 +2199,7 @@ export class TypedEnbox<
   /** A composing binding must not apply its local codecs to a different installed representation. */
   private async assertComposedLocalRepresentations(
     installed: ModuleDefinition,
-    source?: 'local' | 'remote' | 'remote-with-offline-fallback',
+    source?: DependencyQuerySource,
   ): Promise<void> {
     if (Object.keys(this._dependencies).length === 0) {
       return;
