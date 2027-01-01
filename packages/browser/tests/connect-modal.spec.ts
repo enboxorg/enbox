@@ -1590,4 +1590,38 @@ describe('runConnectModal', () => {
     shadowRoot().querySelector<HTMLButtonElement>('.close-btn')?.click();
     await expect(pinnedCustom).rejects.toThrow(/cancelled/i);
   });
+
+  it('renders Enbox Dev without truncation or horizontal overflow at 375px width', async () => {
+    const relay = createFakeRelay();
+    const fourTileWallets: WalletOption[] = [
+      DEV_WALLET,
+      { name: 'Enbox', url: 'https://wallet.enbox.id' },
+      { name: 'Custom Wallet', url: 'https://custom-wallet.example' },
+    ];
+
+    for (const catalog of [DEFAULT_WALLETS, fourTileWallets]) {
+      const promise = runConnectModal({
+        wallets            : catalog,
+        permissionRequests : PERMISSIONS,
+        deps               : deps({ runRelay: relay.runRelay }),
+      });
+      promise.catch((): undefined => undefined);
+      await flush();
+
+      const modal = shadowRoot().querySelector<HTMLElement>('.modal');
+      if (modal == null) { throw new Error('expected the modal element'); }
+      // 375px viewport minus 16px overlay padding on each side.
+      modal.style.width = '343px';
+
+      const nameEl = shadowRoot().querySelector<HTMLElement>('.row-tile.selected .row-tile-name');
+      if (nameEl == null) { throw new Error('expected the selected wallet tile name'); }
+      expect(nameEl.textContent).toBe(DEV_WALLET.name);
+      expect(getComputedStyle(nameEl).whiteSpace).not.toBe('nowrap');
+      expect(nameEl.scrollWidth).toBeLessThanOrEqual(nameEl.clientWidth + 1);
+      expect(modal.scrollWidth).toBeLessThanOrEqual(modal.clientWidth + 1);
+
+      shadowRoot().querySelector<HTMLButtonElement>('.close-btn')?.click();
+      await expect(promise).rejects.toThrow(/cancelled/i);
+    }
+  });
 });

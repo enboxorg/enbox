@@ -71,14 +71,79 @@ describe('AuthManager.create()', () => {
 
     const manager = await AuthManager.create({
       storage,
-      password     : 'secure-pass',
-      sync         : '30s',
-      dwnEndpoints : ['https://dwn.example.com'],
-      dataPath     : '/custom/path',
+      password            : 'secure-pass',
+      sync                : '30s',
+      dwnEndpoints        : ['https://dwn.example.com'],
+      identitySyncModules : ['https://modules.example/notes'],
+      dataPath            : '/custom/path',
     });
 
     expect(manager).toBeInstanceOf(AuthManager);
     expect(manager.state).toBe('uninitialized');
+  });
+
+  test('warns once when remote dwnEndpoints are configured without identitySyncModules', async () => {
+    const warnStub = sinon.stub(console, 'warn');
+    const agent = createMockAgent({ vaultIsInitialized: async () => false });
+    userAgentCreateStub.resolves(agent as any);
+
+    await AuthManager.create({
+      storage      : new MemoryStorage(),
+      dwnEndpoints : ['https://dev.dwn.enbox.id'],
+    });
+
+    expect(warnStub.callCount).toBe(1);
+    expect(warnStub.firstCall.args[0]).toContain('identitySyncModules');
+    expect(warnStub.firstCall.args[0]).toContain('createConnectionStore');
+
+    // Empty array or empty roots also warns once.
+    warnStub.resetHistory();
+    await AuthManager.create({
+      storage             : new MemoryStorage(),
+      dwnEndpoints        : ['https://dev.dwn.enbox.id'],
+      identitySyncModules : [] as any,
+    });
+    expect(warnStub.callCount).toBe(1);
+
+    warnStub.resetHistory();
+    await AuthManager.create({
+      storage             : new MemoryStorage(),
+      dwnEndpoints        : ['https://dev.dwn.enbox.id'],
+      identitySyncModules : { roots: [] as any },
+    });
+    expect(warnStub.callCount).toBe(1);
+
+    // Silent when identitySyncModules is provided, sync is off, connectHandler is used, or no dwnEndpoints are set.
+    warnStub.resetHistory();
+    await AuthManager.create({
+      storage             : new MemoryStorage(),
+      dwnEndpoints        : ['https://dev.dwn.enbox.id'],
+      identitySyncModules : ['https://modules.example/notes'],
+    });
+    await AuthManager.create({
+      storage             : new MemoryStorage(),
+      dwnEndpoints        : ['https://dev.dwn.enbox.id'],
+      identitySyncModules : 'all',
+    });
+    await AuthManager.create({
+      storage             : new MemoryStorage(),
+      dwnEndpoints        : ['https://dev.dwn.enbox.id'],
+      identitySyncModules : { roots: ['https://modules.example/notes'] },
+    });
+    await AuthManager.create({
+      storage      : new MemoryStorage(),
+      dwnEndpoints : ['https://dev.dwn.enbox.id'],
+      sync         : 'off',
+    });
+    await AuthManager.create({
+      storage        : new MemoryStorage(),
+      dwnEndpoints   : ['https://dev.dwn.enbox.id'],
+      connectHandler : { requestAccess: async () => undefined },
+    });
+    await AuthManager.create({
+      storage: new MemoryStorage(),
+    });
+    expect(warnStub.callCount).toBe(0);
   });
 
   test('detects locked vault state', async () => {

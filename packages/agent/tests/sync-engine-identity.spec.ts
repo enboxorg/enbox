@@ -1790,6 +1790,98 @@ describe('SyncEngineLevel — identity management', () => {
       expect((engine as any)._linkControllers.size).toBe(1);
       expect((engine as any)._runtime.hasTimers((key: string) => key.startsWith('linkInitRetry:'))).toBe(false);
     });
+
+    it('records a durable recovery error and degrades remote status when live subscription rejects with 401 inactive tenant', async () => {
+      const tenantDid = 'did:example:unregistered-401';
+      const remoteEndpoint = 'https://dev.dwn.example.com';
+      const engine = new SyncEngineLevel({ db });
+      await engine.setIdentityOptions({
+        did     : tenantDid,
+        options : { modules: 'all' },
+      });
+
+      const target = {
+        did                : tenantDid,
+        dwnUrl             : remoteEndpoint,
+        scope              : { kind: 'full' as const },
+        authorization      : { kind: 'owner' as const },
+        authorizationEpoch : 'owner-epoch',
+        projectionId       : 'projection-401',
+      };
+      const link = await (engine as any).replicationLinkStore.getOrCreateLink({
+        tenantDid          : target.did,
+        remoteEndpoint     : target.dwnUrl,
+        scope              : target.scope,
+        authorization      : target.authorization,
+        authorizationEpoch : target.authorizationEpoch,
+      });
+      const controller = (engine as any).activateLink((engine as any).getReplicationLinkKey(target, link), link);
+      const inactiveError = new Error(
+        `SyncEngineLevel: MessagesSubscribe failed for ${tenantDid} -> ${remoteEndpoint}: 401 DID ${tenantDid} is not an active tenant.`,
+      );
+
+      await expect(
+        (engine as any).handleInitializeLinkTargetError(target, link, controller, inactiveError),
+      ).rejects.toThrow('is not an active tenant');
+
+      sinon.stub(engine as any, 'getCurrentLinkIdentityKeys').resolves(undefined);
+      const status = await engine.getIdentitySyncStatus(tenantDid);
+      expect(status.health).toMatchObject({ degradedLinkCount: 1, syncHealthy: false });
+      expect(status.remotes).toEqual([
+        expect.objectContaining({
+          tenantDid,
+          remoteEndpoint,
+          connectivity : 'unknown',
+          state        : 'degraded',
+          lastError    : inactiveError.message,
+        }),
+      ]);
+    });
+
+    it('records a durable recovery error when controller-less reconciliation rejects with 401 not registered', async () => {
+      const tenantDid = 'did:example:unregistered-oneshot-401';
+      const remoteEndpoint = 'https://dwn.example.com';
+      const engine = new SyncEngineLevel({ db });
+      await engine.setIdentityOptions({
+        did     : tenantDid,
+        options : { modules: 'all' },
+      });
+
+      const target = {
+        did                : tenantDid,
+        dwnUrl             : remoteEndpoint,
+        scope              : { kind: 'full' as const },
+        authorization      : { kind: 'owner' as const },
+        authorizationEpoch : 'owner-epoch',
+        projectionId       : 'projection-oneshot-401',
+      };
+      const link = await (engine as any).replicationLinkStore.getOrCreateLink({
+        tenantDid          : target.did,
+        remoteEndpoint     : target.dwnUrl,
+        scope              : target.scope,
+        authorization      : target.authorization,
+        authorizationEpoch : target.authorizationEpoch,
+      });
+      const notRegisteredError = new Error(
+        `SyncDurableFeedReconciler: pull failed for ${tenantDid} -> ${remoteEndpoint}: 401 Not a registered tenant.`,
+      );
+      sinon.stub(engine as any, 'reconcileDurableTarget').rejects(notRegisteredError);
+
+      await expect((engine as any).reconcileUnownedTarget(target, link)).rejects.toThrow('Not a registered tenant');
+
+      sinon.stub(engine as any, 'getCurrentLinkIdentityKeys').resolves(undefined);
+      const status = await engine.getIdentitySyncStatus(tenantDid);
+      expect(status.health).toMatchObject({ degradedLinkCount: 1, syncHealthy: false });
+      expect(status.remotes).toEqual([
+        expect.objectContaining({
+          tenantDid,
+          remoteEndpoint,
+          connectivity : 'unknown',
+          state        : 'degraded',
+          lastError    : notRegisteredError.message,
+        }),
+      ]);
+    });
   });
 
   // ---------------------------------------------------------------------------

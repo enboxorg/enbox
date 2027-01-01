@@ -298,6 +298,90 @@ describe('sync status projection', () => {
       nextRetryAt : timestamp(9),
     }]);
   });
+
+  it('keeps healthy initializing links healthy in both aggregate health and remote status', () => {
+    const projection = createProjection({
+      links: [link({ connectivity: 'unknown', isPullCurrent: false, status: 'initializing' })],
+    });
+
+    expect(projection.getHealth()).toMatchObject({
+      degradedLinkCount : 0,
+      syncHealthy       : true,
+    });
+    expect(projection.getRemoteStatus()).toEqual([{
+      connectivity             : 'unknown',
+      failedMessageCount       : 0,
+      quotaBlockedMessageCount : 0,
+      remoteEndpoint           : REMOTE_A,
+      state                    : 'healthy',
+      tenantDid                : ALICE,
+    }]);
+  });
+
+  it('aligns aggregate health and remote state across multi-link remotes when one link records a 401 failure', () => {
+    const recovery = {
+      error    : 'SyncEngineLevel: MessagesSubscribe failed for did:example:alice -> https://a.example.com: 401 Not a registered tenant.',
+      failedAt : timestamp(5),
+    };
+    const projection = createProjection({
+      links: [
+        link({
+          projectionId   : 'established',
+          connectivity   : 'online',
+          lastActivityAt : timestamp(4),
+          status         : 'live',
+        }),
+        link({
+          projectionId  : 'failed-init',
+          connectivity  : 'unknown',
+          isPullCurrent : false,
+          recovery,
+          status        : 'initializing',
+        }),
+      ],
+    });
+
+    expect(projection.getHealth()).toMatchObject({
+      degradedLinkCount : 1,
+      syncHealthy       : false,
+    });
+    expect(projection.getRemoteStatus()).toEqual([{
+      connectivity             : 'online',
+      failedMessageCount       : 0,
+      lastActivityAt           : timestamp(4),
+      lastError                : recovery.error,
+      quotaBlockedMessageCount : 0,
+      remoteEndpoint           : REMOTE_A,
+      state                    : 'degraded',
+      tenantDid                : ALICE,
+    }]);
+  });
+
+  it('surfaces unregistered 401 recovery failures consistently across health and remote status', () => {
+    const recovery = {
+      error    : 'SyncEngineLevel: MessagesSubscribe failed for did:example:alice -> https://a.example.com: 401 DID did:example:alice is not an active tenant.',
+      failedAt : timestamp(6),
+    };
+    const projection = createProjection({
+      links: [link({
+        connectivity  : 'unknown',
+        isPullCurrent : false,
+        recovery,
+        status        : 'initializing',
+      })],
+    });
+
+    expect(projection.getHealth()).toMatchObject({ degradedLinkCount: 1, syncHealthy: false });
+    expect(projection.getRemoteStatus()).toEqual([{
+      connectivity             : 'unknown',
+      failedMessageCount       : 0,
+      lastError                : recovery.error,
+      quotaBlockedMessageCount : 0,
+      remoteEndpoint           : REMOTE_A,
+      state                    : 'degraded',
+      tenantDid                : ALICE,
+    }]);
+  });
 });
 
 function createProjection(overrides: Partial<SyncStatusProjectionState> = {}): SyncStatusProjection {
