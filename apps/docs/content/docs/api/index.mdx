@@ -1,28 +1,67 @@
 ---
 title: API Reference
-description: API documentation for all Enbox SDK packages.
+description: Package import map and symbol-level reference for the Enbox TypeScript SDK.
 ---
 
-## API Reference
+Exact import paths, signatures, option tables, and types for the Enbox SDK.
 
-For detailed documentation on each package — including usage examples, configuration tables, and type reference — see the individual package pages:
+## Which package do I import?
 
-### Core packages
+| Package | When to import it | Primary exports |
+|---|---|---|
+| `@enbox/browser` | Browser dapps (single entrypoint; re-exports `@enbox/api` and `@enbox/auth/browser`) | `prepareBrowser`, `activatePolyfills`, `createApplication`, `BrowserConnectHandler`, `defineModule`, `defineStore`, `recordCodecs`, `createProfileReader`, `DateSort` |
+| `@enbox/react` | React 18/19 apps built on `@enbox/browser` | `EnboxProvider`, `useApplication`, `useEnboxConnection`, `useFeature`, `useStore`, `useProfile`, `useProfiles` |
+| `@enbox/api` | Node.js, CLI, workers, or headless runtimes (low-level `DwnApi` via `@enbox/api/advanced`) | `Enbox`, `defineModule`, `defineStore`, `recordCodecs`, `createApplication`, `createConnectionStore`, `Record`, `TypedEnbox`, `DwnReaderApi` |
+| `@enbox/modules` | Standard reusable DWN module definitions and profile reads | `ProfileModule`, `ConnectModule`, `PreferencesModule`, `createProfileReader` |
+| `@enbox/auth` | Direct vault, multi-identity, or custom wallet-connect lifecycle | `AuthManager`, `ConnectHandler`, `WalletConnect`, `PasswordProvider`, `LevelStorage`, `BrowserStorage` |
+| `@enbox/connect` | Custom wallet providers, connect transports, or owner-auth verifiers | `ConnectClient`, `ConnectProvider`, `RelayClientTransport`, `prepareRedirectConnectRequest`, `completeRedirectConnect`, `fetchWalletWellKnown` |
+| `@enbox/dwn-clients` | Direct DWN HTTP/WebSocket RPC and tenant registration | `DwnRegistrar`, `parseDwnRegistrationCapabilities`, `selectPreferredRegistrationMethod`, `EnboxRpcClient`, `HttpDwnRpcClient`, `WebSocketDwnRpcClient` |
+| `@enbox/cli` | Terminal and Node/Bun apps (re-exports `@enbox/api` and `@enbox/auth`) | `CliConnectHandler`, `DEFAULT_CLI_WALLET_URL`, `DEFAULT_CLI_SESSION_TTL_SECONDS`, `WALLET_WELL_KNOWN_PATH` |
+| `@enbox/dwn-server` | Self-hosted DWN server with HTTP/WebSocket RPC and tenant admission | `DwnServer`, `RegistrationManager`, `OpenAuthHandler`, `LocalNodePairingManager`, `defaultDwnServerConfig` |
+| `@enbox/agent` | Custom agent composition, sync engine, and key/identity stores | `EnboxUserAgent`, `AgentSession`, `HdIdentityVault`, `executeConnectApproval` (`SyncEngineLevel` via `@enbox/agent/level`) |
+| `@enbox/dids` | Standalone DID creation, resolution, and DHT/Web/JWK/Key methods | `DidDht`, `DidJwk`, `DidKey`, `DidWeb`, `UniversalResolver` |
+| `@enbox/crypto` | Cryptographic primitives and JWK operations | `Ed25519`, `X25519`, `Secp256k1`, `AesGcm`, `Pbkdf2` |
+| `@enbox/dwn-sdk-js` | Embedded DWN engine, message builders, and module types | `Dwn`, `DateSort`, `ModuleDefinition`, `RecordsWrite`, `ModulesConfigure` |
+| `@enbox/common` | Shared encoding, streaming, URL, and store utilities | `Convert`, `Stream`, `MemoryStore`, `concatenateUrl` |
+
+<Callout type="info">
+Browser dapps normally install `@enbox/browser` (plus `@enbox/react` for React bindings and `@enbox/modules` for shared definitions). Avoid mixing `@enbox/browser` and direct `@enbox/api` / `@enbox/auth` imports in the same bundle unless you need `@enbox/api/advanced`.
+</Callout>
+
+## Reference sections
 
 <Cards>
-  <Card title="@enbox/api" href="/docs/packages/api" />
-  <Card title="@enbox/dwn-server" href="/docs/packages/dwn-server" />
+  <Card
+    title="@enbox/browser"
+    description="Service worker bootstrap, createApplication, BrowserConnectHandler, redirect and relay flows, profile readers, and Blob URL pools."
+    href="/docs/api/browser"
+  />
+  <Card
+    title="@enbox/react"
+    description="EnboxProvider, useEnboxConnection, useApplication, useFeature, useStore, useProfile, and useProfiles."
+    href="/docs/api/react"
+  />
+  <Card
+    title="Modules & Stores (@enbox/api, @enbox/modules)"
+    description="defineModule, defineStore, recordCodecs, TypedEnbox record operations, Enbox, DwnApi, DwnReaderApi, and standard modules."
+    href="/docs/api/modules-and-stores"
+  />
+  <Card
+    title="Auth, Connect & Registration"
+    description="AuthManager, ConnectHandler, ConnectClient, ConnectProvider, DwnRegistrar, and DWN registration capability parsing."
+    href="/docs/api/auth-and-connect"
+  />
 </Cards>
 
-### Infrastructure packages
+## Package overviews
+
+For architecture notes, runtime constraints, and guides per package:
 
 <Cards>
-  <Card title="@enbox/agent" href="/docs/packages/agent" />
-  <Card title="@enbox/modules" href="/docs/packages/modules" />
-  <Card title="@enbox/dids" href="/docs/packages/dids" />
-  <Card title="@enbox/crypto" href="/docs/packages/crypto" />
-  <Card title="@enbox/common" href="/docs/packages/common" />
-  <Card title="@enbox/dwn-sdk-js" href="/docs/packages/dwn-sdk-js" />
+  <Card title="@enbox/browser overview" href="/docs/packages/browser" />
+  <Card title="@enbox/api overview" href="/docs/packages/api" />
+  <Card title="@enbox/modules overview" href="/docs/packages/modules" />
+  <Card title="@enbox/cli overview" href="/docs/packages/cli" />
+  <Card title="@enbox/dwn-server overview" href="/docs/packages/dwn-server" />
+  <Card title="@enbox/agent overview" href="/docs/packages/agent" />
 </Cards>
-
-> Auto-generated TypeDoc API reference is planned for a future release.

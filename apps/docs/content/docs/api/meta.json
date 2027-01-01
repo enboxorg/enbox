@@ -1,6 +1,10 @@
 {
   "title": "API Reference",
   "pages": [
-    "index"
+    "index",
+    "browser",
+    "react",
+    "modules-and-stores",
+    "auth-and-connect"
   ]
 }

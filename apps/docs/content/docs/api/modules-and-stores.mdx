@@ -1,0 +1,422 @@
+---
+title: "Modules & Stores (@enbox/api, @enbox/modules)"
+description: API reference for typed modules, record codecs, feature stores, TypedEnbox operations, Enbox, DwnApi, DwnReaderApi, and built-in modules.
+---
+
+`@enbox/api` provides the typed module layer, feature stores, connection store, and DWN facades. Browser dapps import these from `@enbox/browser` (which re-exports `@enbox/api`); Node.js, CLI, and headless packages import from `@enbox/api` directly.
+
+`@enbox/modules` provides reusable standard module definitions (`ProfileModule`, `ConnectModule`, `PreferencesModule`) and `createProfileReader`.
+
+```bash
+bun add @enbox/api @enbox/modules
+```
+
+---
+
+## Defining typed modules
+
+### `defineModule`
+
+Pairs a literal `ModuleDefinition` (asserted with `as const satisfies ModuleDefinition`) with runtime `recordCodecs` and optional module `dependencies` (matching `definition.uses`). Returns a frozen `TypedModule<D, C, Deps>` consumed by `enbox.using()` and `defineStore()`.
+
+Throws synchronously if any reachable non-`$ref` type lacks a codec, if extra codecs are supplied, or if `dependencies` does not match `definition.uses`.
+
+```ts
+import { defineModule, recordCodecs } from '@enbox/api';
+import type { ModuleDefinition } from '@enbox/dwn-sdk-js';
+
+export type NotebookData = { name: string };
+export type PageData = { title: string; body: string };
+
+export const NotebookDefinition = {
+  module: 'https://example.com/modules/notebooks',
+  published: false,
+  types: {
+    notebook: {
+      schema: 'https://example.com/schemas/notebook',
+      dataFormats: ['application/json'],
+    },
+    page: {
+      schema: 'https://example.com/schemas/page',
+      dataFormats: ['application/json'],
+    },
+    settings: {
+      schema: 'https://example.com/schemas/settings',
+      dataFormats: ['application/json'],
+    },
+  },
+  structure: {
+    notebook: {
+      page: {},
+      settings: { $recordLimit: { max: 1 } },
+    },
+  },
+} as const satisfies ModuleDefinition;
+
+export const NotebookModule = defineModule({
+  definition: NotebookDefinition,
+  codecs: {
+    notebook: recordCodecs.json<NotebookData>(),
+    page: recordCodecs.json<PageData>(),
+    settings: recordCodecs.json<{ pinned: boolean }>(),
+  },
+});
+```
+
+<Callout type="info">
+Import `ModuleDefinition` and `DateSort` from `@enbox/dwn-sdk-js` in headless/Node packages, or from `@enbox/browser` in browser apps (they are not re-exported from `@enbox/api`).
+</Callout>
+
+#### `DefineModuleOptions`
+
+| Property | Type | Required | Description |
+|---|---|---|---|
+| `definition` | `D extends ModuleDefinition` | Yes | Literal module definition (`as const satisfies ModuleDefinition`). |
+| `codecs` | `C` | Yes | Exact map of `RecordCodec` keyed by every reachable non-`$ref` type name in `definition.types`. |
+| `dependencies` | `Deps` | When `definition.uses` is present | Exact map of `TypedModule` dependencies matching every alias in `definition.uses`. |
+
+---
+
+### `recordCodecs`
+
+Built-in `RecordCodec<T>` factories converting between application values and DWN plaintext `Blob`s. Encryption happens beneath the codec boundary.
+
+| Factory | Signature | Value type `T` | Notes |
+|---|---|---|---|
+| `recordCodecs.json<T>` | `(options?: string \| JsonRecordCodecOptions) => RecordCodec<T>` | `T` | Defaults to `'application/json'`. Pass `{ dataFormat?, validator }` with a synchronous JSON Schema validator to validate on both encode and decode (throws `RecordValidationError`). |
+| `recordCodecs.text` | `(dataFormat?: string) => RecordCodec<string>` | `string` | UTF-8 text; defaults to `'text/plain'`. |
+| `recordCodecs.bytes` | `(dataFormat?: string) => RecordCodec<Uint8Array>` | `Uint8Array` | Raw binary bytes; defaults to `'application/octet-stream'`. |
+| `recordCodecs.blob` | `(dataFormat?: string) => RecordCodec<Blob>` | `Blob` | Fixed `dataFormat` overrides `blob.type`; otherwise each `Blob` must have a non-empty `type`. |
+| `recordCodecs.fileEnvelope` | `(options: FileEnvelopeCodecOptions) => FileEnvelopeCodec` | `FileEnvelopeData` | Encodes `{ filename, mimeType, blob }` inside `'application/octet-stream'` for encrypted private-file types (`encryptionRequired: true`). Requires `formatId` (exact 6 ASCII bytes) and optional `maxContentBytes`. Exposes `maxEncodedBytesFor(contentBytes)`. |
+
+---
+
+## Standard modules (`@enbox/modules`)
+
+| Module | Definition | URI | Record paths & types |
+|---|---|---|---|
+| `ProfileModule` | `ProfileDefinition` | `https://identity.foundation/modules/profile` | `profile` (singleton `ProfileData`), `profile/avatar` (singleton `Blob`), `profile/hero` (singleton `Blob`), `profile/link` (`LinkData`). Publicly readable. |
+| `ConnectModule` | `ConnectDefinition` | `https://identity.foundation/modules/connect` | `wallet` (singleton `WalletData`: `{ webWallets: string[] }`). Publicly readable. |
+| `PreferencesModule` | `PreferencesDefinition` | `https://identity.foundation/modules/preferences` | `theme` (singleton `ThemeData`), `locale` (singleton `LocaleData`), `privacy` (encrypted singleton `PrivacyData`), `notification` (`NotificationData`, required `channel` tag). Owner-only. |
+
+`@enbox/modules` also exports `createProfileReader` and `isRetryableProfileReadStatus` (documented in [`@enbox/browser`](/docs/api/browser#createprofilereader)).
+
+---
+
+## Feature stores (`defineStore`, `ModuleStore`, `StoreCollection`)
+
+### `defineStore`
+
+```ts
+export function defineStore<
+  const Modules extends StoreModules = Record<never, never>,
+  const Stores extends StoreDefinitions = Record<never, never>,
+  Value = unknown,
+>(options: DefineStoreOptions<Modules, Stores, Value>): StoreDefinition<Value>;
+```
+
+Declares a session-scoped feature store without running I/O. Registered stores are instantiated on demand per active session by `createApplication()`, and automatically torn down when the session changes or disconnects.
+
+`create(ctx)` **must be synchronous** — return inert handles (`modules.x.collection(...)`, `observe(...)`, `command(...)`) and register cleanup with `onClose()`.
+
+```ts
+import { defineStore } from '@enbox/api';
+import { DateSort } from '@enbox/dwn-sdk-js';
+import { NotebookModule } from './notebook-module.js';
+
+export const NotebookStore = defineStore({
+  modules: { notebooks: NotebookModule },
+  create({ modules, command }) {
+    const notebooks = modules.notebooks.collection('notebook', {
+      dateSort: DateSort.CreatedDescending,
+      pagination: { limit: 25 },
+    });
+
+    // Nested paths return a StoreCollectionFamily keyed by direct parentContextId:
+    const pages = modules.notebooks.collection('notebook/page');
+
+    // Singleton paths ($recordLimit: { max: 1 }) use native().records.set():
+    const setPinned = command(async ({ notebookContextId, pinned }: {
+      notebookContextId: string;
+      pinned: boolean;
+    }) => {
+      return modules.notebooks.native().records.set('notebook/settings', {
+        within: notebookContextId,
+        data: { pinned },
+      });
+    });
+
+    return { notebooks, pages, setPinned };
+  },
+});
+```
+
+#### `StoreContext`
+
+| Member | Type | Description |
+|---|---|---|
+| `enbox()` | `() => Enbox` | Returns the active `Enbox` facade inside a command or observation opener. Throws `StoreNotConnectedError` or `StoreRetiredError` when inactive. |
+| `modules` | `{ readonly [K in keyof Modules]: ModuleStore<Modules[K]> }` | Inert typed bindings for each module declared in `modules`. |
+| `stores` | `{ readonly [K in keyof Stores]: StoreInstance<Stores[K]> }` | Already-resolved dependency stores declared in `stores`. |
+| `signal` | `AbortSignal` | Aborted when this store closes or its session/facade is replaced. |
+| `observe` | `ObservationFactory` | Declares a lazy `ObservedStore` over a native `RecordView`/observation or selectable input (`(signal) => Promise<Native>` or `{ open }` / `{ source }`). |
+| `command` | `(op, options?) => StoreCommand` | Wraps an async domain action with shared `{ pendingCount, pendingInputs, error }` state and session fencing. |
+| `onClose` | `(fn: () => void \| Promise<void>) => void` | Registers cleanup run in reverse order when the session scope retires. |
+
+#### `ModuleStore<P>`
+
+| Member | Signature | Description |
+|---|---|---|
+| `module` | `readonly P` | Original `TypedModule`. |
+| `native()` | `() => TypedEnbox<DefinitionOf<P>, CodecsOf<P>>` | Resolves `enbox.using(module)` inside a command or observation opener. Use this for singletons (`records.set()`), point reads, custom queries, or role operations. |
+| `collection(path, options?)` | Returns `StoreCollection<Value>` (root path) or `StoreCollectionFamily<Value>` (nested path) | Creates a shared, lazy materialized collection for `path`. Rejects `$recordLimit: { max: 1 }` singletons (use `native().records.set()`) and `$role: true` paths. Nested families expose `.within(parentContextId): StoreCollection<Value>`. |
+
+#### `StoreCollectionOptions`
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `filter` | `RecordFilter<D, Path>` | `undefined` | Typed author, recipient, `dataFormat`, and declared scalar `tags` filters. |
+| `dateSort` | `DateSort` | `undefined` | Record sort order. |
+| `pagination` | `Readonly<{ limit: number }>` | `{ limit: 20 }` | Initial window size and `loadMore()` step (positive safe integer). |
+| `loadAll` | `boolean` | `false` | Automatically expand all matching local pages (`ready()` waits for expansion). |
+
+#### `StoreCollection` & `StoreCommand`
+
+A `StoreCollection<Value>` combines an `ObservedCollection<TypedMaterializedRecord<Value>>` with three write commands that refresh active selections on completion:
+
+| Member | Type | Description |
+|---|---|---|
+| `getSnapshot()` | `() => StoreCollectionState<TypedMaterializedRecord<Value>>` | Frozen `{ status: 'idle' \| 'loading' \| 'ready' \| 'error', records, hasMore, current, isLoadingMore, error? }`. |
+| `subscribe(listener)` | `(fn) => () => void` | Subscribes to state changes; starts observation on first subscriber. |
+| `retain()` | `() => () => void` | Holds the observation active without a UI subscriber; returns an idempotent release function. |
+| `ready(options?)` | `(options?: { signal?: AbortSignal }) => Promise<ReadyState>` | Resolves once the first local query is usable. |
+| `refresh()` | `() => Promise<ReadyState>` | Recomputes the canonical local query. |
+| `loadMore()` | `() => Promise<void>` | Expands the retained window by `pagination.limit`. |
+| `retry()` | `() => Promise<void>` | Reopens a failed observation and awaits ready state. |
+| `close()` | `() => Promise<void>` | Closes the observation and awaits cleanup. |
+| `create` | `StoreCommand<Value, TypedRecord<Value>>` | `create.run(data)` creates a record in this path/parent scope. |
+| `patch` | `StoreCommand<{ id: string; patch: RecordPatchInput<Value> }, TypedRecord<Value>>` | `patch.run({ id, patch })` updates an existing record in this path/parent scope. |
+| `delete` | `StoreCommand<string, void>` | `delete.run(id)` deletes a record in this path/parent scope (no-op if already absent). |
+
+Every `StoreCommand<Input, Result>` implements `ObservableStore<StoreCommandState<Input>>`:
+
+- `run(input): Promise<Result>` — Runs the fenced operation.
+- `reset(): void` — Clears the last `error`.
+- `isCurrent(): boolean` — Whether this command's session scope is still active.
+- `getSnapshot(): StoreCommandState<Input>` — `{ pendingCount: number; pendingInputs: readonly Input[]; error?: Error }`.
+- `subscribe(listener): () => void`.
+
+---
+
+## Typed module API (`TypedEnbox`)
+
+Obtain a cached `TypedEnbox<D, C>` instance via `enbox.using(typedModule)` (or `modules.xxx.native()` inside a store). Every record operation auto-injects `module`, `modulePath`, and `schema`, encodes/decodes via the module's codecs, and auto-configures the module on first use.
+
+```ts
+import type { Enbox } from '@enbox/api';
+import { DateSort } from '@enbox/dwn-sdk-js';
+import { NotebookModule } from './notebook-module.js';
+
+async function example(enbox: Enbox): Promise<void> {
+  const notebooks = enbox.using(NotebookModule);
+
+  // Create root and nested child records
+  const notebook = await notebooks.records.create('notebook', {
+    data: { name: 'Work' },
+  });
+  const page = await notebooks.records.create('notebook/page', {
+    data: { title: 'Kickoff', body: 'Notes...' },
+    parentContextId: notebook.contextId,
+  });
+
+  // Decode using the module codec
+  const value = await page.value(); // PageData
+
+  // Singleton upsert ($recordLimit: { max: 1 })
+  await notebooks.records.set('notebook/settings', {
+    within: notebook.contextId,
+    data: { pinned: true },
+  });
+
+  // Patch an existing record
+  await notebooks.records.patch('notebook/page', page.id, { title: 'Kickoff (updated)' });
+
+  // Query with materialization (requires pagination.limit)
+  const firstPage = await notebooks.records.query('notebook/page', {
+    within: notebook.contextId,
+    dateSort: DateSort.CreatedDescending,
+    materialize: true,
+    pagination: { limit: 20 },
+  });
+  for (const item of firstPage.records) {
+    console.log(item.record.id, item.value.title);
+  }
+  const secondPage = await firstPage.next();
+
+  // Live subscription
+  const sub = await notebooks.records.subscribe('notebook/page', (event) => {
+    if (event.type !== 'error') {
+      console.log(event.type, event.path, event.record.id);
+    }
+  });
+  await sub.close();
+
+  // Delete
+  await notebooks.records.delete('notebook/page', { recordId: page.id });
+}
+```
+
+### Module-level members on `TypedEnbox`
+
+| Member | Signature / Type | Description |
+|---|---|---|
+| `module` | `readonly string` | Module URI from `definition.module`. |
+| `definition` | `readonly D` | Authored `ModuleDefinition`. |
+| `graph` | `readonly ResolvedModuleGraph` | Resolved module structure graph. |
+| `isConfigured` | `readonly boolean` | `true` after `configure()` or automatic setup on the first record call. |
+| `roleDelivery` | `RoleDeliveryApi \| undefined` | Status, retry, and change subscription for encrypted `$role` audience-key delivery. |
+| `dwn` | `readonly DwnApi` | Escape hatch to the underlying untyped `DwnApi`. |
+| `configure(options?)` | `(options?: { updateMetadata?: boolean }) => Promise<DwnResponseStatus & { module?: Module }>` | Explicitly installs or updates the module on the local DWN (`202` installed/updated, `200` already matching). |
+| `ensureReady(path)` | `(path: string) => Promise<void>` | Ensures the module and its declared dependencies are ready for `path`. |
+| `verifyInstalled()` | `() => Promise<VerifyInstalledResult>` | Read-only check returning `status: 'up-to-date' \| 'owner-can-update' \| 'wallet-reapproval-required'`, `installed`, `definitionsMatch`, `missingKeyAgreementPaths`, and optional `WalletReapprovalRequiredError`. |
+| `scope(options)` | `<Root>(options: ScopedRecordsOptions<Root>) => ContextRecordsApi<D, C, Root>` | Binds `records` operations to a concrete `contextId`, `contextPath`, and `allowedPaths`. |
+
+### Record operations (`typed.records.*`)
+
+| Method | Signature | Behavior |
+|---|---|---|
+| `create` | `(path, request: TypedCreateRequest) => Promise<TypedRecord<T>>` | Encodes `request.data` with the path codec and writes a new record. Nested paths require `parentContextId`; `$role: true` paths require `recipient`. Supports `from`, `published`, `datePublished`, `dateCreated`, `messageTimestamp`, `moduleRole`, `squash`, `tags`, `recipientRolePublicKey`. |
+| `read` | `(path, recordId \| TypedReadRequest) => Promise<TypedRecord<T> \| undefined>` | Point read by record ID string or `{ filter, from?, within?, moduleRole? }`. Returns `undefined` on `404`. |
+| `set` | `(path, request: TypedSetRequest) => Promise<TypedRecord<T>>` | Upserts a `$recordLimit: { max: 1 }` singleton path (updates occupant or creates if empty). Nested singletons require `within` (direct parent context ID); root singletons omit `within`. |
+| `patch` | `(path, recordId, patch: RecordPatchInput<T>) => Promise<TypedRecord<T>>` | Merges a partial object patch or `(current: T) => patch \| undefined` producer onto the latest value. |
+| `delete` | `(path, request: TypedDeleteRequest) => Promise<void>` | Deletes `{ recordId, prune?, from?, within?, moduleRole? }`. Set `prune: true` to delete descendant records. |
+| `query` | `(path, request?) => Promise<RecordPage<Item>>` | Queries matching records. Returns `{ records, next() }` (also `AsyncIterable<Item>`). Pass `materialize: true` (returns `{ record, value }`) or `materialize: { children: ['path/singletonChild'] }` (adds `children`) together with a required `pagination: { limit }`. |
+| `count` | `(path, request?) => Promise<number>` | Counts matching records for the same `RecordQuery` filter/role/within scope. |
+| `observe` | `(path, request: RecordObserveRequest) => Promise<ExpandableRecordView<Item>>` | Opens a live, bounded materialized view (`pagination: { limit }` required; supports `materialize` and `signal`). Exposes `getSnapshot()`, `subscribe()`, `ready()`, `refresh()`, `loadMore()`, `close()`. |
+| `subscribe` | `(path \| paths[], [options,] listener) => Promise<RecordSubscription>` | Streams `{ type: 'write' \| 'delete', path, record }` or `{ type: 'error', error }`. Pass `{ signal }` to cancel; context-bound surfaces also accept `{ initial: true }`. Call `sub.close()` to stop. |
+
+### `Record<T>` handle
+
+Record instances returned by `create`, `read`, `set`, `patch`, `query`, and `subscribe` expose:
+
+| Member | Type | Description |
+|---|---|---|
+| `id` | `string` | Unique `recordId`. |
+| `contextId` | `string \| undefined` | Hierarchical context ID (non-optional on `TypedRecord<T>`). |
+| `parentId` | `string \| undefined` | Direct parent `recordId`, if nested. |
+| `module`, `modulePath`, `schema` | `string \| undefined` | Module identity metadata. |
+| `author`, `creator`, `recipient` | `string` / `string \| undefined` | Signer, original creator, and optional recipient DIDs. |
+| `dateCreated`, `timestamp`, `datePublished` | `string` / `string \| undefined` | ISO 8601 timestamps. |
+| `published`, `deleted`, `squash` | `boolean \| undefined` / `boolean` | Publication, tombstone, and squash flags. |
+| `tags` | `Record<string, ...> \| undefined` | Indexed DWN tags. |
+| `dataFormat`, `dataCid`, `dataSize` | `string \| undefined` / `number \| undefined` | Payload descriptor metadata. |
+| `value()` | `() => Promise<T>` | Decodes payload through the bound `RecordCodec<T>`. |
+| `data` | `RecordData` | Lazy raw payload reader (`.json()`, `.text()`, `.blob()`, `.bytes()`, `.stream()`, `.then()`). |
+| `update(params)` | `(params: RecordUpdateParams<T>) => Promise<this>` | Updates data, tags, or publication metadata in place. |
+| `delete(params?)` | `(params?: RecordDeleteParams) => Promise<void>` | Deletes this record (`{ prune?: boolean, timestamp?: string }`). |
+
+---
+
+## `Enbox`, `ConnectionStore`, and low-level DWN APIs
+
+### `Enbox`
+
+Applications normally receive an `Enbox` instance from `createApplication()` / `createConnectionStore()` (or `useEnboxConnection()` in React) rather than constructing it manually. For direct `AuthManager` or low-level integrations, `Enbox` provides:
+
+| Entry point | Signature | Use case |
+|---|---|---|
+| `Enbox.fromSession` | `(session: EnboxSessionParams) => Enbox` | Wraps an `AgentSession` (from `AuthManager`) or `{ agent, did, delegateDid?, signal }`. |
+| `new Enbox` | `(params: { agent: EnboxPlatformAgent; connectedDid: string; delegateDid?: string; signal?: AbortSignal }) => Enbox` | Direct construction from a platform agent and tenant DID. |
+| `Enbox.anonymous` | `(options?: { didResolvers?: DidMethodResolver[]; didDhtNetwork?: DidDhtNetworkConfig }) => { dwn: DwnReaderApi }` | Lightweight read-only facade for unsigned queries of published remote records and modules — no vault, keys, or identity required. |
+
+> There is no static `Enbox.connect()` method. Use `createApplication()` / `createConnectionStore()` for app lifecycles, or `AuthManager` + `Enbox.fromSession(session)` for custom auth flows.
+
+```ts
+import { Enbox } from '@enbox/api';
+
+// Anonymous read of published records on any remote DWN
+const { dwn } = Enbox.anonymous();
+const { records } = await dwn.records.query({
+  from: 'did:dht:alice...',
+  filter: {
+    module: 'https://identity.foundation/modules/profile',
+    modulePath: 'profile',
+  },
+});
+```
+
+#### `Enbox` instance members
+
+| Member | Type | Description |
+|---|---|---|
+| `using(module)` | `<D, C>(module: TypedModule<D, C>) => TypedEnbox<D, C>` | Cached typed module handle (keyed by module object identity). |
+| `connectedDid` | `readonly string` | Connected tenant DID (owner's DID in delegated sessions). |
+| `delegateDid` | `readonly string \| undefined` | Delegate signing DID in delegated sessions, or `undefined` for owner sessions. |
+| `signal` | `readonly AbortSignal` | Combined session and facade lifetime signal. |
+| `dwn` | `readonly DwnApi` | Raw untyped DWN API escape hatch. |
+| `did` | `DidApi` | DID creation and resolution helpers. |
+| `modules` | `ModuleReadinessApi` | Application module installation and hosted-publication readiness checks. |
+| `agent` | `EnboxPlatformAgent` | Underlying platform agent. |
+| `close()` | `() => void` | Synchronously fences this facade and releases session-scoped views (called automatically by `ConnectionStore`). |
+
+---
+
+### `createConnectionStore` & headless `createApplication`
+
+Headless apps (Node.js, CLI, non-React UIs) import `createConnectionStore()` and `createApplication()` from `@enbox/api`.
+
+- `createConnectionStore({ application, ...authOptions })` returns an observable `ConnectionStore` publishing immutable `ConnectionSnapshot`s (`phase`: `'initializing' | 'disconnected' | 'connecting' | 'disconnecting' | 'connected' | 'error'`, plus `session`, `enbox`, `sync`, `remoteDwn`, `connection`, `vaultLocked`, `walletReapprovalRequired`, `error`).
+- `ConnectionStore` actions (`initialize()`, `connect()`, `connectVault()`, `refresh()`, `refreshDwnEndpoints()`, `retryRemote()`, `disconnect()`, `dispose()`) never reject with auth-flow errors; every outcome lands in the returned snapshot.
+- Headless `createApplication({ stores, modules?, connection(manifest) })` from `@enbox/api` requires an explicit `connection(manifest)` factory (whereas `@enbox/browser`'s `createApplication()` wires `BrowserConnectHandler` automatically).
+
+---
+
+### `DwnApi` (`@enbox/api/advanced` or `enbox.dwn`)
+
+Low-level untyped DWN operations for use cases not covered by `TypedEnbox`. Import the class and request/response types from `@enbox/api/advanced`, or access the active instance via `enbox.dwn`.
+
+| Namespace | Method | Signature |
+|---|---|---|
+| `dwn.records` | `write` | `(request: RecordsWriteRequest) => Promise<RecordsWriteResponse>` |
+| `dwn.records` | `read` | `(request: RecordsReadRequest) => Promise<RecordsReadResponse>` |
+| `dwn.records` | `query` | `(request: RecordsQueryRequest) => Promise<RecordsQueryResponse>` |
+| `dwn.records` | `count` | `(request: RecordsCountRequest) => Promise<RecordsCountResponse>` |
+| `dwn.records` | `delete` | `(request: RecordsDeleteRequest) => Promise<DwnResponseStatus>` |
+| `dwn.records` | `subscribe` | `(request: RecordsSubscribeRequest) => Promise<RecordsSubscribeResponse>` |
+| `dwn.modules` | `configure` | `(request: ModulesConfigureRequest) => Promise<ModulesConfigureResponse>` |
+| `dwn.modules` | `query` | `(request: ModulesQueryRequest) => Promise<ModulesQueryResponse>` |
+| `dwn.messages` | `subscribe` | `(request: MessagesSubscribeRequest) => Promise<MessagesSubscribeResponse>` |
+
+### `DwnReaderApi` (returned by `Enbox.anonymous().dwn`)
+
+Read-only remote DWN surface where `from` (the target tenant DID) is required on every call:
+
+| Namespace | Method | Signature |
+|---|---|---|
+| `dwn.records` | `query` | `(request: ReaderRecordsQueryRequest) => Promise<ReaderRecordsQueryResponse>` |
+| `dwn.records` | `read` | `(request: ReaderRecordsReadRequest) => Promise<ReaderRecordsReadResponse>` |
+| `dwn.records` | `count` | `(request: ReaderRecordsCountRequest) => Promise<ReaderRecordsCountResponse>` |
+| `dwn.records` | `openPublicAudience` | `<M>(request: OpenPublicAudienceRequest<M>) => Promise<PublicAudienceView<...>>` |
+| `dwn.modules` | `query` | `(request: ReaderModulesQueryRequest) => Promise<ReaderModulesQueryResponse>` |
+
+---
+
+### `DateSort`
+
+Exported from `@enbox/dwn-sdk-js` and re-exported from `@enbox/browser`.
+
+| Enum member | Value | Notes |
+|---|---|---|
+| `DateSort.CreatedAscending` | `'createdAscending'` | Oldest `dateCreated` first. |
+| `DateSort.CreatedDescending` | `'createdDescending'` | Newest `dateCreated` first. |
+| `DateSort.PublishedAscending` | `'publishedAscending'` | Oldest `datePublished` first; selects published records only. |
+| `DateSort.PublishedDescending` | `'publishedDescending'` | Newest `datePublished` first; selects published records only. |
+| `DateSort.UpdatedAscending` | `'updatedAscending'` | Oldest `messageTimestamp` first. |
+| `DateSort.UpdatedDescending` | `'updatedDescending'` | Newest `messageTimestamp` first. |
+
+## Related pages
+
+- [`@enbox/api` package overview](/docs/packages/api)
+- [`@enbox/modules` package overview](/docs/packages/modules)
+- [`@enbox/browser` API Reference](/docs/api/browser)
+- [Testing Guide](/docs/guides/testing)
