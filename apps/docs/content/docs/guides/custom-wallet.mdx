@@ -6,7 +6,7 @@ description: Point an Enbox dapp at a custom wallet or wallet catalog, or build 
 Enbox decouples applications from wallets. A dapp can target the default Enbox
 wallets, pin a single organization wallet, or present a custom catalog — and any
 team can build a compatible web wallet against the open
-[Enbox Connect specification](https://web5-connect-spec.pages.dev).
+[Enbox Connect specification](https://connect-spec.enbox.id).
 
 ---
 
@@ -293,7 +293,7 @@ Cross-device desktop/CLI flows (`reply.mode === 'direct_post'`) and same-device
 mobile redirect flows (`reply.mode === 'redirect'`) both land on your wallet's
 `/connect/app` route with `#request_uri=...&encryption_key=...` in the URL
 fragment (never in query parameters, keeping the symmetric key out of server
-logs). See the [Enbox Connect specification](https://web5-connect-spec.pages.dev)
+logs). See the [Enbox Connect specification](https://connect-spec.enbox.id)
 for the wire contract.
 
 #### Cross-device QR relay (`direct_post`, delegation-only)

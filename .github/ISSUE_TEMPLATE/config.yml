@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a Security Vulnerability
+    url: https://github.com/enboxorg/enbox/security/advisories/new
+    about: Privately disclose security vulnerabilities via GitHub Security Advisories (never open a public issue).
+  - name: Documentation & Quickstart
+    url: https://enbox.id/docs
+    about: Guides, concepts, self-hosting recipes, and SDK API reference on enbox.id.
+  - name: Troubleshooting Guide
+    url: https://enbox.id/docs/guides/troubleshooting
+    about: Common fixes for invite codes, service workers, wallet popups, passkeys, sync, and registration errors.
