@@ -271,6 +271,12 @@
   background: var(--enbox-gray-300);
 }
 
+/* ---- Video closed captions ---- */
+video::cue {
+  color: #ffffff;
+  background-color: rgba(8, 9, 10, 0.8);
+}
+
 /* ---- Sidebar refinements ---- */
 #nd-sidebar {
   transition: width 250ms ease;

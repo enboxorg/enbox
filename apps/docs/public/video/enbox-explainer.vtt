@@ -1,0 +1,136 @@
+WEBVTT
+
+00:00.500 --> 00:05.300
+Every app you use keeps its own copy of your data behind its own login.
+
+00:05.500 --> 00:08.100
+Leave the app, and your data stays behind.
+
+00:08.500 --> 00:11.000
+Enbox moves the database out of the app.
+
+00:11.100 --> 00:15.500
+It's an open-source ecosystem where each person has a personal data store,
+
+00:15.500 --> 00:18.300
+and apps ask permission to use it.
+
+00:18.700 --> 00:21.700
+That store is called a Decentralized Web Node.
+
+00:21.900 --> 00:24.800
+It holds your records and relays your messages.
+
+00:25.000 --> 00:27.800
+You can run one yourself or pick a provider.
+
+00:28.100 --> 00:30.200
+Your identity is portable, too.
+
+00:30.500 --> 00:33.100
+Instead of making an account on every site,
+
+00:33.100 --> 00:37.900
+you hold your own cryptographic keys in a wallet, protected by an encrypted vault.
+
+00:38.700 --> 00:43.300
+When an app connects to your wallet, it asks only for the record types it needs.
+
+00:43.700 --> 00:47.100
+A tasks app gets your tasks, not your private notes,
+
+00:47.100 --> 00:49.800
+and it never receives your root keys.
+
+00:50.100 --> 00:52.200
+You can revoke that access later.
+
+00:52.300 --> 00:57.100
+It won't take back what the app already read, but it stops future access through your store.
+
+00:57.600 --> 01:01.600
+Apps save to your device first, so they keep working offline.
+
+01:01.800 --> 01:06.800
+Once you're back online, changes sync live to your store and your other devices.
+
+01:07.100 --> 01:10.900
+Data types marked for encryption are encrypted end-to-end.
+
+01:11.100 --> 01:16.900
+Those records are locked on your device before they sync, so the remote store holds only ciphertext.
+
+01:17.500 --> 01:20.000
+Here's how it works between people.
+
+01:20.100 --> 01:22.100
+Alice invites Bob for coffee.
+
+01:22.200 --> 01:27.800
+Her app looks up Bob's identity document, finds his data store, and delivers the invite there.
+
+01:28.100 --> 01:30.100
+Bob's phone syncs first.
+
+01:30.100 --> 01:32.100
+His laptop catches up later.
+
+01:32.200 --> 01:35.200
+His reply comes back through Alice's store.
+
+01:35.600 --> 01:37.900
+Apps can also share data.
+
+01:38.000 --> 01:43.200
+Open modules define what a record looks like, how it's encrypted, and who can access it.
+
+01:43.500 --> 01:49.500
+Two apps that understand the same module can use the same records, with no custom integration.
+
+01:49.900 --> 01:55.800
+Shared spaces bring in groups, with invitations, member roles, and encrypted key sharing.
+
+01:56.000 --> 01:58.000
+And you can change hosts.
+
+01:58.200 --> 02:01.000
+Your identity record says where your store lives.
+
+02:01.100 --> 02:05.700
+Update it, and apps find the new location with no change to their code.
+
+02:06.100 --> 02:10.000
+For developers, there's a free public test server, no invite needed.
+
+02:10.200 --> 02:16.500
+Or run your own with Docker or Bun, with live sync, quotas, and rate limits built in.
+
+02:17.000 --> 02:21.500
+SDKs cover the browser, React, Node, and the command line.
+
+02:21.800 --> 02:26.200
+One command sets up a working app, and the quickstart takes about five minutes.
+
+02:26.500 --> 02:34.200
+It all runs on open specifications, so anyone can build a compatible app, wallet, or server in any language.
+
+02:35.000 --> 02:37.200
+The wallet is open source, too.
+
+02:37.300 --> 02:42.800
+It supports passkeys and lets you keep separate profiles, like one for work and one for home.
+
+02:43.200 --> 02:49.800
+And if you build with an AI coding agent, there are docs written just for it, with verified code examples.
+
+02:50.200 --> 02:57.600
+Enbox is a research preview, and it hasn't been audited, so don't store anything sensitive or irreplaceable yet.
+
+02:57.800 --> 03:01.600
+But you can try the live demo and start building today.
+
+03:02.000 --> 03:07.600
+Enbox. Personal data storage for web apps, for communities, for humans.
+
+03:07.800 --> 03:10.500
+Learn more at enbox.id.
