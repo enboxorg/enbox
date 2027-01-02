@@ -1,5 +1,12 @@
 # @enbox/electrobun-dwn
 
+## 0.0.128
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @enbox/dwn-server@0.1.59
+
 ## 0.0.127
 
 ### Patch Changes

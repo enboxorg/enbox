@@ -1,5 +1,12 @@
 # @enbox/dwn-server
 
+## 0.1.59
+
+### Patch Changes
+
+- Updated dependencies [[`13fd98d`](https://github.com/enboxorg/enbox/commit/13fd98d343af501a1dbce250e82e3881b92921e3)]:
+  - @enbox/dwn-sql-store@0.1.6
+
 ## 0.1.58
 
 ### Patch Changes
