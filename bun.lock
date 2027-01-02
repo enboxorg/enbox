@@ -317,7 +317,7 @@
     },
     "packages/dwn-server": {
       "name": "@enbox/dwn-server",
-      "version": "0.1.58",
+      "version": "0.1.59",
       "bin": {
         "dwn-server": "./dist/esm/src/main.js",
       },
@@ -389,7 +389,7 @@
     },
     "packages/dwn-sql-store": {
       "name": "@enbox/dwn-sql-store",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "dependencies": {
         "@enbox/dwn-sdk-js": "workspace:*",
         "@ipld/dag-cbor": "11.0.0",
@@ -425,7 +425,7 @@
     },
     "packages/electrobun-dwn": {
       "name": "@enbox/electrobun-dwn",
-      "version": "0.0.127",
+      "version": "0.0.128",
       "dependencies": {
         "@enbox/agent": "workspace:*",
         "@enbox/api": "workspace:*",
@@ -448,7 +448,7 @@
     },
     "packages/local-node": {
       "name": "@enbox/local-node",
-      "version": "0.0.50",
+      "version": "0.0.51",
       "bin": {
         "enbox-local-node": "./dist/esm/cli.js",
       },
