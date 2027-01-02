@@ -146,6 +146,12 @@ import { DataStoreS3 } from '@enbox/dwn-sql-store/s3';
 Use the `/s3` subpath when constructing the S3-backed `DataStore`. The root
 `@enbox/dwn-sql-store` entry intentionally does not export `DataStoreS3`.
 
+**Operational notes:**
+- Run `runDwnStoreMigrations(db, dialect)` before opening `DataStoreS3`. Existing SQL-only `DataStoreSql` deployments upgrade automatically via `003-s3-object-keys` (`dataRefs.objectKey` remains `NULL`), while `DataStoreS3` requires a fresh S3 database and bucket (`open()` fails fast if any `dataRefs` row has `objectKey IS NULL`).
+- Each upload is stored under its own immutable `${dataCid}/${uuid}` key (no cross-record/cross-tenant S3 deduplication; `associate()` shares the record's key across metadata-only updates).
+- Schedule `dataStore.retryPendingDeletes()` periodically (and on startup) to drain retired S3 keys queued in `dataPendingDeletes` after transient S3 failures or crashes, monitoring failed deletions and queue depth.
+- Live objects and rare abandoned pre-publication uploads (e.g. `SIGKILL` or mid-commit connection drop) share the untagged `${dataCid}/${uuid}` key format — never configure age- or prefix-based bucket expiration on completed objects; reclaim abandoned objects via a quiesced, auditable comparison of S3 bucket inventory against SQL `dataRefs.objectKey` (rechecking SQL before deletion with a recovery window).
+
 # Development
 
 ## Prerequisites

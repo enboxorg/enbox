@@ -24,6 +24,7 @@ export class MysqlDialect extends KyselyMysqlDialect implements Dialect {
     const result = await db
       .selectFrom('information_schema.tables')
       .select('table_name')
+      .where('table_schema', '=', sql`DATABASE()`)
       .where('table_name', '=', tableName)
       .execute();
 

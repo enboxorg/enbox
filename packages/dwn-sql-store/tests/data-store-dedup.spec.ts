@@ -1,6 +1,8 @@
 import type { DwnDatabaseType } from '../src/types.js';
 
+import * as DataRefs from '../src/utils/data-refs.js';
 import { DataStoreSql } from '../src/data-store-sql.js';
+import { executeWithTransaction } from '../src/utils/transaction.js';
 import { Kysely } from 'kysely';
 import { runDwnStoreMigrations } from '../src/migration-runner.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
@@ -391,6 +393,46 @@ describe('DataStoreSql — content-addressed dedup', () => {
         await store.delete('did:example:alice', 'rec-1', dataCid, { ownerId: 'owner-2' });
         expect(await store.get('did:example:alice', 'rec-1', dataCid)).toBeUndefined();
       });
+
+      it('should repair missing blocks on exact-match put when a stale dataRef still exists', async () => {
+        const { dataCid, dataStream, bytes } = await prepareData('exact-match-stale-ref-repair');
+
+        await store.put('did:example:alice', 'rec-stale', dataCid, dataStream, { ownerId: 'owner-1' });
+
+        // Delete backing blocks directly while keeping the exact (tenant, recordId, dataCid, ownerId) ref.
+        await db
+          .deleteFrom('dataBlocks')
+          .where('rootDataCid', '=', dataCid)
+          .execute();
+
+        // Exact-match put must invoke verifyBackingPresent and restore the missing blocks.
+        const repaired = await store.put('did:example:alice', 'rec-stale', dataCid, streamFrom(bytes), { ownerId: 'owner-1' });
+        expect(repaired.dataSize).toBe(bytes.length);
+
+        const read = await store.get('did:example:alice', 'rec-stale', dataCid);
+        expect(read).toBeDefined();
+        expect(await DataStream.toBytes(read!.dataStream)).toEqual(bytes);
+      });
+
+      if (dialect.name !== 'SQLite') {
+        it('should reject overlong tenant identifiers in tryInsertDataRef instead of truncating them', async () => {
+          const longTenant = `did:jwk:${'x'.repeat(300)}`;
+          await expect(
+            executeWithTransaction(db, (tx): Promise<boolean> =>
+              DataRefs.tryInsertDataRef(tx, dialect, {
+                tenant    : longTenant,
+                recordId  : 'rec-long',
+                dataCid   : 'cid-long',
+                ownerId   : 'owner-long',
+                objectKey : 'cid-long/obj-1',
+              }, 10)
+            )
+          ).rejects.toThrow();
+
+          const rows = await db.selectFrom('dataRefs').selectAll().where('recordId', '=', 'rec-long').execute();
+          expect(rows).toHaveLength(0);
+        });
+      }
     });
   }
 });

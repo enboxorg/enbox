@@ -160,6 +160,9 @@ export async function tryReuseExistingDataRef(
   const ownerId = key.ownerId ?? '';
   const exactSize = await getDataRefSize(tx, { ...key, ownerId });
   if (exactSize !== undefined) {
+    if (verifyBackingPresent !== undefined && !(await verifyBackingPresent())) {
+      return undefined;
+    }
     return exactSize;
   }
 
@@ -226,4 +229,227 @@ export async function hasAnyDataRef(
     .executeTakeFirst();
 
   return ref !== undefined;
+}
+
+// ─── S3 immutable object-key & outbox helpers (DataStoreS3) ─────────────────
+
+export type LiveDataRefRow = {
+  objectKey: string;
+  dataSize: number;
+};
+
+function isMysqlDuplicateEntryError(error: unknown): boolean {
+  if (error === null || typeof error !== 'object') {
+    return false;
+  }
+  const err = error as { errno?: unknown; code?: unknown };
+  return err.errno === 1062 || err.code === 'ER_DUP_ENTRY';
+}
+
+async function tryMysqlInsert(insert: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await insert();
+    return true;
+  } catch (error: unknown) {
+    if (isMysqlDuplicateEntryError(error)) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+export async function tryInsertDataRef(
+  tx: Transaction<DwnDatabaseType>,
+  dialect: Dialect,
+  key: DataRefKey & { objectKey: string },
+  dataSize: number,
+): Promise<boolean> {
+  const values = {
+    tenant    : key.tenant,
+    recordId  : key.recordId,
+    dataCid   : key.dataCid,
+    ownerId   : key.ownerId ?? '',
+    dataSize,
+    objectKey : key.objectKey,
+  };
+
+  if (dialect.name === 'MySQL') {
+    return tryMysqlInsert((): Promise<unknown> => tx.insertInto('dataRefs').values(values).execute());
+  }
+
+  const res = await tx
+    .insertInto('dataRefs')
+    .values(values)
+    .onConflict((oc) => oc.columns(['tenant', 'recordId', 'dataCid', 'ownerId']).doNothing())
+    .executeTakeFirst();
+  return (res.numInsertedOrUpdatedRows ?? 0n) > 0n;
+}
+
+export async function listLiveDataRefs(
+  db: SqlExecutor,
+  { tenant, recordId, dataCid, ownerId }: DataRefKey,
+  options?: { forUpdate?: Dialect },
+): Promise<LiveDataRefRow[]> {
+  let query = db
+    .selectFrom('dataRefs')
+    .select(['objectKey', 'dataSize'])
+    .where('tenant', '=', tenant)
+    .where('recordId', '=', recordId)
+    .where('dataCid', '=', dataCid)
+    .where('objectKey', 'is not', null);
+
+  if (ownerId !== undefined) {
+    query = query.where('ownerId', '=', ownerId);
+  }
+  if (options?.forUpdate !== undefined && options.forUpdate.name !== 'SQLite') {
+    query = query.forUpdate();
+  }
+
+  const rows = await query.execute();
+  const byObjectKey = new Map<string, number>();
+  for (const row of rows) {
+    if (row.objectKey !== null && !byObjectKey.has(row.objectKey)) {
+      byObjectKey.set(row.objectKey, Number(row.dataSize));
+    }
+  }
+
+  return Array.from(byObjectKey.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([objectKey, dataSize]): LiveDataRefRow => ({ objectKey, dataSize }));
+}
+
+export async function updateDataRefObjectKey(
+  tx: Transaction<DwnDatabaseType>,
+  { tenant, recordId, dataCid, ownerId }: Required<DataRefKey>,
+  objectKey: string,
+  dataSize: number,
+): Promise<void> {
+  await tx
+    .updateTable('dataRefs')
+    .set({ objectKey, dataSize })
+    .where('tenant', '=', tenant)
+    .where('recordId', '=', recordId)
+    .where('dataCid', '=', dataCid)
+    .where('ownerId', '=', ownerId)
+    .execute();
+}
+
+export async function deleteDataRefReturningObjectKeys(
+  tx: Transaction<DwnDatabaseType>,
+  dialect: Dialect,
+  key: DataRefKey,
+): Promise<string[]> {
+  if (dialect.name !== 'MySQL') {
+    let query = tx
+      .deleteFrom('dataRefs')
+      .where('tenant', '=', key.tenant)
+      .where('recordId', '=', key.recordId)
+      .where('dataCid', '=', key.dataCid);
+
+    if (key.ownerId !== undefined) {
+      query = query.where('ownerId', '=', key.ownerId);
+    }
+
+    const rows = await query.returning('objectKey').execute();
+    const keys = new Set<string>();
+    for (const row of rows) {
+      if (row.objectKey !== null) {
+        keys.add(row.objectKey);
+      }
+    }
+    return Array.from(keys).sort((a, b) => a.localeCompare(b));
+  }
+
+  const refs = await listLiveDataRefs(tx, key, { forUpdate: dialect });
+  if (refs.length === 0) {
+    return [];
+  }
+  const objectKeys = refs.map((ref): string => ref.objectKey);
+  let deleteQuery = tx
+    .deleteFrom('dataRefs')
+    .where('tenant', '=', key.tenant)
+    .where('recordId', '=', key.recordId)
+    .where('dataCid', '=', key.dataCid)
+    .where('objectKey', 'in', objectKeys);
+
+  if (key.ownerId !== undefined) {
+    deleteQuery = deleteQuery.where('ownerId', '=', key.ownerId);
+  }
+  await deleteQuery.execute();
+  return objectKeys;
+}
+
+export async function hasAnyDataRefForObjectKey(
+  db: SqlExecutor,
+  objectKey: string,
+  options?: { forUpdate?: Dialect },
+): Promise<boolean> {
+  let query = db
+    .selectFrom('dataRefs')
+    .select('dataCid')
+    .where('objectKey', '=', objectKey)
+    .limit(1);
+
+  if (options?.forUpdate !== undefined && options.forUpdate.name !== 'SQLite') {
+    query = query.forUpdate();
+  }
+
+  const row = await query.executeTakeFirst();
+  return row !== undefined;
+}
+
+export async function hasLegacyNullObjectKeyRef(
+  db: SqlExecutor,
+): Promise<boolean> {
+  const row = await db
+    .selectFrom('dataRefs')
+    .select('dataCid')
+    .where('objectKey', 'is', null)
+    .limit(1)
+    .executeTakeFirst();
+
+  return row !== undefined;
+}
+
+export async function insertPendingDeleteIfAbsent(
+  db: SqlExecutor,
+  dialect: Dialect,
+  objectKey: string,
+  createdAt: number = Date.now(),
+): Promise<void> {
+  const values = { objectKey, createdAt };
+  if (dialect.name === 'MySQL') {
+    await tryMysqlInsert((): Promise<unknown> => db.insertInto('dataPendingDeletes').values(values).execute());
+    return;
+  }
+
+  await db
+    .insertInto('dataPendingDeletes')
+    .values(values)
+    .onConflict((oc) => oc.column('objectKey').doNothing())
+    .execute();
+}
+
+export async function deletePendingDelete(
+  db: SqlExecutor,
+  objectKey: string,
+): Promise<boolean> {
+  const result = await db
+    .deleteFrom('dataPendingDeletes')
+    .where('objectKey', '=', objectKey)
+    .executeTakeFirst();
+
+  return (result.numDeletedRows ?? 0n) > 0n;
+}
+
+export async function listPendingDeletes(
+  db: SqlExecutor,
+): Promise<string[]> {
+  const rows = await db
+    .selectFrom('dataPendingDeletes')
+    .select('objectKey')
+    .orderBy('createdAt', 'asc')
+    .execute();
+
+  return rows.map((row): string => row.objectKey);
 }

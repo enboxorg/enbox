@@ -1,4 +1,4 @@
-import type { Generated } from 'kysely';
+import type { ColumnType, Generated } from 'kysely';
 
 export type { KeyValues } from '@enbox/dwn-sdk-js';
 
@@ -57,6 +57,7 @@ type DataRefsTable = {
   dataCid: string;
   ownerId: string;
   dataSize: number;
+  objectKey: ColumnType<string | null, string | null | undefined, string | null>;
 };
 
 /**
@@ -67,6 +68,15 @@ type DataBlocksTable = {
   rootDataCid: string;
   blockCid: string;
   data: Uint8Array;
+};
+
+/**
+ * Transactional outbox table recording retired immutable `objectKey` values
+ * whose external object-store deletion is pending or awaiting retry.
+ */
+type DataPendingDeletesTable = {
+  objectKey: string;
+  createdAt: number;
 };
 
 type ResumableTaskTable = {
@@ -97,6 +107,7 @@ export type DwnDatabaseType = {
   messageStoreRecordsTags: MessageStoreRecordsTagsTable;
   dataRefs: DataRefsTable;
   dataBlocks: DataBlocksTable;
+  dataPendingDeletes: DataPendingDeletesTable;
   resumableTasks: ResumableTaskTable;
   replicationCounters: ReplicationCounterTable;
   replicationFingerprints: ReplicationFingerprintTable;
