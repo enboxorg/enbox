@@ -2,9 +2,11 @@ import type { DwnDatabaseType } from '../src/types.js';
 import type { Migration } from 'kysely/migration';
 
 import { allDwnMigrations } from '../src/migrations/index.js';
+import { DataStoreSql } from '../src/data-store-sql.js';
 import { migration001InitialSchema } from '../src/migrations/001-initial-schema.js';
 import { runDwnStoreMigrations } from '../src/migration-runner.js';
 import { afterAll, beforeEach, describe, expect, it } from 'bun:test';
+import { Cid, DataStream } from '@enbox/dwn-sdk-js';
 import { Kysely, sql } from 'kysely';
 import { testMysqlDialect, testPostgresDialect, testSqliteDialect } from './test-dialects.js';
 
@@ -21,6 +23,7 @@ describe('runDwnStoreMigrations (Kysely Migrator)', () => {
         'messageStoreMessages',
         'dataRefs',
         'dataBlocks',
+        'dataPendingDeletes',
         'resumableTasks',
         'replicationCounters',
         'replicationFingerprints',
@@ -70,12 +73,13 @@ describe('runDwnStoreMigrations (Kysely Migrator)', () => {
       it('should apply the canonical baseline schema on a fresh database', async () => {
         const applied = await runDwnStoreMigrations(db, dialect);
 
-        expect(applied).toEqual(['001-initial-schema', '002-data-refs-owner']);
+        expect(applied).toEqual(['001-initial-schema', '002-data-refs-owner', '003-s3-object-keys']);
 
         expect(await dialect.hasTable(db, 'messageStoreMessages')).toBe(true);
         expect(await dialect.hasTable(db, 'messageStoreRecordsTags')).toBe(true);
         expect(await dialect.hasTable(db, 'dataRefs')).toBe(true);
         expect(await dialect.hasTable(db, 'dataBlocks')).toBe(true);
+        expect(await dialect.hasTable(db, 'dataPendingDeletes')).toBe(true);
         expect(await dialect.hasTable(db, 'resumableTasks')).toBe(true);
         expect(await dialect.hasTable(db, 'replicationCounters')).toBe(true);
         expect(await dialect.hasTable(db, 'replicationFingerprints')).toBe(true);
@@ -91,9 +95,10 @@ describe('runDwnStoreMigrations (Kysely Migrator)', () => {
           .orderBy('name', 'asc')
           .execute();
 
-        expect(rows).toHaveLength(2);
+        expect(rows).toHaveLength(3);
         expect((rows[0] as any).name).toBe('001-initial-schema');
         expect((rows[1] as any).name).toBe('002-data-refs-owner');
+        expect((rows[2] as any).name).toBe('003-s3-object-keys');
         // Kysely uses `timestamp` column for when migration was applied
         expect((rows[0] as any).timestamp).toBeDefined();
       });
@@ -102,7 +107,7 @@ describe('runDwnStoreMigrations (Kysely Migrator)', () => {
 
       it('should be idempotent — second run returns no new migrations', async () => {
         const firstRun = await runDwnStoreMigrations(db, dialect);
-        expect(firstRun).toHaveLength(2);
+        expect(firstRun).toHaveLength(3);
 
         const secondRun = await runDwnStoreMigrations(db, dialect);
         expect(secondRun).toHaveLength(0);
@@ -114,7 +119,7 @@ describe('runDwnStoreMigrations (Kysely Migrator)', () => {
 
         const extendedMigrations: typeof allDwnMigrations = [
           ...allDwnMigrations,
-          ['003-custom-column', (): Migration => ({
+          ['004-custom-column', (): Migration => ({
             async up(migrationDb: Kysely<any>): Promise<void> {
               await migrationDb.schema
                 .alterTable('replicationMeta')
@@ -125,8 +130,84 @@ describe('runDwnStoreMigrations (Kysely Migrator)', () => {
         ];
 
         const secondRun = await runDwnStoreMigrations(db, dialect, extendedMigrations);
-        expect(secondRun).toEqual(['002-data-refs-owner', '003-custom-column']);
+        expect(secondRun).toEqual(['002-data-refs-owner', '003-s3-object-keys', '004-custom-column']);
       });
+
+      it('should upgrade an existing 001+002 SQL-only DataStoreSql database cleanly and preserve stored records', async () => {
+        const pre003 = await runDwnStoreMigrations(db, dialect, allDwnMigrations.slice(0, 2));
+        expect(pre003).toEqual(['001-initial-schema', '002-data-refs-owner']);
+
+        const sqlStore = new DataStoreSql(dialect);
+        await sqlStore.open();
+        const existingBytes = new Uint8Array(45_000).map((_, i): number => i % 251);
+        const existingCid = await Cid.computeDagPbCidFromBytes(existingBytes);
+        await sqlStore.put('did:example:alice', 'rec-pre-003', existingCid, DataStream.fromBytes(existingBytes), { ownerId: 'owner-1' });
+        await sqlStore.close();
+
+        const upgraded = await runDwnStoreMigrations(db, dialect);
+        expect(upgraded).toEqual(['003-s3-object-keys']);
+
+        const ref = await db.selectFrom('dataRefs').select(['objectKey', 'dataSize']).where('recordId', '=', 'rec-pre-003').executeTakeFirst();
+        expect(ref?.objectKey).toBeNull();
+        expect(Number(ref?.dataSize)).toBe(existingBytes.byteLength);
+
+        const reopened = new DataStoreSql(dialect);
+        await reopened.open();
+        try {
+          const read = await reopened.get('did:example:alice', 'rec-pre-003', existingCid);
+          expect(read).toBeDefined();
+          expect(await DataStream.toBytes(read!.dataStream)).toEqual(existingBytes);
+
+          const newBytes = new TextEncoder().encode('post-003-sql-write');
+          const newCid = await Cid.computeDagPbCidFromBytes(newBytes);
+          const putRes = await reopened.put('did:example:alice', 'rec-post-003', newCid, DataStream.fromBytes(newBytes), { ownerId: 'owner-2' });
+          expect(putRes.dataSize).toBe(newBytes.byteLength);
+        } finally {
+          await reopened.close();
+        }
+      });
+
+      if (dialect.name !== 'SQLite') {
+        it(`should still apply 003-s3-object-keys when identically named tables exist in a sibling ${dialect.name} schema`, async () => {
+          const siblingSchema = `enbox_sibling_${Date.now()}`;
+          try {
+            if (dialect.name === 'MySQL') {
+              await sql`CREATE DATABASE ${sql.id(siblingSchema)}`.execute(db);
+              await sql`
+                CREATE TABLE ${sql.id(siblingSchema)}.${sql.id('dataPendingDeletes')}
+                  (objectKey VARCHAR(128) PRIMARY KEY, createdAt BIGINT NOT NULL)
+              `.execute(db);
+              await sql`CREATE TABLE ${sql.id(siblingSchema)}.${sql.id('dataRefs')} (objectKey VARCHAR(128))`.execute(db);
+            } else {
+              await sql`CREATE SCHEMA ${sql.id(siblingSchema)}`.execute(db);
+              await sql`
+                CREATE TABLE ${sql.id(siblingSchema)}.${sql.id('dataPendingDeletes')}
+                  ("objectKey" VARCHAR(128) PRIMARY KEY, "createdAt" BIGINT NOT NULL)
+              `.execute(db);
+              await sql`CREATE TABLE ${sql.id(siblingSchema)}.${sql.id('dataRefs')} ("objectKey" VARCHAR(128))`.execute(db);
+            }
+
+            await runDwnStoreMigrations(db, dialect, allDwnMigrations.slice(0, 2));
+            const applied = await runDwnStoreMigrations(db, dialect);
+            expect(applied).toEqual(['003-s3-object-keys']);
+            expect(await dialect.hasTable(db, 'dataPendingDeletes')).toBe(true);
+            await db.insertInto('dataRefs').values({
+              tenant    : 'did:example:sibling-check',
+              recordId  : 'rec-1',
+              dataCid   : 'cid-1',
+              ownerId   : 'owner-1',
+              dataSize  : 10,
+              objectKey : 'cid-1/obj',
+            }).execute();
+          } finally {
+            if (dialect.name === 'MySQL') {
+              await sql`DROP DATABASE IF EXISTS ${sql.id(siblingSchema)}`.execute(db);
+            } else {
+              await sql`DROP SCHEMA IF EXISTS ${sql.id(siblingSchema)} CASCADE`.execute(db);
+            }
+          }
+        });
+      }
 
       it('should create hierarchical path columns with byte-stable indexed comparisons', async () => {
         await runDwnStoreMigrations(db, dialect);
@@ -271,7 +352,7 @@ describe('runDwnStoreMigrations (Kysely Migrator)', () => {
           .selectAll()
           .execute();
 
-        expect(rows).toHaveLength(2);
+        expect(rows).toHaveLength(3);
         const names = rows.map((r: any) => r.name);
         expect(names).not.toContain('999-failing-migration');
       });
@@ -287,14 +368,14 @@ describe('runDwnStoreMigrations (Kysely Migrator)', () => {
         expect(await dialect.hasTable(db, 'kysely_migration')).toBe(false);
 
         const applied = await runDwnStoreMigrations(db, dialect);
-        expect(applied).toEqual(['001-initial-schema', '002-data-refs-owner']);
+        expect(applied).toEqual(['001-initial-schema', '002-data-refs-owner', '003-s3-object-keys']);
 
         const rows = await db
           .selectFrom('kysely_migration' as any)
           .selectAll()
           .execute();
 
-        expect(rows).toHaveLength(2);
+        expect(rows).toHaveLength(3);
       });
 
       // ─── Empty migrations list test ─────────────────────────────────

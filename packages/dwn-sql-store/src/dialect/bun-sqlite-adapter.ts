@@ -4,6 +4,14 @@
  * replacement for `better-sqlite3`.
  */
 import { Database as BunDatabase } from 'bun:sqlite';
+import { resolve } from 'node:path';
+
+/**
+ * Internal symbol attaching a per-database write-queue key to Kysely SQLite
+ * database handles so separate `SqliteDialect` / `Kysely` instances targeting
+ * the same file share one in-process async write queue.
+ */
+export const SQLITE_LOCK_KEY = Symbol.for('enbox.dwn-sql-store.sqliteLockKey');
 
 /**
  * Matches Kysely's SqliteStatement interface.
@@ -21,7 +29,8 @@ interface KyselySqliteStatement {
 /**
  * Matches Kysely's SqliteDatabase interface.
  */
-interface KyselySqliteDatabase {
+export interface KyselySqliteDatabase {
+  [SQLITE_LOCK_KEY]?: string | object;
   close(): void;
   prepare(sql: string): KyselySqliteStatement;
 }
@@ -56,7 +65,11 @@ export function createBunSqliteDatabase(
     db.exec('PRAGMA journal_mode = WAL');
   }
 
+  const lockKey: string | object = path !== '' && path !== ':memory:' ? resolve(path) : db;
+
   return {
+    [SQLITE_LOCK_KEY]: lockKey,
+
     close(): void {
       db.close();
     },

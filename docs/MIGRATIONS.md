@@ -15,7 +15,7 @@ The monorepo has two independent migration sets that may target the **same** dat
 
 | Domain | Package | Tables | Tracking table | Runner |
 |---|---|---|---|---|
-| **DWN stores** | `@enbox/dwn-sql-store` | `messageStoreMessages`, `messageStoreRecordsTags`, `dataRefs`, `dataBlocks`, `resumableTasks`, `replicationCounters`, `replicationFingerprints`, `replicationMeta` | `kysely_migration` (default) | `runDwnStoreMigrations(db, dialect)` |
+| **DWN stores** | `@enbox/dwn-sql-store` | `messageStoreMessages`, `messageStoreRecordsTags`, `dataRefs`, `dataBlocks`, `dataPendingDeletes`, `resumableTasks`, `replicationCounters`, `replicationFingerprints`, `replicationMeta` | `kysely_migration` (default) | `runDwnStoreMigrations(db, dialect)` |
 | **Server stores** | `@enbox/dwn-server` | `registeredTenants`, `tenantQuotas`, `adminAuditLog`, `adminWebhooks`, `adminPasskeys`, `cacheEntries` | `dwn_server_migration` (custom) | `runServerMigrations(db, dialect)` |
 
 Server migrations use custom table names (`dwn_server_migration`, `dwn_server_migration_lock`) to avoid collisions when both domains share a database.
@@ -102,7 +102,8 @@ export const allServerMigrations: ReadonlyArray<readonly [name: string, factory:
 4. **Idempotent DDL**: Use `ifNotExists()` for `createTable` and `createIndex`. Wrap `alterTable` in try/catch when the column might already exist.
 5. **No data migrations**: Migration files are for DDL only. Data migrations belong in application code.
 6. **No inline DDL in stores**: Store `open()` / `initialize()` methods must NOT create or alter tables. They perform a `SELECT 1 FROM <table> LIMIT 0` health check and throw if the table is missing.
-7. **Run before stores**: Migrations must run before any store `open()` call. In `dwn-server`, `runServerMigrationsIfNeeded()` is called first in `DwnServer.#setupServer()`, before `RegistrationManager.create()` or any admin store creation.
+7. **S3 object-key schema (`003-s3-object-keys`)**: Adds nullable `dataRefs.objectKey` + `index_dataRefs_objectKey` and creates `dataPendingDeletes(objectKey, createdAt)`. Existing SQL-only `DataStoreSql` deployments upgrade automatically via `003-s3-object-keys` (leaving `objectKey` as `NULL`). `DataStoreS3` uses immutable `${dataCid}/${uuid}` keys and requires a fresh S3 database and bucket (`open()` fails fast if any `dataRefs` row has `objectKey IS NULL`); see [`packages/dwn-sql-store/README.md`](../packages/dwn-sql-store/README.md#s3-data-store) for `retryPendingDeletes()` scheduling and abandoned-upload reclamation guidance.
+8. **Run before stores**: Migrations must run before any store `open()` call. In `dwn-server`, `runServerMigrationsIfNeeded()` is called first in `DwnServer.#setupServer()`, before `RegistrationManager.create()` or any admin store creation.
 
 ## Startup order (`DwnServer`)
 

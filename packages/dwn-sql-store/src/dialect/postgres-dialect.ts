@@ -20,13 +20,16 @@ export class PostgresDialect extends KyselyPostgresDialect implements Dialect {
   name = 'PostgreSQL';
 
   async hasTable(db: Kysely<any>, tableName: string): Promise<boolean> {
-    const result = await db
-      .selectFrom('information_schema.tables')
-      .select('table_name')
-      .where('table_name', '=', tableName)
-      .execute();
+    const result = await sql<{ exists: number }>`
+      SELECT 1 AS exists
+      FROM pg_catalog.pg_class c
+      WHERE c.relname = ${tableName}
+        AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+        AND pg_catalog.pg_table_is_visible(c.oid)
+      LIMIT 1
+    `.execute(db);
 
-    return result.length > 0;
+    return result.rows.length > 0;
   }
 
   addAutoIncrementingColumn<TB extends string>(

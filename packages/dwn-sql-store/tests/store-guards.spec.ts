@@ -94,6 +94,12 @@ describe('Store guards — db not open', () => {
       );
     });
 
+    it('should throw on associate() without open()', async () => {
+      await expect(store.associate('tenant', 'record-1', 'cid-1', 'owner-1')).rejects.toThrow(
+        'Connection to database not open'
+      );
+    });
+
     it('should throw on clear() without open()', async () => {
       await expect(store.clear()).rejects.toThrow(
         'Connection to database not open'
@@ -211,6 +217,18 @@ describe('Store guards — db not open', () => {
 
     it('should throw on delete() without open()', async () => {
       await expect(store.delete('tenant', 'record-1', 'cid-1')).rejects.toThrow(
+        'Connection to database not open'
+      );
+    });
+
+    it('should throw on associate() without open()', async () => {
+      await expect(store.associate('tenant', 'record-1', 'cid-1', 'owner-1')).rejects.toThrow(
+        'Connection to database not open'
+      );
+    });
+
+    it('should throw on retryPendingDeletes() without open()', async () => {
+      await expect(store.retryPendingDeletes()).rejects.toThrow(
         'Connection to database not open'
       );
     });
